@@ -1,0 +1,707 @@
+# Design Document — sky-photo-auto-album（AI空写真の自動整理）⭐️
+
+## Overview
+
+**Purpose**: 端末の写真ライブラリから、空の写真を端末の中だけで見つける。利用者が確かめた写真だけを、写真アプリの専用アルバムへ加える。
+**Users**: 設定画面で本機能を自分でONにした利用者。段階0では、テスト端末を使う開発者。
+**Impact**: アプリで初めて全写真の許可（`.readWrite`）を求める。判定・スキャン・記録・規則・出口の部品は新しく作る。既存のコードで触れるのは、入口・復帰の処理・利用目的の文・`Info.plist`だけ。許可が入ると、投稿の写真選びで眠っていた処理が動く（16.1〜16.7）。
+
+### Goals
+
+- 判定の方式に依存しない作りとする。方式A・方式B・組み合わせ・将来のCore MLを、同じ口で差し替える（1.16・2.4）。
+- 段階1だけで出荷しても成り立つ。段階2は、差分スキャンと自動追加を足すだけにする。
+- PoCとスキャンが書き込まないこと（1.1・5.10）と、写真を消す操作を持たないこと（9.4）を、型で守る。
+- 除外・入れ直さない・差分・版・写真の消失・アルバムの消失と改名の規則を、純粋な関数として持つ。陽性対照つきの自動テストで確かめる（16.10・16.11）。
+
+### Non-Goals
+
+- 方式・しきい値・判定の版・画像の大きさの値を決めること。PoCの後に利用者が決め、設定へ入れる。
+- 空カレンダーへの出口（2.6の口だけを用意する）・動画・共有アルバム・写真の削除・フォルダの作成。
+- アプリが閉じている間の整理（10.15）。`BGTaskScheduler`は既定で使わない（D12）。
+- 投稿の写真選び（`Services/ImagePickerService.swift`）の変更。回帰の確認だけを行う。
+
+## 設計の前提
+
+`.kiro/steering/`は無い。パスは、アプリのファイルなら`Soramoyou/Soramoyou/`から書く。`SoramoyouTests/`と`Soramoyou.xcodeproj/`は`Soramoyou/`から、`firestore.rules`はリポジトリの根からの相対で書く。行番号は、2026-11-23に`109be671`の現物で確かめた。調べの記録と出典は`research.md`にある。
+
+| # | 事実 | 現物 | 設計への効き方 |
+|---|---|---|---|
+| P1 | ViewModelは`@MainActor`の`ObservableObject`。`@Observable`は0件 | `ViewModels/SoratomoLeaveViewModel.swift:109-110` | 新しいViewModelも同じ形 |
+| P2 | アプリ全体の係は`.shared`で持ち、復帰の処理から呼ぶ | `SoramoyouApp.swift:113-125` | 本機能の係も`.shared`。復帰の処理へ1行だけ足す |
+| P3 | ソースのフォルダは同期グループ。置いたファイルはすべてアプリのターゲットに入る | `Soramoyou.xcodeproj/project.pbxproj:106-115` | 段階0のコードは`#if DEBUG`で包む |
+| P4 | ファイル全体を`#if DEBUG`で包む前例 | `Services/FirebaseEmulatorSwitch.swift:25`・`:148` | 段階0のファイルも同じ形 |
+| P5 | 言語の版は5。Debugだけに`DEBUG`の印 | `project.pbxproj:546`・`:652` | 型付きの`throws`は使わず、失敗は本機能の列挙で表す |
+| P6 | 計測の窓口は`logEvent`。キーに`auth`などを含むと値が伏せ字 | `Services/LoggingService.swift:118-130`・`:291-300` | 計測を型で組み、キーの禁じた文字をテストする |
+| P7 | `recordError`は、生のエラーをCrashlyticsへ送る | `Services/LoggingService.swift:55-73` | PhotoKitのエラーは、本機能の型に直してから渡す |
+| P8 | 計測を型で表す前例 | `Services/SoratomoAnalytics.swift:24-38`・`:472-488` | 同じ形の`SkyAlbumAnalytics`を作る |
+| P9 | 前例の端末の記録は、壊れたJSONを空として扱う | `Persistence/RecipeCorpusStore.swift:44-52` | 本機能は読めない記録を上書きしない |
+| P10 | 差し替えの前例は、関数とフォルダを渡す形 | `Services/SoratomoNotificationPrimer.swift:94-108`・`Persistence/RecipeCorpusStore.swift:30-40` | PhotoKitの窓口をprotocolにし、偽物に替える |
+| P11 | 空の領域の口と既存の実装。格子は長辺192か384 | `Rendering/SkyMask/SkyMask.swift:60-70`・`HeuristicSkyMaskProvider.swift:29-31` | 方式Bは既存を変えずに包む |
+| P12 | 設定画面の6つの区画・退会で端末の記録を消す前例 | `Views/SettingsView.swift:49-66`・`ViewModels/SettingsViewModel.swift:263-266`・`:305-308` | 区画を1つ足す。退会では記録を消してOFFに戻す（D5・3.12） |
+| P13 | 利用目的の文はDebugとReleaseの2か所。`Info.plist`にPhotoKitのキーは無い | `project.pbxproj:631`・`:680`・`Info.plist:1-160` | 4.16・4.17・4.19で足す。`:630`・`:679`は変えない |
+| P14 | プライバシーの申告はUserDefaultsだけ | `PrivacyInfo.xcprivacy:54-65` | 新しいRequired Reason APIを使わない |
+| P15 | 外部編集情報の印の表示は投稿の詳細 | `Views/GalleryDetailView.swift:583-601` | 16.2の回帰の確認の場所 |
+
+## 段階ごとの構成
+
+| 段階 | 置き場 | 出荷版に入るもの | 次へ進む門 |
+|---|---|---|---|
+| 0 | `DebugTools/SkyAlbumLab/`（ファイル全体を`#if DEBUG`）・`SoramoyouTests/` | 無し | PoCと書き込みの試作の結果を見て、利用者が方式を決める（1.16・1.17） |
+| 1 | `Models/`・`Services/`・`Persistence/`・`Utils/`・`ViewModels/`・`Views/SkyAlbum/` | 入口・許可・初回スキャン・再スキャン・確認・追加・除外・比べる・計測 | 16.9の手の確かめと15.5の着弾の確かめ |
+| 2 | 段階1の部品に足す | 差分スキャン・自動追加のトグル | しきい値と1.22の結果が設定に入ること（D17） |
+
+- 段階0では、信号の部品（方式A・方式B）と、PoCが使う最小の値の型・判定の口・読み取り専用の窓口も`DebugTools/`に置く。段階1で、採った方式の部品とともに`Models/`・`Services/`へ移す（1.17）。
+- 段階0では、`Info.plist`・利用目的の文・`PrivacyInfo.xcprivacy`を変えない（Releaseと共有のため）。PoCはテスト端末で、既存の利用目的の文のまま全写真の許可を得る。
+- 段階1は、初回スキャンの前にOSの変更履歴の印を保存する。段階2はその印から差分を読むので、段階1の利用者もそのまま続けられる。段階1の復帰の処理は、許可の確かめ直し（4.11）だけ。段階1の新しい写真は、利用者が「新しい写真を判定」を選んだときに判定する（D9・5.14・5.15）。
+
+## Requirements Traceability
+
+| Requirement | Summary | Components | 段階 |
+|---|---|---|---|
+| 1.1, 1.2, 1.3, 1.15, 1.21 | 読むだけ・端末の中だけ・配る版に出さない | SkyClassifierPoCRunner（読み取りの口だけ）・`#if DEBUG`・目印の文字列の確かめ | 0 |
+| 1.4, 1.5, 1.6, 1.7, 1.8 | 方式A・方式B・同じ写真・ラベルの一覧 | VisionLabelSignalExtractor・SkyCoverageSignalExtractor・SkyClassifierPoCRunner | 0 |
+| 1.12, 1.13, 1.14, 1.19 | しきい値・区分・時間とメモリ・大きさごとの数字 | SkyClassifierPoCRunner（信号を1回取り、規則を掃引） | 0 |
+| 1.9, 1.10, 1.11, 1.16, 1.17, 1.18 | 評価用写真の運用・利用者が決めるまで作らない | 開発者の運用手順（D18）・段階の門 | 0 |
+| 1.20, 1.22, 1.23, 1.24, 1.25 | 書き込みの試作と片付け | SkyAlbumWriteProbe | 0 |
+| 2.1, 2.2, 2.7, 2.8, 2.9, 2.10, 2.11 | 4つの区分と版の記録・範囲・位置情報なし・Live Photo・スクリーンショット | SkyPhotoScanner・SkyPhotoLibraryReading.scanTargets・SkyScanScope | 1 |
+| 2.3, 2.4, 2.5, 2.6 | 出口の切り離し | SkyCandidateExit・PhotosAlbumExit | 1 |
+| 3.1, 3.2, 3.3, 3.4 | 入口・既定はOFF・説明が先 | SettingsView・SkyAlbumIntroView・SkyAlbumCopy | 1 |
+| 3.5, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12 | ON・OFF・操作を並べる・記録の消去・退会とログアウト | SkyAlbumCoordinator.setEnabled・SkyAlbumHomeView・SkyAlbumRecordStoring.eraseAll・既存の退会の処理（D5） | 1・2 |
+| 4.1, 4.2, 4.3, 4.4 | 理由の後で求める・ほかの時機で求めない | SkyAlbumPermissionView・SkyLibraryPermissionProviding・許可の門 | 1 |
+| 4.5, 4.6, 4.7, 4.8, 4.9, 4.10, 4.11 | 状態ごとの表示・復帰で確かめ直す | 許可の状態の表・SkyAlbumHomeViewModel・SkyAlbumCoordinator.handleBecameActive | 1 |
+| 4.12, 4.13, 4.14, 4.15 | 許可が下がったとき・ほかの機能 | SkyPhotoScanner・SkyAlbumRules.reconcile・既存に触れない | 1 |
+| 4.16, 4.17, 4.18, 4.19 | 利用目的の文・自動の選び直しの表示 | `project.pbxproj:631`・`:680`・`Info.plist`のキー | 1 |
+| 5.1, 5.2, 5.3, 5.8, 5.9, 5.11, 5.12, 5.13, 5.14, 5.15 | 利用者が始める・続きだけ・画面を離れたとき・終わりの表示・上限なし・新しい写真の判定 | SkyAlbumHomeView・SkyAlbumCoordinator.startScan（D11）・SkyAlbumRules.scanTargets・SkyScanKind.newPhotos（D9） | 1 |
+| 5.4, 5.5, 5.6, 5.7, 5.10 | 進み具合・中断・強制終了・書き込まない | SkyPhotoScanner・SkyAlbumRecordStoring.commit | 1 |
+| 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7 | iCloud・失敗・理由ごとの件数・再試行・通信なし・足さない | SkyPhotoLibraryReading.classificationImage・SkyPendingReason・SkyAlbumRules.scanTargets・diffPlan・applyPlan | 1・2 |
+| 7.1, 7.2, 7.3, 7.4, 7.7, 7.8 | 候補・外す・採る・取り消し・枚数と追加先・選択を保つ | SkyAlbumReviewViewModel・SkyAlbumReviewView・SkyAlbumRecordStoring（D10） | 1 |
+| 7.5, 7.6, 7.9, 7.10, 7.11 | 足さない区分・除外の記録・縮小画像を残さない | SkyAlbumRules.applyPlan・reviewList・SkyPhotoLibraryReading.thumbnail | 1 |
+| 8.1, 8.2, 8.3, 8.4, 8.5, 8.7, 8.21 | 作成とIDでの再利用・ほかに触れない・フォルダなし | PhotosAlbumExit・SkyAlbumAccessing（IDだけで操作） | 1 |
+| 8.6, 8.8, 8.9, 8.10, 8.11, 8.22 | 同じ名前・消えたとき・作り直し | PhotosAlbumExit.prepare・recreate（D7）・SkyAlbumRules.afterRecreate・SkyAlbumConflictSheet | 1 |
+| 8.12, 8.13, 8.14, 8.15, 8.16 | 改名・加えるだけ・重ねない | SkyAlbumAccessing.album・add・PhotosAlbumExit | 1 |
+| 8.17, 8.18, 8.19, 8.20 | 失敗・断られた・終わりの表示 | SkyDeliveryResult・SkyAlbumRules.applyResult・SkyAlbumReviewView | 1 |
+| 9.1, 9.2, 9.3, 9.4, 9.5 | アルバムから外す・削除の操作なし | SkyAlbumManageViewModel・SkyAlbumAccessing.remove | 1 |
+| 9.6, 9.7, 9.10, 9.13, 9.14 | 中身を比べる・比べない条件 | SkyAlbumRules.reconcile・SkyAlbumCoordinator.refreshOnOpen | 1・2 |
+| 9.8, 9.9, 9.11, 9.12 | 入れ直さない・消えた写真・取り消し | SkyAlbumRules.reviewList・autoAddPlan・reconcile（D16）・restore | 1・2 |
+| 10.1, 10.2, 10.3, 10.4, 10.16 | 差分スキャン・確認待ち・起動を待たせない | SkyAlbumCoordinator・SkyAlbumRules.diffPlan | 2 |
+| 10.5, 10.6, 10.7, 10.8, 10.13, 10.14, 10.15 | 判定の版・再スキャン・端末の中だけ・約束しない | SkyClassifierVersion・SkyAlbumRules.rescanTargets・mergeJudgement・SkyAlbumRecordStore（バックアップから外す）・SkyAlbumCopy | 1 |
+| 10.9, 10.10, 10.11, 10.12 | 変更履歴・自分の書き込み・消えた写真 | SkyPhotoChangeHistoryReading・SkyAlbumRules.diffPlan（書き込みの窓） | 2 |
+| 11.1, 11.2, 11.8, 11.9, 11.10, 11.11 | 別のトグル・決まるまで隠す・件数・一覧・OFF | SkyAlbumConfiguration・SkyAlbumHomeView・SkyAlbumManageView・SkyAlbumCoordinator | 2 |
+| 11.3, 11.4, 11.5, 11.6, 11.7 | 自動追加の対象 | SkyAlbumRules.autoAddPlan・PhotosAlbumExit（automatic） | 2 |
+| 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.8 | 小さい画像・少しずつ・メモリ・温度・低電力・複製なし | SkyScanPolicy・SkyPhotoScanner・SkyDeviceConditionsProviding・SkyAlbumCoordinator | 1・2 |
+| 12.7, 12.9, 12.10, 12.11 | 空き容量の不足・容量の目安・実測と許容値 | SkyAlbumError.storageFull・SkyAlbumRecordStoring.storageBytes・開発者の運用手順 | 1 |
+| 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8 | 文言 | SkyAlbumCopy・SkyAlbumCopyTests | 1 |
+| 14.1, 14.2, 14.3, 14.4, 14.5, 14.6 | 端末の中だけ・残す項目・外へ出さない・判定・画像とログ | SkyAlbumRecordStore・SkyPhotoClassifying・SkyPhotoID・SkyAlbumError・SkyAlbumAnalytics | 1 |
+| 15.1, 15.2, 15.3, 15.4, 15.5 | 計測・着弾の確かめ | SkyAlbumAnalytics・開発者の運用手順 | 1・2 |
+| 16.1, 16.6, 16.7, 16.8 | 既存を変えない・保存できる・限定でも続く・iOS 16 | 既存に触れない・iOS 16のAPIだけで組む | 1 |
+| 16.2, 16.3, 16.4, 16.5, 16.9 | 投稿の印と撮影日時・手の確かめ | 既存の`ImagePickerService`（変えない）・運用（D21） | 1 |
+| 16.10, 16.11 | 規則の自動テストと陽性対照 | SkyAlbumRulesTests・SkyAlbumRulesPositiveControlTests | 1 |
+
+## Architecture
+
+### Existing Architecture Analysis
+
+- 画面とViewModelの形はP1、テストの差し替えはP10に合わせる。Visionはimportだけで、判定のコードは無い。PhotoKitは保存（`.addOnly`）と、投稿の写真の情報を引くことにだけ使う。全写真の読み書きは前例が無い。
+- `HeuristicSkyMaskProvider`は、編集・空補正・空の置き換えで共有されている（`Rendering/SkyColorGate.swift:23-28`）。本機能は、この部品を変えずに包む。
+
+### Architecture Pattern & Boundary Map
+
+```mermaid
+graph TB
+    App[SoramoyouApp scenePhase] --> Coordinator
+    Screens[SkyAlbum Views and ViewModels] --> Coordinator[SkyAlbumCoordinator]
+    Coordinator --> Scanner[SkyPhotoScanner]
+    Coordinator --> Rules[SkyAlbumRules pure]
+    Coordinator --> Exit[PhotosAlbumExit]
+    Coordinator --> Analytics[SkyAlbumAnalytics]
+    Scanner --> Classifier[SkyPhotoClassifying]
+    subgraph Ports
+        Permission[Permission port]
+        Reader[Reading port]
+        History[Change history port]
+        Albums[Album port]
+        Store[Record store port]
+        Conditions[Device conditions port]
+    end
+    Coordinator --> Permission
+    Coordinator --> History
+    Scanner --> Reader
+    Scanner --> Store
+    Scanner --> Conditions
+    Exit --> Albums
+    Exit --> Store
+    Permission --> PhotoKit[PhotoKitSkyLibrary]
+    Reader --> PhotoKit
+    History --> PhotoKit
+    Albums --> PhotoKit
+    Store --> CoreData[CoreData store D8]
+    Classifier --> Extractors[Vision or SkyMask extractors]
+    Analytics --> Logging[LoggingService]
+```
+
+- **Selected pattern**: ポートとアダプター。PhotoKit・Core Data・Vision・端末の状態は、口（protocol）の向こうに置く。中心の規則（`SkyAlbumRules`）は、入出力を持たない純粋な関数にする。
+- **境界**: スキャンは読み取りの口だけを持つ。アルバムに書くのは出口だけ。規則は、記録とライブラリの「見えたもの」から「すること」を返すだけ。
+- **守る既存の型**: `ObservableObject`のViewModel・`.shared`の係・`LoggingService`の窓口・型で組む計測・日本語のコメント。
+- **新しい部品の理由**: 出口の切り離し（2.3〜2.6）、書き込まないことの型での保証（1.1・5.10）、偽物でのテスト（16.10）。
+
+### Technology Stack
+
+| Layer | Choice / Version | Role in Feature | Notes |
+|---|---|---|---|
+| UI | SwiftUI（iOS 16.0+） | 説明・許可・スキャン・確認・管理の画面 | 既存と同じ |
+| 写真 | PhotoKit（iOS 16.0+） | 許可・取得・縮小画像・アルバム・変更履歴 | 変更履歴は`fetchPersistentChanges(since:)`（iOS 16.0+） |
+| 判定 | Vision `VNClassifyImageRequest`（iOS 13+）／既存の`HeuristicSkyMaskProvider` | 信号の取得（方式A・方式B） | Revision2はiOS 17+。どちらを採るかはPoCの後 |
+| 記録 | Core Data（SQLiteの置き場・D8で決定） | 写真ごとの記録・アルバムID・変更履歴の印・ON/OFF | 新しい依存なし。モデルはコードで定義（D8） |
+| 端末の状態 | `ProcessInfo`（温度・低電力）・メモリの警告 | スキャンの一時停止と停止 | リポジトリに前例なし。計測は既存の`logEvent`のまま |
+
+## System Flows
+
+### 許可の状態と本機能の表示
+
+| `.readWrite`の状態 | 本機能OFF | 本機能ON |
+|---|---|---|
+| 未決定 | 説明だけ。求めない（4.4） | 説明と「続ける」。「続ける」でだけ求める（4.1・4.2） |
+| 全写真 | 説明だけ | 記録なしなら初回スキャンの案内（10.14）。記録ありなら件数と操作（4.5） |
+| 限定 | 説明だけ | 使えない理由と、設定アプリへの操作（4.6・4.7）。スキャンもアルバムの作成もしない（4.8） |
+| 拒否 | 説明だけ | 使えないことと、設定アプリへの操作（4.9） |
+| 制限 | 説明だけ | 端末の設定で制限されていると示す。求めない（4.10） |
+
+- 起動・復帰・ほかの画面では、`authorizationStatus(for: .readWrite)`を読むだけで求めない（4.4）。
+- 「ON・記録なし」（入れ直し・記録の消去・バックアップから戻した端末）は、初回スキャンの前として扱う。「ON・未決定」（プライバシーのリセットの後など）は、起動時は何もせず、画面を開いたときに説明を出す。
+- スキャン中・追加中に全写真から下がったら、処理を止めて記録を保つ（4.12）。中身の比較は行わない（4.13・4.14・9.13）。
+
+### スキャンの状態
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Running: 利用者が始める
+    Running --> PausedByUser: 中断
+    Running --> PausedThermal: 温度が高い
+    PausedThermal --> Running: 温度が下がった
+    Running --> Stopped: メモリの警告 許可の低下 空き容量の不足 背面へ D11
+    PausedByUser --> Running: 再開
+    Stopped --> Running: 再開
+    Running --> Completed: 対象を判定し終えた
+    Completed --> Idle
+```
+
+- 判定した写真は、小分けにまとめて保存する（5.7）。止まったときは、途中の1枚を未処理（`interrupted`）にし、ほかは未判定のまま残す。
+- 再開の対象は、記録に無い写真・未処理の写真・判定し直しの印が付いた写真だけ（5.8・5.9・6.5）。古い版で判定した写真は、再スキャンとその再開のときだけ対象にする（10.6・R5）。
+- 温度は`serious`以上を「高い」とし、`fair`以下に戻れば続ける（12.4）。アプリが背面に回ったら止める（D11）。
+- 低電力モードの間は、初回スキャンと再スキャンの前に、電池の減りが早まると示す（12.5）。差分スキャンは始めない（12.6）。
+
+### 追加の確定（段階1）
+
+```mermaid
+sequenceDiagram
+    participant User as 利用者
+    participant Coord as SkyAlbumCoordinator
+    participant Exit as PhotosAlbumExit
+    participant Albums as Album port
+    participant Store as Record store port
+    User->>Coord: 枚数と追加先を見て確定
+    Coord->>Exit: prepare
+    Exit->>Albums: IDで読む または 同じ名前を探す
+    Exit-->>Coord: ready または conflict または missing
+    Coord-->>User: conflict なら 使うか作るかを選ばせる
+    Coord->>Exit: deliver 確かめた写真
+    Exit->>Albums: 中身を読み 入っている写真を飛ばす
+    Exit->>Albums: 残りを1回の変更で加える
+    Exit->>Store: 追加済みと除外を1回で保存
+    Exit-->>Coord: SkyDeliveryResult 加えた枚数と名前を示す
+```
+
+- 1回の確定を、1回の`performChanges`にまとめる。公式は、呼ぶたびに確認を出すと書くため（`research.md`の§3）。
+- 加えられなかった写真は、追加済みにしない（8.17）。確認の表示を断られたら、自動ではやり直さない（8.19）。
+- アルバムが無く、同じ名前も無ければ作る（8.1）。消えた後は、利用者が作り直しを確定するまで作らない（8.9・8.10）。
+
+### 差分スキャンと中身の比較（段階2。比較は段階1から）
+
+```mermaid
+flowchart TD
+    Trigger[起動 復帰 画面を開く] --> Gate{ON かつ 全写真 かつ 初回済み}
+    Gate -- いいえ --> Done[何もしない]
+    Gate -- はい --> Power{低電力 または 温度が高い}
+    Power -- はい --> Compare[中身の比較だけ]
+    Power -- いいえ --> History[保存した印から変更を読む]
+    History -- 期限切れ 詳細なし --> Full[全件の突き合わせ]
+    History -- 読めた --> Plan[diffPlan]
+    Full --> Plan
+    Plan --> Scan[足された 編集された 未処理を判定]
+    Scan --> Auto{自動追加の条件}
+    Auto -- 満たす --> Add[高信頼度の空だけ加える]
+    Auto -- 満たさない --> Queue[確認待ちに置く]
+    Plan --> Compare
+    Compare --> Reconcile[reconcile 除外と消えた写真]
+```
+
+- 段階1では、画面を開いたときに中身の比較だけを行う（9.6）。段階2で、起動・復帰の差分を足す。差分は、起動の画面を出した後に裏で遅らせて始める（10.16）。
+- **書き込みの窓**: 本機能が書く直前と直後の印を残す。その間に出た、本機能が書いた写真の「更新」は、判定し直す理由に数えない（10.11）。直後の印を履歴の列の中で見分けられるかは未確認で、書き込みの試作で確かめる。1.23で出ないと分かれば、窓は空のままで害が無い。
+- 全件の突き合わせで分かるのは、足された写真と消えた写真だけ。期限切れの間に編集された写真は判定し直さない（既知の制約）。
+
+## Components and Interfaces
+
+| Component | Layer | Intent | Req Coverage | Key Dependencies | Contracts |
+|---|---|---|---|---|---|
+| SkyClassifierPoCRunner | 段階0 | 評価用写真で方式ごとの数字を出す | 1.1〜1.19 | 読み取りの口（P0）・信号の部品（P0） | Batch |
+| SkyAlbumWriteProbe | 段階0 | 専用アルバムへの書き込みを試す | 1.20〜1.25 | PhotoKit（P0） | Batch |
+| VisionLabelSignalExtractor・SkyCoverageSignalExtractor | 判定 | 方式A・方式Bの信号 | 1.4, 1.5, 1.7, 14.4 | Vision・SkyMaskProviderProtocol（P0） | Service |
+| ComposedSkyPhotoClassifier | 判定 | 信号と規則から判定する | 2.1, 2.2, 10.5 | 信号の部品・SkyVerdictPolicy（P0） | Service |
+| PhotoKitSkyLibrary | アダプター | PhotoKitの4つの口と許可の門 | 2.7〜2.9, 4.4, 6.1〜6.3, 8.1〜8.16, 9.2〜9.4 | PhotoKit（P0） | Service |
+| CoreDataSkyAlbumRecordStore | アダプター | 端末の記録（置き場はD8で決定） | 2.2, 3.9, 5.7, 10.13, 12.7, 12.9, 14.1, 14.2 | Core Data（P0） | Service・State |
+| SkyPhotoScanner | 中心 | 少しずつ判定し、記録する | 5.4〜5.10, 6.1〜6.6, 12.1〜12.4 | 読み取り・判定・記録・端末の状態（P0） | Service・State |
+| SkyAlbumRules | 中心 | 見えたものから、することを決める | 5.8, 7.5〜7.10, 8.8, 9.6〜9.14, 10.2〜10.12, 11.3〜11.7 | 無し | Service |
+| PhotosAlbumExit | 中心 | 確かめた写真を専用アルバムへ渡す | 2.3〜2.6, 8.1〜8.20 | アルバムの口・記録（P0） | Service |
+| SystemDeviceConditions | アダプター | 温度・低電力・メモリの警告 | 12.3〜12.6 | ProcessInfo・UIApplication（P1） | Event |
+| SkyAlbumCoordinator | 中心 | 状態の保持と流れの組み立て | 3.5〜3.7, 4.11, 5.11, 9.6, 10.1, 10.16, 11.10 | 上のすべて（P0） | State |
+| SkyAlbumAnalytics | 計測 | イベントを型で送る | 14.3, 15.1〜15.4 | LoggingService（P1） | Event |
+| SkyAlbumCopy | 文言 | 画面の文言を1か所に集める | 10.15, 13.1〜13.8 | 無し | — |
+| Home・Review・ManageのViewModelとView | UI | 状態と件数・候補の確認・追加済みと除外の一覧 | 3.8, 4.5〜4.10, 5.1〜5.12, 7.1〜7.11, 8.13, 8.20, 9.1〜9.12, 11.8, 11.9, 12.9 | Coordinator（P0） | State |
+| Intro・Permission・ConflictSheet | UI | 説明・許可の理由・同じ名前の選択 | 3.3, 3.4, 4.1, 4.2, 8.6 | Coordinator（P0） | — |
+
+### 共通の値の型（`Models/SkyAlbumModels.swift`）
+
+```swift
+/// 写真の識別子（PHAsset.localIdentifier）。description と debugDescription は中身を出さない（14.6）
+struct SkyPhotoID: Hashable, Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible { let rawValue: String }
+/// アルバムの識別子。SkyPhotoID と同じく中身を出さない
+struct SkyAlbumID: Hashable, Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible { let rawValue: String }
+enum SkyLibraryAuthorization: String, Sendable { case notDetermined, restricted, denied, limited, authorized }
+enum SkyVerdict: String, Codable, Sendable { case sky, hold, nonSky }
+struct SkyClassification: Equatable, Sendable { let verdict: SkyVerdict; let isHighConfidence: Bool }
+enum SkyClassifierMethod: String, Codable, Sendable { case visionLabels, skyCoverage, combined, coreML }
+/// 判定の版。値は PoC の後に入れる（D13）
+struct SkyClassifierVersion: Hashable, Codable, Sendable { let method: SkyClassifierMethod; let visionRevision: Int?; let rulesVersion: Int }
+enum SkyPendingReason: String, Codable, Sendable, CaseIterable { case iCloudOnly, loadFailed, permissionChanged, interrupted }
+enum SkyJudgeOutcome: Equatable, Sendable { case judged(SkyClassification, SkyClassifierVersion), pending(SkyPendingReason) }
+enum SkyAlbumMembership: Equatable, Sendable { case none, added(automatically: Bool), excluded }
+enum SkyReviewChoice: String, Codable, Sendable { case undecided, dropped, adopted }
+struct SkyPhotoRecord: Equatable, Sendable {
+    let id: SkyPhotoID
+    var outcome: SkyJudgeOutcome
+    var membership: SkyAlbumMembership
+    var reviewChoice: SkyReviewChoice   // D10
+    var needsRejudge: Bool              // 変更履歴で「編集された」と分かった（10.9）
+    var updatedAt: Date
+}
+/// PhotoKit のエラーは種類だけを残し、userInfo を捨てる（14.3）
+enum SkyPhotoKitFailure: String, Equatable, Sendable { case accessDenied, notEnoughSpace, userCancelled, operationInterrupted, other }
+enum SkyAlbumError: Error, Equatable, Sendable {
+    case permissionInsufficient(SkyLibraryAuthorization), albumMissing, storageFull, storeUnreadable
+    case historyUnavailable, addFailed(SkyPhotoKitFailure), cancelled
+}
+```
+
+- 識別子は、ログ・計測・エラーの文字列に入らない。`print`や文字列の補間で漏れても、伏せた文字だけが出る。
+- 位置情報・撮影日時・ファイル名・数値のスコアを持つ型を作らない（2.8・14.2）。
+
+### 判定（`Services/SkyPhotoClassifier.swift`）— 1.4, 1.5, 2.1, 2.2, 10.5, 14.4, 16.8
+
+- 信号を取る部品と、信号から区分を決める規則を分ける。PoCは信号を1回取り、規則を差し替えて測る。出荷版は、採った部品と規則を組んだ`ComposedSkyPhotoClassifier`だけを使う。
+- 判定は端末の中だけで行い、ネットワークに触れない（14.4）。どの部品を組むかは、PoCの後に`SkyAlbumConfiguration`で決める。
+
+```swift
+/// 判定用の画像（メモリの上だけ）
+struct SkyClassificationImage: @unchecked Sendable { let cgImage: CGImage; let orientation: CGImagePropertyOrientation; let isDegraded: Bool }
+/// 空・雲に当たるラベルの信頼度と、空の面積。記録には残さない
+struct SkySignals: Equatable, Sendable { var labelConfidences: [String: Float]; var skyCoverage: Double?; var maskConfidence: Double? }
+protocol SkySignalExtracting: Sendable {
+    var inputLongSide: Int { get }   // PoC の後に決める（D15）
+    func signals(for image: SkyClassificationImage) async throws -> SkySignals
+}
+protocol SkyVerdictPolicy: Sendable {
+    var version: SkyClassifierVersion { get }
+    func classify(_ signals: SkySignals) -> SkyClassification
+}
+protocol SkyPhotoClassifying: Sendable {
+    var version: SkyClassifierVersion { get }
+    var inputLongSide: Int { get }
+    func classify(_ image: SkyClassificationImage) async throws -> SkyClassification
+}
+struct ComposedSkyPhotoClassifier: SkyPhotoClassifying { init(extractors: [SkySignalExtracting], policy: SkyVerdictPolicy) }
+```
+
+- 方式Aは`VNImageRequestHandler`へ向きを渡す。空・雲に当たるラベルは、PoCで端末から読んで規則の側に持つ（1.7）。
+- 方式Bは、`SkyMaskProviderProtocol`の`skyCoverage`と`confidence`だけを使う。既存の部品は変えない（P11）。
+- 将来のCore MLは、新しい`SkySignalExtracting`を足すだけで、呼び出し側は変えない。
+- Risks: 方式Aは、シミュレーターで誤った結果を返す報告がある。自動テストでは判定の部品を偽物にし、方式Aは実機でだけ測る。
+
+### PhotoKitの窓口（`Services/SkyPhotoLibraryGateway.swift`・`Services/PhotoKitSkyLibrary.swift`）— 1.1, 2.7〜2.9, 4.4, 5.10, 6.1〜6.3, 6.6, 7.11, 8.1〜8.16, 8.21, 9.2〜9.4, 10.9, 12.8
+
+- すべてのメソッドは、まず`authorizationStatus(for: .readWrite)`を読む。全写真でなければ、PhotoKitを呼ばずに`permissionInsufficient`を返す（4.4）。許可を求めるのは`requestFullAccess`だけ。
+- 値の型だけを返し、`PHAsset`・`PHAssetCollection`・位置情報を外に出さない（2.8）。
+- 写真を消す・アルバムを消す・写真を作るメソッドを持たない（8.14・9.4）。Inbound: スキャン・出口・係・PoC（P0）。External: PhotoKit（P0）。
+
+```swift
+protocol SkyLibraryPermissionProviding: Sendable {
+    func currentStatus() -> SkyLibraryAuthorization                  // OS の画面を出さずに読む
+    func requestFullAccess() async -> SkyLibraryAuthorization         // 説明の「続ける」からだけ（4.2・4.3）
+}
+struct SkyScanScope: Equatable, Sendable {                            // 値は「設定の値」の節（D1・D2・D3・D19）
+    var includesLivePhotos: Bool; var excludesScreenshots: Bool; var createdOnOrAfter: Date?; var maximumCount: Int?
+}
+enum SkyImageFetchOutcome: Sendable { case image(SkyClassificationImage), inCloudOnly, failed(SkyAlbumError) }
+protocol SkyPhotoLibraryReading: Sendable {
+    func scanTargets(scope: SkyScanScope) async throws -> [SkyPhotoID]          // 静止画を新しい順に（2.7）
+    func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> // 今もある写真（9.9・10.12）
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage?     // メモリの上だけ（7.11）
+}
+struct SkyChangeToken: Equatable, Sendable { let archived: Data }              // NSSecureCoding で固めた印
+struct SkySelfWriteWindow: Equatable, Sendable { let before: SkyChangeToken; let after: SkyChangeToken; let ids: Set<SkyPhotoID> }
+struct SkyLibraryChanges: Equatable, Sendable {
+    let inserted: Set<SkyPhotoID>; let updated: Set<SkyPhotoID>; let deleted: Set<SkyPhotoID>
+    let changedAlbums: Set<SkyAlbumID>
+    let updatedInsideSelfWrites: Set<SkyPhotoID>   // 書き込みの窓の中の更新（10.11）
+    let latestToken: SkyChangeToken
+}
+protocol SkyPhotoChangeHistoryReading: Sendable {
+    func currentToken() async throws -> SkyChangeToken
+    /// 期限切れ・詳細なしは SkyAlbumError.historyUnavailable
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges
+}
+struct SkyAlbumSnapshot: Equatable, Sendable { let id: SkyAlbumID; let title: String; let memberIDs: Set<SkyPhotoID> }
+struct SkyAlbumSummary: Equatable, Sendable { let id: SkyAlbumID; let title: String; let photoCount: Int }
+protocol SkyAlbumAccessing: Sendable {
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot?      // nil はライブラリに無い（8.8）
+    func albums(titled title: String) async throws -> [SkyAlbumSummary]
+    func createAlbum(titled title: String) async throws -> SkyAlbumID
+    /// 1 回の変更で加える。成功なら全部、失敗なら何も加わらない
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow
+}
+```
+
+- 取得では`includeAssetSourceTypes`を明示する（既定値は公式の頁に無い）。iCloud共有写真ライブラリの写真がどの種類で返るかは未確認で、段階1の実機の確かめで見る（2.9・D19）。
+- `classificationImage`は`isNetworkAccessAllowed=false`で取る。端末に無ければ`inCloudOnly`、取れなければ`failed`（6.2・6.3）。縮小版を使うかは`acceptsDegraded`で決める（D14）。
+- 名前での検索は、IDが無いときに同じ名前を見つけるためだけに使う（8.6）。名前の一致だけでは使わない（8.4）。
+- PhotoKitのエラーは`SkyPhotoKitFailure`に直してから返す。状態を読む関数は差し替えられる形にし、門のテストで使う（P10）。
+
+### 端末の記録（`Persistence/SkyAlbumRecordStore.swift`）— 2.2, 3.7, 3.9, 5.7, 7.8, 10.13, 12.7, 12.9, 14.1, 14.2
+
+- 置き場は`Application Support/SkyAlbum/`。フォルダにバックアップから外す印を付け、保存のたびに付け直す（10.13）。
+- 1回の`commit`は、全部が反映されるか何も反映されない（5.7）。保存は裏の文脈で行い、メインスレッドを使わない（10.16）。
+- 読めないときは上書きせず`storeUnreadable`を返す。利用者に記録の消去を選ばせる（P9）。
+- 書き込みの失敗が空き容量の不足なら`storageFull`を返す（12.7）。空き容量を前もって測るAPIは使わない（P14）。書き手はスキャン・出口・係だけで、どれも`commit`を通す。
+
+```swift
+struct SkyAlbumSettings: Equatable, Sendable { var isEnabled: Bool; var isAutoAddEnabled: Bool }   // どちらも既定 false（3.2・11.1）
+struct SkyAlbumStoreState: Equatable, Sendable {
+    var settings: SkyAlbumSettings; var albumID: SkyAlbumID?; var changeToken: SkyChangeToken?
+    var pendingSelfWrites: [SkySelfWriteWindow]; var initialScanCompleted: Bool
+}
+struct SkyRecordBatch: Sendable { var upserts: [SkyPhotoRecord]; var removals: Set<SkyPhotoID>; var state: SkyAlbumStoreState? }
+enum SkyRecordFilter: Sendable { case all, reviewCandidates, added, excluded, pending, ids(Set<SkyPhotoID>) }
+struct SkyRecordCounts: Equatable, Sendable { var sky, hold, nonSky, awaitingReview, added, autoAdded, excluded: Int; var pending: [SkyPendingReason: Int] }
+protocol SkyAlbumRecordStoring: Sendable {
+    func loadState() async throws -> SkyAlbumStoreState
+    func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord]
+    func counts() async throws -> SkyRecordCounts
+    func commit(_ batch: SkyRecordBatch) async throws
+    func eraseAll() async throws          // 記録・アルバムID・印を消す（3.9）
+    func storageBytes() async -> Int64    // 置き場のファイルの大きさの合計（12.9）
+}
+```
+
+### スキャン（`Services/SkyPhotoScanner.swift`）— 2.1, 2.2, 5.4〜5.10, 6.1〜6.6, 12.1〜12.4, 12.7, 12.8
+
+- 読み取りの口だけを持ち、アルバムと写真のどちらにも書かない（5.10）。
+- 同時に判定する数と、まとめて保存する数は`SkyScanPolicy`で決める（12.2・D15）。端末の状態の知らせを受けたら、一時停止か停止にする（12.3・12.4）。
+- 対象は`SkyAlbumRules`の`scanTargets`・`rescanTargets`・`diffPlan`が決める。スキャンは対象を選ばない。
+- 止まった時点までに判定した写真は、すべて記録に残す。再スキャンの結果は`mergeJudgement`で合わせ、除外と追加済みを変えない（10.8）。
+- `newPhotos`は、段階1の「新しい写真を判定」の操作（D9・5.14・5.15）。対象は`scanTargets`で決める。見つかった写真は確認待ちに置き、自動追加の対象にしない（R9）。計測の`kind`は`new_photos`。
+
+```swift
+enum SkyScanKind: String, Sendable { case initial, newPhotos, diff, rescan }
+struct SkyScanPolicy: Equatable, Sendable { var maxConcurrent: Int; var commitEvery: Int; var acceptsDegraded: Bool }
+enum SkyScanPhase: Equatable, Sendable { case running, pausedByUser, pausedThermal, completed, stopped(SkyAlbumError?) }
+struct SkyScanProgress: Equatable, Sendable {
+    var kind: SkyScanKind; var total: Int; var judged: Int; var sky: Int; var hold: Int; var nonSky: Int
+    var pending: [SkyPendingReason: Int]; var phase: SkyScanPhase
+}
+actor SkyPhotoScanner {
+    init(reader: SkyPhotoLibraryReading, classifier: SkyPhotoClassifying, store: SkyAlbumRecordStoring,
+         conditions: SkyDeviceConditionsProviding, policy: SkyScanPolicy)
+    func start(kind: SkyScanKind, targets: [SkyPhotoID]) -> AsyncStream<SkyScanProgress>
+    func pause(); func resume(); func stop()
+}
+```
+
+### 規則（`Services/SkyAlbumRules.swift`）— 5.8, 5.9, 6.5, 6.7, 7.5, 7.6, 7.9, 7.10, 8.8, 8.9, 8.11, 8.17, 9.6〜9.14, 10.2, 10.3, 10.5〜10.12, 11.3〜11.7
+
+```swift
+enum SkyAlbumObservation: Equatable, Sendable { case unreadable, missing, present(SkyAlbumSnapshot) }   // 9.13・9.14・8.8
+struct SkyReconcileResult: Equatable, Sendable { let newlyExcluded: Set<SkyPhotoID>; let vanished: Set<SkyPhotoID> }
+struct SkyApplyPlan: Equatable, Sendable { let toAdd: [SkyPhotoID]; let toExclude: Set<SkyPhotoID> }
+struct SkyDiffPlan: Equatable, Sendable { let toJudge: [SkyPhotoID]; let toRemove: Set<SkyPhotoID>; let shouldReconcile: Bool }
+typealias SkyRecordIndex = [SkyPhotoID: SkyPhotoRecord]
+enum SkyAlbumRules {
+    static func scanTargets(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> [SkyPhotoID]
+    static func rescanTargets(library: [SkyPhotoID], records: SkyRecordIndex) -> [SkyPhotoID]
+    static func mergeJudgement(_ outcome: SkyJudgeOutcome, into record: SkyPhotoRecord?, at date: Date) -> SkyPhotoRecord
+    static func reviewList(_ records: [SkyPhotoRecord]) -> (sky: [SkyPhotoRecord], hold: [SkyPhotoRecord])
+    static func applyPlan(_ records: [SkyPhotoRecord]) -> SkyApplyPlan
+    static func applyResult(_ plan: SkyApplyPlan, delivered: Set<SkyPhotoID>, records: SkyRecordIndex, at date: Date) -> [SkyPhotoRecord]
+    static func reconcile(added: Set<SkyPhotoID>, album: SkyAlbumObservation, existing: Set<SkyPhotoID>) -> SkyReconcileResult
+    static func diffPlan(_ changes: SkyLibraryChanges, records: SkyRecordIndex, version: SkyClassifierVersion) -> SkyDiffPlan
+    static func fullResyncPlan(library: Set<SkyPhotoID>, records: SkyRecordIndex, version: SkyClassifierVersion) -> SkyDiffPlan
+    static func autoAddPlan(_ judged: [SkyPhotoRecord], kind: SkyScanKind, settings: SkyAlbumSettings,
+                            configuration: SkyAlbumConfiguration, album: SkyAlbumObservation) -> [SkyPhotoID]
+    static func restore(_ record: SkyPhotoRecord, at date: Date) -> SkyPhotoRecord
+    /// 作り直しの後。前の追加済みでライブラリに残るものを確認待ちに戻す（D7・8.22）
+    static func afterRecreate(_ records: [SkyPhotoRecord], existing: Set<SkyPhotoID>, at date: Date) -> [SkyPhotoRecord]
+}
+```
+
+**Invariants（テストで確かめる規則）**
+
+- R1: 除外の写真は、`reviewList`と`autoAddPlan`のどちらにも出ない（7.10・9.8・11.5）。
+- R2: `reconcile`は、`unreadable`と`missing`のとき何も返さない（4.13・9.13・9.14）。
+- R3: `reconcile`が見るのは追加済みの写真だけ。利用者が自分で入れた写真は外さない（9.10）。
+- R4: ライブラリから消えた写真は除外にせず、`vanished`に入れる（9.9・10.12）。
+- R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。
+- R6: `mergeJudgement`は`membership`を変えない（10.8・10.10）。
+- R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。
+- R8: `diffPlan`は`updatedInsideSelfWrites`を、判定し直しの理由に数えない（10.11）。
+- R9: `autoAddPlan`は、`kind`が`diff`のときの高信頼度の空だけを返す。アルバムが`present`でないか、設定で自動追加が使えなければ空を返す（11.3〜11.7・11.11）。
+- R10: `restore`は、除外を確認待ちの候補に戻す（9.12）。
+- R11: `afterRecreate`は、前の追加済みでライブラリに残る写真だけを確認待ちの候補に戻す。除外は除外のまま残す（8.11・8.22）。
+
+### 出口（`Services/SkyAlbumExit.swift`）— 2.3〜2.6, 8.1〜8.11, 8.14〜8.20, 11.3, 11.7
+
+```swift
+enum SkyDeliveryMode: Sendable { case reviewed, automatic }
+enum SkyAlbumAction: String, Sendable { case created, reused }   // 計測の album
+struct SkyDeliveryResult: Equatable, Sendable {
+    let delivered: Set<SkyPhotoID>; let alreadyPresent: Set<SkyPhotoID>; let failure: SkyAlbumError?; let albumAction: SkyAlbumAction?
+}
+protocol SkyCandidateExit: Sendable { func deliver(_ ids: [SkyPhotoID], mode: SkyDeliveryMode) async -> SkyDeliveryResult }
+enum SkyAlbumPreparation: Equatable, Sendable {
+    case ready(SkyAlbumSnapshot), needsCreation, conflict([SkyAlbumSummary]), missing, unavailable(SkyAlbumError)
+}
+enum SkyAlbumChoice: Equatable, Sendable { case use(SkyAlbumID), createNew }
+final class PhotosAlbumExit: SkyCandidateExit {
+    init(albums: SkyAlbumAccessing, store: SkyAlbumRecordStoring, title: String)
+    func prepare() async -> SkyAlbumPreparation                          // conflict は IDが無く同じ名前がある（8.6）
+    func resolve(_ choice: SkyAlbumChoice) async throws -> SkyAlbumSnapshot
+    func recreate() async throws -> SkyAlbumSnapshot                     // 消えた後の作り直し。前の追加済みは afterRecreate で確認待ちへ（D7）
+}
+```
+
+- `deliver`は、アルバムの中身を先に読み、入っている写真を`alreadyPresent`にして飛ばす（8.16）。
+- `automatic`のとき、アルバムが`ready`でなければ何も作らずに失敗を返す（11.7）。
+- 空カレンダーの出口は、同じ`SkyCandidateExit`の別の実装として後で足す（2.6）。判定と確認は、出口の種類で変わらない（2.4）。
+
+### 係と端末の状態（`Services/SkyAlbumCoordinator.swift`・`Services/SkyDeviceConditions.swift`）— 3.5〜3.7, 4.11, 5.11, 9.6, 10.1, 10.16, 11.10, 12.3〜12.6
+
+```swift
+enum SkyAlbumFeatureState: Equatable {
+    case off, readyForInitialScan, needsPermission(SkyLibraryAuthorization), scanning(SkyScanProgress)
+    case idle(SkyRecordCounts), albumMissing(SkyRecordCounts), storeUnavailable(SkyAlbumError)
+}
+@MainActor
+final class SkyAlbumCoordinator: ObservableObject {
+    static let shared: SkyAlbumCoordinator
+    @Published private(set) var state: SkyAlbumFeatureState
+    @Published private(set) var albumTitle: String?                     // 写真アプリでの今の名前（8.13）
+    // init は各ポート・スキャン・出口・設定の値を受け取る（テストで偽物に替える）
+    func setEnabled(_ enabled: Bool) async; func requestPermissionFromExplanation() async
+    func startScan(_ kind: SkyScanKind) async; func pauseScan() async; func resumeScan() async
+    func handleBecameActive()                                           // すぐ戻る。4.11、段階2で差分（10.1）
+    func refreshOnOpen() async                                          // 9.6
+    func apply(_ choices: [SkyPhotoID: SkyReviewChoice]) async -> SkyDeliveryResult
+    func removeFromAlbum(_ id: SkyPhotoID) async; func restoreExclusion(_ id: SkyPhotoID) async; func eraseRecords() async
+}
+enum SkyThermalLevel: Sendable { case normal, high }
+enum SkyDeviceConditionEvent: Sendable { case thermalChanged(SkyThermalLevel), lowPowerChanged(Bool), memoryWarning }
+protocol SkyDeviceConditionsProviding: Sendable {
+    var thermal: SkyThermalLevel { get }
+    var isLowPowerMode: Bool { get }
+    func events() -> AsyncStream<SkyDeviceConditionEvent>
+}
+```
+
+- `handleBecameActive`はすぐに戻り、許可の確かめ直しと差分を裏の`Task`で行う（10.16）。
+- OFFのときはスキャンを止め、自動追加もしない（3.6）。アルバムと記録は消さない（3.7）。
+- スキャンは係が持つので、画面を離れても記録は失われない（5.11）。アプリが前面の間は続け、背面に回ったら止める（D11）。
+
+### 設定の値（`Services/SkyAlbumConfiguration.swift`）— 1.16, 11.2, 11.11, 12.1, 12.2
+
+```swift
+struct SkyAlbumConfiguration: Equatable, Sendable {
+    var classifierVersion: SkyClassifierVersion?   // PoC の後（1.16）
+    var scanScope: SkyScanScope                    // D1・D2・D3・D19
+    var scanPolicy: SkyScanPolicy                  // D14・D15
+    var albumTitle: String                         // 「そらもよう｜空」（仮・D22）
+    var highConfidenceThreshold: Double?           // nil の間は自動追加のトグルを出さない（11.2）
+    var addShowsSystemConfirmation: Bool?          // 1.22の結果。true か nil の間は自動追加をしない（11.11）
+}
+```
+
+- 自動追加のトグルを出すのは、`highConfidenceThreshold`が入り、かつ`addShowsSystemConfirmation == false`のときだけ。値は本書で決めない。
+- `scanScope`の値は2026-11-23に決めた。Live Photoを入れ（D1）、スクリーンショットを外す（D3）。期間と枚数の上限は`nil`にする（D2）。非表示・パソコンから同期した写真・バーストの残りは入れない（D19）。
+
+### 段階0の試作（`DebugTools/SkyAlbumLab/`・ファイル全体を`#if DEBUG`）— 1.1〜1.25
+
+- **SkyClassifierPoCRunner**: 評価用写真を、正解の区分ごとのアルバムから読む（D18）。中身は試作の中の読み取り専用の関数で読み、アルバムの口は使わない（1.1）。写真ごとに信号を1回取り、しきい値と画像の大きさを掃引する。
+- 出すのは、適合率・再現率・区分ごとの誤り・1枚の時間・ピークのメモリ（1.12〜1.14・1.19）。機種とiOSの版を添える。
+- 方式Aの前に`supportedIdentifiers()`を記録する。空・雲のラベルが無ければ、方式Aの数字を出さない（1.7・1.8）。iOS 17以降の端末では、Revision1と2の両方を測る（D13）。
+- **SkyAlbumWriteProbe**: 試作の素材の写真だけを使う（1.20）。作成・追加・外す・2回の追加で、確認の表示（開発者が見て記録）・編集日時・変更履歴・重なり・書く前後の印の見分けを記録する（1.22〜1.24）。
+- 最後に試作のアルバムを片付ける（1.25）。アルバムを消す処理は、この試作の中にだけ置く。
+- 結果は画面と、アプリの中のファイルに出す。評価用写真・正解・結果を、リポジトリと外部のサービスへ出さない（1.11）。
+- 入口は、設定画面の`#if DEBUG`の行だけ。方式Bのシミュレーター用は`SoramoyouTests/SkyClassifierPoCHarnessTests.swift`に置く（入力のフォルダが無ければスキップ）。
+
+## Data Models
+
+### Domain Model
+
+- 集約は「端末の記録」1つ。根は`SkyAlbumStoreState`で、`SkyPhotoRecord`の集まりを持つ。
+- 写真ごとの状態は、判定（`SkyJudgeOutcome`）とアルバムとの関係（`SkyAlbumMembership`）の2つの軸で持つ。判定し直しても関係は変わらない（R6）。除外の出どころ（本機能の画面・写真アプリ）は記録に残さず、計測の`source`だけに出す（14.2）。
+
+### Logical Data Model（Core Data・D8）
+
+| エンティティ | 属性 | 備考 |
+|---|---|---|
+| SkyPhotoRecordEntity | photoID（String・一意・索引）・verdict（空・保留・非該当・未処理）・isHighConfidence | 判定の結果（2.1・11.3） |
+| | versionMethod・versionRevision・versionRules・pendingReason | 判定の版（2.2）・未処理の理由（6.4） |
+| | membership（無し・追加済み・自動の追加済み・除外）・reviewChoice・needsRejudge・updatedAt | 9・D10・10.9・14.2の日時 |
+| SkyAlbumStateEntity（1行） | isEnabled・isAutoAddEnabled・initialScanCompleted・albumID | ON/OFF・8.1 |
+| | changeToken・pendingSelfWrites（Binary） | `NSSecureCoding`で固めた印・書き込みの窓 |
+
+- 位置情報・撮影日時・ファイル名・スコアの数値・画像は持たない（2.8・14.2・14.5）。
+- 写真が数万枚でも、1件ずつの更新と索引で引ける。全体を書き直すことは無い。
+- 表の属性は、14.2の列挙にすべて入っている（2026-11-23に14.2を直した）。属性を足すときは、14.2も直す。
+
+## Error Handling
+
+| 種類 | 例 | 応え方 |
+|---|---|---|
+| 許可 | 全写真から下がった・未決定 | 処理を止め、記録を保つ。画面に許可の案内を出す（4.12）。勝手に求めない |
+| アルバム | IDのアルバムが無い | `albumMissing`を表示し、自動追加を止める。作り直しは利用者が確定する（8.8・8.9） |
+| 追加 | OSのエラー・断られた・空き容量 | 加えられなかった写真は追加済みにしない。件数とやり直しの操作を出す（8.17〜8.19） |
+| 記録 | 読めない・空き容量の不足 | 上書きしない。`storeUnavailable`で消去を選ばせ、空き容量の不足を示す（12.7） |
+| 取り出し・変更履歴 | iCloudにしか無い・失敗・印の期限切れ | 未処理に分けてほかを続ける（6.2・6.3）。履歴は全件の突き合わせに切り替える |
+| 端末 | メモリの警告・温度 | 停止か一時停止にし、理由を示す（12.3・12.4） |
+
+### Monitoring
+
+- 計測は`SkyAlbumAnalytics`だけから送る。値は列挙・整数・真偽値だけで、自由な文字列の口を作らない（P8・15.2・15.3）。
+- イベントは要件15の表の8つで、名前とパラメータは表のとおり。`reason`の`store_unreadable`（D20）と、`kind`の`new_photos`（D9）は表に足した。
+- `ms_per_photo`は、平均を10ミリ秒単位に丸める（15.2）。
+- ログとCrashlyticsへ渡すのは、`SkyAlbumError`と件数だけ。識別子・アルバムID・名前を補間しない（14.6）。
+
+## Testing Strategy
+
+すべてXCTestで書く。PhotoKit・記録・判定・端末の状態は、`SoramoyouTests/SkyAlbumFakes.swift`の偽物に替える。
+
+- **規則（16.10）**: R1〜R11を表の形のテストで確かめる。写真の消失・アルバムの消失と改名・版の変化・書き込みの窓を含める。
+- **陽性対照（16.11）**: 規則を1つずつ破った作りをテストの中に置き、同じ表を流す。`XCTExpectFailure`の中で、毎回失敗することを確かめる。破る作りは次のとおり。
+  - `reconcile`が`missing`でも除外にする（R2）・自分で入れた写真も除外にする（R3）・消えた写真を除外にする（R4）
+  - 除外を`reviewList`に残す（R1）・`mergeJudgement`が`membership`を戻す（R6）
+  - `applyResult`が失敗した写真を追加済みにする（R7）・`diffPlan`が窓の中の更新も数える（R8）・`autoAddPlan`が保留を返す（R9）
+  - `afterRecreate`が除外も確認待ちに戻す（R11）
+- **記録**: 一時フォルダで保存してから開き直し、記録が残ること（5.7）。壊れたファイルで`storeUnreadable`になり、上書きしないこと。バックアップから外す印が付くこと（10.13）。
+- **スキャン**: 偽物の読み取りで、中断・再開・メモリの警告・温度・許可の低下・iCloudにしか無い写真を流す（4.12・5.6〜5.9・6.2・12.3・12.4）。
+- **窓口の門**: 全写真以外のとき、PhotoKitを呼ぶ関数が一度も呼ばれないこと（4.4）。門を外した作りでは呼ばれることを、陽性対照として確かめる。
+- **計測と文言**: キーに`auth`・`token`・`secret`・`password`・`api_key`が無いこと（P6）。文言に「フォルダ」・🔖・お気に入り🔖の言葉が無いこと（13.2・13.3）。
+- **段階0の目印**: PoCのファイルに独自の目印の文字列を置く。Releaseの成果物に無く、Debugにはあることを確かめる（1.3・1.21。Debugの側が陽性対照）。
+- **実機（運用）**: 16.9の許可ごとの手の確かめ・12.10の実測・15.5の着弾。投稿の撮影日時と印（16.2〜16.5）は、既存のテストと手の確かめで見る（D21）。
+- **Emulator**: 中身の増えた投稿を保存し、`firestore.rules:99-103`・`:164`を通ることを確かめる（16.6）。
+
+## Security, Privacy & Performance
+
+- 画像・縮小画像・判定用の画像は、メモリの上だけで持つ（7.11・12.8・14.5）。判定の結果は、端末の記録だけに残す（14.1）。
+- 本機能は情報を外へ送らないので、`PrivacyInfo.xcprivacy`の集めるデータの申告は変えない見込み。実装の後に、冒頭の手順でGrepし直す。
+- `fileSizeKey`と`isExcludedFromBackup`は、Required Reason APIの一覧に無い（2026-11-23に読んだ一覧）。
+- 公式は、バックアップから外す印を保証ではないと書く。古い記録が戻っても、アルバムIDと識別子が見つからず、8.8・9.9・10.12の規則で片付く。
+- 判定は長辺を絞った画像で行う（12.1）。方式Bの格子は長辺384までなので、それより大きい画像は要らない見込み。同時数と許容値は実測の後に決める（D15・12.11）。
+
+## 判定表と代替案の要約
+
+全文は`research.md`の「要件ごとの判定表」「代替案の比較」にある。
+
+- **実現可能**: 2・3・5・12・13・14・15。**条件付き**: 1（方式Aは実機・ラベルの有無）・4（キーと許可の門）・6（縮小版の可否）・8（確認の表示・重なり）・10（1.23と期限切れ）・11（しきい値と1.22）・16（手の確かめで見る部分）。
+- **要変更（軽微・2026-11-23に反映済み）**: 7.8と14.2（確認中の選択ほか）・16.2（投稿の詳細の画面）・15の表（D9・D20）。段階1の新しい写真（D9）は、5.14と5.15に足した。
+- **今は要件どおり**: 9.9（最近削除した項目から戻した写真）。段階2の前に決め直す（D16・未決事項の22）。
+- **解消済み**: 1.19・1.20〜1.25・2.9・9.6・10.9・10.11・13.3・13.4。
+- **代替案**: ①Vision単体は工数Mで、精度はPoCで測る。②Core MLは工数L〜XLで、正解付けの人手が大きい。③写真アプリの検索への案内は工数Sだが、要件2〜11の大半が成り立たない。①と方式Bの組み合わせは、主体と一部の区別に効く見込み（PoCで測る）。
+
+## 変わるファイルの一覧
+
+### 新しく作るもの（置き場は案）
+
+| path | 段階 | 中身 |
+|---|---|---|
+| `DebugTools/SkyAlbumLab/SkyClassifierPoCRunner.swift`・`SkyClassifierPoCView.swift` | 0 | PoCの試作（全体を`#if DEBUG`） |
+| `DebugTools/SkyAlbumLab/SkyAlbumWriteProbe.swift`・`SkyAlbumWriteProbeView.swift` | 0 | 書き込みの試作（全体を`#if DEBUG`） |
+| `DebugTools/SkyAlbumLab/VisionLabelSignalExtractor.swift`・`SkyCoverageSignalExtractor.swift` | 0→1 | 信号の部品。採った方だけを段階1で`Services/`へ移す |
+| `Models/SkyAlbumModels.swift` | 0→1 | 値の型（段階0は`DebugTools/`に置き、段階1で移す） |
+| `Services/SkyPhotoClassifier.swift` | 0→1 | 判定の口と組み合わせ（同上） |
+| `Services/SkyPhotoLibraryGateway.swift`・`Services/PhotoKitSkyLibrary.swift` | 0→1 | PhotoKitの口と実装・許可の門（段階0は読み取りの口だけを`DebugTools/`に置く） |
+| `Persistence/SkyAlbumRecordStore.swift` | 1 | 記録の口とCore Dataの実装（D8・モデルはコードで定義） |
+| `Services/SkyPhotoScanner.swift`・`Services/SkyAlbumRules.swift` | 1 | スキャン・規則（純粋な関数） |
+| `Services/SkyAlbumExit.swift` | 1 | 出口の口と専用アルバムの実装 |
+| `Services/SkyDeviceConditions.swift` | 1 | 温度・低電力・メモリの警告 |
+| `Services/SkyAlbumCoordinator.swift`・`Services/SkyAlbumConfiguration.swift` | 1 | 係と設定の値 |
+| `Services/SkyAlbumAnalytics.swift`・`Utils/SkyAlbumCopy.swift` | 1 | 計測の型と窓口・画面の文言 |
+| `ViewModels/SkyAlbumHomeViewModel.swift`・`SkyAlbumReviewViewModel.swift`・`SkyAlbumManageViewModel.swift` | 1 | 画面の状態 |
+| `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面 |
+| `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物・規則・陽性対照 |
+| `SoramoyouTests/SkyAlbumRecordStoreTests.swift`・`SkyPhotoScannerTests.swift`・`PhotoKitSkyLibraryGateTests.swift` | 1 | 記録・スキャン・門 |
+| `SoramoyouTests/SkyAlbumAnalyticsTests.swift`・`SkyAlbumCopyTests.swift` | 1 | 計測・文言 |
+| `SoramoyouTests/SkyClassifierPoCHarnessTests.swift` | 0 | 方式Bのシミュレーター用（入力が無ければスキップ） |
+
+### 手を入れる既存のファイル
+
+| path | 段階 | 何を変えるか |
+|---|---|---|
+| `Soramoyou.xcodeproj/project.pbxproj:631`・`:680` | 1 | `NSPhotoLibraryUsageDescription`を、投稿の写真選びと空の写真の解析・整理を含む文にする（4.16・4.17） |
+| `Info.plist` | 1 | `PHPhotoLibraryPreventAutomaticLimitedAccessAlert`を`true`で足す（4.19） |
+| `Views/SettingsView.swift:49-66` | 0・1 | 段階0は`#if DEBUG`の試作の入口。段階1は本機能の区画（3.1） |
+| `SoramoyouApp.swift:113-125` | 1 | `.active`で`SkyAlbumCoordinator.shared.handleBecameActive()`を呼ぶ（4.11・10.1） |
+| `ViewModels/SettingsViewModel.swift:263-266`・`:305-308` | 1 | 退会で本機能の記録を消し、OFFに戻す（D5・3.12） |
+| `Services/WhatsNewContent.swift` | 1 | 新機能の案内（`docs/pre-release-checklist.md`の§4） |
+| `Views/OnboardingView.swift` | 1 | 新規の利用者への案内が要るかを判断し、要るときだけ足す（同§4） |
+
+### 回帰の対象（変えないが確かめる）
+
+| path | 確かめること |
+|---|---|
+| `Services/ImagePickerService.swift:188-248`・`Views/ProfileEditView.swift:130` | 全写真・限定・拒否で、投稿とプロフィール画像の選択が今までどおり続くこと（16.1・16.7・16.9） |
+| `Views/GalleryDetailView.swift:583-601` | HDR・Live Photo・パノラマの印（16.2） |
+| `Models/ExternalEditInfo.swift:78-86`・`Services/CalendarDiaryService.swift:38` | 撮影日時の決まり方と、空カレンダーの日（16.3〜16.5） |
+| `firestore.rules:99-103`・`:164` | 中身が増えた投稿を保存できること（16.6） |
+| `Rendering/SkyMask/HeuristicSkyMaskProvider.swift` | 編集・空補正・空の置き換え（本機能は変えない） |
+| `.addOnly`の3か所（`research.md`の§2） | 写真の保存の許可と文（4.18） |
+| 既存のテスト（`ExternalEditInfoTests`・`PostViewModelCapturedAtTests`・`SkyColorGateTests`・`SoratomoAnalyticsTests`） | 緑のままであること |
+
+## 未決の設計判断
+
+★D1〜D10と、D11・D12・D16・D18〜D21は、2026-11-23に利用者が決めた（「利用者の決定」の列）。D13〜D15とD17はPoCの後に、D22とD23は公開と提出の前に決める。
+
+| # | 問い | 既定の案 | 理由 | ほかの選択肢 | 利用者の決定 |
+|---|---|---|---|---|---|
+| ★D1 | Live Photoを対象にするか（未決事項5） | 静止画として入れる | iPhoneの写真の多くがLive Photoで、外すと空の写真を大きく取りこぼす見込み | 外す | 決定（11/23）: 既定の案（2.10） |
+| ★D2 | 期間・枚数の上限（未決事項7） | 上限なし・新しい順 | 中断と再開ができ、新しい写真から結果が出る | 直近の数年・枚数の上限 | 決定（11/23）: 既定の案（5.13） |
+| ★D3 | スクリーンショットを前もって外すか（未決事項8） | 判定の前に外し、数にも入れない | 誤りと時間を減らせる（`photoScreenshot`） | 判定して非該当にする | 決定（11/23）: 既定の案（2.11） |
+| ★D4 | 非該当も一覧に出すか（未決事項9） | 段階1では出さない | 画面を簡単に保つ。記録は残るので後で足せる | 出して採れるようにする | 決定（11/23）: 既定の案（7の補足） |
+| ★D5 | ログアウト・退会の記録（未決事項15） | ログアウトと別のアカウントはそのまま。退会では記録を消してOFFに戻し、アルバムは残す | 写真ライブラリは端末のもの。退会は既存の前例（P12）に合わせる | どれでも残す・どれでも消す | 決定（11/23）: 既定の案（3.11・3.12） |
+| ★D6 | iCloudの写真を選んで取りに行く操作（未決事項16） | 段階1では作らない | 通信を使わない約束（6.1）を簡単に守る | 作る | 決定（11/23）: 既定の案（6の補足） |
+| ★D7 | 作り直したアルバムへの入れ直し（未決事項20） | 前の追加済みを確認待ちの候補に戻し、確認の画面で選ばせる | 8.11を守りつつ、手間を減らす | 入れ直さない（記録を消す） | 決定（11/23）: 既定の案（8.22・R11） |
+| ★D8 | 端末の記録の置き場 | Core Data | 依存が増えず、小分けの保存と強制終了への強さを自作しない（`research.md`の§7） | 追記型のJSON・SQLiteを直接・GRDB | 決定（11/23）: 既定の案 |
+| ★D9 | 段階1の新しい写真 | 段階1に「まだ判定していない写真だけを判定する」手の操作を足す（要件の追加） | 足さないと、段階1では再スキャン（全件）でしか判定されない | 足さない・段階1と2を同時に出す | 決定（11/23）: 既定の案（5.14・5.15・`newPhotos`） |
+| ★D10 | 確認中の選択を端末に残すか（7.8と14.2） | 残す（14.2の項目に足す要件の直し） | アプリを閉じても続きから確かめられる | 閉じるまでのメモリだけ（7.8を直す） | 決定（11/23）: 既定の案（7.8・14.2） |
+| D11 | スキャン中に画面を離れたとき | アプリが前面の間は続け、背面に回ったら止める | 5.11を満たし、背面で電池を使わない | 画面を離れたら止める | 決定（11/23）: 既定の案 |
+| D12 | `BGTaskScheduler`を使うか | 使わない | 10.15で約束せず、前例も無い | 段階2で処理のタスクを足す | 決定（11/23）: 既定の案 |
+| D13 | 判定の版のrevision | 版に含める。固定するかは、PoCで両方を測った後 | iOS 16はRevision1だけ | 端末の最新に任せる | PoCの後 |
+| D14 | 縮小版で判定してよいか | 1.19の結果で決める | 最適化の端末で未処理が大半になりうる | — | PoCの後 |
+| D15 | 画像の大きさ・しきい値・同時数・保存のまとめ | PoCと12.10の後に入れる | 実測が無い | — | PoCの後 |
+| D16 | 消えた写真の記録 | 9.9のとおりすぐ消す | 要件どおり | 30日だけ伏せて残し、戻った写真の除外を守る（要件の直し） | 決定（11/23）: 今は9.9のとおり。段階2の前に、消して戻した写真の識別子が同じかを確かめて決め直す（未決事項の22） |
+| D17 | 自動追加の表示 | しきい値と1.22の結果が入るまで出さない | 11.2・11.11 | — | PoCの後 |
+| D18 | 評価用写真の入れ方 | テスト端末の写真アプリに、正解ごとのアルバムを作る | 正解のファイルが要らず、端末から出ない（1.11） | アプリの中のフォルダに正解の一覧 | 決定（11/23）: 既定の案 |
+| D19 | 取得の範囲 | 非表示・パソコンから同期した写真・バーストの残りは入れない | 同期した写真は編集も削除もできない（公式）。非表示とバーストの既定の扱いは未確認で、明示して外す | 入れる | 決定（11/23）: 既定の案 |
+| D20 | `sky_album_error`の`reason`に`store_unreadable`を足すか | 足す（要件15の表の直し） | 記録が読めない人を数えられる | `unknown`に含める | 決定（11/23）: 既定の案（15の表） |
+| D21 | 16.2〜16.7の自動テスト | `ImagePickerService`を変えず、手の確かめと既存のテストで見る | 変える範囲を広げない | 許可の状態を渡す継ぎ目を足す | 決定（11/23）: 既定の案 |
+| D22 | 専用アルバムの名前（未決事項10） | 「そらもよう｜空」（仮） | v0.1の案 | ほかの名前 | 公開の前 |
+| D23 | 審査での説明（未決事項17） | 審査メモに、全写真の許可の理由と試し方を書く | 初めて全写真を求めるため | 書かない | 提出の前 |
