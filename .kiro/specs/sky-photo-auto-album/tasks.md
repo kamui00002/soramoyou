@@ -67,7 +67,7 @@
   - 既存の部品のファイルに差分が無いことを`git diff`で確かめる（編集・空補正・空の置き換えを壊さない）。
   - 試し台は`SoramoyouTests/`に置き、入力のフォルダが無ければテストを飛ばす。入力の写真はリポジトリに置かない（1.11）。
   - _Requirements: 1.5, 1.6, 1.11, 1.15_
-  - 結果（2026-11-25 01:43）: SkyCoverageSignalExtractorTestsの12本とSkyClassifierPoCHarnessTestsの11本＝23本（通過11・予想どおりの失敗11＝陽性対照・飛ばし1＝実写の入力フォルダが無いとき）・失敗0・新しい警告0。iPhone Airのシミュレーター（iOS 27.0）。既存の部品（Rendering/SkyMask/）はgit diffで差分0。陽性対照なしの確かめ＝listImagesの隠しファイル除外と名前順・合成フォルダの件数と平均の大小・loadImageの20×40・summarizeの件数/最小/最大/平均。
+  - 結果（2026-11-25 01:43）: SkyCoverageSignalExtractorTestsの12本とSkyClassifierPoCHarnessTestsの11本＝23本（通過11・予想どおりの失敗11＝陽性対照・飛ばし1＝実写の入力フォルダが無いとき）・失敗0・新しい警告0。iPhone Airのシミュレーター（iOS 27.0）。既存の部品（Rendering/SkyMask/）はgit diffで差分0。陽性対照なしの確かめ＝listImagesの隠しファイル除外と名前順・合成フォルダの件数と平均の大小・loadImageの20×40・summarizeの件数/最小/最大/平均。合成フォルダのpartialの統計がnil・SkyCoverageSignalExtractorTestsのテスト1の「ラベルが空」も陽性対照なし。
 
 - [ ] 2. PoCの試作を作る
 
