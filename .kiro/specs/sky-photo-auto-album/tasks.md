@@ -83,11 +83,12 @@
   - _Requirements: 1.6, 1.12, 1.13, 1.14, 1.19_
   - 結果（2026-11-25 02:43）: SkyClassifierPoCEvaluationTestsの24本とSkyClassifierPoCRunnerTestsの22本＝46本（通過23・予想どおりの失敗23＝陽性対照）・失敗0・飛ばし0・新しい警告0。iPhone Airのシミュレーター（iOS 27.0）。陽性対照なしの確かめ＝onProgressの回数・途中で許可が変わったときの停止・アルバムが無い/複数のときのstatus・結果のファイル名の形・liveDirectoryとlive()。runの中のメモリの差の記録（流れのテストは全部memoryがnil）・extractorFailuresの数え・組み合わせの時間・readFailed（otherError）も陽性対照なし。JSONEncoderが「/」を逆斜線つきで書くかは測っていない。本物のVision・写真ライブラリ・実機の時間とメモリは、タスク5.1の実機で通す。
 
-- [ ] 2.2 PoCの画面と、Debugだけの入口を作る
+- [x] 2.2 PoCの画面と、Debugだけの入口を作る
   - 前提: 2.1
   - 入口は、設定画面（`Views/SettingsView.swift:49-66`）に`#if DEBUG`の行を1つ足すだけにする。既存の区画と並びは変えない。
   - 画面には、ラベルの一覧・方式ごとの数字・機種とiOSの版を出す。
   - _Requirements: 1.3, 1.21_
+  - 結果（2026-11-25 08:2x）: SkyClassifierPoCPresentationTestsの11本とSettingsViewDeleteAccountMessageTestsの2本＝13本（通過7・予想どおりの失敗6＝陽性対照）・失敗0・飛ばし0・変えた4ファイルの新しい警告0。iPhone Airのシミュレーター（iOS 27.0）で、設定画面のいちばん下の入口→試作の画面→「流す」（全写真の許可なし）を通し、機種とiOSの版・許可の状態・ラベルの一覧（rev 2は1,303件・rev 1は「取れなかった」）・方式ごとの数字（行なし）・メモリ・注記が出ることを画面で見た（操作は利用者の手・陽性対照なし）。陽性対照なしの確かめ＝画面の見た目・入口の遷移・許可のボタン・文言の関数。rev 1の一覧がシミュレーターで0件なのは、タスク5.1の実機で見直す。方式ごとの数字の実データの表示は5.1、Releaseに出ないことは2.3。
 
 - [ ] 2.3 Releaseの成果物に、試作が入らないことを確かめる
   - 前提: 2.2
