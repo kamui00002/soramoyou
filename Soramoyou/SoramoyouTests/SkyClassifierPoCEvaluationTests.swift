@@ -357,6 +357,227 @@
                 XCTAssertEqual(rows.count, 12)
             }
         }
+
+        // MARK: - E10 保留（タスク 5.3）
+
+        /// 保留の見本の種類。revision 2 の行を、保留のしきい値 0.7（門番 0.3・面積 0.05）で数える。
+        /// どの種類も、1 つの条件を壊すと行き先が変わるように作ってある
+        private enum HoldKind {
+            /// 面積 0.5・空のラベル 0.9 → 空（面積の条件を外すと保留になる）
+            case coverageSky
+            /// 面積 0.01・屋内 0.8・空のラベル 0.9 → 門番（門番を外すと保留になる）
+            case excludedStrongSky
+            /// 面積 0.01・雲のラベルがちょうど 0.7 → 保留（`>` や Float に丸めない比べ方では残りになる）
+            case heldAtThreshold
+            /// 面積 0.01・空のラベル 0.4 → 残り
+            case weakSky
+            /// 面積 0.01・revision 1 だけ空のラベル 0.95・revision 2 は空のラベルなし
+            /// → revision 2 では残り（別の revision のラベルを見ると保留になる）
+            case revisionDiffers
+            /// 面積ちょうど 0.05・空のラベル 0.1 → 空（`>` では残りになる）
+            case coverageAtThreshold
+            /// 面積が測れなかった（比べる集合の外）・空のラベル 0.9（集合を見ないと保留に数えられる）
+            case notComparable
+        }
+
+        private func holdSample(_ truth: SkyLabTruth, _ kind: HoldKind) -> SkyLabPoCSample {
+            let (revision1, revision2, coverage): ([String: Float], [String: Float], Double?) = switch kind {
+            case .coverageSky: (["blue_sky": 0.9], ["blue_sky": 0.9], 0.5)
+            case .excludedStrongSky: (["indoor": 0.8, "blue_sky": 0.9], ["indoor": 0.8, "blue_sky": 0.9], 0.01)
+            case .heldAtThreshold: (["cloudy": 0.7], ["cloudy": 0.7], 0.01)
+            case .weakSky: (["sky": 0.4], ["sky": 0.4], 0.01)
+            case .revisionDiffers: (["sky": 0.95], ["dog": 0.9], 0.01)
+            case .coverageAtThreshold: (["sky": 0.1], ["sky": 0.1], 0.05)
+            case .notComparable: (["blue_sky": 0.9], ["blue_sky": 0.9], nil)
+            }
+            return SkyLabPoCSample(
+                truth: truth, size: Self.size, visionLabels: [1: revision1, 2: revision2], skyCoverage: coverage
+            )
+        }
+
+        /// 主体：空 2・保留 3・残り 1 ／ 一部：空 2（面積 0.5 と ちょうど 0.05）・残り 2（版ちがい）／
+        /// 空でない：門番 2・保留 1・残り 3 と、比べる集合の外の 1 枚
+        private var holdSamples: [SkyLabPoCSample] {
+            [
+                holdSample(.skyMain, .coverageSky), holdSample(.skyMain, .coverageSky),
+                holdSample(.skyMain, .heldAtThreshold), holdSample(.skyMain, .heldAtThreshold),
+                holdSample(.skyMain, .heldAtThreshold),
+                holdSample(.skyMain, .weakSky),
+                holdSample(.skyPartial, .coverageSky), holdSample(.skyPartial, .coverageAtThreshold),
+                holdSample(.skyPartial, .revisionDiffers), holdSample(.skyPartial, .revisionDiffers),
+                holdSample(.noSky, .excludedStrongSky), holdSample(.noSky, .excludedStrongSky),
+                holdSample(.noSky, .heldAtThreshold),
+                holdSample(.noSky, .weakSky), holdSample(.noSky, .weakSky), holdSample(.noSky, .weakSky),
+                holdSample(.noSky, .notComparable),
+            ]
+        }
+
+        private static let holdPlan = SkyLabPoCHoldPlan(exclusionThreshold: 0.3, coverageThreshold: 0.05, holdThresholds: [0.7])
+
+        /// revision 1 と 2 の両方を測り、両方で組み合わせを出す計画。
+        /// 評価の行のしきい値は、保留の行と比べるために門 6 の線（面積 0.05・門番 0.3）にする
+        private func holdEvaluationPlan() -> SkyLabPoCEvaluationPlan {
+            plan(measured: [1, 2], withSky: [1, 2], combined: [1, 2], thresholds: [0.05], exclusion: [0.3])
+        }
+
+        /// 区分ごとの [門番, 空, 保留, 残り]
+        private func holdTable(_ counts: [SkyLabPoCHoldCounts]) -> [[Int]] {
+            counts.map { [$0.excluded, $0.sky, $0.held, $0.rest] }
+        }
+
+        /// 手の計算：revision 2・保留のしきい値 0.7 の、区分ごとの [門番, 空, 保留, 残り]
+        private static let expectedHoldRevision2: [[Int]] = [[0, 2, 3, 1], [0, 2, 0, 2], [2, 0, 1, 3]]
+        /// 手の計算：revision 1 では、版ちがいの 2 枚（一部）が保留になる
+        private static let expectedHoldRevision1: [[Int]] = [[0, 2, 3, 1], [0, 2, 2, 0], [2, 0, 1, 3]]
+
+        private func assertHoldRevision2(
+            _ counts: [SkyLabPoCHoldCounts], comparable: Int, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(counts.map(\.truth), SkyLabTruth.allCases, file: file, line: line)
+            XCTAssertEqual(holdTable(counts), Self.expectedHoldRevision2, file: file, line: line)
+            XCTAssertEqual(comparable, 16, file: file, line: line)
+        }
+
+        private func brokenHoldRevision2(_ options: BrokenHold.Options) -> (counts: [SkyLabPoCHoldCounts], comparable: Int) {
+            BrokenHold.counts(
+                holdSamples, size: Self.size, revision: 2, holdThreshold: 0.7,
+                plan: holdEvaluationPlan(), holdPlan: Self.holdPlan, options
+            )
+        }
+
+        func testHoldRowsMatchHandCalculation() throws {
+            let rows = SkyLabPoCEvaluator.holdRows(samples: holdSamples, plan: holdEvaluationPlan(), holdPlan: Self.holdPlan)
+            XCTAssertEqual(rows.map(\.visionRevision), [1, 2])
+            let revision2 = try XCTUnwrap(rows.first { $0.visionRevision == 2 })
+            assertHoldRevision2(revision2.counts, comparable: revision2.comparableCount)
+            XCTAssertEqual(revision2.exclusionThreshold, 0.3)
+            XCTAssertEqual(revision2.coverageThreshold, 0.05)
+            XCTAssertEqual(revision2.holdThreshold, 0.7)
+            let revision1 = try XCTUnwrap(rows.first { $0.visionRevision == 1 })
+            XCTAssertEqual(holdTable(revision1.counts), Self.expectedHoldRevision1)
+        }
+
+        /// 陽性対照：空の面積の条件を外した作りでは、面積の大きい写真まで保留になり、手の計算と合わない
+        func testHoldPositiveControlDroppingCoverageFails() {
+            let broken = brokenHoldRevision2(BrokenHold.Options(dropCoverage: true))
+            XCTExpectFailure("面積の条件を外す作りでは手の計算と合わないはず") {
+                assertHoldRevision2(broken.counts, comparable: broken.comparable)
+            }
+        }
+
+        /// 陽性対照：門番を外した作りでは、屋内の写真が保留になる
+        func testHoldPositiveControlDroppingExclusionFails() {
+            let broken = brokenHoldRevision2(BrokenHold.Options(dropExclusion: true))
+            XCTExpectFailure("門番を外す作りでは手の計算と合わないはず") {
+                assertHoldRevision2(broken.counts, comparable: broken.comparable)
+            }
+        }
+
+        /// 陽性対照：別の revision のラベルを見る作りでは、版ちがいの写真が保留になる
+        func testHoldPositiveControlReadingOtherRevisionFails() {
+            let broken = brokenHoldRevision2(BrokenHold.Options(otherRevision: 1))
+            XCTExpectFailure("別の revision のラベルを見る作りでは手の計算と合わないはず") {
+                assertHoldRevision2(broken.counts, comparable: broken.comparable)
+            }
+        }
+
+        /// 陽性対照：`>` で比べる作りでは、ちょうどの写真が保留にも空にもならない
+        func testHoldPositiveControlStrictlyGreaterFails() {
+            let broken = brokenHoldRevision2(BrokenHold.Options(strictlyGreater: true))
+            XCTExpectFailure("`>` で比べる作りでは手の計算と合わないはず") {
+                assertHoldRevision2(broken.counts, comparable: broken.comparable)
+            }
+        }
+
+        /// 陽性対照：保留のしきい値を Float に丸めない作りでは、雲のラベル 0.7 の写真が保留にならない
+        func testHoldPositiveControlWithoutFloatRoundingFails() {
+            let broken = brokenHoldRevision2(BrokenHold.Options(noFloatRounding: true))
+            XCTExpectFailure("丸めない作りでは手の計算と合わないはず") {
+                assertHoldRevision2(broken.counts, comparable: broken.comparable)
+            }
+        }
+
+        /// 陽性対照：比べる集合を見ない作りでは、面積が測れなかった写真まで数える
+        func testHoldPositiveControlIgnoringComparableSetFails() {
+            let broken = brokenHoldRevision2(BrokenHold.Options(ignoreComparableSet: true))
+            XCTExpectFailure("比べる集合を見ない作りでは手の計算と合わないはず") {
+                assertHoldRevision2(broken.counts, comparable: broken.comparable)
+            }
+        }
+
+        /// 保留の行の「空」は、同じ revision・同じ線の組み合わせの行の「空」と同じ数。4 つの合計は区分の枚数
+        private func assertHoldAgreesWithCombinedRow(
+            _ hold: [SkyLabPoCHoldCounts], _ combined: SkyLabPoCEvaluationRow,
+            file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(hold.map(\.sky), combined.counts.map(\.predictedSky), file: file, line: line)
+            XCTAssertEqual(
+                hold.map { $0.excluded + $0.sky + $0.held + $0.rest },
+                combined.counts.map { $0.predictedSky + $0.predictedNotSky }, file: file, line: line
+            )
+        }
+
+        private func combinedRevision2Row() throws -> SkyLabPoCEvaluationRow {
+            try XCTUnwrap(SkyLabPoCEvaluator.rows(samples: holdSamples, plan: holdEvaluationPlan()).first {
+                $0.method.kind == .combined && $0.method.visionRevision == 2
+            })
+        }
+
+        func testHoldSkyCountEqualsCombinedRowAtTheSameLines() throws {
+            let hold = try XCTUnwrap(
+                SkyLabPoCEvaluator.holdRows(samples: holdSamples, plan: holdEvaluationPlan(), holdPlan: Self.holdPlan)
+                    .first { $0.visionRevision == 2 }
+            )
+            try assertHoldAgreesWithCombinedRow(hold.counts, combinedRevision2Row())
+        }
+
+        /// 陽性対照：面積の条件を外した作りでは、「空」の数が組み合わせの行と合わない
+        func testHoldSkyCountPositiveControlDroppingCoverageFails() throws {
+            let broken = brokenHoldRevision2(BrokenHold.Options(dropCoverage: true))
+            let combined = try combinedRevision2Row()
+            XCTExpectFailure("面積の条件を外す作りでは「空」の数が組み合わせの行と合わないはず") {
+                assertHoldAgreesWithCombinedRow(broken.counts, combined)
+            }
+        }
+
+        private func holdOrderSamples(otherSize: SkyLabPoCImageSize) -> [SkyLabPoCSample] {
+            [
+                holdSample(.skyMain, .weakSky),
+                SkyLabPoCSample(
+                    truth: .skyMain, size: otherSize, visionLabels: [1: ["sky": 0.4], 2: ["sky": 0.4]], skyCoverage: 0.01
+                ),
+            ]
+        }
+
+        private static let holdOrderPlan = SkyLabPoCHoldPlan(
+            exclusionThreshold: 0.3, coverageThreshold: 0.05, holdThresholds: [0.3, 0.6]
+        )
+
+        func testHoldRowsAreOrderedBySizeThenRevisionThenThreshold() throws {
+            let other = SkyLabPoCImageSize(longSide: 768, acceptsDegraded: true)
+            let rows = SkyLabPoCEvaluator.holdRows(
+                samples: holdOrderSamples(otherSize: other), plan: holdEvaluationPlan(), holdPlan: Self.holdOrderPlan
+            )
+            // 大きさ 2 つ × revision 2 つ × 保留のしきい値 2 つ
+            XCTAssertEqual(rows.count, 8)
+            XCTAssertEqual(rows.map(\.size), Array(repeating: Self.size, count: 4) + Array(repeating: other, count: 4))
+            XCTAssertEqual(rows.prefix(4).map(\.visionRevision), [1, 1, 2, 2])
+            XCTAssertEqual(rows.prefix(4).map(\.holdThreshold), [0.3, 0.6, 0.3, 0.6])
+            XCTAssertEqual(rows[0].counts.map(\.truth), SkyLabTruth.allCases)
+            // 空のラベル 0.4：しきい値 0.3 で保留・0.6 で残り
+            XCTAssertEqual(rows[0].counts.first { $0.truth == .skyMain }?.held, 1)
+            XCTAssertEqual(rows[1].counts.first { $0.truth == .skyMain }?.rest, 1)
+        }
+
+        /// 陽性対照：大きさを 1 つに潰すと、行の数が合わない
+        func testHoldRowsPositiveControlMergingSizesFails() {
+            let rows = SkyLabPoCEvaluator.holdRows(
+                samples: holdOrderSamples(otherSize: Self.size), plan: holdEvaluationPlan(), holdPlan: Self.holdOrderPlan
+            )
+            XCTExpectFailure("大きさを潰す作りでは行が 8 にならないはず") {
+                XCTAssertEqual(rows.count, 8)
+            }
+        }
     }
 
     // MARK: - 壊した作り（このファイルの中だけ）
@@ -421,6 +642,56 @@
         /// 方式A だけの集合（方式A の信号がある写真）で分母を数える
         static func perMethodVisionDenominator(_ samples: [SkyLabPoCSample], revision: Int) -> Int {
             samples.filter { $0.visionLabels[revision] != nil }.count
+        }
+    }
+
+    /// 壊した保留の数え方（陽性対照用）。本体の振り分けを、わざと 1 か所ずつ壊して書き直したもの
+    private enum BrokenHold {
+        struct Options {
+            var dropCoverage = false
+            var dropExclusion = false
+            /// nil でなければ、この revision のラベルを見る（行の revision を見ない）
+            var otherRevision: Int?
+            var strictlyGreater = false
+            var noFloatRounding = false
+            var ignoreComparableSet = false
+        }
+
+        static func counts(
+            _ samples: [SkyLabPoCSample], size: SkyLabPoCImageSize, revision: Int, holdThreshold: Double,
+            plan: SkyLabPoCEvaluationPlan, holdPlan: SkyLabPoCHoldPlan, _ options: Options
+        ) -> (counts: [SkyLabPoCHoldCounts], comparable: Int) {
+            let set = options.ignoreComparableSet
+                ? samples.filter { $0.size == size }
+                : SkyLabPoCEvaluator.comparableSamples(samples, size: size, plan: plan)
+
+            func meets(_ score: Double, _ threshold: Double) -> Bool {
+                options.strictlyGreater ? score > threshold : score >= threshold
+            }
+            func labelCut(_ threshold: Double) -> Double {
+                options.noFloatRounding ? threshold : Double(Float(threshold))
+            }
+            func outcome(_ sample: SkyLabPoCSample) -> SkyLabPoCEvaluator.HoldOutcome {
+                let labels = sample.visionLabels[options.otherRevision ?? revision] ?? [:]
+                let excluded = SkyLabPoCEvaluator.exclusionScore(labels, exclusionMatcher: plan.exclusionMatcher)
+                if !options.dropExclusion, meets(excluded, labelCut(holdPlan.exclusionThreshold)) { return .excluded }
+                if !options.dropCoverage, meets(sample.skyCoverage ?? 0, holdPlan.coverageThreshold) { return .sky }
+                let sky = SkyLabPoCEvaluator.visionSkyScore(labels, skyMatcher: plan.skyMatcher)
+                if meets(sky, labelCut(holdThreshold)) { return .held }
+                return .rest
+            }
+
+            let counts = SkyLabTruth.allCases.map { truth -> SkyLabPoCHoldCounts in
+                let outcomes = set.filter { $0.truth == truth }.map(outcome)
+                return SkyLabPoCHoldCounts(
+                    truth: truth,
+                    excluded: outcomes.filter { $0 == .excluded }.count,
+                    sky: outcomes.filter { $0 == .sky }.count,
+                    held: outcomes.filter { $0 == .held }.count,
+                    rest: outcomes.filter { $0 == .rest }.count
+                )
+            }
+            return (counts, set.count)
         }
     }
 #endif

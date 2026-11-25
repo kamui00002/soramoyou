@@ -256,7 +256,8 @@
             SkyLabPoCResult(
                 formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
                 device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
-                sizeCounts: result.sizeCounts, rows: result.rows, timings: result.timings, memory: result.memory,
+                sizeCounts: result.sizeCounts, rows: result.rows, holdRows: result.holdRows,
+                timings: result.timings, memory: result.memory,
                 notes: result.notes + extra
             )
         }
@@ -411,6 +412,53 @@
             let decoded = try? JSONDecoder().decode(SkyLabPoCResult.self, from: Data(contentsOf: url))
             XCTExpectFailure("日付の形が合わない作りでは元の結果に戻らないはず") {
                 XCTAssertEqual(decoded, result)
+            }
+        }
+
+        // MARK: - R11 保留の行（タスク 5.3）
+
+        /// 壊した作り（陽性対照用）：保留の行だけを差し替えた結果（ほかは元のまま）
+        private func withHoldRows(_ result: SkyLabPoCResult, _ holdRows: [SkyLabPoCHoldRow]) -> SkyLabPoCResult {
+            SkyLabPoCResult(
+                formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
+                device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
+                sizeCounts: result.sizeCounts, rows: result.rows, holdRows: holdRows,
+                timings: result.timings, memory: result.memory, notes: result.notes
+            )
+        }
+
+        /// 既定の設定（門 6 の線）で、面積 0.01・空のラベル 0.8・屋内 0.1 の 4 枚を流した結果。
+        /// 門番（0.3）で外れず、面積（0.05）で空にならないので、保留のしきい値 0.8 までは 4 枚とも保留、0.85 からは残り
+        private func assertHoldRowsWithGate6Lines(
+            _ result: SkyLabPoCResult, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(result.holdRows.count, 19, file: file, line: line)
+            XCTAssertTrue(
+                result.holdRows.allSatisfy {
+                    $0.visionRevision == 1 && $0.size == PoCFixture.size256 && $0.exclusionThreshold == 0.3
+                        && $0.coverageThreshold == 0.05 && $0.comparableCount == 4
+                },
+                file: file, line: line
+            )
+            let at080 = result.holdRows.first { abs($0.holdThreshold - 0.8) < 1e-9 }
+            XCTAssertEqual(at080?.counts.map(\.held), [2, 1, 1], file: file, line: line)
+            let at085 = result.holdRows.first { abs($0.holdThreshold - 0.85) < 1e-9 }
+            XCTAssertEqual(at085?.counts.map(\.rest), [2, 1, 1], file: file, line: line)
+        }
+
+        func testResultCarriesHoldRowsWithGate6Lines() async throws {
+            let result = await run(coverage: PoCFakeCoverage(coverage: 0.01))
+            assertHoldRowsWithGate6Lines(result)
+            XCTAssertEqual(result.formatVersion, 2)
+            XCTAssertTrue(try json(result).contains("\"holdRows\""))
+        }
+
+        /// 陽性対照：保留の行を結果に入れない作りでは、確かめが失敗する
+        func testHoldRowsPositiveControlResultWithoutHoldRowsFails() async {
+            let result = await run(coverage: PoCFakeCoverage(coverage: 0.01))
+            let broken = withHoldRows(result, [])
+            XCTExpectFailure("保留の行を入れない作りでは 19 行にならないはず") {
+                assertHoldRowsWithGate6Lines(broken)
             }
         }
 

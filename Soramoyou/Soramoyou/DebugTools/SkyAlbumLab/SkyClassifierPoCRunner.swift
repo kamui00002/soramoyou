@@ -36,6 +36,8 @@
         var exclusionMatcher: VisionSkyLabelMatcher
         var thresholds: [Double]
         var exclusionThresholds: [Double]
+        /// 保留の行（タスク 5.3）に固定する屋内・書類の線・空の面積の線と、動かす保留のしきい値
+        var holdPlan: SkyLabPoCHoldPlan
 
         static let defaultAlbumTitles: [SkyLabTruth: String] = [
             .skyMain: "空判定の評価・空が主体",
@@ -62,7 +64,8 @@
             skyMatcher: .poCDefault,
             exclusionMatcher: defaultExclusionMatcher,
             thresholds: SkyLabPoCEvaluator.defaultThresholds,
-            exclusionThresholds: SkyLabPoCEvaluator.defaultExclusionThresholds
+            exclusionThresholds: SkyLabPoCEvaluator.defaultExclusionThresholds,
+            holdPlan: SkyLabPoCEvaluator.defaultHoldPlan
         )
     }
 
@@ -209,6 +212,8 @@
         let catalogs: [SkyLabPoCCatalogRecord]
         let sizeCounts: [SkyLabPoCSizeCounts]
         let rows: [SkyLabPoCEvaluationRow]
+        /// 保留の行（タスク 5.3・formatVersion 2 から）。組み合わせの行が出ない回は空
+        let holdRows: [SkyLabPoCHoldRow]
         /// visionLabels と skyCoverage は部品の時間。combined は同じ写真の vision(r)＋coverage の和
         let timings: [SkyLabPoCTiming]
         let memory: SkyLabPoCMemoryRecord
@@ -432,6 +437,9 @@
                 exclusionThresholds: configuration.exclusionThresholds
             )
             let rows = SkyLabPoCEvaluator.rows(samples: state.samples, plan: plan)
+            let holdRows = SkyLabPoCEvaluator.holdRows(
+                samples: state.samples, plan: plan, holdPlan: configuration.holdPlan
+            )
 
             // 6. 終わりの時刻・メモリの最後の値
             let finishedAt = now()
@@ -484,7 +492,7 @@
                 : nil
 
             return SkyLabPoCResult(
-                formatVersion: 1,
+                formatVersion: 2,
                 startedAt: startedAt,
                 finishedAt: finishedAt,
                 device: deviceInfo,
@@ -495,6 +503,7 @@
                 catalogs: prepared.records,
                 sizeCounts: sizeCounts,
                 rows: rows,
+                holdRows: holdRows,
                 timings: timings,
                 memory: SkyLabPoCMemoryRecord(
                     maxDeltaBytesByMethod: deltas,
@@ -668,6 +677,8 @@
                 "判定は点数がしきい値以上なら「空」（等しいときは空）。ラベルの信頼度は Float なので、しきい値も Float に丸めて比べる",
                 "組み合わせは、屋内・書類の点数が屋内のしきい値以上なら「空でない」、そうでなければ面積がしきい値以上で「空」（仮）",
                 "比べる集合は、大きさごとに、この回に測ったすべての信号がそろった写真だけ（方式ごとに別の集合にしない）",
+                "保留の行は、屋内・書類の線と面積の線を固定し、門番で外れず面積が線未満で、同じ revision の方式A の点数が保留のしきい値以上の写真を保留と数える。"
+                    + "区分ごとの 4 つの数（門番・空・保留・残り）は重ならない",
             ]
         }
     }
