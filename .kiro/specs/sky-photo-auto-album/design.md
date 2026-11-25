@@ -380,6 +380,7 @@ protocol SkyAlbumAccessing: Sendable {
 - `classificationImage`は`isNetworkAccessAllowed=false`で取る。端末に無ければ`inCloudOnly`、取れなければ`failed`（6.2・6.3）。`acceptsDegraded`が真なら、まず長辺768を高画質で頼み、端末に無いときだけ縮小版を使う（D14）。
 - 名前での検索は、IDが無いときに同じ名前を見つけるためだけに使う（8.6）。名前の一致だけでは使わない（8.4）。
 - PhotoKitのエラーは`SkyPhotoKitFailure`に直してから返す。状態を読む関数は差し替えられる形にし、門のテストで使う（P10）。
+- 門は`SkyPhotoKitGate`（タスク8.1で足した）。PhotoKitを呼ぶ側をしまい込み、呼ばれるたびに許可を読んで、全写真の許可のときだけ`callPhotoKit`の閉じた処理の中で渡す。8.2〜8.5の操作は、この中でPhotoKitを呼ぶ。本物の許可の口は`PhotoKitSkyLibraryPermission`で、`authorizationStatus(for: .readWrite)`で読む（引数の無い読み方は、限定アクセスでも全写真の許可を返す）。
 
 ### 端末の記録（`Persistence/SkyAlbumRecordStore.swift`）— 2.2, 3.7, 3.9, 5.7, 7.8, 10.13, 12.7, 12.9, 14.1, 14.2
 
