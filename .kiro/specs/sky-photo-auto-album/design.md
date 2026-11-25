@@ -340,8 +340,9 @@ protocol SkyLibraryPermissionProviding: Sendable {
     func currentStatus() -> SkyLibraryAuthorization                  // OS の画面を出さずに読む
     func requestFullAccess() async -> SkyLibraryAuthorization         // 説明の「続ける」からだけ（4.2・4.3）
 }
-struct SkyScanScope: Equatable, Sendable {                            // 値は「設定の値」の節（D1・D2・D3・D19）
+struct SkyScanScope: Equatable, Sendable {                            // 型と値は「設定の値」の節（D1・D2・D3・D19）
     var includesLivePhotos: Bool; var excludesScreenshots: Bool; var createdOnOrAfter: Date?; var maximumCount: Int?
+    var includesHiddenPhotos: Bool; var includesComputerSyncedPhotos: Bool; var includesNonRepresentativeBurstPhotos: Bool   // D19（タスク7.3で足した）
 }
 enum SkyImageFetchOutcome: Sendable { case image(SkyClassificationImage), inCloudOnly, failed(SkyAlbumError) }
 protocol SkyPhotoLibraryReading: Sendable {
@@ -416,7 +417,7 @@ protocol SkyAlbumRecordStoring: Sendable {
 
 ```swift
 enum SkyScanKind: String, Sendable { case initial, newPhotos, diff, rescan }
-struct SkyScanPolicy: Equatable, Sendable { var maxConcurrent: Int; var commitEvery: Int; var acceptsDegraded: Bool }
+struct SkyScanPolicy: Equatable, Sendable { var maxConcurrent: Int; var commitEvery: Int; var acceptsDegraded: Bool }   // 型の置き場は設定のファイル（タスク7.3）
 enum SkyScanPhase: Equatable, Sendable { case running, pausedByUser, pausedThermal, completed, stopped(SkyAlbumError?) }
 struct SkyScanProgress: Equatable, Sendable {
     var kind: SkyScanKind; var total: Int; var judged: Int; var sky: Int; var hold: Int; var nonSky: Int
@@ -532,14 +533,18 @@ protocol SkyDeviceConditionsProviding: Sendable {
 
 ```swift
 struct SkyAlbumConfiguration: Equatable, Sendable {
-    var classifierVersion: SkyClassifierVersion?   // 門6で決めた形（1.16・D13・D15）
+    var classifier: SkyClassifierSettings          // 門6で決めた値（1.16・D13・D15）。判定の版は持たない
     var scanScope: SkyScanScope                    // D1・D2・D3・D19
     var scanPolicy: SkyScanPolicy                  // D14・D15
     var albumTitle: String                         // 「そらもよう｜空」（仮・D22）
-    var highConfidenceThreshold: Double?           // nil の間は自動追加のトグルを出さない（11.2）
     var addShowsSystemConfirmation: Bool?          // 1.22の結果。true か nil の間は自動追加をしない（11.11）
+    var highConfidenceThreshold: Double? { get }   // classifier.thresholds.highConfidenceCoverage を読む。nil の間は自動追加のトグルを出さない（11.2）
 }
+/// 判定を組むための値。iOS 17以上はRevision2・iOS 16はRevision1（D13）・長辺768・線と規則の版（D15）
+struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var inputLongSide: Int; var thresholds: SkyVerdictThresholds; var rulesVersion: Int }
 ```
+
+- 上の1行書きは、タスク7.3で初めの案から3つ変えた。①`classifierVersion`を、判定を組むための値（`SkyClassifierSettings`）に置き換えた。実際の版は組んだ判定が決める（屋内・書類のラベルが無い端末では「空の面積・revisionなし」になる）ので、設定に版を持たせると組んだ判定の版と食い違いうる。版を比べるときは、組んだ判定の`version`を使う。②`highConfidenceThreshold`は別に持たず、規則の線の高信頼度から読む（同じ値の写しを持たない）。③`SkyScanScope`に、非表示・パソコンから同期した写真・バーストの残りの3つを足した（D19を値で表すため）。`SkyScanScope`と`SkyScanPolicy`の型は、値と同じ設定のファイルに置いた。規則の版の最初の値は1。設定から判定を組む口（`makeClassifier`）も足した。
 
 - 自動追加のトグルを出すのは、`highConfidenceThreshold`が入り、かつ`addShowsSystemConfirmation == false`のときだけ。値は本書で決めない。
 - `scanScope`の値は2026-11-23に決めた。Live Photoを入れ（D1）、スクリーンショットを外す（D3）。期間と枚数の上限は`nil`にする（D2）。非表示・パソコンから同期した写真・バーストの残りは入れない（D19）。
