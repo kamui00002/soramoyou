@@ -160,8 +160,8 @@
             #endif
         }
 
-        /// この回に作ったアルバムが、まだ片付いていないか。その間は前の画面へ戻れないようにする
-        /// （戻ると、作ったアルバムの識別子が画面と一緒に消え、試作から片付けられなくなるため）
+        /// この回に作ったアルバムが、まだ片付いていないか。その間はこの画面を閉じられないようにする
+        /// （閉じると、作ったアルバムの識別子が画面と一緒に消え、試作から片付けられなくなるため）
         var hasOpenAlbum: Bool {
             observations.contains { $0.step == .create && $0.succeeded }
                 && !observations.contains { $0.step == .cleanup && $0.succeeded }
@@ -277,6 +277,8 @@
     struct SkyAlbumWriteProbeView: View {
         @StateObject private var model = SkyAlbumWriteProbeModel()
         @Environment(\.scenePhase) private var scenePhase
+        /// 全画面を閉じる（出された側のこの画面で宣言する。出す側で宣言すると閉じない）
+        @Environment(\.dismiss) private var dismiss
 
         var body: some View {
             List {
@@ -294,8 +296,16 @@
             .listStyle(.insetGrouped)
             .navigationTitle("書き込みの試作")
             .navigationBarTitleDisplayMode(.inline)
-            // 作ったアルバムを片付けるまで、前の画面へ戻るボタンを隠す（model.hasOpenAlbum の説明）
-            .navigationBarBackButtonHidden(model.hasOpenAlbum)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    // 全画面で出しているので、閉じる道はこのボタンだけ。作ったアルバムを片付けるまでと、
+                    // 手が走っている間（作成の途中を含む）は押せなくする（model.hasOpenAlbum の説明）
+                    Button("閉じる") {
+                        dismiss()
+                    }
+                    .disabled(model.hasOpenAlbum || model.isWorking)
+                }
+            }
             .onAppear {
                 model.refreshAuthorization()
             }
@@ -381,7 +391,7 @@
             } header: {
                 Text("手順（上から 1 つずつ）")
             } footer: {
-                Text("手を押している間に OS の確認の表示が出たら、それに答えてから、下のその手の記録で「OS の確認の表示」を付ける。作ったアルバムを片付けるまで、前の画面へは戻れない。記録は手のたびにアプリの中のファイルへ自動で保存する。途中でアプリが落ちたら、作ったアルバムは写真アプリで手で消す。")
+                Text("手を押している間に OS の確認の表示が出たら、それに答えてから、下のその手の記録で「OS の確認の表示」を付ける。作ったアルバムを片付けるまで、この画面は閉じられない。記録は手のたびにアプリの中のファイルへ自動で保存する。途中でアプリが落ちたら、作ったアルバムは写真アプリで手で消す。")
             }
         }
 

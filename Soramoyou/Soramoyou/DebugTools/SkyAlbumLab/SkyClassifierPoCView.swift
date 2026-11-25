@@ -357,6 +357,8 @@
     struct SkyClassifierPoCView: View {
         @StateObject private var model = SkyClassifierPoCModel()
         @Environment(\.scenePhase) private var scenePhase
+        /// 書き込みの試作を全画面で出しているか（タスク 3）
+        @State private var isWriteProbePresented = false
 
         var body: some View {
             List {
@@ -377,6 +379,15 @@
             .onChange(of: scenePhase) { phase in
                 // 設定アプリで許可を変えて戻ってきたときに読み直す（求めはしない）
                 if phase == .active { model.refreshAuthorization() }
+            }
+            // 書き込みの試作は、押し込む形でなく全画面で重ねて出す。設定画面はシートなので、押し込んだ先からは
+            // 下へ引いて閉じる操作を止められず（iOS 27.0 のシミュレーターで確かめた）、閉じると作ったアルバムの
+            // 識別子が画面と一緒に消えるため。全画面は下へ引いても閉じない。閉じるのは試作の画面の閉じるボタンだけ。
+            // 行の中でなくここに付ける（行に付けると、行が画面外へ流れたときに一緒に閉じうる）
+            .fullScreenCover(isPresented: $isWriteProbePresented) {
+                NavigationStack {
+                    SkyAlbumWriteProbeView()
+                }
             }
         }
 
@@ -462,8 +473,9 @@
 
         private var writeProbeSection: some View {
             Section {
-                NavigationLink("書き込みの試作") {
-                    SkyAlbumWriteProbeView()
+                // 全画面で出す（body の fullScreenCover の説明）
+                Button("書き込みの試作") {
+                    isWriteProbePresented = true
                 }
             } footer: {
                 Text("専用アルバムを作って素材の写真を足し・外し、確認の表示と変更履歴を記録する。テスト端末だけで使う。")
