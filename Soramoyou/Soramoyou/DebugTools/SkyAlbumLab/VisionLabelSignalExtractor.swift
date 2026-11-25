@@ -197,4 +197,9 @@
             return measurableRevisions(candidates: candidates, supported: vision.supportedRevisions())
         }
     }
+
+    // Release に入らないことを確かめる目印（タスク 2.3。決まりは SkyAlbumLabMarks の説明）
+    extension SkyAlbumLabMarks {
+        static let vision = "SKYALBUMLAB-MARK-VISION"
+    }
 #endif

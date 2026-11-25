@@ -382,9 +382,15 @@
         // MARK: 機種と iOS の版
 
         private var deviceSection: some View {
-            Section("この端末") {
+            Section {
                 LabeledContent("機種", value: model.device.modelIdentifier)
                 LabeledContent("iOS の版", value: model.device.systemVersion)
+            } header: {
+                Text("この端末")
+            } footer: {
+                // 試作の目印（タスク 2.3）。Release に入らないことを .app の中のバイトで数えるための文字列で、
+                // ここで参照しないと最適化で消えうる。ローカライズのキーにしないよう verbatim で出す
+                Text(verbatim: SkyAlbumLabMarks.all.joined(separator: " "))
             }
         }
 
@@ -600,5 +606,10 @@
             }
             .font(.footnote)
         }
+    }
+
+    // Release に入らないことを確かめる目印（タスク 2.3。決まりは SkyAlbumLabMarks の説明）
+    extension SkyAlbumLabMarks {
+        static let view = "SKYALBUMLAB-MARK-VIEW"
     }
 #endif

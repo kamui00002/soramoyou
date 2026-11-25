@@ -83,4 +83,25 @@
         case inCloudOnly
         case unavailable
     }
+
+    // MARK: - Release に入らないことを確かめる目印（タスク 2.3）
+
+    /// 試作のファイルごとの目印の文字列（タスク 2.3・要件 1.3・1.21）。
+    /// Release で組んだアプリの中にこの文字列が 1 つも無く、Debug で組んだアプリには全部あることを、
+    /// 組んだ .app の中のバイトを数えて確かめる（Debug の側が陽性対照）。
+    /// - 目印は試作のファイルごとに 1 つ。そのファイルの `#if DEBUG` の中で、この型の extension に `static let` で足す
+    /// - 型の名前は Release に残らないことがあるので、数えるのは文字列のリテラル
+    ///   （英字だけ・16 バイト以上・補間も連結もしない）
+    /// - 使われない文字列は、Debug かどうかと関係なく最適化で消えうる。
+    ///   試作の画面（SkyClassifierPoCView の「この端末」の区画）が `all` を出して参照する
+    /// - 同じ文字列をほかの所（テスト・ほかのターゲット・コメント）に書かない（数が狂う）
+    /// - 書き込みの試作（タスク 3）のファイルにも同じ形で 1 つ足し、`all` に並べる
+    enum SkyAlbumLabMarks {
+        static let models = "SKYALBUMLAB-MARK-MODELS"
+
+        /// 画面に出す並び（このフォルダのファイルの名前の順）
+        static var all: [String] {
+            [models, evaluation, runner, view, coverage, reader, vision]
+        }
+    }
 #endif

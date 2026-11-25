@@ -71,4 +71,9 @@
             return SkySignals(labelConfidences: [:], skyCoverage: mask.skyCoverage, maskConfidence: mask.confidence)
         }
     }
+
+    // Release に入らないことを確かめる目印（タスク 2.3。決まりは SkyAlbumLabMarks の説明）
+    extension SkyAlbumLabMarks {
+        static let coverage = "SKYALBUMLAB-MARK-COVERAGE"
+    }
 #endif
