@@ -45,10 +45,8 @@
             .noSky: "空判定の評価・空でない",
         ]
 
-        /// 屋内・書類の語（推測。ラベルの本当の一覧は実機でしか読めない＝5.1 で結果の一覧を見て直す）
-        static let defaultExclusionMatcher = VisionSkyLabelMatcher(
-            exactTokens: ["indoor", "interior", "room", "document", "text", "paper", "screenshot", "receipt"]
-        )
+        /// 屋内・書類の語。語の正は出荷版の indoorDocument（タスク 7.2 で移した。写しを作らない）
+        static let defaultExclusionMatcher = VisionSkyLabelMatcher.indoorDocument
 
         static let defaultSizes: [SkyLabPoCImageSize] = [
             SkyLabPoCImageSize(longSide: 256, acceptsDegraded: false),
