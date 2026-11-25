@@ -326,6 +326,8 @@ struct ComposedSkyPhotoClassifier: SkyPhotoClassifying { init(extractors: [SkySi
 - 方式Bは、`SkyMaskProviderProtocol`の`skyCoverage`と`confidence`だけを使う。既存の部品は変えない（P11）。
 - 将来のCore MLは、新しい`SkySignalExtracting`を足すだけで、呼び出し側は変えない。
 - Risks: 方式Aは、シミュレーターで誤った結果を返す報告がある。自動テストでは判定の部品を偽物にし、方式Aは実機でだけ測る。
+- 上の1行書きから足したのは3つ（タスク7.2）。`judge`は判定して、記録に書く形（`SkyJudgeOutcome.judged`）で版を添えて返す（`SkyPhotoClassifying`の拡張）。`SkyVerdictThresholds`は屋内・書類・空の面積・保留・高信頼度の線を持つ（高信頼度はタスク18.3まで`nil`で、その間は高信頼度を出さない）。`SkyPhotoClassifierAssembly`は採った形で組む部品。規則の実装は`SkyCombinedVerdictPolicy`。
+- 組み方の決め事（タスク7.2）。①屋内・書類のラベルが端末に無いときの版は、実際に使った方式（`skyCoverage`・revisionなし）と書く。②部品と版のrevisionは1つの値から作る。屋内・書類のラベルがあるかは、1枚の結果でなく端末のラベルの一覧で決め、無ければ方式Aの部品を組まない。③使えないrevisionは黙って面積だけにせず、エラーを投げる。
 
 ### PhotoKitの窓口（`Services/SkyPhotoLibraryGateway.swift`・`Services/PhotoKitSkyLibrary.swift`）— 1.1, 2.7〜2.9, 4.4, 5.10, 6.1〜6.3, 6.6, 7.11, 8.1〜8.16, 8.21, 9.2〜9.4, 10.9, 12.8
 
