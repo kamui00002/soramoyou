@@ -86,7 +86,7 @@
 | 10.1, 10.2, 10.3, 10.4, 10.16 | 差分スキャン・確認待ち・起動を待たせない | SkyAlbumCoordinator・SkyAlbumRules.diffPlan | 2 |
 | 10.5, 10.6, 10.7, 10.8, 10.13, 10.14, 10.15 | 判定の版・再スキャン・端末の中だけ・約束しない | SkyClassifierVersion・SkyAlbumRules.rescanTargets・mergeJudgement・SkyAlbumRecordStore（バックアップから外す）・SkyAlbumCopy | 1 |
 | 10.9, 10.10, 10.11, 10.12 | 変更履歴・自分の書き込み・消えた写真 | SkyPhotoChangeHistoryReading・SkyAlbumRules.diffPlan（書き込みの窓） | 2 |
-| 11.1, 11.2, 11.8, 11.9, 11.10, 11.11 | 別のトグル・決まるまで隠す・件数・一覧・OFF | SkyAlbumConfiguration・SkyAlbumHomeView・SkyAlbumManageView・SkyAlbumCoordinator | 2 |
+| 11.1, 11.2, 11.8, 11.9, 11.10, 11.11, 11.12 | 別のトグル・決まるまで隠す・ラベルが無い端末では隠す・件数・一覧・OFF | SkyAlbumConfiguration・SkyAlbumHomeView・SkyAlbumManageView・SkyAlbumCoordinator | 2 |
 | 11.3, 11.4, 11.5, 11.6, 11.7 | 自動追加の対象 | SkyAlbumRules.autoAddPlan・PhotosAlbumExit（automatic） | 2 |
 | 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.8 | 小さい画像・少しずつ・メモリ・温度・低電力・複製なし | SkyScanPolicy・SkyPhotoScanner・SkyDeviceConditionsProviding・SkyAlbumCoordinator | 1・2 |
 | 12.7, 12.9, 12.10, 12.11 | 空き容量の不足・容量の目安・実測と許容値 | SkyAlbumError.storageFull・SkyAlbumRecordStoring.storageBytes・開発者の運用手順 | 1 |
@@ -526,7 +526,7 @@ protocol SkyDeviceConditionsProviding: Sendable {
 - OFFのときはスキャンを止め、自動追加もしない（3.6）。アルバムと記録は消さない（3.7）。
 - スキャンは係が持つので、画面を離れても記録は失われない（5.11）。アプリが前面の間は続け、背面に回ったら止める（D11）。
 
-### 設定の値（`Services/SkyAlbumConfiguration.swift`）— 1.16, 11.2, 11.11, 12.1, 12.2
+### 設定の値（`Services/SkyAlbumConfiguration.swift`）— 1.16, 11.2, 11.11, 11.12, 12.1, 12.2
 
 ```swift
 struct SkyAlbumConfiguration: Equatable, Sendable {
