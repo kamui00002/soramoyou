@@ -306,13 +306,11 @@
 
         // MARK: - 保留（タスク 5.3）
 
-        /// 門 6（2026-11-25）で決めた屋内・書類の線と空の面積の線。保留の行はこの 2 つを固定して作る
-        static let decidedExclusionThreshold: Double = 0.3
-        static let decidedCoverageThreshold: Double = 0.05
-
+        /// 保留の行は、門 6（2026-11-25）で決めた屋内・書類の線と空の面積の線を固定して作る。
+        /// 2 つの線の値の正は出荷版の設定（SkyAlbumConfiguration・タスク 7.3）。ここに写しを持たない
         static let defaultHoldPlan = SkyLabPoCHoldPlan(
-            exclusionThreshold: decidedExclusionThreshold,
-            coverageThreshold: decidedCoverageThreshold,
+            exclusionThreshold: SkyAlbumConfiguration.current.classifier.thresholds.exclusion,
+            coverageThreshold: SkyAlbumConfiguration.current.classifier.thresholds.coverage,
             holdThresholds: defaultThresholds
         )
 

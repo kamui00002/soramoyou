@@ -580,7 +580,7 @@ final class SkyPhotoClassifierTests: XCTestCase {
                         if let sky { labels["blue_sky"] = sky }
                         let sample = SkyLabPoCSample(truth: .noSky, size: size, visionLabels: [2: labels], skyCoverage: coverage)
                         let poc = SkyLabPoCEvaluator.holdOutcome(
-                            sample, revision: 2, holdThreshold: 0.10, plan: plan, holdPlan: holdPlan
+                            sample, revision: 2, holdThreshold: Self.pocLines.hold, plan: plan, holdPlan: holdPlan
                         )
                         let expected: SkyVerdict = switch poc {
                         case .excluded, .rest: .nonSky
@@ -597,13 +597,9 @@ final class SkyPhotoClassifierTests: XCTestCase {
             return mismatches
         }
 
-        /// 試作の決めた線（屋内・書類と空の面積）は試作の定数から取り、保留の線は 0.10（D15）
+        /// 線は、試作の保留の計画と同じく出荷版の設定から取る（タスク 7.3 で試作の定数を消した）
         private static var pocLines: SkyVerdictThresholds {
-            SkyVerdictThresholds(
-                exclusion: SkyLabPoCEvaluator.decidedExclusionThreshold,
-                coverage: SkyLabPoCEvaluator.decidedCoverageThreshold,
-                hold: 0.10, highConfidenceCoverage: nil
-            )
+            SkyAlbumConfiguration.current.classifier.thresholds
         }
 
         func testPolicyAgreesWithPoCHoldOutcomeOnAllSixtyCases() {

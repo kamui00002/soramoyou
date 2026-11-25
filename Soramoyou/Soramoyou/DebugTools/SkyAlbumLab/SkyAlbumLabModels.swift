@@ -42,7 +42,7 @@
     }
 
     /// 測る revision の決め方（D13）。試作は Revision1 と 2 の両方を測る。
-    /// 出荷版は 1 つに固定する（iOS 17 以上は Revision2・iOS 16 は Revision1。値はタスク 7.3 の設定）
+    /// 出荷版は 1 つに固定する（iOS 17 以上は Revision2・iOS 16 は Revision1。値は SkyAlbumConfiguration）
     enum VisionRevisionPlan {
         /// 純粋関数：candidates のうち supported に含まれるものだけ（candidates の順）
         static func measurableRevisions(candidates: [Int], supported: IndexSet) -> [Int] {
