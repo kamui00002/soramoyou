@@ -150,7 +150,7 @@ graph TB
 |---|---|---|---|
 | UI | SwiftUI（iOS 16.0+） | 説明・許可・スキャン・確認・管理の画面 | 既存と同じ |
 | 写真 | PhotoKit（iOS 16.0+） | 許可・取得・縮小画像・アルバム・変更履歴 | 変更履歴は`fetchPersistentChanges(since:)`（iOS 16.0+） |
-| 判定 | Vision `VNClassifyImageRequest`（iOS 13+）／既存の`HeuristicSkyMaskProvider` | 信号の取得（方式A・方式B） | Revision2はiOS 17+。どちらを採るかはPoCの後 |
+| 判定 | Vision `VNClassifyImageRequest`（iOS 13+）／既存の`HeuristicSkyMaskProvider` | 信号の取得（方式A・方式B） | Revision2はiOS 17+。組み合わせを採った（D15）。iOS 17以上はRevision2・iOS 16はRevision1（D13） |
 | 記録 | Core Data（SQLiteの置き場・D8で決定） | 写真ごとの記録・アルバムID・変更履歴の印・ON/OFF | 新しい依存なし。モデルはコードで定義（D8） |
 | 端末の状態 | `ProcessInfo`（温度・低電力）・メモリの警告 | スキャンの一時停止と停止 | リポジトリに前例なし。計測は既存の`logEvent`のまま |
 
@@ -271,7 +271,7 @@ enum SkyLibraryAuthorization: String, Sendable { case notDetermined, restricted,
 enum SkyVerdict: String, Codable, Sendable { case sky, hold, nonSky }
 struct SkyClassification: Equatable, Sendable { let verdict: SkyVerdict; let isHighConfidence: Bool }
 enum SkyClassifierMethod: String, Codable, Sendable { case visionLabels, skyCoverage, combined, coreML }
-/// 判定の版。値は PoC の後に入れる（D13）
+/// 判定の版。組み合わせ（D15）・iOS 17以上はRevision2・iOS 16はRevision1（D13）
 struct SkyClassifierVersion: Hashable, Codable, Sendable { let method: SkyClassifierMethod; let visionRevision: Int?; let rulesVersion: Int }
 enum SkyPendingReason: String, Codable, Sendable, CaseIterable { case iCloudOnly, loadFailed, permissionChanged, interrupted }
 enum SkyJudgeOutcome: Equatable, Sendable { case judged(SkyClassification, SkyClassifierVersion), pending(SkyPendingReason) }
@@ -299,7 +299,7 @@ enum SkyAlbumError: Error, Equatable, Sendable {
 ### 判定（`Services/SkyPhotoClassifier.swift`）— 1.4, 1.5, 2.1, 2.2, 10.5, 14.4, 16.8
 
 - 信号を取る部品と、信号から区分を決める規則を分ける。PoCは信号を1回取り、規則を差し替えて測る。出荷版は、採った部品と規則を組んだ`ComposedSkyPhotoClassifier`だけを使う。
-- 判定は端末の中だけで行い、ネットワークに触れない（14.4）。どの部品を組むかは、PoCの後に`SkyAlbumConfiguration`で決める。
+- 判定は端末の中だけで行い、ネットワークに触れない（14.4）。組む部品は、PoCの後に組み合わせと決めた（D15）。`SkyAlbumConfiguration`で組む。
 
 ```swift
 /// 判定用の画像（メモリの上だけ）
@@ -307,7 +307,7 @@ struct SkyClassificationImage: @unchecked Sendable { let cgImage: CGImage; let o
 /// 空・雲に当たるラベルの信頼度と、空の面積。記録には残さない
 struct SkySignals: Equatable, Sendable { var labelConfidences: [String: Float]; var skyCoverage: Double?; var maskConfidence: Double? }
 protocol SkySignalExtracting: Sendable {
-    var inputLongSide: Int { get }   // PoC の後に決める（D15）
+    var inputLongSide: Int { get }   // 768（D15）
     func signals(for image: SkyClassificationImage) async throws -> SkySignals
 }
 protocol SkyVerdictPolicy: Sendable {
@@ -374,7 +374,7 @@ protocol SkyAlbumAccessing: Sendable {
 ```
 
 - 取得では`includeAssetSourceTypes`を明示する（既定値は公式の頁に無い）。iCloud共有写真ライブラリの写真がどの種類で返るかは未確認で、段階1の実機の確かめで見る（2.9・D19）。
-- `classificationImage`は`isNetworkAccessAllowed=false`で取る。端末に無ければ`inCloudOnly`、取れなければ`failed`（6.2・6.3）。縮小版を使うかは`acceptsDegraded`で決める（D14）。
+- `classificationImage`は`isNetworkAccessAllowed=false`で取る。端末に無ければ`inCloudOnly`、取れなければ`failed`（6.2・6.3）。`acceptsDegraded`が真なら、まず長辺768を高画質で頼み、端末に無いときだけ縮小版を使う（D14）。
 - 名前での検索は、IDが無いときに同じ名前を見つけるためだけに使う（8.6）。名前の一致だけでは使わない（8.4）。
 - PhotoKitのエラーは`SkyPhotoKitFailure`に直してから返す。状態を読む関数は差し替えられる形にし、門のテストで使う（P10）。
 
@@ -530,7 +530,7 @@ protocol SkyDeviceConditionsProviding: Sendable {
 
 ```swift
 struct SkyAlbumConfiguration: Equatable, Sendable {
-    var classifierVersion: SkyClassifierVersion?   // PoC の後（1.16）
+    var classifierVersion: SkyClassifierVersion?   // 門6で決めた形（1.16・D13・D15）
     var scanScope: SkyScanScope                    // D1・D2・D3・D19
     var scanPolicy: SkyScanPolicy                  // D14・D15
     var albumTitle: String                         // 「そらもよう｜空」（仮・D22）
@@ -615,7 +615,7 @@ struct SkyAlbumConfiguration: Equatable, Sendable {
 - 本機能は情報を外へ送らないので、`PrivacyInfo.xcprivacy`の集めるデータの申告は変えない見込み。実装の後に、冒頭の手順でGrepし直す。
 - `fileSizeKey`と`isExcludedFromBackup`は、Required Reason APIの一覧に無い（2026-11-23に読んだ一覧）。
 - 公式は、バックアップから外す印を保証ではないと書く。古い記録が戻っても、アルバムIDと識別子が見つからず、8.8・9.9・10.12の規則で片付く。
-- 判定は長辺を絞った画像で行う（12.1）。方式Bの格子は長辺384までなので、それより大きい画像は要らない見込み。同時数と許容値は実測の後に決める（D15・12.11）。
+- 判定は長辺を絞った画像で行う（12.1）。長辺は768にした（D15・方式Bの格子は長辺384まで）。同時数と許容値は実測の後に決める（D15・12.11）。
 
 ## 判定表と代替案の要約
 
@@ -678,7 +678,7 @@ struct SkyAlbumConfiguration: Equatable, Sendable {
 
 ## 未決の設計判断
 
-★D1〜D10と、D11・D12・D16・D18〜D21は、2026-11-23に利用者が決めた（「利用者の決定」の列）。D13〜D15とD17は、PoCの後の2026-11-25に利用者が決めた（D15の保留の線は、タスク5.3の後に決める）。D22とD23は公開と提出の前に決める。
+★D1〜D10と、D11・D12・D16・D18〜D21は、2026-11-23に利用者が決めた（「利用者の決定」の列）。D13〜D15とD17は、PoCの後の2026-11-25に利用者が決めた（D15の保留の線は、同じ日にタスク5.3の後に決めた）。D22とD23は公開と提出の前に決める。
 
 | # | 問い | 既定の案 | 理由 | ほかの選択肢 | 利用者の決定 |
 |---|---|---|---|---|---|
@@ -696,9 +696,9 @@ struct SkyAlbumConfiguration: Equatable, Sendable {
 | D12 | `BGTaskScheduler`を使うか | 使わない | 10.15で約束せず、前例も無い | 段階2で処理のタスクを足す | 決定（11/23）: 既定の案 |
 | D13 | 判定の版のrevision | 版に含める。固定するかは、PoCで両方を測った後 | iOS 16はRevision1だけ | 端末の最新に任せる | 決定（11/25）: iOS 17以上はRevision2に固定し、iOS 16の端末だけRevision1にする。revisionは判定の版に含める（要件16の8はそのまま）。iOS 16の端末では測っていない |
 | D14 | 縮小版で判定してよいか | 1.19の結果で決める | 最適化の端末で未処理が大半になりうる | — | 決定（11/25）: 縮小版でも判定する。取り方は、まず長辺768を高画質で頼み（通信なし）、端末に無いときだけ縮小版を使う。PoCは縮小版を許すと速い形式で頼み、原本がある写真でも長辺約120pxで届いた。この順の取り方は測っていない |
-| D15 | 画像の大きさ・しきい値・同時数・保存のまとめ | PoCと12.10の後に入れる | 実測が無い | — | 決定（11/25）: 長辺768。組み合わせにし、屋内・書類のラベルの信頼度が0.3以上なら非該当、そうでなければ空の面積が0.05以上で空とする。屋内・書類のラベルは、PoCと同じ語の当て方で端末のラベルの一覧から選ぶ。空の面積が0.05未満で空・雲のラベルが強い写真を保留に回す線は、タスク5.3で測った後に決める。屋内・書類のラベルが1つも無い端末では、空の面積だけで判定する。同時に判定する数は1、保存は100枚ごと（仮。タスク17.8の後に決め直す） |
+| D15 | 画像の大きさ・しきい値・同時数・保存のまとめ | PoCと12.10の後に入れる | 実測が無い | — | 決定（11/25）: 長辺768。組み合わせにし、屋内・書類のラベルの信頼度が0.3以上なら非該当、そうでなければ空の面積が0.05以上で空とする。屋内・書類のラベルは、PoCと同じ語の当て方で端末のラベルの一覧から選ぶ。屋内・書類のラベルで外れず、空の面積が0.05未満の写真のうち、空・雲のラベルの信頼度（4つのうちいちばん高いもの）が0.10以上なら保留とする（タスク5.3の後に決めた。長辺768では、空が主体の取りこぼし11枚がRevision1・2とも全部保留に入り、空でない写真は入らなかった。ただし、空でない写真で保留の判定まで届いたのは1〜7枚だけ）。屋内・書類のラベルが1つも無い端末では、空の面積だけで判定する。同時に判定する数は1、保存は100枚ごと（仮。タスク17.8の後に決め直す） |
 | D16 | 消えた写真の記録 | 9.9のとおりすぐ消す | 要件どおり | 30日だけ伏せて残し、戻った写真の除外を守る（要件の直し） | 決定（11/23）: 今は9.9のとおり。段階2の前に、消して戻した写真の識別子が同じかを確かめて決め直す（未決事項の22） |
-| D17 | 自動追加の表示 | しきい値と1.22の結果が入るまで出さない | 11.2・11.11 | — | 決定（11/25）: 高信頼度は、屋内・書類のラベルで外れず、空の面積が0.25以上の写真とする。追加のたびにOSの確認の表示は出ない前提にする（タスク5.2）。屋内・書類のラベルが1つも無い端末では、自動追加を出さない。トグルは段階2で出す（タスク18.3で設定に入れる）。目安の90%に届くかは、公開の後に`sky_album_applied`の`excluded_count`の割合で見る（外す手間を惜しむ人では、誤りが少なく出る）。届かなければCore MLの専用モデルを検討する（未決事項の6） |
+| D17 | 自動追加の表示 | しきい値と1.22の結果が入るまで出さない | 11.2・11.11 | — | 決定（11/25）: 高信頼度は、屋内・書類のラベルで外れず、空の面積が0.25以上の写真とする。追加のたびにOSの確認の表示は出ない前提にする（タスク5.2）。屋内・書類のラベルが1つも無い端末では、自動追加を出さない。トグルは段階2で出す（タスク18.3で設定に入れる）。目安の90%に届くかは、公開の後に`sky_album_applied`の`excluded_count`の割合で見る（外す手間を惜しむ人では、誤りが少なく出る。採らなかった保留も入るので〔要件15の補足〕、空の誤りより多く出る）。届かなければCore MLの専用モデルを検討する（未決事項の6） |
 | D18 | 評価用写真の入れ方 | テスト端末の写真アプリに、正解ごとのアルバムを作る | 正解のファイルが要らず、端末から出ない（1.11） | アプリの中のフォルダに正解の一覧 | 決定（11/23）: 既定の案 |
 | D19 | 取得の範囲 | 非表示・パソコンから同期した写真・バーストの残りは入れない | 同期した写真は編集も削除もできない（公式）。非表示とバーストの既定の扱いは未確認で、明示して外す | 入れる | 決定（11/23）: 既定の案 |
 | D20 | `sky_album_error`の`reason`に`store_unreadable`を足すか | 足す（要件15の表の直し） | 記録が読めない人を数えられる | `unknown`に含める | 決定（11/23）: 既定の案（15の表） |
