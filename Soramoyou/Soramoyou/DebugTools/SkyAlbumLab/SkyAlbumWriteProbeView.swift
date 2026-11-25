@@ -1,0 +1,536 @@
+//
+//  SkyAlbumWriteProbeView.swift
+//  Soramoyou
+//
+//  空写真の自動アルバム（段階0）の書き込みの試作の画面 ⭐️
+//  （Kiro sky-photo-auto-album タスク 3・要件 1.20〜1.25）
+//
+//  - 入口は PoC の画面（SkyClassifierPoCView）の中の行だけ。設定画面には足さない
+//  - 手は決まった順に 1 つずつ押す（作る → 足す → 外す → もう一度足す ×2 → お気に入り → 片付け）。
+//    次の手のボタンだけを押せるようにする
+//  - OS の確認の表示が出たかは、開発者が手ごとの「OS の確認の表示」で付ける（コードからは分からない）
+//  - お気に入りの手は「前の印を取る」→ 写真アプリで素材のお気に入りを切り替えて戻る →「後の印を取る」
+//  - 許可を求めるボタンは置かない。全写真の許可は、前の画面の「全写真の許可を求める」で得る
+//  - 写真の識別子・アルバムの中身・日時の値を出さない（結果の型がそもそも持たない）。
+//    共有・書き出しの口・print・計測は置かない。結果のファイルはアプリの中（Application Support/SkyAlbumLab/）だけ
+//  - 数字は実機（タスク 5.2）のものだけを使う。シミュレーターで押すのは、落ちないことの確かめだけ
+//  - ファイル全体を DEBUG だけにする（App Store に出す版には入らない）
+//
+
+#if DEBUG
+    import Photos
+    import SwiftUI
+
+    // MARK: - 表示用の関数（入出力を持たない）
+
+    enum SkyLabWriteProbePresentation {
+        static func stepTitle(_ step: SkyLabWriteStep) -> String {
+            switch step {
+            case .create: "1. 専用アルバムを作る"
+            case .add: "2. 素材を足す"
+            case .remove: "3. 素材を外す"
+            case .addAgainFirst: "4. もう一度足す（1 回目）"
+            case .addAgainSecond: "5. 同じ写真をもう一度足す（2 回目）"
+            case .favorite: "6. お気に入りを切り替える（写真アプリで）"
+            case .cleanup: "7. 作ったアルバムを片付ける"
+            }
+        }
+
+        static func confirmationTitle(_ mark: SkyLabConfirmationMark) -> String {
+            switch mark {
+            case .notRecorded: "未記録"
+            case .shown: "出た"
+            case .notShown: "出なかった"
+            }
+        }
+
+        static func albumTitle(_ reading: SkyLabAlbumReading) -> String {
+            switch reading {
+            case .notApplicable: "まだ作っていない"
+            case .missing: "ライブラリに無い"
+            case let .present(counts):
+                "件数 \(counts.count)・異なる写真 \(counts.distinctCount)・素材 \(counts.materialsPresent)"
+            }
+        }
+
+        static func optionalIndex(_ index: Int?) -> String {
+            index.map { "\($0) 番目" } ?? "見つからない"
+        }
+
+        static func optionalBool(_ value: Bool?) -> String {
+            switch value {
+            case true?: "同じ"
+            case false?: "違う"
+            case nil: "比べられない"
+            }
+        }
+
+        static func failureTitle(_ failure: SkyLabHistoryFailure) -> String {
+            switch failure {
+            case .tokenExpired: "印が古い（3105）"
+            case .detailsUnavailable: "詳細が無い（3210）"
+            case .tokenUnreadable: "印を戻せない"
+            case let .other(code): "そのほか（\(code)）"
+            }
+        }
+
+        /// 変更履歴の記録を、画面の行にする
+        static func historyLines(_ history: SkyLabHistoryObservation) -> [String] {
+            var lines = [String(format: "操作の %.1f 秒後に読んだ", history.secondsAfterOperation)]
+            if let failure = history.failure {
+                lines.append("直前の印から読めなかった：\(failureTitle(failure))")
+            } else {
+                lines.append("直前の印からの変更 \(history.changesSinceBefore) 件")
+            }
+            if let after = history.changesSinceAfter {
+                lines.append("直後の印からの変更 \(after) 件")
+            } else if let failure = history.failureSinceAfter {
+                lines.append("直後の印から読めなかった：\(failureTitle(failure))")
+            }
+            lines.append(
+                "素材：足された \(history.materialInsertedChanges)・更新 \(history.materialUpdatedChanges)・"
+                    + "消えた \(history.materialDeletedChanges)（変更の件数）"
+            )
+            lines.append(
+                "作ったアルバム：足された \(history.probeAlbumInsertedChanges)・更新 \(history.probeAlbumUpdatedChanges)・"
+                    + "消えた \(history.probeAlbumDeletedChanges)（変更の件数）"
+            )
+            lines.append("ほかの写真 \(history.otherAssetsChanged) 枚・ほかのアルバム \(history.otherAlbumsChanged) 個")
+            lines.append(
+                "直後の印の位置：Data で \(optionalIndex(history.afterTokenIndexByData))・"
+                    + "isEqual で \(optionalIndex(history.afterTokenIndexByObject))"
+            )
+            if history.assetDetailsUnavailable + history.albumDetailsUnavailable + history.objectComparisonUnavailable > 0 {
+                lines.append(
+                    "取れなかった：写真の詳細 \(history.assetDetailsUnavailable)・アルバムの詳細 \(history.albumDetailsUnavailable)・"
+                        + "印の比べ \(history.objectComparisonUnavailable)"
+                )
+            }
+            return lines
+        }
+
+        static func totalsTitle(_ totals: SkyLabLibraryTotals?) -> String {
+            guard let totals else { return "—" }
+            return "写真 \(totals.assetCount) 件・アルバム \(totals.albumCount) 個"
+        }
+    }
+
+    // MARK: - 画面の状態
+
+    @MainActor
+    final class SkyAlbumWriteProbeModel: ObservableObject {
+        @Published private(set) var authorization: SkyLibraryAuthorization = .notDetermined
+        @Published private(set) var isWorking = false
+        @Published private(set) var preparation: SkyLabWritePreparation?
+        /// 準備や手の前後の読み取りで止まった理由（SkyLabWriteError.recordCode など）
+        @Published private(set) var lastError: String?
+        @Published private(set) var nextStep: SkyLabWriteStep?
+        @Published private(set) var isFavoritePending = false
+        /// 手ごとの記録。OS の確認の表示は画面で付ける。変わるたびに結果のファイルへ自動で保存する
+        /// （画面を離れたりアプリが落ちたりしても、それまでの記録がアプリの中に残るように）
+        @Published var observations: [SkyLabWriteObservation] = [] {
+            didSet { autosave() }
+        }
+
+        @Published private(set) var totalsAfterCleanup: SkyLabLibraryTotals? {
+            didSet { autosave() }
+        }
+
+        @Published private(set) var savedFileName: String?
+        @Published private(set) var saveFailed = false
+
+        let configuration: SkyLabWriteProbeConfiguration
+        let device: SkyLabPoCDeviceInfo
+        let startedAt: Date
+        private let session: SkyLabWriteProbeSession
+
+        init(configuration: SkyLabWriteProbeConfiguration = .default) {
+            self.configuration = configuration
+            device = SkyLabPoCDevice.live()
+            startedAt = Date()
+            session = SkyLabWriteProbeSession.live(configuration: configuration)
+            refreshAuthorization()
+        }
+
+        var isSimulator: Bool {
+            #if targetEnvironment(simulator)
+                return true
+            #else
+                return false
+            #endif
+        }
+
+        /// この回に作ったアルバムが、まだ片付いていないか。その間は前の画面へ戻れないようにする
+        /// （戻ると、作ったアルバムの識別子が画面と一緒に消え、試作から片付けられなくなるため）
+        var hasOpenAlbum: Bool {
+            observations.contains { $0.step == .create && $0.succeeded }
+                && !observations.contains { $0.step == .cleanup && $0.succeeded }
+        }
+
+        /// 許可の状態を読むだけ（OS の画面は出さない）
+        func refreshAuthorization() {
+            authorization = SkyLibraryAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        }
+
+        /// 素材を読み、同じ名前のアルバムが無いことを確かめる
+        func prepare() {
+            work {
+                self.preparation = try await self.session.prepare()
+            }
+        }
+
+        /// お気に入りのほかの手を 1 つ進める
+        func perform(_ step: SkyLabWriteStep) {
+            work {
+                let observation = try await self.session.perform(step)
+                self.observations.append(observation)
+                if step == .cleanup, observation.succeeded {
+                    self.totalsAfterCleanup = try await self.session.totals()
+                }
+            }
+        }
+
+        /// お気に入りの手の前の印を取る
+        func beginFavorite() {
+            work {
+                try await self.session.beginFavorite()
+                self.isFavoritePending = true
+            }
+        }
+
+        /// お気に入りの手の後の印を取る
+        func finishFavorite() {
+            work {
+                let observation = try await self.session.finishFavorite()
+                self.observations.append(observation)
+                self.isFavoritePending = false
+            }
+        }
+
+        /// 最後の手の変更履歴を読み直す（時間を置いてから押す）
+        func rereadLast() {
+            guard !observations.isEmpty else { return }
+            work {
+                let history = try await self.session.rereadLastHistory()
+                guard !self.observations.isEmpty else { return }
+                self.observations[self.observations.count - 1].historyLater = history
+            }
+        }
+
+        /// 今までの記録を 1 つのファイルに書く（何度押してもよい。名前は始めた日時なので同じファイルを上書きする）
+        func save() {
+            do {
+                let directory = try SkyLabPoCResultWriter.liveDirectory()
+                savedFileName = try SkyLabWriteProbeResultWriter.write(result, to: directory).lastPathComponent
+                saveFailed = false
+            } catch {
+                // エラーの文は場所を含みうるので出さない
+                savedFileName = nil
+                saveFailed = true
+            }
+        }
+
+        /// 記録が 1 つ以上あるときだけ保存する
+        private func autosave() {
+            guard !observations.isEmpty else { return }
+            save()
+        }
+
+        var result: SkyLabWriteProbeResult {
+            var notes = [
+                "OS の確認の表示は、開発者が画面で見て付けた値（未記録は付けていない）",
+                "数字は実機（タスク 5.2）のものだけを使う",
+            ]
+            if isSimulator { notes.append("シミュレーターで流した（落ちないことの確かめ用・数字は使わない）") }
+            return SkyLabWriteProbeResult(
+                device: device,
+                startedAt: startedAt,
+                materialCount: preparation?.materialCount,
+                totalsAtStart: preparation?.totalsAtStart,
+                totalsAfterCleanup: totalsAfterCleanup,
+                observations: observations,
+                notes: notes
+            )
+        }
+
+        /// 1 つずつ流す。止まった理由は lastError に出し、最後に次の手と許可を読み直す
+        private func work(_ body: @escaping @MainActor () async throws -> Void) {
+            guard !isWorking else { return }
+            isWorking = true
+            lastError = nil
+            Task {
+                do {
+                    try await body()
+                } catch {
+                    self.lastError = SkyLabWriteAnalysis.failureRecord(error)
+                }
+                self.nextStep = await self.session.nextStep
+                self.refreshAuthorization()
+                self.isWorking = false
+            }
+        }
+    }
+
+    // MARK: - 画面
+
+    /// 書き込みの試作の画面（タスク 3）。入口は PoC の画面の行だけ
+    struct SkyAlbumWriteProbeView: View {
+        @StateObject private var model = SkyAlbumWriteProbeModel()
+        @Environment(\.scenePhase) private var scenePhase
+
+        var body: some View {
+            List {
+                deviceSection
+                permissionSection
+                prepareSection
+                stepsSection
+                ForEach(model.observations.indices, id: \.self) { index in
+                    observationSection(index)
+                }
+                rereadSection
+                totalsSection
+                saveSection
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("書き込みの試作")
+            .navigationBarTitleDisplayMode(.inline)
+            // 作ったアルバムを片付けるまで、前の画面へ戻るボタンを隠す（model.hasOpenAlbum の説明）
+            .navigationBarBackButtonHidden(model.hasOpenAlbum)
+            .onAppear {
+                model.refreshAuthorization()
+            }
+            .onChange(of: scenePhase) { phase in
+                // 写真アプリや設定アプリから戻ってきたときに読み直す（求めはしない）
+                if phase == .active { model.refreshAuthorization() }
+            }
+        }
+
+        // MARK: この端末
+
+        private var deviceSection: some View {
+            Section {
+                LabeledContent("機種", value: model.device.modelIdentifier)
+                LabeledContent("iOS の版", value: model.device.systemVersion)
+                if model.isSimulator {
+                    Text("シミュレーター。落ちないことの確かめだけに使い、数字は使わない。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+            } header: {
+                Text("この端末")
+            }
+        }
+
+        // MARK: 許可
+
+        private var permissionSection: some View {
+            Section {
+                LabeledContent("全写真の許可", value: SkyLabPoCPresentation.authorizationTitle(model.authorization))
+                if model.authorization != .authorized {
+                    Text("全写真の許可が無いと、どの手も写真ライブラリに触らずに止まる。前の画面の「全写真の許可を求める」か、設定アプリの、このアプリの「写真」で「フルアクセス」にする。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+            } header: {
+                Text("写真ライブラリ")
+            }
+        }
+
+        // MARK: 準備
+
+        private var prepareSection: some View {
+            Section {
+                LabeledContent("素材のアルバム", value: model.configuration.materialAlbumTitle)
+                    .font(.footnote)
+                LabeledContent("作るアルバム", value: model.configuration.probeAlbumTitle)
+                    .font(.footnote)
+                Button(model.preparation == nil ? "素材を読む" : "読んだ") {
+                    model.prepare()
+                }
+                .disabled(model.isWorking || model.preparation != nil)
+                if let preparation = model.preparation {
+                    LabeledContent("素材", value: "\(preparation.materialCount) 枚")
+                    LabeledContent("始めの数", value: SkyLabWriteProbePresentation.totalsTitle(preparation.totalsAtStart))
+                        .font(.footnote)
+                }
+                if let error = model.lastError {
+                    Text("止まった：\(error)")
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("準備")
+            } footer: {
+                Text("写真アプリに「\(model.configuration.materialAlbumTitle)」というアルバムを作り、試作のために入れた写真だけを 1〜\(model.configuration.maximumMaterialCount) 枚入れる。「\(model.configuration.probeAlbumTitle)」という名前のアルバムが既にあれば、写真アプリで消してから読む。")
+            }
+        }
+
+        // MARK: 手順
+
+        private var stepsSection: some View {
+            Section {
+                ForEach(SkyLabWriteStep.order, id: \.self) { step in
+                    stepRow(step)
+                }
+                if let error = model.lastError {
+                    // 手が始まる前に止まったとき（許可が途中で変わったなど）も、押した所の近くに出す
+                    Text("止まった：\(error)")
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("手順（上から 1 つずつ）")
+            } footer: {
+                Text("手を押している間に OS の確認の表示が出たら、それに答えてから、下のその手の記録で「OS の確認の表示」を付ける。作ったアルバムを片付けるまで、前の画面へは戻れない。記録は手のたびにアプリの中のファイルへ自動で保存する。途中でアプリが落ちたら、作ったアルバムは写真アプリで手で消す。")
+            }
+        }
+
+        @ViewBuilder
+        private func stepRow(_ step: SkyLabWriteStep) -> some View {
+            let isNext = model.nextStep == step
+            let isDone = model.observations.contains { $0.step == step && $0.succeeded }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(SkyLabWriteProbePresentation.stepTitle(step))
+                    Spacer()
+                    if isDone {
+                        Text("済み").font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                if isNext {
+                    if step == .favorite {
+                        favoriteControls
+                    } else {
+                        Button(model.isWorking ? "流している…" : "この手を押す") {
+                            model.perform(step)
+                        }
+                        .disabled(model.isWorking)
+                    }
+                }
+            }
+        }
+
+        @ViewBuilder
+        private var favoriteControls: some View {
+            if model.isFavoritePending {
+                Text("写真アプリを開き、素材の写真のお気に入りを切り替えて、このアプリに戻る。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                Button("後の印を取る") {
+                    model.finishFavorite()
+                }
+                .disabled(model.isWorking)
+            } else {
+                Button("前の印を取る") {
+                    model.beginFavorite()
+                }
+                .disabled(model.isWorking)
+            }
+        }
+
+        // MARK: 手ごとの記録
+
+        private func observationSection(_ index: Int) -> some View {
+            let observation = model.observations[index]
+            return Section {
+                LabeledContent("成否", value: observation.succeeded ? "成功" : "失敗（\(observation.failure ?? "—")）")
+                Picker("OS の確認の表示", selection: $model.observations[index].confirmation) {
+                    ForEach(SkyLabConfirmationMark.allCases, id: \.self) { mark in
+                        Text(SkyLabWriteProbePresentation.confirmationTitle(mark)).tag(mark)
+                    }
+                }
+                if let milliseconds = observation.operationMilliseconds {
+                    LabeledContent("所要時間", value: String(format: "%.0f ms", milliseconds))
+                }
+                LabeledContent(
+                    "編集日時が変わった素材",
+                    value: "\(observation.modificationDateChanged) / \(observation.materialCount)"
+                )
+                LabeledContent("お気に入りが変わった素材", value: "\(observation.favoriteChanged) / \(observation.materialCount)")
+                if observation.assetStateUnreadable > 0 {
+                    LabeledContent("読めなかった素材", value: "\(observation.assetStateUnreadable)")
+                }
+                LabeledContent("アルバム（前）", value: SkyLabWriteProbePresentation.albumTitle(observation.albumBefore))
+                    .font(.footnote)
+                LabeledContent("アルバム（後）", value: SkyLabWriteProbePresentation.albumTitle(observation.albumAfter))
+                    .font(.footnote)
+                LabeledContent(
+                    "直前と直後の印",
+                    value: "Data で\(observation.beforeAndAfterTokensEqualByData ? "同じ" : "違う")・"
+                        + "isEqual で\(SkyLabWriteProbePresentation.optionalBool(observation.beforeAndAfterTokensEqualByObject))"
+                )
+                .font(.footnote)
+                historyRows(title: "変更履歴（直後）", observation.historyRightAfter)
+                if let later = observation.historyLater {
+                    historyRows(title: "変更履歴（読み直し）", later)
+                }
+            } header: {
+                Text(SkyLabWriteProbePresentation.stepTitle(observation.step))
+            }
+        }
+
+        @ViewBuilder
+        private func historyRows(title: String, _ history: SkyLabHistoryObservation) -> some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.footnote.weight(.semibold))
+                ForEach(Array(SkyLabWriteProbePresentation.historyLines(history).enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.footnote)
+                }
+            }
+        }
+
+        // MARK: 読み直し・片付けの後・保存
+
+        private var rereadSection: some View {
+            Section {
+                Button("最後の手の変更履歴を読み直す") {
+                    model.rereadLast()
+                }
+                .disabled(model.isWorking || model.observations.isEmpty)
+            } header: {
+                Text("時間を置いた読み直し")
+            } footer: {
+                Text("最後の手の直前の印から、もう一度読む。次の手を押す前に、少し時間を置いてから押す（完了の直後に履歴へ出ているかを確かめるため）。")
+            }
+        }
+
+        private var totalsSection: some View {
+            Section {
+                LabeledContent("始め", value: SkyLabWriteProbePresentation.totalsTitle(model.preparation?.totalsAtStart))
+                LabeledContent("片付けの後", value: SkyLabWriteProbePresentation.totalsTitle(model.totalsAfterCleanup))
+                if let start = model.preparation?.totalsAtStart, let end = model.totalsAfterCleanup {
+                    Text(start == end ? "始めと同じ" : "始めと違う（写真アプリで確かめる）")
+                        .foregroundColor(start == end ? .secondary : .red)
+                }
+            } header: {
+                Text("ライブラリ全体の数")
+            }
+            .font(.footnote)
+        }
+
+        private var saveSection: some View {
+            Section {
+                Button("結果をファイルに保存") {
+                    model.save()
+                }
+                .disabled(model.isWorking)
+                if let name = model.savedFileName {
+                    LabeledContent("結果のファイル", value: name)
+                        .font(.footnote)
+                } else if model.saveFailed {
+                    Text("結果のファイルを保存できなかった")
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("結果")
+            } footer: {
+                Text("OS の確認の表示を付けてから保存する。ファイルはアプリの中だけに置く（識別子・アルバムの名前・日時の値は書かない）。")
+            }
+        }
+    }
+
+    // Release に入らないことを確かめる目印（タスク 3・1.21。決まりは SkyAlbumLabMarks の説明）
+    extension SkyAlbumLabMarks {
+        static let writeScreen = "SKYALBUMLAB-MARK-WRITESCREEN"
+    }
+#endif

@@ -101,7 +101,7 @@
 
         /// 画面に出す並び（このフォルダのファイルの名前の順）
         static var all: [String] {
-            [models, evaluation, runner, view, coverage, reader, vision]
+            [models, writeProbe, writeScreen, evaluation, runner, view, coverage, reader, vision]
         }
     }
 #endif

@@ -363,6 +363,7 @@
                 deviceSection
                 permissionSection
                 runSection
+                writeProbeSection
                 if let result = model.result {
                     resultSections(result)
                 }
@@ -454,6 +455,18 @@
                 Text("流す")
             } footer: {
                 Text("許可が無くても押せる（ラベルの一覧と許可の状態だけが出る）。下の 3 つは、写真アプリに作る評価用のアルバムの名前。方式ごとのメモリのピークを取るときは、1 つだけ選んでアプリを起動し直してから流す。")
+            }
+        }
+
+        // MARK: 書き込みの試作の入口（タスク 3）
+
+        private var writeProbeSection: some View {
+            Section {
+                NavigationLink("書き込みの試作") {
+                    SkyAlbumWriteProbeView()
+                }
+            } footer: {
+                Text("専用アルバムを作って素材の写真を足し・外し、確認の表示と変更履歴を記録する。テスト端末だけで使う。")
             }
         }
 
