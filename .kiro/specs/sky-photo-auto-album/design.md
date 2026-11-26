@@ -290,6 +290,7 @@ enum SkyPhotoKitFailure: String, Equatable, Sendable { case accessDenied, notEno
 enum SkyAlbumError: Error, Equatable, Sendable {
     case permissionInsufficient(SkyLibraryAuthorization), albumMissing, storageFull, storeUnreadable
     case historyUnavailable, addFailed(SkyPhotoKitFailure), cancelled
+    case loadFailed(SkyPhotoKitFailure)   // 画像を取り出せなかった（6.3・タスク8.3で足した）
 }
 ```
 
@@ -382,6 +383,7 @@ protocol SkyAlbumAccessing: Sendable {
 - PhotoKitのエラーは`SkyPhotoKitFailure`に直してから返す。状態を読む関数は差し替えられる形にし、門のテストで使う（P10）。
 - 門は`SkyPhotoKitGate`（タスク8.1で足した）。PhotoKitを呼ぶ側をしまい込み、呼ばれるたびに許可を読んで、全写真の許可のときだけ`callPhotoKit`の閉じた処理の中で渡す。8.2〜8.5の操作は、この中でPhotoKitを呼ぶ。本物の許可の口は`PhotoKitSkyLibraryPermission`で、`authorizationStatus(for: .readWrite)`で読む（引数の無い読み方は、限定アクセスでも全写真の許可を返す）。
 - 読む操作の決め事（タスク8.2）。①今もある写真の確かめには、スキャンの範囲を掛けない（非表示・バーストの残り・3つの取り出す元を全部入れる。非表示にしただけの写真を記録から取り除かないため）。②スクリーンショットとLive Photoは取り出した行の細かい種類で外し、枚数の上限は外した後に数える（`fetchLimit`は使わない。述語は公式の頁の表にあるキーだけで組む）。③本物のPhotoKitを呼ぶ側はファイルの外から作れず、外へ出すのは組み立ての口が門で包んだ読み手だけ。④読み手は門のエラーを空の集合へ直さず、そのまま投げる（空の集合は「全部消えた」の意味になる）。
+- 画像を取り出す決め事（タスク8.3）。①縮小版の印は、どちらの段で取れたかで付ける（`PHImageResultIsDegradedKey`は「後でもっと良い画像が届く」の意味で、試作の実機では速い形式の約120pxの画像に付かなかった）。②縮小版の段へ行くのは、高画質の段が「端末に無い」（inCloud）で、縮小版を許すときだけ。エラー・取り消し・画像が無いだけでは行かない。inCloudはエラーより先に見る。画像とエラーが一緒なら失敗にする（試作と同じ順）。③門のエラーは、判定用の画像では`failed(permissionInsufficient(読んだ状態))`、縮小画像ではnilにする。④縮小画像も通信せず、同じ順で頼み、縮小版はいつも許す。形は枠を埋める形（aspectFill）で、大きさは目安（resizeModeのfast）。⑤写真は今もある写真と同じ条件で探し、無ければ`loadFailed(.other)`かnil。取り出しの失敗は`SkyAlbumError.loadFailed`で、PhotoKitのエラーの種類を持つ。
 
 ### 端末の記録（`Persistence/SkyAlbumRecordStore.swift`）— 2.2, 3.7, 3.9, 5.7, 7.8, 10.13, 12.7, 12.9, 14.1, 14.2
 
