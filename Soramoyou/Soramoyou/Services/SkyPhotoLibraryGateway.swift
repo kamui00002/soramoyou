@@ -2,12 +2,13 @@
 //  SkyPhotoLibraryGateway.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの PhotoKit の窓口（Kiro sky-photo-auto-album タスク 8.1〜8.3・設計の「PhotoKitの窓口」の節）
+//  空写真の自動アルバムの PhotoKit の窓口（Kiro sky-photo-auto-album タスク 8.1〜8.4・設計の「PhotoKitの窓口」の節）
 //
 //  タスク 8.1 で作ったのは、許可の口の約束と、PhotoKit を呼ぶ前の門の 2 つ。
 //  タスク 8.2 で、写真を読む操作の約束（スキャンの対象・今もある写真）と、それを門を通して呼ぶ読み手を足した。
 //  タスク 8.3 で、判定用の画像と縮小画像を取り出す操作を、同じ約束と読み手に足した。
-//  アルバムを読む・書くの操作は、タスク 8.4・8.5 でこのファイルに足す。
+//  タスク 8.4 で、アルバムの操作の約束（ID で読む・名前で探す・作る）と、それを門を通して呼ぶ側を足した。
+//  写真を加える・外すの操作は、タスク 8.5 で同じ約束に足す。
 //
 //  - このファイルは Foundation と UIKit だけを import する（UIKit は縮小画像の UIImage と CGSize のため）。
 //    Photos は import しない（約束の型に PHAsset・位置情報が出ないようにするため・2.8）
@@ -158,6 +159,99 @@ struct SkyPhotoLibraryReader<Backend: SkyPhotoKitReadingBackend>: SkyPhotoLibrar
         // 門のエラー（許可が足りない）は「出せる縮小画像が無い」として nil にする
         try? await gate.callPhotoKit { backend in
             await backend.fetchThumbnail(for: id, pixelSize: pixelSize)
+        }
+    }
+}
+
+// MARK: - アルバムの操作
+
+/// 専用アルバムの今の様子（8.3・8.13・8.16）。名前は写真アプリで変えられた今の名前（8.12）
+///
+/// - memberIDs は、アルバムに入っている写真の識別子（非表示にしただけの写真も入れる）
+/// - 名前は伏せない（14.6 の一覧に名前は無い）。ログに補間しないのは呼び手の決まり（設計の Monitoring の行）
+struct SkyAlbumSnapshot: Equatable, Sendable {
+    let id: SkyAlbumID
+    let title: String
+    let memberIDs: Set<SkyPhotoID>
+}
+
+/// 名前で探したアルバムの要約（8.6 で、使うか新しく作るかを選ばせるため）
+///
+/// - photoCount は、中身と同じ条件で取り出した数（目安の数 estimatedAssetCount は使わない）
+struct SkyAlbumSummary: Equatable, Sendable {
+    let id: SkyAlbumID
+    let title: String
+    let photoCount: Int
+}
+
+/// 専用アルバムの操作（8.1・8.3〜8.7・8.21）。本物は SkyPhotoLibraryAssembly.liveAlbums()
+///
+/// タスク 8.4 で足したのは album・albums・createAlbum の 3 つ。写真を加える・外すはタスク 8.5 で足す。
+/// - フォルダを作る操作・ほかのアルバムの名前や中身を変える操作・アルバムを消す操作を持たない（8.5・8.21・9.4）
+/// - 名前で探す操作は、アルバム ID が無いときに同じ名前を見つけるためだけに使う（8.6）。
+///   名前の一致だけで使うかは呼び手（出口）の決まりで、ここでは使わない（8.4）
+protocol SkyAlbumAccessing: Sendable {
+    /// アルバム ID で専用アルバムを読む（8.3・8.7）
+    /// - Returns: 全写真の許可があって、その ID の通常のアルバムがライブラリに無いときだけ nil（8.8）
+    /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。nil に直さない
+    ///   （nil は「消えた」の意味になり、消えたことの表示と作り直しへ進んでしまうため）
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot?
+    /// 名前が同じ通常のアルバムを探す（8.6・8.7）。取り出した順のまま返す
+    /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。空の配列に直さない
+    ///   （空の配列は「同じ名前が無い」の意味になり、作る側へ進んでしまうため）
+    func albums(titled title: String) async throws -> [SkyAlbumSummary]
+    /// 通常のアルバムを 1 つ作り、仮の印から取り出したアルバム ID を返す（8.1）。写真は加えない
+    /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。作れなければ createFailed(種類)
+    func createAlbum(titled title: String) async throws -> SkyAlbumID
+}
+
+/// PhotoKit を呼ぶ側の、アルバムの操作の約束。門の中でだけ呼ばれる（呼ぶのは SkyAlbumAccessor だけ）
+protocol SkyPhotoKitAlbumBackend: Sendable {
+    /// ID でアルバムを読む（許可は門が確かめ済み）
+    func fetchAlbum(id: SkyAlbumID) -> SkyAlbumSnapshot?
+    /// 名前が同じ通常のアルバムを探す（許可は門が確かめ済み）
+    func fetchAlbums(titled title: String) -> [SkyAlbumSummary]
+    /// 1 回の変更でアルバムを作り、仮の印の識別子をそのまま返す（許可は門が確かめ済み）
+    /// - Returns: 変更の処理が印を残さなかったら nil
+    /// - Throws: PhotoKit のエラーをそのまま（本機能の種類に直すのは SkyAlbumAccessor）
+    func performAlbumCreation(titled title: String) async throws -> String?
+}
+
+/// アルバムの操作を、門（SkyPhotoKitGate）を通して呼ぶ側
+///
+/// - どの操作も、門の callPhotoKit の中でだけ PhotoKit を呼ぶ側に触れる
+/// - 門のエラーはそのまま投げる（nil・空の配列・createFailed に直さない）
+/// - 作るときの PhotoKit のエラーは、門の処理の中で createFailed(種類) に直す（門のエラーを包まないため）。
+///   仮の印が無い・空なら createFailed(other)。頼み直さない（2 つ目のアルバムを作らないため）
+struct SkyAlbumAccessor<Backend: SkyPhotoKitAlbumBackend>: SkyAlbumAccessing {
+    /// 門。PhotoKit を呼ぶ側は門の中にしまい込み、この型には持たない
+    private let gate: SkyPhotoKitGate<Backend>
+
+    init(permission: any SkyLibraryPermissionProviding, backend: Backend) {
+        gate = SkyPhotoKitGate(permission: permission, backend: backend)
+    }
+
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        try await gate.callPhotoKit { backend in backend.fetchAlbum(id: id) }
+    }
+
+    func albums(titled title: String) async throws -> [SkyAlbumSummary] {
+        try await gate.callPhotoKit { backend in backend.fetchAlbums(titled: title) }
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        try await gate.callPhotoKit { backend in
+            let placeholder: String?
+            do {
+                placeholder = try await backend.performAlbumCreation(titled: title)
+            } catch {
+                // PhotoKit のエラーは種類だけにする（14.3）。ここは門を通った後なので、門のエラーは来ない
+                throw SkyAlbumError.createFailed(SkyPhotoKitFailure(error))
+            }
+            guard let raw = placeholder, !raw.isEmpty else {
+                throw SkyAlbumError.createFailed(.other)
+            }
+            return SkyAlbumID(rawValue: raw)
         }
     }
 }

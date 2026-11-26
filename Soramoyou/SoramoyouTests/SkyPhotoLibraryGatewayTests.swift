@@ -2,7 +2,7 @@
 //  SkyPhotoLibraryGatewayTests.swift ⭐️
 //  SoramoyouTests
 //
-//  空写真の自動アルバムの、許可の口と PhotoKit を呼ぶ前の門のテスト（Kiro sky-photo-auto-album タスク 8.1・8.2）
+//  空写真の自動アルバムの、許可の口と PhotoKit を呼ぶ前の門のテスト（Kiro sky-photo-auto-album タスク 8.1〜8.4）
 //
 //  - 本物の許可の口（PhotoKitSkyLibraryPermission）と PhotoKit は呼ばない。
 //    テストはアプリの中で動くので、触ると OS の許可の画面で止まりうる
@@ -13,9 +13,12 @@
 //    偽物の許可の口をこのファイルで使い回すため、同じファイルに置く
 //  - タスク 8.3 で、画像を取り出す操作（判定用の画像・縮小画像）が門を通るかのテスト（SkyPhotoLibraryImageReaderTests）を
 //    足した。8.2 の確かめは「投げる」「識別子の並びを返す」が前提なので、別の確かめにした
+//  - タスク 8.4 で、アルバムの操作（ID で読む・名前で探す・作る）が門を通るかのテスト（SkyAlbumAccessorTests）を足した。
+//    アルバムの操作は別の約束（SkyAlbumAccessing）なので、偽物と確かめも別にした（偽物の許可の口は使い回す）
 //
 
 import Foundation
+import Photos
 @testable import Soramoyou
 import UIKit
 import XCTest
@@ -1243,5 +1246,805 @@ private struct ThumbnailAlsoFetchingReader: ForwardsListOperations {
 
     func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
         await gated.thumbnail(for: id, pixelSize: pixelSize)
+    }
+}
+
+// MARK: - アルバムの操作のテスト（タスク 8.4）
+
+/// アルバムの操作（ID で読む・名前で探す・作る）が、どれも門を通って PhotoKit を呼ぶかのテスト
+///
+/// - 全写真でない 4 つの状態で、どの操作も PhotoKit を呼ぶ側を 1 度も呼ばず、許可を求めず、
+///   permissionInsufficient(その状態) を投げる（nil・空の配列・createFailed に直さない・4.4・4.8・8.8）
+/// - 全写真の許可では、その操作の側を 1 回だけ呼び、引数と値をそのまま渡す
+/// - 全写真の許可で「無い」ときは、nil・空の配列を、投げずにそのまま返す（8.8）
+/// - 作るときの PhotoKit のエラーは createFailed(種類) に直し、仮の印が無ければ createFailed(other)。頼み直さない
+/// - 陽性対照は、確かめのどの行も、どれかの陽性対照で赤になるようにする
+final class SkyAlbumAccessorTests: XCTestCase {
+    /// 全写真でない 4 つの状態（4.4・4.8）
+    private static let nonFullStates: [SkyLibraryAuthorization] = [.notDetermined, .restricted, .denied, .limited]
+
+    // MARK: - 確かめ（本物にも、壊した作りにも同じものを掛ける）
+
+    /// 全写真でない状態ごと・操作ごとに 1 回呼び、決まりを破った点を集める（空なら守れている）
+    private func blockingViolations(_ make: AlbumAccessorFactory) async -> [String] {
+        var problems: [String] = []
+        for operation in AlbumOperation.allCases {
+            for state in Self.nonFullStates {
+                let permission = FakePermission([state])
+                let backend = RecordingAlbumBackend()
+                let accessor = make(permission, backend)
+                let result = await operation.invoke(on: accessor)
+                let name = "\(operation.rawValue)/\(state.rawValue)"
+                if backend.calls != 0 { problems.append("\(name): PhotoKit を呼んだ") }
+                if permission.requests != 0 { problems.append("\(name): 許可を求めた") }
+                if result != .thrown(.permissionInsufficient(state)) { problems.append("\(name): 止めたときの値でない") }
+                if permission.reads != 1 { problems.append("\(name): 許可を読んだ回数が 1 でない") }
+            }
+        }
+        return problems
+    }
+
+    /// 全写真の許可で操作ごとに 1 回呼び、決まりを破った点を集める
+    /// - その操作の側を 1 回だけ呼び、ほかの操作の側を呼ばない（作る前に名前で探して止める作りを見分けるため）
+    /// - 引数（ID・名前）と、PhotoKit の側が返した値をそのまま渡す
+    /// - 許可を求めない・許可を 1 回だけ読む
+    private func passThroughViolations(_ make: AlbumAccessorFactory) async -> [String] {
+        var problems: [String] = []
+        for operation in AlbumOperation.allCases {
+            let permission = FakePermission([.authorized])
+            let backend = RecordingAlbumBackend()
+            let accessor = make(permission, backend)
+            let result = await operation.invoke(on: accessor)
+            let name = operation.rawValue
+            if backend.calls(of: operation) != 1 { problems.append("\(name): PhotoKit の側を 1 回だけ呼んでいない") }
+            if backend.calls != backend.calls(of: operation) { problems.append("\(name): ほかの操作の側を呼んだ") }
+            if !backend.receivedExpectedArgument(of: operation) { problems.append("\(name): 引数がそのまま渡らない") }
+            if result != operation.expectedValue { problems.append("\(name): 値がそのまま返らない") }
+            if permission.requests != 0 { problems.append("\(name): 許可を求めた") }
+            if permission.reads != 1 { problems.append("\(name): 許可を読んだ回数が 1 でない") }
+        }
+        return problems
+    }
+
+    /// 全写真の許可で、PhotoKit の側が「無い」を返したときに読む・探すを 1 回ずつ呼び、決まりを破った点を集める（8.8）
+    private func absenceViolations(_ make: AlbumAccessorFactory) async -> [String] {
+        var problems: [String] = []
+        let permission = FakePermission([.authorized])
+        let backend = RecordingAlbumBackend(album: nil, albums: [])
+        let accessor = make(permission, backend)
+        if await AlbumOperation.album.invoke(on: accessor) != .album(nil) {
+            problems.append("album: 無いときに nil を返さない")
+        }
+        if await AlbumOperation.albums.invoke(on: accessor) != .albums([]) {
+            problems.append("albums: 無いときに空の配列を返さない")
+        }
+        return problems
+    }
+
+    /// 全写真の許可で、作るときの失敗の見本を 1 つずつ流し、決まりを破った点を集める
+    /// - PhotoKit のエラーは createFailed(種類) に、仮の印が無い・空なら createFailed(other) にする
+    /// - 作る頼みは 1 回だけ（頼み直すと、2 つ目のアルバムができうる）・許可を 1 回だけ読む
+    private func creationFailureViolations(_ make: AlbumAccessorFactory) async -> [String] {
+        var problems: [String] = []
+        for sample in CreationFailureSample.all {
+            let permission = FakePermission([.authorized])
+            let backend = RecordingAlbumBackend(creation: sample.creation)
+            let accessor = make(permission, backend)
+            let result = await AlbumOperation.createAlbum.invoke(on: accessor)
+            if result != .thrown(sample.expected) { problems.append("\(sample.name): 返したエラーがちがう") }
+            if backend.calls(of: .createAlbum) != 1 { problems.append("\(sample.name): 作る頼みが 1 回でない") }
+            if permission.reads != 1 { problems.append("\(sample.name): 許可を読んだ回数が 1 でない") }
+        }
+        return problems
+    }
+
+    // MARK: - 本物
+
+    func testAlbumAccessorNeverCallsPhotoKitOrRequestsAccessUnlessFullAccess() async {
+        let problems = await blockingViolations(RealAlbumAccessor.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testAlbumAccessorPassesArgumentsAndValuesThroughWithFullAccess() async {
+        let problems = await passThroughViolations(RealAlbumAccessor.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testAlbumAccessorReturnsNilAndEmptyWhenMissingWithFullAccess() async {
+        let problems = await absenceViolations(RealAlbumAccessor.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testAlbumAccessorConvertsCreationFailuresWithoutRetrying() async {
+        let problems = await creationFailureViolations(RealAlbumAccessor.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    // MARK: - 陽性対照（止める側）
+
+    /// 陽性対照 A：ID で読む操作だけ門を通さない作りでは、その操作の 4 つの状態だけで破れが出る
+    func testBlockingPositiveControlAUngatedAlbum() async {
+        let problems = await blockingViolations(PartlyUngatedAlbumAccessor.maker(ungated: .album))
+        expectViolations(problems, Self.ungatedProblems(of: .album))
+    }
+
+    /// 陽性対照 B：名前で探す操作だけ門を通さない作り
+    func testBlockingPositiveControlBUngatedAlbums() async {
+        let problems = await blockingViolations(PartlyUngatedAlbumAccessor.maker(ungated: .albums))
+        expectViolations(problems, Self.ungatedProblems(of: .albums))
+    }
+
+    /// 陽性対照 C：作る操作だけ門を通さない作り（全写真でなくてもアルバムができてしまう）
+    func testBlockingPositiveControlCUngatedCreateAlbum() async {
+        let problems = await blockingViolations(PartlyUngatedAlbumAccessor.maker(ungated: .createAlbum))
+        expectViolations(problems, Self.ungatedProblems(of: .createAlbum))
+    }
+
+    /// 陽性対照 D：ID で読む操作で、門のエラーを nil（＝消えた）に直す作り
+    func testBlockingPositiveControlDAlbumGateErrorAsMissing() async {
+        let problems = await blockingViolations(MissingSwallowingAlbumAccessor.make)
+        expectViolations(problems, Self.nonFullStates.map { "album/\($0.rawValue): 止めたときの値でない" })
+    }
+
+    /// 陽性対照 E：名前で探す操作で、門のエラーを空の配列（＝同じ名前が無い）に直す作り
+    func testBlockingPositiveControlEAlbumsGateErrorAsEmpty() async {
+        let problems = await blockingViolations(EmptySwallowingAlbumAccessor.make)
+        expectViolations(problems, Self.nonFullStates.map { "albums/\($0.rawValue): 止めたときの値でない" })
+    }
+
+    /// 陽性対照 F：作る操作で、門のエラーも createFailed に包む作り（許可が変わったことが分からなくなる）
+    func testBlockingPositiveControlFGateErrorWrappedAsCreateFailed() async {
+        let problems = await blockingViolations(WrapAllCreatingAlbumAccessor.make)
+        expectViolations(problems, Self.nonFullStates.map { "createAlbum/\($0.rawValue): 止めたときの値でない" })
+    }
+
+    /// 陽性対照 G：門のエラーの状態を、いつも拒否に取り替える作りでは、拒否のほかの 3 つの状態で破れが出る
+    func testBlockingPositiveControlGStateReplacingAccessor() async {
+        let problems = await blockingViolations(StateReplacingAlbumAccessor.make)
+        let expected = AlbumOperation.allCases.flatMap { operation in
+            Self.nonFullStates.filter { $0 != .denied }.map { "\(operation.rawValue)/\($0.rawValue): 止めたときの値でない" }
+        }
+        expectViolations(problems, expected)
+    }
+
+    /// 陽性対照 H：操作の前に許可を求める作りでは、全写真でない 4 つの状態のどれでも「許可を求めた」が出る
+    func testBlockingPositiveControlHRequestingAccessor() async {
+        let problems = await blockingViolations(RequestingAlbumAccessor.make)
+        let expected = AlbumOperation.allCases.flatMap { operation in
+            Self.nonFullStates.map { "\(operation.rawValue)/\($0.rawValue): 許可を求めた" }
+        }
+        expectViolations(problems, expected)
+    }
+
+    // MARK: - 陽性対照（通す側）
+
+    /// 陽性対照 I：操作の前に許可を求める作りでは、全写真の許可のときも「許可を求めた」が出る
+    func testPassThroughPositiveControlIRequestingAccessor() async {
+        let problems = await passThroughViolations(RequestingAlbumAccessor.make)
+        expectViolations(problems, AlbumOperation.allCases.map { "\($0.rawValue): 許可を求めた" })
+    }
+
+    /// 陽性対照 J：引数を決めた値（決まった ID・設定の専用アルバムの名前）に取り替える作り
+    func testPassThroughPositiveControlJArgumentReplacingAccessor() async {
+        let problems = await passThroughViolations(ArgumentReplacingAlbumAccessor.make)
+        expectViolations(problems, AlbumOperation.allCases.map { "\($0.rawValue): 引数がそのまま渡らない" })
+    }
+
+    /// 陽性対照 K：いつも止める作りでは、全写真の許可でも呼ばず・渡さず・返さず・許可を読まない
+    func testPassThroughPositiveControlKAlwaysBlockingAccessor() async {
+        let problems = await passThroughViolations(AlwaysBlockingAlbumAccessor.make)
+        let expected = AlbumOperation.allCases.flatMap { operation in
+            [
+                "\(operation.rawValue): PhotoKit の側を 1 回だけ呼んでいない",
+                "\(operation.rawValue): 引数がそのまま渡らない",
+                "\(operation.rawValue): 値がそのまま返らない",
+                "\(operation.rawValue): 許可を読んだ回数が 1 でない",
+            ]
+        }
+        expectViolations(problems, expected)
+    }
+
+    /// 陽性対照 L：作る前に同じ名前のアルバムを探し、あれば作らずに止める作り（試作の止め方を持ち込んだ作り）。
+    /// 8.6 では、同じ名前があっても利用者が「新しく作る」を選べる
+    func testPassThroughPositiveControlLCreateRefusesWhenSameTitleExists() async {
+        let problems = await passThroughViolations(SameTitleRefusingAlbumAccessor.make)
+        expectViolations(problems, [
+            "createAlbum: PhotoKit の側を 1 回だけ呼んでいない",
+            "createAlbum: ほかの操作の側を呼んだ",
+            "createAlbum: 引数がそのまま渡らない",
+            "createAlbum: 値がそのまま返らない",
+        ])
+    }
+
+    // MARK: - 陽性対照（無いとき）
+
+    /// 陽性対照 M：ID で読む操作で、無いときの nil を albumMissing に直して投げる作り
+    func testAbsencePositiveControlMMissingAlbumThrows() async {
+        let problems = await absenceViolations(MissingThrowingAlbumAccessor.make)
+        expectViolations(problems, ["album: 無いときに nil を返さない"])
+    }
+
+    /// 陽性対照 N：名前で探す操作で、無いときの空の配列を albumMissing に直して投げる作り
+    func testAbsencePositiveControlNEmptyAlbumsThrows() async {
+        let problems = await absenceViolations(EmptyThrowingAlbumAccessor.make)
+        expectViolations(problems, ["albums: 無いときに空の配列を返さない"])
+    }
+
+    // MARK: - 陽性対照（作るときの失敗）
+
+    /// 陽性対照 O：作るときの PhotoKit のエラーを、直さずにそのまま投げる作り
+    func testCreationPositiveControlORawPhotoKitError() async {
+        let problems = await creationFailureViolations(RebuiltCreatingAlbumAccessor.maker(convert: { $0 }))
+        expectViolations(problems, CreationFailureSample.photoKitErrorNames.map { "\($0): 返したエラーがちがう" })
+    }
+
+    /// 陽性対照 P：作るときの PhotoKit のエラーの種類を落とす作り（いつも createFailed(other)）
+    func testCreationPositiveControlPDropsFailureKind() async {
+        let problems = await creationFailureViolations(
+            RebuiltCreatingAlbumAccessor.maker(convert: { _ in SkyAlbumError.createFailed(.other) })
+        )
+        expectViolations(problems, ["空き容量の不足", "取り消し", "拒否", "中断"].map { "\($0): 返したエラーがちがう" })
+    }
+
+    /// 陽性対照 Q：作るときの PhotoKit のエラーを、加えるときのエラー（addFailed）に直す作り
+    func testCreationPositiveControlQConvertsToAddFailed() async {
+        let problems = await creationFailureViolations(
+            RebuiltCreatingAlbumAccessor.maker(convert: { SkyAlbumError.addFailed(SkyPhotoKitFailure($0)) })
+        )
+        expectViolations(problems, CreationFailureSample.photoKitErrorNames.map { "\($0): 返したエラーがちがう" })
+    }
+
+    /// 陽性対照 R：仮の印が無い・空でも、空の ID を返す作り
+    func testCreationPositiveControlRAcceptsMissingPlaceholder() async {
+        let problems = await creationFailureViolations(
+            RebuiltCreatingAlbumAccessor.maker(makeID: { SkyAlbumID(rawValue: $0 ?? "") })
+        )
+        expectViolations(problems, ["印が無い: 返したエラーがちがう", "印が空: 返したエラーがちがう"])
+    }
+
+    /// 陽性対照 S：作れなかったら 1 回頼み直す作り（失敗が続くと同じエラーになるが、頼みと許可の読みが 2 回になる）
+    func testCreationPositiveControlSRetriesOnce() async {
+        let problems = await creationFailureViolations(RetryingAlbumAccessor.make)
+        let expected = CreationFailureSample.all.flatMap { sample in
+            ["\(sample.name): 作る頼みが 1 回でない", "\(sample.name): 許可を読んだ回数が 1 でない"]
+        }
+        expectViolations(problems, expected)
+    }
+
+    // MARK: - 道具
+
+    /// 本物と同じ「破れなし」の確かめが失敗することと、破れの一覧が壊した所の分だけであることを確かめる
+    private func expectViolations(_ problems: [String], _ expected: [String], line: UInt = #line) {
+        XCTExpectFailure("壊した作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [], line: line)
+        }
+        XCTAssertEqual(problems, expected, line: line)
+    }
+
+    /// 門を通さない操作で出るはずの破れ（陽性対照 A〜C の答え）
+    private static func ungatedProblems(of operation: AlbumOperation) -> [String] {
+        nonFullStates.flatMap { state in
+            [
+                "\(operation.rawValue)/\(state.rawValue): PhotoKit を呼んだ",
+                "\(operation.rawValue)/\(state.rawValue): 止めたときの値でない",
+                "\(operation.rawValue)/\(state.rawValue): 許可を読んだ回数が 1 でない",
+            ]
+        }
+    }
+}
+
+// MARK: - アルバムの操作のテストの道具（このファイルの中だけ）
+
+/// 確かめるアルバムの操作（タスク 8.4）
+private enum AlbumOperation: String, CaseIterable {
+    case album, albums, createAlbum
+
+    /// 渡す ID
+    static let passedID = SkyAlbumID(rawValue: "album-p")
+    /// 渡す名前。設定の専用アルバムの名前と違う値にする（決めた値に取り替える作りを見分けるため）
+    static let passedTitle = "見本の名前"
+
+    /// 操作を 1 回呼び、返った値か投げたエラーを、比べられる形にする
+    func invoke(on accessor: any SkyAlbumAccessing) async -> AlbumResult {
+        do {
+            switch self {
+            case .album:
+                let snapshot = try await accessor.album(id: Self.passedID)
+                return .album(snapshot)
+            case .albums:
+                let summaries = try await accessor.albums(titled: Self.passedTitle)
+                return .albums(summaries)
+            case .createAlbum:
+                let id = try await accessor.createAlbum(titled: Self.passedTitle)
+                return .created(id)
+            }
+        } catch let error as SkyAlbumError {
+            return .thrown(error)
+        } catch {
+            return .thrownOther
+        }
+    }
+
+    /// PhotoKit の側が返した値が、そのまま返ったときの形
+    var expectedValue: AlbumResult {
+        switch self {
+        case .album: .album(RecordingAlbumBackend.snapshotAnswer)
+        case .albums: .albums(RecordingAlbumBackend.summariesAnswer)
+        case .createAlbum: .created(SkyAlbumID(rawValue: RecordingAlbumBackend.placeholderAnswer))
+        }
+    }
+}
+
+/// アルバムの操作の結果を、比べられる形にしたもの（本機能のエラーでないエラーは thrownOther）
+private enum AlbumResult: Equatable {
+    case album(SkyAlbumSnapshot?)
+    case albums([SkyAlbumSummary])
+    case created(SkyAlbumID)
+    case thrown(SkyAlbumError)
+    case thrownOther
+}
+
+/// 作るときの失敗の見本（PhotoKit の側の返し方と、返るはずのエラー）
+private struct CreationFailureSample {
+    let name: String
+    let creation: RecordingAlbumBackend.Creation
+    let expected: SkyAlbumError
+
+    /// PhotoKit のエラー（番号の名前は SDK の PHError.h で確かめた）
+    private static func photosError(_ code: PHPhotosError.Code) -> RecordingAlbumBackend.Creation {
+        .failure(NSError(domain: PHPhotosErrorDomain, code: code.rawValue))
+    }
+
+    static let all: [CreationFailureSample] = [
+        CreationFailureSample(name: "空き容量の不足", creation: photosError(.notEnoughSpace), expected: .createFailed(.notEnoughSpace)),
+        CreationFailureSample(name: "取り消し", creation: photosError(.userCancelled), expected: .createFailed(.userCancelled)),
+        CreationFailureSample(name: "拒否", creation: photosError(.accessUserDenied), expected: .createFailed(.accessDenied)),
+        CreationFailureSample(name: "中断", creation: photosError(.operationInterrupted), expected: .createFailed(.operationInterrupted)),
+        CreationFailureSample(name: "そのほかの番号", creation: photosError(.changeNotSupported), expected: .createFailed(.other)),
+        // 番号は空き容量の不足と同じで、ドメインだけがちがう（推測で写さない）
+        CreationFailureSample(
+            name: "ほかのドメイン",
+            creation: .failure(NSError(domain: NSCocoaErrorDomain, code: PHPhotosError.Code.notEnoughSpace.rawValue)),
+            expected: .createFailed(.other)
+        ),
+        CreationFailureSample(name: "印が無い", creation: .placeholder(nil), expected: .createFailed(.other)),
+        CreationFailureSample(name: "印が空", creation: .placeholder(""), expected: .createFailed(.other)),
+    ]
+
+    /// PhotoKit がエラーを投げる見本の名前（印の見本を除く）
+    static var photoKitErrorNames: [String] {
+        all.compactMap { sample in
+            if case .failure = sample.creation { return sample.name }
+            return nil
+        }
+    }
+}
+
+/// 偽物の許可の口と、記録する PhotoKit の側から、確かめるアルバムの操作を作る
+private typealias AlbumAccessorFactory = (FakePermission, RecordingAlbumBackend) -> any SkyAlbumAccessing
+
+/// 本物のアルバムの操作（SkyAlbumAccessor）を作る
+private enum RealAlbumAccessor {
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        SkyAlbumAccessor(permission: permission, backend: backend)
+    }
+}
+
+/// PhotoKit を呼ぶ側の偽物（アルバムの操作）。操作ごとに呼ばれた回数と受け取った引数を記録し、決まった値を返す
+private final class RecordingAlbumBackend: SkyPhotoKitAlbumBackend, @unchecked Sendable {
+    /// ID で読んだときに返す値
+    static let snapshotAnswer = SkyAlbumSnapshot(
+        id: SkyAlbumID(rawValue: "album-a"),
+        title: "見本のアルバム",
+        memberIDs: [SkyPhotoID(rawValue: "photo-m"), SkyPhotoID(rawValue: "photo-n")]
+    )
+    /// 名前で探したときに返す値（同じ名前が 2 つ）
+    static let summariesAnswer = [
+        SkyAlbumSummary(id: SkyAlbumID(rawValue: "album-s1"), title: "見本のアルバム", photoCount: 3),
+        SkyAlbumSummary(id: SkyAlbumID(rawValue: "album-s2"), title: "見本のアルバム", photoCount: 0),
+    ]
+    /// 作ったときに返す仮の印の識別子
+    static let placeholderAnswer = "album-created"
+
+    /// 作るときの返し方
+    enum Creation {
+        case placeholder(String?)
+        case failure(Error)
+    }
+
+    private let albumValue: SkyAlbumSnapshot?
+    private let albumsValue: [SkyAlbumSummary]
+    private let creation: Creation
+
+    private let lock = NSLock()
+    private var albumCount = 0
+    private var albumsCount = 0
+    private var creationCount = 0
+    private var readIDs: [SkyAlbumID] = []
+    private var searchedTitles: [String] = []
+    private var createdTitles: [String] = []
+
+    init(
+        album: SkyAlbumSnapshot? = RecordingAlbumBackend.snapshotAnswer,
+        albums: [SkyAlbumSummary] = RecordingAlbumBackend.summariesAnswer,
+        creation: Creation = .placeholder(RecordingAlbumBackend.placeholderAnswer)
+    ) {
+        albumValue = album
+        albumsValue = albums
+        self.creation = creation
+    }
+
+    /// どの操作の側でも、呼ばれた回数の合計
+    var calls: Int { lock.withLock { albumCount + albumsCount + creationCount } }
+
+    /// その操作の側が呼ばれた回数
+    func calls(of operation: AlbumOperation) -> Int {
+        lock.withLock {
+            switch operation {
+            case .album: albumCount
+            case .albums: albumsCount
+            case .createAlbum: creationCount
+            }
+        }
+    }
+
+    /// その操作の側が、渡した引数をそのまま受け取ったか（1 回だけ呼ばれたときに見る）
+    func receivedExpectedArgument(of operation: AlbumOperation) -> Bool {
+        lock.withLock {
+            switch operation {
+            case .album: readIDs == [AlbumOperation.passedID]
+            case .albums: searchedTitles == [AlbumOperation.passedTitle]
+            case .createAlbum: createdTitles == [AlbumOperation.passedTitle]
+            }
+        }
+    }
+
+    func fetchAlbum(id: SkyAlbumID) -> SkyAlbumSnapshot? {
+        lock.withLock {
+            albumCount += 1
+            readIDs.append(id)
+        }
+        return albumValue
+    }
+
+    func fetchAlbums(titled title: String) -> [SkyAlbumSummary] {
+        lock.withLock {
+            albumsCount += 1
+            searchedTitles.append(title)
+        }
+        return albumsValue
+    }
+
+    func performAlbumCreation(titled title: String) async throws -> String? {
+        lock.withLock {
+            creationCount += 1
+            createdTitles.append(title)
+        }
+        switch creation {
+        case let .placeholder(identifier):
+            return identifier
+        case let .failure(error):
+            throw error
+        }
+    }
+}
+
+// MARK: - 壊したアルバムの操作（陽性対照・このファイルの中だけ）
+
+/// 壊した作りで、取り替えない操作を本物へそのまま渡すための形
+private protocol ForwardsAlbumOperations: SkyAlbumAccessing {
+    var gated: SkyAlbumAccessor<RecordingAlbumBackend> { get }
+}
+
+extension ForwardsAlbumOperations {
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        try await gated.album(id: id)
+    }
+
+    func albums(titled title: String) async throws -> [SkyAlbumSummary] {
+        try await gated.albums(titled: title)
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        try await gated.createAlbum(titled: title)
+    }
+}
+
+/// 陽性対照 A〜C：1 つの操作だけ門を通さず、PhotoKit の側を直に呼ぶ作り
+private struct PartlyUngatedAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+    let backend: RecordingAlbumBackend
+    let ungated: AlbumOperation
+
+    static func maker(ungated: AlbumOperation) -> AlbumAccessorFactory {
+        { permission, backend in
+            PartlyUngatedAlbumAccessor(
+                gated: SkyAlbumAccessor(permission: permission, backend: backend),
+                backend: backend,
+                ungated: ungated
+            )
+        }
+    }
+
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        if ungated == .album { return backend.fetchAlbum(id: id) }
+        return try await gated.album(id: id)
+    }
+
+    func albums(titled title: String) async throws -> [SkyAlbumSummary] {
+        if ungated == .albums { return backend.fetchAlbums(titled: title) }
+        return try await gated.albums(titled: title)
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        if ungated == .createAlbum {
+            return try await SkyAlbumID(rawValue: backend.performAlbumCreation(titled: title) ?? "")
+        }
+        return try await gated.createAlbum(titled: title)
+    }
+}
+
+/// 陽性対照 D：ID で読む操作で、門のエラー（許可が足りない）を nil に直す作り
+private struct MissingSwallowingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        MissingSwallowingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        do {
+            return try await gated.album(id: id)
+        } catch let error as SkyAlbumError {
+            if case .permissionInsufficient = error { return nil }
+            throw error
+        }
+    }
+}
+
+/// 陽性対照 E：名前で探す操作で、門のエラー（許可が足りない）を空の配列に直す作り
+private struct EmptySwallowingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        EmptySwallowingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func albums(titled title: String) async throws -> [SkyAlbumSummary] {
+        do {
+            return try await gated.albums(titled: title)
+        } catch let error as SkyAlbumError {
+            if case .permissionInsufficient = error { return [] }
+            throw error
+        }
+    }
+}
+
+/// 陽性対照 F：作る操作で、門の外でエラーを受け、門のエラーも createFailed に包む作り
+private struct WrapAllCreatingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+    let gate: SkyPhotoKitGate<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        WrapAllCreatingAlbumAccessor(
+            gated: SkyAlbumAccessor(permission: permission, backend: backend),
+            gate: SkyPhotoKitGate(permission: permission, backend: backend)
+        )
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        do {
+            return try await gate.callPhotoKit { backend in
+                guard let raw = try await backend.performAlbumCreation(titled: title), !raw.isEmpty else {
+                    throw SkyAlbumError.createFailed(.other)
+                }
+                return SkyAlbumID(rawValue: raw)
+            }
+        } catch {
+            throw SkyAlbumError.createFailed(SkyPhotoKitFailure(error))
+        }
+    }
+}
+
+/// 陽性対照 G：どの操作でも、門のエラーの状態をいつも拒否に取り替える作り
+private struct StateReplacingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        StateReplacingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        try await Self.replacingState { try await gated.album(id: id) }
+    }
+
+    func albums(titled title: String) async throws -> [SkyAlbumSummary] {
+        try await Self.replacingState { try await gated.albums(titled: title) }
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        try await Self.replacingState { try await gated.createAlbum(titled: title) }
+    }
+
+    private static func replacingState<T>(_ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch let error as SkyAlbumError {
+            if case .permissionInsufficient = error { throw SkyAlbumError.permissionInsufficient(.denied) }
+            throw error
+        }
+    }
+}
+
+/// 陽性対照 H・I：どの操作の前にも、いつも全写真の許可を求めてから門を通す作り
+private struct RequestingAlbumAccessor: ForwardsAlbumOperations {
+    let permission: FakePermission
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        RequestingAlbumAccessor(permission: permission, gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        _ = await permission.requestFullAccess()
+        return try await gated.album(id: id)
+    }
+
+    func albums(titled title: String) async throws -> [SkyAlbumSummary] {
+        _ = await permission.requestFullAccess()
+        return try await gated.albums(titled: title)
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        _ = await permission.requestFullAccess()
+        return try await gated.createAlbum(titled: title)
+    }
+}
+
+/// 陽性対照 J：引数を、渡された値でなく決めた値（決まった ID・設定の専用アルバムの名前）に取り替えて呼ぶ作り
+private struct ArgumentReplacingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    /// 設定の専用アルバムの名前（渡す名前の見本と違う）
+    private static let decidedTitle = SkyAlbumConfiguration.decided(runsIOS17OrLater: true).albumTitle
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        ArgumentReplacingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func album(id _: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        try await gated.album(id: SkyAlbumID(rawValue: "album-fixed"))
+    }
+
+    func albums(titled _: String) async throws -> [SkyAlbumSummary] {
+        try await gated.albums(titled: Self.decidedTitle)
+    }
+
+    func createAlbum(titled _: String) async throws -> SkyAlbumID {
+        try await gated.createAlbum(titled: Self.decidedTitle)
+    }
+}
+
+/// 陽性対照 K：許可を読まず、PhotoKit の側も呼ばずに、いつも止めたときの値を投げる作り
+private struct AlwaysBlockingAlbumAccessor: SkyAlbumAccessing {
+    static func make(_: FakePermission, _: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        AlwaysBlockingAlbumAccessor()
+    }
+
+    func album(id _: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+
+    func albums(titled _: String) async throws -> [SkyAlbumSummary] {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+
+    func createAlbum(titled _: String) async throws -> SkyAlbumID {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+}
+
+/// 陽性対照 L：作る前に同じ名前のアルバムを探し、あれば作らずに止める作り（試作の止め方）
+private struct SameTitleRefusingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        SameTitleRefusingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        let sameTitled = try await gated.albums(titled: title)
+        guard sameTitled.isEmpty else { throw SkyAlbumError.createFailed(.other) }
+        return try await gated.createAlbum(titled: title)
+    }
+}
+
+/// 陽性対照 M：ID で読む操作で、無いときの nil を albumMissing に直して投げる作り
+private struct MissingThrowingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        MissingThrowingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        guard let snapshot = try await gated.album(id: id) else { throw SkyAlbumError.albumMissing }
+        return snapshot
+    }
+}
+
+/// 陽性対照 N：名前で探す操作で、無いときの空の配列を albumMissing に直して投げる作り
+private struct EmptyThrowingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        EmptyThrowingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func albums(titled title: String) async throws -> [SkyAlbumSummary] {
+        let summaries = try await gated.albums(titled: title)
+        guard !summaries.isEmpty else { throw SkyAlbumError.albumMissing }
+        return summaries
+    }
+}
+
+/// 陽性対照 O〜R：作る操作を門の中で組み直し、エラーの直し方か ID の取り出し方だけを取り替えた作り
+/// （取り替えない方は本物と同じ形）
+private struct RebuiltCreatingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+    let gate: SkyPhotoKitGate<RecordingAlbumBackend>
+    let convert: @Sendable (Error) -> Error
+    let makeID: @Sendable (String?) throws -> SkyAlbumID
+
+    /// 本物と同じエラーの直し方
+    static let realConvert: @Sendable (Error) -> Error = { SkyAlbumError.createFailed(SkyPhotoKitFailure($0)) }
+    /// 本物と同じ ID の取り出し方
+    static let realMakeID: @Sendable (String?) throws -> SkyAlbumID = { placeholder in
+        guard let raw = placeholder, !raw.isEmpty else { throw SkyAlbumError.createFailed(.other) }
+        return SkyAlbumID(rawValue: raw)
+    }
+
+    static func maker(
+        convert: @escaping @Sendable (Error) -> Error = RebuiltCreatingAlbumAccessor.realConvert,
+        makeID: @escaping @Sendable (String?) throws -> SkyAlbumID = RebuiltCreatingAlbumAccessor.realMakeID
+    ) -> AlbumAccessorFactory {
+        { permission, backend in
+            RebuiltCreatingAlbumAccessor(
+                gated: SkyAlbumAccessor(permission: permission, backend: backend),
+                gate: SkyPhotoKitGate(permission: permission, backend: backend),
+                convert: convert,
+                makeID: makeID
+            )
+        }
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        try await gate.callPhotoKit { backend in
+            let placeholder: String?
+            do {
+                placeholder = try await backend.performAlbumCreation(titled: title)
+            } catch {
+                throw convert(error)
+            }
+            return try makeID(placeholder)
+        }
+    }
+}
+
+/// 陽性対照 S：作れなかった（createFailed）ら、1 回だけ頼み直す作り
+private struct RetryingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        RetryingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        do {
+            return try await gated.createAlbum(titled: title)
+        } catch let error as SkyAlbumError {
+            guard case .createFailed = error else { throw error }
+            return try await gated.createAlbum(titled: title)
+        }
     }
 }

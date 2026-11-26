@@ -2,11 +2,12 @@
 //  PhotoKitSkyLibrary.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの、本物の PhotoKit を呼ぶ側（Kiro sky-photo-auto-album タスク 8.1〜8.3・設計の「PhotoKitの窓口」の節）
+//  空写真の自動アルバムの、本物の PhotoKit を呼ぶ側（Kiro sky-photo-auto-album タスク 8.1〜8.4・設計の「PhotoKitの窓口」の節）
 //
 //  タスク 8.1 で作ったのは、本物の許可の口。タスク 8.2 で、写真を読む操作（スキャンの対象・今もある写真）と、
 //  本物の組み立ての口を足した。タスク 8.3 で、判定用の画像と縮小画像を取り出す操作を足した。
-//  アルバム・書き込みの操作は、タスク 8.4・8.5 でこのファイルに足す
+//  タスク 8.4 で、アルバムの操作（ID で読む・名前で探す・作る）を足した。写真を加える・外すの操作は、
+//  タスク 8.5 でこのファイルに足す
 //  （足す操作は、SkyPhotoLibraryGateway.swift の門 SkyPhotoKitGate を通して呼ばれる形にする）。
 //
 //  - 本物の許可の口と、写真ライブラリを読む本物の操作は、単体テストでは呼ばない
@@ -17,8 +18,11 @@
 //    頼む操作を引数で受けるので、単体テストでは偽物の頼み方で呼ぶ
 //  - 判定用の画像と縮小画像は、PHImageManager から受け取ってメモリの上で渡すだけで、端末に保存しない
 //    （キャッシュの管理者も使わない・7.11・14.5）
-//  - 本物の読む操作（PhotoKitSkyLibraryReadingBackend）はこのファイルの外から作れない。外へ出すのは、
-//    組み立ての口（SkyPhotoLibraryAssembly）が門で包んだ読み手だけ（門を通さずに PhotoKit に触れないため）
+//  - アルバムの種類と名前で選ぶ規則（SkyAlbumFetchRules）も、取り出した行から選ぶだけで写真ライブラリに触れない
+//  - 本物の読む操作（PhotoKitSkyLibraryReadingBackend）とアルバムの操作（PhotoKitSkyAlbumBackend）は、
+//    このファイルの外から作れない。外へ出すのは、組み立ての口（SkyPhotoLibraryAssembly）が門で包んだ側だけ
+//    （門を通さずに PhotoKit に触れないため）
+//  - アルバムの操作は、作るだけ。フォルダの頼み・名前の書き換え・アルバムの削除は持たない（8.5・8.21・9.4）
 //  - 許可は全写真（.readWrite）の段で読む・求める。写真の保存で使う既存の .addOnly には触れない（4.18）
 //
 
@@ -303,6 +307,55 @@ enum SkyImageFetchRules {
     }
 }
 
+// MARK: - アルバムを選ぶ規則（写真ライブラリに触れない・単体テストで呼ぶ）
+
+/// 専用アルバムとして扱うアルバムの種類と、名前・ID で選ぶ規則（8.3〜8.7）
+///
+/// SDK のヘッダー（PHAssetCollection.h・PHCollection.h・PhotosTypes.h）で確かめたこと（2026-11-26）：
+/// - ID での取得は、種類を識別子から推し量る（通常のアルバム以外も返りうる）
+/// - 名前（localizedTitle）は nil がありうる
+/// - 通常のアルバムは .album・.albumRegular。共有アルバム（.albumCloudShared）・同期したアルバム・
+///   取り込んだアルバム・スマートアルバムは別の種類
+enum SkyAlbumFetchRules {
+    /// 名前で探すときに取り出すアルバムの種類（通常のアルバムだけ）
+    static let searchedType: PHAssetCollectionType = .album
+    static let searchedSubtype: PHAssetCollectionSubtype = .albumRegular
+
+    /// 取り出した 1 つのアルバムの行（識別子・名前・種類だけ。中身の写真は持たない）
+    struct Row: Equatable, Sendable {
+        let id: SkyAlbumID
+        let title: String?
+        let type: PHAssetCollectionType
+        let subtype: PHAssetCollectionSubtype
+    }
+
+    /// 専用アルバムとして扱える種類か（通常のアルバムだけ）
+    /// 取り出す引数で絞っても、行を受けるここでも見る（ID での取得は種類で絞れないため）
+    static func isRegularAlbum(_ row: Row) -> Bool {
+        row.type == searchedType && row.subtype == searchedSubtype
+    }
+
+    /// ID で取り出した行から、その ID の通常のアルバムを選ぶ（8.7）。無ければ nil（8.8）
+    static func album(_ id: SkyAlbumID, in rows: [Row]) -> Row? {
+        rows.first { $0.id == id && isRegularAlbum($0) }
+    }
+
+    /// 取り出した行から、名前が同じ通常のアルバムを、取り出した順のまま全部選ぶ（8.6・8.7）
+    ///
+    /// - 比べ方は Swift の文字列の == だけ（見た目が同じ合成済み・分解済みの文字は同じにする）。
+    ///   大文字と小文字・全角と半角・前後の空白は同じにしない。前方一致・部分一致も使わない
+    /// - 名前が nil の行は、どの名前とも同じにしない
+    /// - 同じ名前が複数あっても全部返す（どれを使うかは利用者が選ぶ・8.6）
+    static func albums(titled title: String, in rows: [Row]) -> [Row] {
+        rows.filter { isRegularAlbum($0) && $0.title == title }
+    }
+
+    /// 画面に出す今の名前（名前が nil なら空の文字列）
+    static func displayTitle(_ title: String?) -> String {
+        title ?? ""
+    }
+}
+
 // MARK: - 本物の読む操作（このファイルの外から作れない）
 
 /// 本物の PhotoKit で写真を読む側。門の中でだけ呼ばれる（作るのは SkyPhotoLibraryAssembly だけ）
@@ -390,12 +443,109 @@ private final class SkyResumeOnce: @unchecked Sendable {
     }
 }
 
+// MARK: - 本物のアルバムの操作（このファイルの外から作れない）
+
+/// 本物の PhotoKit でアルバムを読む・探す・作る側。門の中でだけ呼ばれる（作るのは SkyPhotoLibraryAssembly だけ）
+///
+/// - 中身の写真と枚数は、今もある写真と同じ条件で取り出す（非表示・バーストの残り・3 つの取り出す元を入れる）。
+///   非表示にしただけの写真を「アルバムから外された」にしないため。静止画には絞らない（アルバムの中身そのまま）
+/// - 作るときは、1 回の変更に作成だけを入れる（写真を加えない・フォルダに入れない・8.21）。
+///   同じ名前のアルバムがあっても止めない（使うか新しく作るかは利用者が選ぶ・8.6）
+private struct PhotoKitSkyAlbumBackend: SkyPhotoKitAlbumBackend {
+    func fetchAlbum(id: SkyAlbumID) -> SkyAlbumSnapshot? {
+        let found = Self.entries(PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id.rawValue], options: nil))
+        guard let row = SkyAlbumFetchRules.album(id, in: found.rows), let collection = found.collections[row.id] else {
+            return nil
+        }
+        return SkyAlbumSnapshot(
+            id: row.id,
+            title: SkyAlbumFetchRules.displayTitle(row.title),
+            memberIDs: Self.memberIDs(of: collection)
+        )
+    }
+
+    func fetchAlbums(titled title: String) -> [SkyAlbumSummary] {
+        // 名前は述語に渡さず、取り出した行から Swift の側で選ぶ（試作と同じ）
+        let found = Self.entries(PHAssetCollection.fetchAssetCollections(
+            with: SkyAlbumFetchRules.searchedType,
+            subtype: SkyAlbumFetchRules.searchedSubtype,
+            options: nil
+        ))
+        return SkyAlbumFetchRules.albums(titled: title, in: found.rows).compactMap { row in
+            guard let collection = found.collections[row.id] else { return nil }
+            return SkyAlbumSummary(
+                id: row.id,
+                title: SkyAlbumFetchRules.displayTitle(row.title),
+                photoCount: PHAsset.fetchAssets(in: collection, options: SkyScanFetchRules.existenceFetchOptions()).count
+            )
+        }
+    }
+
+    func performAlbumCreation(titled title: String) async throws -> String? {
+        let created = SkyCreatedIdentifierBox()
+        try await PHPhotoLibrary.shared().performChanges {
+            // 作成だけ。写真を加えず、フォルダにも入れない（8.21）
+            let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+            // ヘッダーでは、この印の識別子で、変更が終わった後に作ったアルバムを取り出せる
+            created.set(request.placeholderForCreatedAssetCollection.localIdentifier)
+        }
+        return created.value
+    }
+
+    /// 取り出したアルバムを、行（識別子・名前・種類）と、識別子からアルバムを引く表にする
+    private static func entries(
+        _ result: PHFetchResult<PHAssetCollection>
+    ) -> (rows: [SkyAlbumFetchRules.Row], collections: [SkyAlbumID: PHAssetCollection]) {
+        var rows: [SkyAlbumFetchRules.Row] = []
+        var collections: [SkyAlbumID: PHAssetCollection] = [:]
+        result.enumerateObjects { collection, _, _ in
+            let id = SkyAlbumID(rawValue: collection.localIdentifier)
+            rows.append(SkyAlbumFetchRules.Row(
+                id: id,
+                title: collection.localizedTitle,
+                type: collection.assetCollectionType,
+                subtype: collection.assetCollectionSubtype
+            ))
+            collections[id] = collection
+        }
+        return (rows, collections)
+    }
+
+    /// アルバムの中身の写真の識別子（今もある写真と同じ条件）
+    private static func memberIDs(of collection: PHAssetCollection) -> Set<SkyPhotoID> {
+        let assets = PHAsset.fetchAssets(in: collection, options: SkyScanFetchRules.existenceFetchOptions())
+        var ids: Set<SkyPhotoID> = []
+        assets.enumerateObjects { asset, _, _ in
+            ids.insert(SkyPhotoID(rawValue: asset.localIdentifier))
+        }
+        return ids
+    }
+}
+
+/// 変更の処理の中から、作ったアルバムの仮の印の識別子を外へ渡す箱（ロックで守る）。
+/// 前例は Persistence/PhotoKitAdapter.swift の ErrorBox と、試作の LabValueBox
+private final class SkyCreatedIdentifierBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: String?
+
+    var value: String? { lock.withLock { stored } }
+
+    func set(_ identifier: String) {
+        lock.withLock { stored = identifier }
+    }
+}
+
 // MARK: - 本物の組み立て（ここ 1 か所）
 
-/// 本物の窓口を組む口。PhotoKit を呼ぶ側はここで作って門に預け、外へは門で包んだ読み手だけを返す
+/// 本物の窓口を組む口。PhotoKit を呼ぶ側はここで作って門に預け、外へは門で包んだ側だけを返す
 enum SkyPhotoLibraryAssembly {
     /// 本物の読み手（使うのはスキャン・タスク 9 から）
     static func liveReader() -> any SkyPhotoLibraryReading {
         SkyPhotoLibraryReader(permission: PhotoKitSkyLibraryPermission(), backend: PhotoKitSkyLibraryReadingBackend())
+    }
+
+    /// 本物のアルバムの操作（使うのは出口・タスク 12 から）
+    static func liveAlbums() -> any SkyAlbumAccessing {
+        SkyAlbumAccessor(permission: PhotoKitSkyLibraryPermission(), backend: PhotoKitSkyAlbumBackend())
     }
 }
