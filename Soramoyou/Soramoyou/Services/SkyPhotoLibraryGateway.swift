@@ -2,13 +2,14 @@
 //  SkyPhotoLibraryGateway.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの PhotoKit の窓口（Kiro sky-photo-auto-album タスク 8.1〜8.4・設計の「PhotoKitの窓口」の節）
+//  空写真の自動アルバムの PhotoKit の窓口（Kiro sky-photo-auto-album タスク 8.1〜8.5・設計の「PhotoKitの窓口」の節）
 //
 //  タスク 8.1 で作ったのは、許可の口の約束と、PhotoKit を呼ぶ前の門の 2 つ。
 //  タスク 8.2 で、写真を読む操作の約束（スキャンの対象・今もある写真）と、それを門を通して呼ぶ読み手を足した。
 //  タスク 8.3 で、判定用の画像と縮小画像を取り出す操作を、同じ約束と読み手に足した。
 //  タスク 8.4 で、アルバムの操作の約束（ID で読む・名前で探す・作る）と、それを門を通して呼ぶ側を足した。
-//  写真を加える・外すの操作は、タスク 8.5 で同じ約束に足す。
+//  タスク 8.5 で、写真を加える・外す操作（書く直前と直後の変更履歴の印つき）を同じ約束に足し、
+//  変更履歴の今の印を読む操作の約束と、それを門を通して呼ぶ側を足した。
 //
 //  - このファイルは Foundation と UIKit だけを import する（UIKit は縮小画像の UIImage と CGSize のため）。
 //    Photos は import しない（約束の型に PHAsset・位置情報が出ないようにするため・2.8）
@@ -184,10 +185,79 @@ struct SkyAlbumSummary: Equatable, Sendable {
     let photoCount: Int
 }
 
-/// 専用アルバムの操作（8.1・8.3〜8.7・8.21）。本物は SkyPhotoLibraryAssembly.liveAlbums()
+// MARK: - 変更履歴の印と書き込みの窓
+
+/// OS の変更履歴の印（PHPersistentChangeToken を NSSecureCoding で固めたバイト・10.11）
 ///
-/// タスク 8.4 で足したのは album・albums・createAlbum の 3 つ。写真を加える・外すはタスク 8.5 で足す。
-/// - フォルダを作る操作・ほかのアルバムの名前や中身を変える操作・アルバムを消す操作を持たない（8.5・8.21・9.4）
+/// - 写真ライブラリの状態の位置を指すだけで、写真やアルバムの識別子・名前を持たない
+/// - 比べるのは固めたバイトどうし（タスク 5.2 の実機では、同じ位置の印は 2 つの比べ方で同じになった）
+struct SkyChangeToken: Equatable, Sendable {
+    let archived: Data
+}
+
+/// 本機能が書き込んだ前後の印と、書き込んだ写真（10.11）。段階1は記録に残すだけで、段階2の差分で使う
+///
+/// - before は書く直前、after は書いた直後に読んだ印
+/// - ids は頼んだ写真の識別子（重なりは 1 つにする）
+/// - タスク 5.2 の実機では、外すときと 1 回目のもう一度の追加で、after の後にも変更が 1 件出た
+///   （窓が自分の書き込みを全部は覆わないことがある。どう扱うかは段階2で決める）
+struct SkySelfWriteWindow: Equatable, Sendable {
+    let before: SkyChangeToken
+    let after: SkyChangeToken
+    let ids: Set<SkyPhotoID>
+}
+
+/// 変更履歴を読む操作（10.9〜10.12・14.3）。本物は SkyPhotoLibraryAssembly.liveHistory()
+///
+/// タスク 8.5 で足したのは currentToken だけ。前の印からの変更を読む操作（changes(since:selfWrites:)）は段階2で足す
+protocol SkyPhotoChangeHistoryReading: Sendable {
+    /// 変更履歴の今の印を読む（初回スキャンの前に記録へ残す・タスク 14.3）
+    /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。印を読めない・固められなければ historyUnavailable
+    func currentToken() async throws -> SkyChangeToken
+}
+
+/// PhotoKit を呼ぶ側の、変更履歴の今の印を読む約束。門の中でだけ呼ばれる
+protocol SkyPhotoKitChangeTokenBackend: Sendable {
+    /// 今の印を読んで固める（許可は門が確かめ済み）
+    /// - Throws: 固められなければそのエラー（本機能の種類に直すのは SkyChangeTokenRead）
+    func currentChangeToken() throws -> SkyChangeToken
+}
+
+/// 印を読むときのエラーを、本機能の historyUnavailable に直す（門の処理の中で使う。門のエラーはここに来ない）
+enum SkyChangeTokenRead {
+    static func read(from backend: some SkyPhotoKitChangeTokenBackend) throws -> SkyChangeToken {
+        do {
+            return try backend.currentChangeToken()
+        } catch {
+            // 詳しい情報は捨てる（14.3）。印が使えないときは、差分でなく全件の突き合わせへ回る（設計の Error Handling）
+            throw SkyAlbumError.historyUnavailable
+        }
+    }
+}
+
+/// 変更履歴の今の印を、門（SkyPhotoKitGate）を通して読む側
+///
+/// - 門のエラーはそのまま投げる（historyUnavailable に直さない。許可が変わったことが分からなくなるため）
+struct SkyPhotoChangeHistoryReader<Backend: SkyPhotoKitChangeTokenBackend>: SkyPhotoChangeHistoryReading {
+    /// 門。PhotoKit を呼ぶ側は門の中にしまい込み、この型には持たない
+    private let gate: SkyPhotoKitGate<Backend>
+
+    init(permission: any SkyLibraryPermissionProviding, backend: Backend) {
+        gate = SkyPhotoKitGate(permission: permission, backend: backend)
+    }
+
+    func currentToken() async throws -> SkyChangeToken {
+        try await gate.callPhotoKit { backend in try SkyChangeTokenRead.read(from: backend) }
+    }
+}
+
+// MARK: - 専用アルバムの操作の約束
+
+/// 専用アルバムの操作（8.1・8.3〜8.7・8.14〜8.16・8.21・9.2〜9.4・10.11）。本物は SkyPhotoLibraryAssembly.liveAlbums()
+///
+/// タスク 8.4 で足したのは album・albums・createAlbum の 3 つ。タスク 8.5 で add・remove を足した。
+/// - フォルダを作る操作・ほかのアルバムの名前や中身を変える操作・アルバムを消す操作・写真を消す操作を持たない
+///   （8.5・8.21・9.4）。加える・外すは、渡された ID の通常のアルバムの中身だけを変える
 /// - 名前で探す操作は、アルバム ID が無いときに同じ名前を見つけるためだけに使う（8.6）。
 ///   名前の一致だけで使うかは呼び手（出口）の決まりで、ここでは使わない（8.4）
 protocol SkyAlbumAccessing: Sendable {
@@ -203,10 +273,43 @@ protocol SkyAlbumAccessing: Sendable {
     /// 通常のアルバムを 1 つ作り、仮の印から取り出したアルバム ID を返す（8.1）。写真は加えない
     /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。作れなければ createFailed(種類)
     func createAlbum(titled title: String) async throws -> SkyAlbumID
+    /// 写真を 1 回の変更で専用アルバムに加え、書く直前と直後の変更履歴の印を返す（8.14〜8.16・10.11）
+    ///
+    /// - 成功なら全部が加わり、失敗なら何も加わらない。写真を複製せず、写真そのものとほかのアルバムを変えない
+    /// - 渡した写真が 1 枚でもライブラリに無ければ、書かずに addFailed(other)（一部だけ加えない）
+    /// - 空の配列なら書かず、前後の印だけを読んで返す
+    /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。その ID の通常のアルバムが無ければ
+    ///   albumMissing。書けなければ addFailed(種類)（断られた・空き容量の不足も種類で分かる・8.17〜8.19）。
+    ///   印を読めなければ historyUnavailable（直後の印のときは、書けた後のことがある）
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow
+    /// 写真を 1 回の変更で専用アルバムから外し、書く直前と直後の変更履歴の印を返す（9.2・9.3・10.11）
+    ///
+    /// - 外すだけで、写真ライブラリからは消さない
+    /// - ライブラリにもう無い写真は、もう外れているものとして扱い、ある写真だけを外す（全部無ければ書かない）
+    /// - Throws: add と同じ。書けなければ removeFailed(種類)
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow
+}
+
+/// 加える・外すを、PhotoKit を呼ぶ側が試みた結果（PhotoKit のエラーは投げる）
+enum SkyAlbumWriteAttempt: Equatable, Sendable {
+    /// 書いた（書くものが無かったときも含む）
+    case completed
+    /// 書かなかった（理由つき）
+    case refused(SkyAlbumWriteRefusal)
+}
+
+/// 加える・外すを書かなかった理由
+enum SkyAlbumWriteRefusal: Equatable, Sendable {
+    /// その ID の通常のアルバムがライブラリに無い（8.8）
+    case albumMissing
+    /// アルバムがその変更を許さない（許さない変更を頼むと例外になる・PHAssetCollectionChangeRequest.h）
+    case notEditable
+    /// 加える写真の一部がライブラリに無い（一部だけ加えない）
+    case photosMissing
 }
 
 /// PhotoKit を呼ぶ側の、アルバムの操作の約束。門の中でだけ呼ばれる（呼ぶのは SkyAlbumAccessor だけ）
-protocol SkyPhotoKitAlbumBackend: Sendable {
+protocol SkyPhotoKitAlbumBackend: SkyPhotoKitChangeTokenBackend {
     /// ID でアルバムを読む（許可は門が確かめ済み）
     func fetchAlbum(id: SkyAlbumID) -> SkyAlbumSnapshot?
     /// 名前が同じ通常のアルバムを探す（許可は門が確かめ済み）
@@ -215,14 +318,22 @@ protocol SkyPhotoKitAlbumBackend: Sendable {
     /// - Returns: 変更の処理が印を残さなかったら nil
     /// - Throws: PhotoKit のエラーをそのまま（本機能の種類に直すのは SkyAlbumAccessor）
     func performAlbumCreation(titled title: String) async throws -> String?
+    /// 1 回の変更で、写真をアルバムに加える（許可は門が確かめ済み・印は読まない）
+    /// - Throws: PhotoKit のエラーをそのまま（本機能の種類に直すのは SkyAlbumAccessor）
+    func performAddition(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkyAlbumWriteAttempt
+    /// 1 回の変更で、写真をアルバムから外す（許可は門が確かめ済み・印は読まない）
+    /// - Throws: PhotoKit のエラーをそのまま（本機能の種類に直すのは SkyAlbumAccessor）
+    func performRemoval(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkyAlbumWriteAttempt
 }
 
 /// アルバムの操作を、門（SkyPhotoKitGate）を通して呼ぶ側
 ///
 /// - どの操作も、門の callPhotoKit の中でだけ PhotoKit を呼ぶ側に触れる
-/// - 門のエラーはそのまま投げる（nil・空の配列・createFailed に直さない）
+/// - 門のエラーはそのまま投げる（nil・空の配列・createFailed・addFailed・removeFailed に直さない）
 /// - 作るときの PhotoKit のエラーは、門の処理の中で createFailed(種類) に直す（門のエラーを包まないため）。
 ///   仮の印が無い・空なら createFailed(other)。頼み直さない（2 つ目のアルバムを作らないため）
+/// - 加える・外すは、1 回の門の中で「直前の印 → 書く → 直後の印」の順に呼ぶ（許可を読むのは 1 回）。
+///   PhotoKit のエラーは addFailed(種類)・removeFailed(種類) に直す。頼み直さない（断られたら自動でやり直さない・8.19）
 struct SkyAlbumAccessor<Backend: SkyPhotoKitAlbumBackend>: SkyAlbumAccessing {
     /// 門。PhotoKit を呼ぶ側は門の中にしまい込み、この型には持たない
     private let gate: SkyPhotoKitGate<Backend>
@@ -253,5 +364,54 @@ struct SkyAlbumAccessor<Backend: SkyPhotoKitAlbumBackend>: SkyAlbumAccessing {
             }
             return SkyAlbumID(rawValue: raw)
         }
+    }
+
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await gate.callPhotoKit { backend in
+            try await Self.write(ids, backend: backend, failed: SkyAlbumError.addFailed) {
+                try await backend.performAddition(ids, to: album)
+            }
+        }
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await gate.callPhotoKit { backend in
+            try await Self.write(ids, backend: backend, failed: SkyAlbumError.removeFailed) {
+                try await backend.performRemoval(ids, from: album)
+            }
+        }
+    }
+
+    /// 門の処理の中で、直前の印 → 書く → 直後の印の順に呼び、書き込みの窓を返す（10.11）
+    /// - 直前の印を読めなければ書かない（historyUnavailable）
+    /// - 書けなかったら直後の印は読まない
+    /// - Parameters:
+    ///   - failed: PhotoKit のエラーの種類から、本機能のエラーを作る（加えるは addFailed・外すは removeFailed）
+    ///   - perform: 1 回だけ書く。頼み直さない
+    private static func write(
+        _ ids: [SkyPhotoID],
+        backend: Backend,
+        failed: (SkyPhotoKitFailure) -> SkyAlbumError,
+        perform: () async throws -> SkyAlbumWriteAttempt
+    ) async throws -> SkySelfWriteWindow {
+        let before = try SkyChangeTokenRead.read(from: backend)
+        let attempt: SkyAlbumWriteAttempt
+        do {
+            attempt = try await perform()
+        } catch {
+            // PhotoKit のエラーは種類だけにする（14.3）。ここは門を通った後なので、門のエラーは来ない
+            throw failed(SkyPhotoKitFailure(error))
+        }
+        switch attempt {
+        case .completed:
+            break
+        case .refused(.albumMissing):
+            // 消えたことの表示と、自動追加を止める側へ回す（8.8）
+            throw SkyAlbumError.albumMissing
+        case .refused(.notEditable), .refused(.photosMissing):
+            throw failed(.other)
+        }
+        let after = try SkyChangeTokenRead.read(from: backend)
+        return SkySelfWriteWindow(before: before, after: after, ids: Set(ids))
     }
 }

@@ -174,4 +174,6 @@ enum SkyAlbumError: Error, Equatable, Sendable {
     case loadFailed(SkyPhotoKitFailure)
     /// 専用アルバムを作れなかった（8.1。タスク 8.4 で足した）。PhotoKit のエラーは種類だけを持つ
     case createFailed(SkyPhotoKitFailure)
+    /// 専用アルバムから写真を外せなかった（9.2。タスク 8.5 で足した）。PhotoKit のエラーは種類だけを持つ
+    case removeFailed(SkyPhotoKitFailure)
 }

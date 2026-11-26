@@ -359,6 +359,8 @@
         @Environment(\.scenePhase) private var scenePhase
         /// 書き込みの試作を全画面で出しているか（タスク 3）
         @State private var isWriteProbePresented = false
+        /// 出荷版の窓口の確かめを全画面で出しているか（タスク 8.5）
+        @State private var isGatewayProbePresented = false
 
         var body: some View {
             List {
@@ -387,6 +389,11 @@
             .fullScreenCover(isPresented: $isWriteProbePresented) {
                 NavigationStack {
                     SkyAlbumWriteProbeView()
+                }
+            }
+            .fullScreenCover(isPresented: $isGatewayProbePresented) {
+                NavigationStack {
+                    SkyAlbumGatewayProbeView()
                 }
             }
         }
@@ -477,8 +484,12 @@
                 Button("書き込みの試作") {
                     isWriteProbePresented = true
                 }
+                // 出荷版の窓口の確かめ（タスク 8.5）。全画面で出す（body の fullScreenCover の説明と同じ理由）
+                Button("出荷版の窓口の確かめ") {
+                    isGatewayProbePresented = true
+                }
             } footer: {
-                Text("専用アルバムを作って素材の写真を足し・外し、確認の表示と変更履歴を記録する。テスト端末だけで使う。")
+                Text("書き込みの試作は、専用アルバムを作って素材の写真を足し・外し、確認の表示と変更履歴を記録する。窓口の確かめは、出荷版の窓口で同じ素材を作る・読む・加える・外す。テスト端末だけで使う。")
             }
         }
 

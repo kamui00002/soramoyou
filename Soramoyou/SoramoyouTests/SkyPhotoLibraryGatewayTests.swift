@@ -2,7 +2,7 @@
 //  SkyPhotoLibraryGatewayTests.swift ⭐️
 //  SoramoyouTests
 //
-//  空写真の自動アルバムの、許可の口と PhotoKit を呼ぶ前の門のテスト（Kiro sky-photo-auto-album タスク 8.1〜8.4）
+//  空写真の自動アルバムの、許可の口と PhotoKit を呼ぶ前の門のテスト（Kiro sky-photo-auto-album タスク 8.1〜8.5）
 //
 //  - 本物の許可の口（PhotoKitSkyLibraryPermission）と PhotoKit は呼ばない。
 //    テストはアプリの中で動くので、触ると OS の許可の画面で止まりうる
@@ -15,6 +15,9 @@
 //    足した。8.2 の確かめは「投げる」「識別子の並びを返す」が前提なので、別の確かめにした
 //  - タスク 8.4 で、アルバムの操作（ID で読む・名前で探す・作る）が門を通るかのテスト（SkyAlbumAccessorTests）を足した。
 //    アルバムの操作は別の約束（SkyAlbumAccessing）なので、偽物と確かめも別にした（偽物の許可の口は使い回す）
+//  - タスク 8.5 で、加える・外す（書く直前と直後の印つき）を SkyAlbumAccessorTests に足し、
+//    変更履歴の今の印を読む操作のテスト（SkyPhotoChangeHistoryReaderTests）を足した。
+//    印を読むのも PhotoKit の呼び出しとして数える（印だけ門の外で読む作りを見分けるため）
 //
 
 import Foundation
@@ -1285,8 +1288,9 @@ final class SkyAlbumAccessorTests: XCTestCase {
     }
 
     /// 全写真の許可で操作ごとに 1 回呼び、決まりを破った点を集める
-    /// - その操作の側を 1 回だけ呼び、ほかの操作の側を呼ばない（作る前に名前で探して止める作りを見分けるため）
-    /// - 引数（ID・名前）と、PhotoKit の側が返した値をそのまま渡す
+    /// - その操作の側を 1 回だけ呼び、ほかの操作の側を呼ばない（作る前に名前で探して止める作りを見分けるため。
+    ///   変更履歴の印を読むのは「ほかの操作」に数えない。印の順は windowViolations で見る）
+    /// - 引数（ID・名前・写真）と、PhotoKit の側が返した値をそのまま渡す（加える・外すは、読んだ順の印で窓を作る）
     /// - 許可を求めない・許可を 1 回だけ読む
     private func passThroughViolations(_ make: AlbumAccessorFactory) async -> [String] {
         var problems: [String] = []
@@ -1297,7 +1301,7 @@ final class SkyAlbumAccessorTests: XCTestCase {
             let result = await operation.invoke(on: accessor)
             let name = operation.rawValue
             if backend.calls(of: operation) != 1 { problems.append("\(name): PhotoKit の側を 1 回だけ呼んでいない") }
-            if backend.calls != backend.calls(of: operation) { problems.append("\(name): ほかの操作の側を呼んだ") }
+            if backend.operationCalls != backend.calls(of: operation) { problems.append("\(name): ほかの操作の側を呼んだ") }
             if !backend.receivedExpectedArgument(of: operation) { problems.append("\(name): 引数がそのまま渡らない") }
             if result != operation.expectedValue { problems.append("\(name): 値がそのまま返らない") }
             if permission.requests != 0 { problems.append("\(name): 許可を求めた") }
@@ -1338,6 +1342,41 @@ final class SkyAlbumAccessorTests: XCTestCase {
         return problems
     }
 
+    /// 全写真の許可で加える・外すを 1 回ずつ呼び、印と書く順を確かめる（10.11）
+    /// - 直前の印 → 書く → 直後の印の順に、1 回ずつ（書く前に 2 つ読んでから書く作りは、窓の値が同じでもここで分かる）
+    private func windowViolations(_ make: AlbumAccessorFactory) async -> [String] {
+        var problems: [String] = []
+        for operation in AlbumOperation.writeOperations {
+            let permission = FakePermission([.authorized])
+            let backend = RecordingAlbumBackend()
+            _ = await operation.invoke(on: make(permission, backend))
+            if backend.events != [RecordingAlbumBackend.tokenEvent, operation.rawValue, RecordingAlbumBackend.tokenEvent] {
+                problems.append("\(operation.rawValue): 直前の印・書く・直後の印の順でない")
+            }
+        }
+        return problems
+    }
+
+    /// 全写真の許可で、加える・外すの失敗の見本を 1 つずつ流し、決まりを破った点を集める（8.8・8.17〜8.19）
+    /// - PhotoKit のエラーは addFailed(種類)・removeFailed(種類) に、アルバムが無いなら albumMissing、
+    ///   変更を許さない・写真が無いなら addFailed(other)・removeFailed(other)、印を読めなければ historyUnavailable
+    /// - 書く頼みは 1 回だけ（直前の印を読めないときは 0 回）・許可を 1 回だけ読む（頼み直さない・8.19）
+    private func writeFailureViolations(_ make: AlbumAccessorFactory) async -> [String] {
+        var problems: [String] = []
+        for operation in AlbumOperation.writeOperations {
+            for sample in WriteFailureSample.all(for: operation) {
+                let permission = FakePermission([.authorized])
+                let backend = RecordingAlbumBackend(write: sample.write, failingTokenReads: sample.failingTokenReads)
+                let result = await operation.invoke(on: make(permission, backend))
+                let name = "\(operation.rawValue)/\(sample.name)"
+                if result != .thrown(sample.expected) { problems.append("\(name): 返したエラーがちがう") }
+                if backend.calls(of: operation) != sample.expectedWrites { problems.append("\(name): 書く頼みの回数がちがう") }
+                if permission.reads != 1 { problems.append("\(name): 許可を読んだ回数が 1 でない") }
+            }
+        }
+        return problems
+    }
+
     // MARK: - 本物
 
     func testAlbumAccessorNeverCallsPhotoKitOrRequestsAccessUnlessFullAccess() async {
@@ -1357,6 +1396,16 @@ final class SkyAlbumAccessorTests: XCTestCase {
 
     func testAlbumAccessorConvertsCreationFailuresWithoutRetrying() async {
         let problems = await creationFailureViolations(RealAlbumAccessor.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testAlbumAccessorReadsTokensJustBeforeAndAfterWriting() async {
+        let problems = await windowViolations(RealAlbumAccessor.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testAlbumAccessorConvertsWriteFailuresWithoutRetrying() async {
+        let problems = await writeFailureViolations(RealAlbumAccessor.make)
         XCTAssertEqual(problems, [])
     }
 
@@ -1511,6 +1560,123 @@ final class SkyAlbumAccessorTests: XCTestCase {
         expectViolations(problems, expected)
     }
 
+    // MARK: - 陽性対照（加える・外すと印・タスク 8.5）
+
+    /// 陽性対照 T1：加える操作だけ門を通さない作り（全写真でなくても写真が加わってしまう）
+    func testBlockingPositiveControlT1UngatedAdd() async {
+        let problems = await blockingViolations(PartlyUngatedAlbumAccessor.maker(ungated: .add))
+        expectViolations(problems, Self.ungatedProblems(of: .add))
+    }
+
+    /// 陽性対照 T2：外す操作だけ門を通さない作り
+    func testBlockingPositiveControlT2UngatedRemove() async {
+        let problems = await blockingViolations(PartlyUngatedAlbumAccessor.maker(ungated: .remove))
+        expectViolations(problems, Self.ungatedProblems(of: .remove))
+    }
+
+    /// 陽性対照 T3：直前の印だけ門の外で読む作り。書くのは門の中なので、止める値と許可の読みは本物と同じで、
+    /// 「PhotoKit を呼んだ」だけが出る（印を読むのも PhotoKit の呼び出しとして数えている印）
+    func testBlockingPositiveControlT3TokenReadOutsideGate() async {
+        let problems = await blockingViolations(TokenOutsideGateAlbumAccessor.make)
+        let expected = AlbumOperation.writeOperations.flatMap { operation in
+            Self.nonFullStates.map { "\(operation.rawValue)/\($0.rawValue): PhotoKit を呼んだ" }
+        }
+        expectViolations(problems, expected)
+    }
+
+    /// 陽性対照 T4：書く前に印を 2 つ読んでから書く作り（窓の値は本物と同じになるので、順の確かめだけで分かる）
+    func testWindowPositiveControlT4ReadsBothTokensBeforeWriting() async {
+        let problems = await windowViolations(RebuiltWritingAlbumAccessor.maker { $0.shape = .tokensBeforeWrite })
+        expectViolations(problems, AlbumOperation.writeOperations.map { "\($0.rawValue): 直前の印・書く・直後の印の順でない" })
+    }
+
+    /// 陽性対照 T5：窓の前と後を取り違える作り
+    func testPassThroughPositiveControlT5SwapsBeforeAndAfter() async {
+        let problems = await passThroughViolations(RebuiltWritingAlbumAccessor.maker { $0.shape = .swapped })
+        expectViolations(problems, AlbumOperation.writeOperations.map { "\($0.rawValue): 値がそのまま返らない" })
+    }
+
+    /// 陽性対照 T6：直後の印を読まず、直前の印を後にも使う作り
+    func testWindowPositiveControlT6SkipsAfterToken() async {
+        let problems = await windowViolations(RebuiltWritingAlbumAccessor.maker { $0.shape = .afterSkipped })
+        expectViolations(problems, AlbumOperation.writeOperations.map { "\($0.rawValue): 直前の印・書く・直後の印の順でない" })
+    }
+
+    /// 陽性対照 U1：加える・外すときの PhotoKit のエラーを、直さずにそのまま投げる作り
+    func testWritePositiveControlU1RawPhotoKitError() async {
+        let problems = await writeFailureViolations(RebuiltWritingAlbumAccessor.maker { $0.convert = { _, error in error } })
+        expectViolations(problems, Self.writeProblems("返したエラーがちがう") { $0.isPhotoKitError })
+    }
+
+    /// 陽性対照 U2：PhotoKit のエラーの種類を落とす作り（いつも addFailed(other)・removeFailed(other)）
+    func testWritePositiveControlU2DropsFailureKind() async {
+        let problems = await writeFailureViolations(RebuiltWritingAlbumAccessor.maker { rebuilt in
+            rebuilt.convert = { operation, _ in operation.writeFailure(.other) }
+        })
+        expectViolations(problems, Self.writeProblems("返したエラーがちがう") { ["空き容量の不足", "取り消し", "拒否", "中断"].contains($0.name) })
+    }
+
+    /// 陽性対照 U3：外すときの失敗も、加えるときのエラー（addFailed）に直す作り
+    func testWritePositiveControlU3RemoveUsesAddFailed() async {
+        let problems = await writeFailureViolations(RebuiltWritingAlbumAccessor.maker { rebuilt in
+            rebuilt.convert = { _, error in SkyAlbumError.addFailed(SkyPhotoKitFailure(error)) }
+            rebuilt.refusal = { _, reason in reason == .albumMissing ? SkyAlbumError.albumMissing : SkyAlbumError.addFailed(.other) }
+        })
+        let expected = WriteFailureSample.all(for: .remove)
+            .filter(\.isWriteFailure)
+            .map { "remove/\($0.name): 返したエラーがちがう" }
+        expectViolations(problems, expected)
+    }
+
+    /// 陽性対照 U4：アルバムが無いのを、書けなかった（addFailed(other)・removeFailed(other)）にする作り
+    /// （消えたことの表示と、自動追加を止める側へ回らない・8.8）
+    func testWritePositiveControlU4AlbumMissingAsWriteFailure() async {
+        let problems = await writeFailureViolations(RebuiltWritingAlbumAccessor.maker { rebuilt in
+            rebuilt.refusal = { operation, _ in operation.writeFailure(.other) }
+        })
+        expectViolations(problems, Self.writeProblems("返したエラーがちがう") { $0.name == "アルバムが無い" })
+    }
+
+    /// 陽性対照 U5：写真が無いと分かっても、書けたことにして窓を返す作り
+    func testWritePositiveControlU5PhotosMissingAsSuccess() async {
+        let problems = await writeFailureViolations(RebuiltWritingAlbumAccessor.maker { rebuilt in
+            rebuilt.refusal = { operation, reason in
+                reason == .photosMissing ? nil : RebuiltWritingAlbumAccessor.realRefusal(operation, reason)
+            }
+        })
+        expectViolations(problems, Self.writeProblems("返したエラーがちがう") { $0.name == "写真が無い" })
+    }
+
+    /// 陽性対照 U6：直前の印を読めなくても、空の印で書いてしまう作り
+    func testWritePositiveControlU6WritesWithoutBeforeToken() async {
+        let problems = await writeFailureViolations(RebuiltWritingAlbumAccessor.maker { rebuilt in
+            rebuilt.readBefore = { backend in (try? SkyChangeTokenRead.read(from: backend)) ?? SkyChangeToken(archived: Data()) }
+        })
+        let expected = AlbumOperation.writeOperations.flatMap { operation in
+            [
+                "\(operation.rawValue)/直前の印が読めない: 返したエラーがちがう",
+                "\(operation.rawValue)/直前の印が読めない: 書く頼みの回数がちがう",
+            ]
+        }
+        expectViolations(problems, expected)
+    }
+
+    /// 陽性対照 U7：書けなかった（addFailed・removeFailed）ら 1 回頼み直す作り（断られても自動でやり直してしまう・8.19）
+    func testWritePositiveControlU7RetriesOnce() async {
+        let problems = await writeFailureViolations(RetryingWritingAlbumAccessor.make)
+        let expected = AlbumOperation.writeOperations.flatMap { operation in
+            WriteFailureSample.all(for: operation)
+                .filter(\.isWriteFailure)
+                .flatMap { sample in
+                    [
+                        "\(operation.rawValue)/\(sample.name): 書く頼みの回数がちがう",
+                        "\(operation.rawValue)/\(sample.name): 許可を読んだ回数が 1 でない",
+                    ]
+                }
+        }
+        expectViolations(problems, expected)
+    }
+
     // MARK: - 道具
 
     /// 本物と同じ「破れなし」の確かめが失敗することと、破れの一覧が壊した所の分だけであることを確かめる
@@ -1521,7 +1687,14 @@ final class SkyAlbumAccessorTests: XCTestCase {
         XCTAssertEqual(problems, expected, line: line)
     }
 
-    /// 門を通さない操作で出るはずの破れ（陽性対照 A〜C の答え）
+    /// 加える・外すの失敗の見本のうち、include に合うものに出るはずの破れ（加える → 外すの順・見本の並びのまま）
+    private static func writeProblems(_ problem: String, _ include: (WriteFailureSample) -> Bool) -> [String] {
+        AlbumOperation.writeOperations.flatMap { operation in
+            WriteFailureSample.all(for: operation).filter(include).map { "\(operation.rawValue)/\($0.name): \(problem)" }
+        }
+    }
+
+    /// 門を通さない操作で出るはずの破れ（陽性対照 A〜C・T1・T2 の答え）
     private static func ungatedProblems(of operation: AlbumOperation) -> [String] {
         nonFullStates.flatMap { state in
             [
@@ -1535,14 +1708,19 @@ final class SkyAlbumAccessorTests: XCTestCase {
 
 // MARK: - アルバムの操作のテストの道具（このファイルの中だけ）
 
-/// 確かめるアルバムの操作（タスク 8.4）
+/// 確かめるアルバムの操作（タスク 8.4・加える・外すはタスク 8.5）
 private enum AlbumOperation: String, CaseIterable {
-    case album, albums, createAlbum
+    case album, albums, createAlbum, add, remove
+
+    /// 書く操作（加える・外す）
+    static let writeOperations: [AlbumOperation] = [.add, .remove]
 
     /// 渡す ID
     static let passedID = SkyAlbumID(rawValue: "album-p")
     /// 渡す名前。設定の専用アルバムの名前と違う値にする（決めた値に取り替える作りを見分けるため）
     static let passedTitle = "見本の名前"
+    /// 加える・外すに渡す写真
+    static let passedPhotoIDs = [SkyPhotoID(rawValue: "photo-p1"), SkyPhotoID(rawValue: "photo-p2")]
 
     /// 操作を 1 回呼び、返った値か投げたエラーを、比べられる形にする
     func invoke(on accessor: any SkyAlbumAccessing) async -> AlbumResult {
@@ -1557,6 +1735,12 @@ private enum AlbumOperation: String, CaseIterable {
             case .createAlbum:
                 let id = try await accessor.createAlbum(titled: Self.passedTitle)
                 return .created(id)
+            case .add:
+                let window = try await accessor.add(Self.passedPhotoIDs, to: Self.passedID)
+                return .window(window)
+            case .remove:
+                let window = try await accessor.remove(Self.passedPhotoIDs, from: Self.passedID)
+                return .window(window)
             }
         } catch let error as SkyAlbumError {
             return .thrown(error)
@@ -1565,13 +1749,19 @@ private enum AlbumOperation: String, CaseIterable {
         }
     }
 
-    /// PhotoKit の側が返した値が、そのまま返ったときの形
+    /// PhotoKit の側が返した値が、そのまま返ったときの形（加える・外すは、1 回目と 2 回目に読んだ印の窓）
     var expectedValue: AlbumResult {
         switch self {
         case .album: .album(RecordingAlbumBackend.snapshotAnswer)
         case .albums: .albums(RecordingAlbumBackend.summariesAnswer)
         case .createAlbum: .created(SkyAlbumID(rawValue: RecordingAlbumBackend.placeholderAnswer))
+        case .add, .remove: .window(RecordingAlbumBackend.windowAnswer)
         }
+    }
+
+    /// 書けなかったときの本機能のエラー（加えるは addFailed・外すは removeFailed）
+    func writeFailure(_ kind: SkyPhotoKitFailure) -> SkyAlbumError {
+        self == .remove ? .removeFailed(kind) : .addFailed(kind)
     }
 }
 
@@ -1580,8 +1770,69 @@ private enum AlbumResult: Equatable {
     case album(SkyAlbumSnapshot?)
     case albums([SkyAlbumSummary])
     case created(SkyAlbumID)
+    case window(SkySelfWriteWindow)
     case thrown(SkyAlbumError)
     case thrownOther
+}
+
+/// 加える・外すの失敗の見本（PhotoKit の側の返し方・何回目の印で失敗させるか・返るはずのエラー・書く頼みの回数）
+private struct WriteFailureSample {
+    let name: String
+    let write: RecordingAlbumBackend.Write
+    let failingTokenReads: Set<Int>
+    let expected: SkyAlbumError
+    let expectedWrites: Int
+
+    /// PhotoKit がエラーを投げる見本か
+    var isPhotoKitError: Bool {
+        if case .failure = write { return true }
+        return false
+    }
+
+    /// 返るはずのエラーが「書けなかった」（addFailed・removeFailed）か
+    var isWriteFailure: Bool {
+        switch expected {
+        case .addFailed, .removeFailed: true
+        default: false
+        }
+    }
+
+    /// 操作ごとの見本（番号の名前は SDK の PHError.h で確かめた）
+    static func all(for operation: AlbumOperation) -> [WriteFailureSample] {
+        func photosError(_ code: PHPhotosError.Code) -> RecordingAlbumBackend.Write {
+            .failure(NSError(domain: PHPhotosErrorDomain, code: code.rawValue))
+        }
+        func sample(
+            _ name: String,
+            _ write: RecordingAlbumBackend.Write,
+            tokens failing: Set<Int> = [],
+            _ expected: SkyAlbumError,
+            writes: Int = 1
+        ) -> WriteFailureSample {
+            WriteFailureSample(name: name, write: write, failingTokenReads: failing, expected: expected, expectedWrites: writes)
+        }
+        let failed = operation.writeFailure
+        return [
+            sample("空き容量の不足", photosError(.notEnoughSpace), failed(.notEnoughSpace)),
+            sample("取り消し", photosError(.userCancelled), failed(.userCancelled)),
+            sample("拒否", photosError(.accessUserDenied), failed(.accessDenied)),
+            sample("中断", photosError(.operationInterrupted), failed(.operationInterrupted)),
+            sample("そのほかの番号", photosError(.changeNotSupported), failed(.other)),
+            // 番号は取り消しと同じで、ドメインだけがちがう（推測で写さない・7.1 の持ち越し）
+            sample(
+                "ほかのドメイン",
+                .failure(NSError(domain: NSCocoaErrorDomain, code: PHPhotosError.Code.userCancelled.rawValue)),
+                failed(.other)
+            ),
+            sample("アルバムが無い", .attempt(.refused(.albumMissing)), .albumMissing),
+            sample("変更を許さない", .attempt(.refused(.notEditable)), failed(.other)),
+            sample("写真が無い", .attempt(.refused(.photosMissing)), failed(.other)),
+            // 直前の印を読めなければ書かない
+            sample("直前の印が読めない", .attempt(.completed), tokens: [1], .historyUnavailable, writes: 0),
+            // 直後の印を読めないのは書けた後（呼び手はアルバムの中身を読み直す・タスク 12 へ持ち越し）
+            sample("直後の印が読めない", .attempt(.completed), tokens: [2], .historyUnavailable),
+        ]
+    }
 }
 
 /// 作るときの失敗の見本（PhotoKit の側の返し方と、返るはずのエラー）
@@ -1652,30 +1903,77 @@ private final class RecordingAlbumBackend: SkyPhotoKitAlbumBackend, @unchecked S
         case failure(Error)
     }
 
+    /// 加える・外すときの返し方
+    enum Write {
+        case attempt(SkyAlbumWriteAttempt)
+        case failure(Error)
+    }
+
+    /// 呼ばれた順の記録で、印を読んだことを表す名前（ほかは操作の rawValue）
+    static let tokenEvent = "印"
+
+    /// n 回目（1 から）に読んだときに返す印
+    static func tokenAnswer(_ n: Int) -> SkyChangeToken {
+        SkyChangeToken(archived: Data("token-\(n)".utf8))
+    }
+
+    /// 加える・外すが、1 回目と 2 回目に読んだ印で作るはずの窓
+    static var windowAnswer: SkySelfWriteWindow {
+        SkySelfWriteWindow(before: tokenAnswer(1), after: tokenAnswer(2), ids: Set(AlbumOperation.passedPhotoIDs))
+    }
+
+    /// 加える・外すの頼み（受け取った写真とアルバム）
+    private struct WriteRequest: Equatable {
+        let ids: [SkyPhotoID]
+        let album: SkyAlbumID
+    }
+
     private let albumValue: SkyAlbumSnapshot?
     private let albumsValue: [SkyAlbumSummary]
     private let creation: Creation
+    private let write: Write
+    /// 何回目（1 から）に印を読んだときに失敗させるか
+    private let failingTokenReads: Set<Int>
 
     private let lock = NSLock()
     private var albumCount = 0
     private var albumsCount = 0
     private var creationCount = 0
+    private var tokenCount = 0
     private var readIDs: [SkyAlbumID] = []
     private var searchedTitles: [String] = []
     private var createdTitles: [String] = []
+    private var addedRequests: [WriteRequest] = []
+    private var removedRequests: [WriteRequest] = []
+    private var eventLog: [String] = []
 
     init(
         album: SkyAlbumSnapshot? = RecordingAlbumBackend.snapshotAnswer,
         albums: [SkyAlbumSummary] = RecordingAlbumBackend.summariesAnswer,
-        creation: Creation = .placeholder(RecordingAlbumBackend.placeholderAnswer)
+        creation: Creation = .placeholder(RecordingAlbumBackend.placeholderAnswer),
+        write: Write = .attempt(.completed),
+        failingTokenReads: Set<Int> = []
     ) {
         albumValue = album
         albumsValue = albums
         self.creation = creation
+        self.write = write
+        self.failingTokenReads = failingTokenReads
     }
 
-    /// どの操作の側でも、呼ばれた回数の合計
-    var calls: Int { lock.withLock { albumCount + albumsCount + creationCount } }
+    /// PhotoKit を呼んだ回数の合計（印を読んだ回数も入れる。印も門を通してしか読んではいけないため）
+    var calls: Int { lock.withLock { operationCount + tokenCount } }
+
+    /// 操作の側が呼ばれた回数の合計（印を読んだ回数は入れない）
+    var operationCalls: Int { lock.withLock { operationCount } }
+
+    /// 呼ばれた順（印を読んだのは tokenEvent・ほかは操作の rawValue）
+    var events: [String] { lock.withLock { eventLog } }
+
+    /// ロックの中で読む（操作の側の合計）
+    private var operationCount: Int {
+        albumCount + albumsCount + creationCount + addedRequests.count + removedRequests.count
+    }
 
     /// その操作の側が呼ばれた回数
     func calls(of operation: AlbumOperation) -> Int {
@@ -1684,25 +1982,43 @@ private final class RecordingAlbumBackend: SkyPhotoKitAlbumBackend, @unchecked S
             case .album: albumCount
             case .albums: albumsCount
             case .createAlbum: creationCount
+            case .add: addedRequests.count
+            case .remove: removedRequests.count
             }
         }
     }
 
     /// その操作の側が、渡した引数をそのまま受け取ったか（1 回だけ呼ばれたときに見る）
     func receivedExpectedArgument(of operation: AlbumOperation) -> Bool {
-        lock.withLock {
+        let passedWrite = WriteRequest(ids: AlbumOperation.passedPhotoIDs, album: AlbumOperation.passedID)
+        return lock.withLock {
             switch operation {
             case .album: readIDs == [AlbumOperation.passedID]
             case .albums: searchedTitles == [AlbumOperation.passedTitle]
             case .createAlbum: createdTitles == [AlbumOperation.passedTitle]
+            case .add: addedRequests == [passedWrite]
+            case .remove: removedRequests == [passedWrite]
             }
         }
+    }
+
+    func currentChangeToken() throws -> SkyChangeToken {
+        let n = lock.withLock {
+            tokenCount += 1
+            eventLog.append(Self.tokenEvent)
+            return tokenCount
+        }
+        if failingTokenReads.contains(n) {
+            throw NSError(domain: "SkyAlbumAccessorTests.token", code: n)
+        }
+        return Self.tokenAnswer(n)
     }
 
     func fetchAlbum(id: SkyAlbumID) -> SkyAlbumSnapshot? {
         lock.withLock {
             albumCount += 1
             readIDs.append(id)
+            eventLog.append(AlbumOperation.album.rawValue)
         }
         return albumValue
     }
@@ -1711,6 +2027,7 @@ private final class RecordingAlbumBackend: SkyPhotoKitAlbumBackend, @unchecked S
         lock.withLock {
             albumsCount += 1
             searchedTitles.append(title)
+            eventLog.append(AlbumOperation.albums.rawValue)
         }
         return albumsValue
     }
@@ -1719,10 +2036,36 @@ private final class RecordingAlbumBackend: SkyPhotoKitAlbumBackend, @unchecked S
         lock.withLock {
             creationCount += 1
             createdTitles.append(title)
+            eventLog.append(AlbumOperation.createAlbum.rawValue)
         }
         switch creation {
         case let .placeholder(identifier):
             return identifier
+        case let .failure(error):
+            throw error
+        }
+    }
+
+    func performAddition(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkyAlbumWriteAttempt {
+        lock.withLock {
+            addedRequests.append(WriteRequest(ids: ids, album: album))
+            eventLog.append(AlbumOperation.add.rawValue)
+        }
+        return try answerWrite()
+    }
+
+    func performRemoval(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkyAlbumWriteAttempt {
+        lock.withLock {
+            removedRequests.append(WriteRequest(ids: ids, album: album))
+            eventLog.append(AlbumOperation.remove.rawValue)
+        }
+        return try answerWrite()
+    }
+
+    private func answerWrite() throws -> SkyAlbumWriteAttempt {
+        switch write {
+        case let .attempt(attempt):
+            return attempt
         case let .failure(error):
             throw error
         }
@@ -1748,9 +2091,17 @@ extension ForwardsAlbumOperations {
     func createAlbum(titled title: String) async throws -> SkyAlbumID {
         try await gated.createAlbum(titled: title)
     }
+
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await gated.add(ids, to: album)
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await gated.remove(ids, from: album)
+    }
 }
 
-/// 陽性対照 A〜C：1 つの操作だけ門を通さず、PhotoKit の側を直に呼ぶ作り
+/// 陽性対照 A〜C・T1・T2：1 つの操作だけ門を通さず、PhotoKit の側を直に呼ぶ作り
 private struct PartlyUngatedAlbumAccessor: ForwardsAlbumOperations {
     let gated: SkyAlbumAccessor<RecordingAlbumBackend>
     let backend: RecordingAlbumBackend
@@ -1781,6 +2132,32 @@ private struct PartlyUngatedAlbumAccessor: ForwardsAlbumOperations {
             return try await SkyAlbumID(rawValue: backend.performAlbumCreation(titled: title) ?? "")
         }
         return try await gated.createAlbum(titled: title)
+    }
+
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        if ungated == .add {
+            return try await Self.ungatedWrite(ids, backend) { try await $0.performAddition(ids, to: album) }
+        }
+        return try await gated.add(ids, to: album)
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        if ungated == .remove {
+            return try await Self.ungatedWrite(ids, backend) { try await $0.performRemoval(ids, from: album) }
+        }
+        return try await gated.remove(ids, from: album)
+    }
+
+    /// 門を通さずに、印 → 書く → 印の順で呼ぶ
+    private static func ungatedWrite(
+        _ ids: [SkyPhotoID],
+        _ backend: RecordingAlbumBackend,
+        _ perform: (RecordingAlbumBackend) async throws -> SkyAlbumWriteAttempt
+    ) async throws -> SkySelfWriteWindow {
+        let before = try backend.currentChangeToken()
+        _ = try await perform(backend)
+        let after = try backend.currentChangeToken()
+        return SkySelfWriteWindow(before: before, after: after, ids: Set(ids))
     }
 }
 
@@ -1866,6 +2243,14 @@ private struct StateReplacingAlbumAccessor: ForwardsAlbumOperations {
         try await Self.replacingState { try await gated.createAlbum(titled: title) }
     }
 
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await Self.replacingState { try await gated.add(ids, to: album) }
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await Self.replacingState { try await gated.remove(ids, from: album) }
+    }
+
     private static func replacingState<T>(_ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
@@ -1899,6 +2284,16 @@ private struct RequestingAlbumAccessor: ForwardsAlbumOperations {
         _ = await permission.requestFullAccess()
         return try await gated.createAlbum(titled: title)
     }
+
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        _ = await permission.requestFullAccess()
+        return try await gated.add(ids, to: album)
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        _ = await permission.requestFullAccess()
+        return try await gated.remove(ids, from: album)
+    }
 }
 
 /// 陽性対照 J：引数を、渡された値でなく決めた値（決まった ID・設定の専用アルバムの名前）に取り替えて呼ぶ作り
@@ -1923,6 +2318,15 @@ private struct ArgumentReplacingAlbumAccessor: ForwardsAlbumOperations {
     func createAlbum(titled _: String) async throws -> SkyAlbumID {
         try await gated.createAlbum(titled: Self.decidedTitle)
     }
+
+    /// 加える・外すは、アルバムだけを決めた ID に取り替える（写真はそのまま渡すので、窓の値は本物と同じ）
+    func add(_ ids: [SkyPhotoID], to _: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await gated.add(ids, to: SkyAlbumID(rawValue: "album-fixed"))
+    }
+
+    func remove(_ ids: [SkyPhotoID], from _: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await gated.remove(ids, from: SkyAlbumID(rawValue: "album-fixed"))
+    }
 }
 
 /// 陽性対照 K：許可を読まず、PhotoKit の側も呼ばずに、いつも止めたときの値を投げる作り
@@ -1940,6 +2344,14 @@ private struct AlwaysBlockingAlbumAccessor: SkyAlbumAccessing {
     }
 
     func createAlbum(titled _: String) async throws -> SkyAlbumID {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+
+    func add(_: [SkyPhotoID], to _: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+
+    func remove(_: [SkyPhotoID], from _: SkyAlbumID) async throws -> SkySelfWriteWindow {
         throw SkyAlbumError.permissionInsufficient(.denied)
     }
 }
@@ -2045,6 +2457,430 @@ private struct RetryingAlbumAccessor: ForwardsAlbumOperations {
         } catch let error as SkyAlbumError {
             guard case .createFailed = error else { throw error }
             return try await gated.createAlbum(titled: title)
+        }
+    }
+}
+
+/// 陽性対照 T3：直前の印だけ門の外で読み、書くのと直後の印は門の中で呼ぶ作り
+private struct TokenOutsideGateAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+    let gate: SkyPhotoKitGate<RecordingAlbumBackend>
+    let backend: RecordingAlbumBackend
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        TokenOutsideGateAlbumAccessor(
+            gated: SkyAlbumAccessor(permission: permission, backend: backend),
+            gate: SkyPhotoKitGate(permission: permission, backend: backend),
+            backend: backend
+        )
+    }
+
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await write(ids) { try await $0.performAddition(ids, to: album) }
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await write(ids) { try await $0.performRemoval(ids, from: album) }
+    }
+
+    private func write(
+        _ ids: [SkyPhotoID],
+        _ perform: (RecordingAlbumBackend) async throws -> SkyAlbumWriteAttempt
+    ) async throws -> SkySelfWriteWindow {
+        // 門の外で読む（全写真でないときも PhotoKit を呼んでしまう）
+        let before = try SkyChangeTokenRead.read(from: backend)
+        return try await gate.callPhotoKit { backend in
+            _ = try await perform(backend)
+            let after = try SkyChangeTokenRead.read(from: backend)
+            return SkySelfWriteWindow(before: before, after: after, ids: Set(ids))
+        }
+    }
+}
+
+/// 陽性対照 T4〜T6・U1〜U6：加える・外すを門の中で組み直し、印の順・エラーの直し方・直前の印の読み方の
+/// どれか 1 つだけを取り替えた作り（取り替えない所は本物と同じ形）
+private struct RebuiltWritingAlbumAccessor: ForwardsAlbumOperations {
+    /// 印の読み方の形
+    enum Shape {
+        /// 本物と同じ（直前の印 → 書く → 直後の印）
+        case real
+        /// 書く前に印を 2 つ読み、2 つ目を直後の印に使う
+        case tokensBeforeWrite
+        /// 窓の前と後を取り違える
+        case swapped
+        /// 直後の印を読まず、直前の印を後にも使う
+        case afterSkipped
+    }
+
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+    let gate: SkyPhotoKitGate<RecordingAlbumBackend>
+    var shape: Shape = .real
+    var convert: @Sendable (AlbumOperation, Error) -> Error = RebuiltWritingAlbumAccessor.realConvert
+    var refusal: @Sendable (AlbumOperation, SkyAlbumWriteRefusal) -> Error? = RebuiltWritingAlbumAccessor.realRefusal
+    var readBefore: @Sendable (RecordingAlbumBackend) throws -> SkyChangeToken = { try SkyChangeTokenRead.read(from: $0) }
+
+    /// 本物と同じエラーの直し方
+    static let realConvert: @Sendable (AlbumOperation, Error) -> Error = { operation, error in
+        operation.writeFailure(SkyPhotoKitFailure(error))
+    }
+
+    /// 本物と同じ、書かなかった理由の直し方（nil は書けたことにする）
+    static let realRefusal: @Sendable (AlbumOperation, SkyAlbumWriteRefusal) -> Error? = { operation, reason in
+        reason == .albumMissing ? SkyAlbumError.albumMissing : operation.writeFailure(.other)
+    }
+
+    static func maker(_ configure: @escaping @Sendable (inout RebuiltWritingAlbumAccessor) -> Void) -> AlbumAccessorFactory {
+        { permission, backend in
+            var rebuilt = RebuiltWritingAlbumAccessor(
+                gated: SkyAlbumAccessor(permission: permission, backend: backend),
+                gate: SkyPhotoKitGate(permission: permission, backend: backend)
+            )
+            configure(&rebuilt)
+            return rebuilt
+        }
+    }
+
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await write(.add, ids) { try await $0.performAddition(ids, to: album) }
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await write(.remove, ids) { try await $0.performRemoval(ids, from: album) }
+    }
+
+    private func write(
+        _ operation: AlbumOperation,
+        _ ids: [SkyPhotoID],
+        _ perform: (RecordingAlbumBackend) async throws -> SkyAlbumWriteAttempt
+    ) async throws -> SkySelfWriteWindow {
+        try await gate.callPhotoKit { backend in
+            let before = try readBefore(backend)
+            var early: SkyChangeToken?
+            if shape == .tokensBeforeWrite {
+                early = try SkyChangeTokenRead.read(from: backend)
+            }
+            let attempt: SkyAlbumWriteAttempt
+            do {
+                attempt = try await perform(backend)
+            } catch {
+                throw convert(operation, error)
+            }
+            if case let .refused(reason) = attempt, let error = refusal(operation, reason) {
+                throw error
+            }
+            let after: SkyChangeToken = switch shape {
+            case .real, .swapped:
+                try SkyChangeTokenRead.read(from: backend)
+            case .tokensBeforeWrite:
+                early ?? before
+            case .afterSkipped:
+                before
+            }
+            if shape == .swapped {
+                return SkySelfWriteWindow(before: after, after: before, ids: Set(ids))
+            }
+            return SkySelfWriteWindow(before: before, after: after, ids: Set(ids))
+        }
+    }
+}
+
+/// 陽性対照 U7：書けなかった（addFailed・removeFailed）ら、1 回だけ頼み直す作り
+private struct RetryingWritingAlbumAccessor: ForwardsAlbumOperations {
+    let gated: SkyAlbumAccessor<RecordingAlbumBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingAlbumBackend) -> any SkyAlbumAccessing {
+        RetryingWritingAlbumAccessor(gated: SkyAlbumAccessor(permission: permission, backend: backend))
+    }
+
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await Self.retryingOnce { try await gated.add(ids, to: album) }
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await Self.retryingOnce { try await gated.remove(ids, from: album) }
+    }
+
+    private static func retryingOnce(_ body: () async throws -> SkySelfWriteWindow) async throws -> SkySelfWriteWindow {
+        do {
+            return try await body()
+        } catch let error as SkyAlbumError {
+            switch error {
+            case .addFailed, .removeFailed:
+                return try await body()
+            default:
+                throw error
+            }
+        }
+    }
+}
+
+// MARK: - 変更履歴の今の印（タスク 8.5）
+
+/// 変更履歴の今の印を読む操作（SkyPhotoChangeHistoryReader）が門を通るかのテスト（4.4・10.11・14.3）
+///
+/// - 偽物の許可の口は、このファイルの FakePermission を使い回す
+/// - 確かめは 3 つ（全写真でない 4 つの状態・全写真の許可・印を固められないとき）
+final class SkyPhotoChangeHistoryReaderTests: XCTestCase {
+    /// 全写真でない 4 つの状態（4.4・4.8）
+    private static let nonFullStates: [SkyLibraryAuthorization] = [.notDetermined, .restricted, .denied, .limited]
+
+    // MARK: - 確かめ（本物にも、壊した作りにも同じものを掛ける）
+
+    /// 全写真でない状態ごとに 1 回呼び、決まりを破った点を集める
+    private func blockingViolations(_ make: HistoryReaderFactory) async -> [String] {
+        var problems: [String] = []
+        for state in Self.nonFullStates {
+            let permission = FakePermission([state])
+            let backend = RecordingTokenBackend()
+            let result = await HistoryResult.invoke(make(permission, backend))
+            let name = state.rawValue
+            if backend.calls != 0 { problems.append("\(name): PhotoKit を呼んだ") }
+            if permission.requests != 0 { problems.append("\(name): 許可を求めた") }
+            if result != .thrown(.permissionInsufficient(state)) { problems.append("\(name): 止めたときの値でない") }
+            if permission.reads != 1 { problems.append("\(name): 許可を読んだ回数が 1 でない") }
+        }
+        return problems
+    }
+
+    /// 全写真の許可で 1 回呼び、決まりを破った点を集める（印をそのまま返す・許可を求めない・1 回だけ読む）
+    private func passThroughViolations(_ make: HistoryReaderFactory) async -> [String] {
+        var problems: [String] = []
+        let permission = FakePermission([.authorized])
+        let backend = RecordingTokenBackend()
+        let result = await HistoryResult.invoke(make(permission, backend))
+        if backend.calls != 1 { problems.append("PhotoKit の側を 1 回だけ呼んでいない") }
+        if result != .token(RecordingTokenBackend.answer) { problems.append("値がそのまま返らない") }
+        if permission.requests != 0 { problems.append("許可を求めた") }
+        if permission.reads != 1 { problems.append("許可を読んだ回数が 1 でない") }
+        return problems
+    }
+
+    /// 全写真の許可で、印を固められないときに 1 回呼び、決まりを破った点を集める
+    /// （historyUnavailable に直す・頼み直さない・許可を 1 回だけ読む）
+    private func conversionViolations(_ make: HistoryReaderFactory) async -> [String] {
+        var problems: [String] = []
+        let permission = FakePermission([.authorized])
+        let backend = RecordingTokenBackend(failing: true)
+        let result = await HistoryResult.invoke(make(permission, backend))
+        if result != .thrown(.historyUnavailable) { problems.append("固められないときに historyUnavailable でない") }
+        if backend.calls != 1 { problems.append("印を読む頼みが 1 回でない") }
+        if permission.reads != 1 { problems.append("許可を読んだ回数が 1 でない") }
+        return problems
+    }
+
+    // MARK: - 本物
+
+    func testHistoryReaderNeverCallsPhotoKitOrRequestsAccessUnlessFullAccess() async {
+        let problems = await blockingViolations(RealHistoryReader.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testHistoryReaderPassesTokenThroughWithFullAccess() async {
+        let problems = await passThroughViolations(RealHistoryReader.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testHistoryReaderConvertsTokenFailureWithoutRetrying() async {
+        let problems = await conversionViolations(RealHistoryReader.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    // MARK: - 陽性対照
+
+    /// 陽性対照 H1：門を通さずに印を読む作り
+    func testBlockingPositiveControlH1UngatedReader() async {
+        let problems = await blockingViolations(UngatedHistoryReader.make)
+        let expected = Self.nonFullStates.flatMap { state in
+            [
+                "\(state.rawValue): PhotoKit を呼んだ",
+                "\(state.rawValue): 止めたときの値でない",
+                "\(state.rawValue): 許可を読んだ回数が 1 でない",
+            ]
+        }
+        expectViolations(problems, expected)
+    }
+
+    /// 陽性対照 H2：門の外でエラーを受け、門のエラーも historyUnavailable に包む作り（許可が変わったことが分からなくなる）
+    func testBlockingPositiveControlH2GateErrorWrappedAsHistoryUnavailable() async {
+        let problems = await blockingViolations(WrapAllHistoryReader.make)
+        expectViolations(problems, Self.nonFullStates.map { "\($0.rawValue): 止めたときの値でない" })
+    }
+
+    /// 陽性対照 H3：読む前に許可を求める作り（全写真でないとき）
+    func testBlockingPositiveControlH3RequestingReader() async {
+        let problems = await blockingViolations(RequestingHistoryReader.make)
+        expectViolations(problems, Self.nonFullStates.map { "\($0.rawValue): 許可を求めた" })
+    }
+
+    /// 陽性対照 H4：読む前に許可を求める作り（全写真の許可のとき）
+    func testPassThroughPositiveControlH4RequestingReader() async {
+        let problems = await passThroughViolations(RequestingHistoryReader.make)
+        expectViolations(problems, ["許可を求めた"])
+    }
+
+    /// 陽性対照 H5：許可を読まず、PhotoKit の側も呼ばずに、いつも止めたときの値を投げる作り
+    func testPassThroughPositiveControlH5AlwaysBlockingReader() async {
+        let problems = await passThroughViolations(AlwaysBlockingHistoryReader.make)
+        expectViolations(problems, ["PhotoKit の側を 1 回だけ呼んでいない", "値がそのまま返らない", "許可を読んだ回数が 1 でない"])
+    }
+
+    /// 陽性対照 H6：印を固められないときのエラーを、直さずにそのまま投げる作り
+    func testConversionPositiveControlH6RawError() async {
+        let problems = await conversionViolations(RawErrorHistoryReader.make)
+        expectViolations(problems, ["固められないときに historyUnavailable でない"])
+    }
+
+    /// 陽性対照 H7：historyUnavailable なら 1 回だけ読み直す作り
+    func testConversionPositiveControlH7RetriesOnce() async {
+        let problems = await conversionViolations(RetryingHistoryReader.make)
+        expectViolations(problems, ["印を読む頼みが 1 回でない", "許可を読んだ回数が 1 でない"])
+    }
+
+    // MARK: - 道具
+
+    /// 本物と同じ「破れなし」の確かめが失敗することと、破れの一覧が壊した所の分だけであることを確かめる
+    private func expectViolations(_ problems: [String], _ expected: [String], line: UInt = #line) {
+        XCTExpectFailure("壊した作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [], line: line)
+        }
+        XCTAssertEqual(problems, expected, line: line)
+    }
+}
+
+// MARK: - 変更履歴の今の印のテストの道具（このファイルの中だけ）
+
+/// 偽物の許可の口と、記録する PhotoKit の側から、確かめる変更履歴の読み手を作る
+private typealias HistoryReaderFactory = (FakePermission, RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading
+
+/// 変更履歴の読み手の結果を、比べられる形にしたもの（本機能のエラーでないエラーは thrownOther）
+private enum HistoryResult: Equatable {
+    case token(SkyChangeToken)
+    case thrown(SkyAlbumError)
+    case thrownOther
+
+    /// 今の印を 1 回読む
+    static func invoke(_ reader: any SkyPhotoChangeHistoryReading) async -> HistoryResult {
+        do {
+            return try await .token(reader.currentToken())
+        } catch let error as SkyAlbumError {
+            return .thrown(error)
+        } catch {
+            return .thrownOther
+        }
+    }
+}
+
+/// PhotoKit を呼ぶ側の偽物（変更履歴の今の印）。呼ばれた回数を数え、決まった印か、固められないエラーを返す
+private final class RecordingTokenBackend: SkyPhotoKitChangeTokenBackend, @unchecked Sendable {
+    /// 読んだときに返す印
+    static let answer = SkyChangeToken(archived: Data("token-now".utf8))
+
+    private let failing: Bool
+    private let lock = NSLock()
+    private var count = 0
+
+    init(failing: Bool = false) {
+        self.failing = failing
+    }
+
+    var calls: Int { lock.withLock { count } }
+
+    func currentChangeToken() throws -> SkyChangeToken {
+        lock.withLock { count += 1 }
+        if failing { throw NSError(domain: "SkyPhotoChangeHistoryReaderTests.token", code: 1) }
+        return Self.answer
+    }
+}
+
+/// 本物の変更履歴の読み手（SkyPhotoChangeHistoryReader）を作る
+private enum RealHistoryReader {
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        SkyPhotoChangeHistoryReader(permission: permission, backend: backend)
+    }
+}
+
+/// 陽性対照 H1：門を通さずに、PhotoKit の側を直に呼ぶ作り
+private struct UngatedHistoryReader: SkyPhotoChangeHistoryReading {
+    let backend: RecordingTokenBackend
+
+    static func make(_: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        UngatedHistoryReader(backend: backend)
+    }
+
+    func currentToken() async throws -> SkyChangeToken {
+        try SkyChangeTokenRead.read(from: backend)
+    }
+}
+
+/// 陽性対照 H2：門の外でエラーを受け、どのエラーも historyUnavailable に包む作り
+private struct WrapAllHistoryReader: SkyPhotoChangeHistoryReading {
+    let gated: SkyPhotoChangeHistoryReader<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        WrapAllHistoryReader(gated: SkyPhotoChangeHistoryReader(permission: permission, backend: backend))
+    }
+
+    func currentToken() async throws -> SkyChangeToken {
+        do {
+            return try await gated.currentToken()
+        } catch {
+            throw SkyAlbumError.historyUnavailable
+        }
+    }
+}
+
+/// 陽性対照 H3・H4：読む前に、いつも全写真の許可を求めてから門を通す作り
+private struct RequestingHistoryReader: SkyPhotoChangeHistoryReading {
+    let permission: FakePermission
+    let gated: SkyPhotoChangeHistoryReader<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        RequestingHistoryReader(permission: permission, gated: SkyPhotoChangeHistoryReader(permission: permission, backend: backend))
+    }
+
+    func currentToken() async throws -> SkyChangeToken {
+        _ = await permission.requestFullAccess()
+        return try await gated.currentToken()
+    }
+}
+
+/// 陽性対照 H5：許可を読まず、PhotoKit の側も呼ばずに、いつも止めたときの値を投げる作り
+private struct AlwaysBlockingHistoryReader: SkyPhotoChangeHistoryReading {
+    static func make(_: FakePermission, _: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        AlwaysBlockingHistoryReader()
+    }
+
+    func currentToken() async throws -> SkyChangeToken {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+}
+
+/// 陽性対照 H6：門の中で、印を固められないときのエラーを直さずに投げる作り
+private struct RawErrorHistoryReader: SkyPhotoChangeHistoryReading {
+    let gate: SkyPhotoKitGate<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        RawErrorHistoryReader(gate: SkyPhotoKitGate(permission: permission, backend: backend))
+    }
+
+    func currentToken() async throws -> SkyChangeToken {
+        try await gate.callPhotoKit { backend in try backend.currentChangeToken() }
+    }
+}
+
+/// 陽性対照 H7：historyUnavailable なら、1 回だけ読み直す作り
+private struct RetryingHistoryReader: SkyPhotoChangeHistoryReading {
+    let gated: SkyPhotoChangeHistoryReader<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        RetryingHistoryReader(gated: SkyPhotoChangeHistoryReader(permission: permission, backend: backend))
+    }
+
+    func currentToken() async throws -> SkyChangeToken {
+        do {
+            return try await gated.currentToken()
+        } catch SkyAlbumError.historyUnavailable {
+            return try await gated.currentToken()
         }
     }
 }

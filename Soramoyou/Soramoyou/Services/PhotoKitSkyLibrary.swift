@@ -2,13 +2,13 @@
 //  PhotoKitSkyLibrary.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの、本物の PhotoKit を呼ぶ側（Kiro sky-photo-auto-album タスク 8.1〜8.4・設計の「PhotoKitの窓口」の節）
+//  空写真の自動アルバムの、本物の PhotoKit を呼ぶ側（Kiro sky-photo-auto-album タスク 8.1〜8.5・設計の「PhotoKitの窓口」の節）
 //
 //  タスク 8.1 で作ったのは、本物の許可の口。タスク 8.2 で、写真を読む操作（スキャンの対象・今もある写真）と、
 //  本物の組み立ての口を足した。タスク 8.3 で、判定用の画像と縮小画像を取り出す操作を足した。
-//  タスク 8.4 で、アルバムの操作（ID で読む・名前で探す・作る）を足した。写真を加える・外すの操作は、
-//  タスク 8.5 でこのファイルに足す
-//  （足す操作は、SkyPhotoLibraryGateway.swift の門 SkyPhotoKitGate を通して呼ばれる形にする）。
+//  タスク 8.4 で、アルバムの操作（ID で読む・名前で探す・作る）を足した。タスク 8.5 で、写真を加える・外す操作と、
+//  変更履歴の今の印を読む操作を足した
+//  （どの操作も、SkyPhotoLibraryGateway.swift の門 SkyPhotoKitGate を通して呼ばれる形にする）。
 //
 //  - 本物の許可の口と、写真ライブラリを読む本物の操作は、単体テストでは呼ばない
 //    （テストはアプリの中で動くので、触ると OS の許可の画面で止まりうる）
@@ -22,7 +22,9 @@
 //  - 本物の読む操作（PhotoKitSkyLibraryReadingBackend）とアルバムの操作（PhotoKitSkyAlbumBackend）は、
 //    このファイルの外から作れない。外へ出すのは、組み立ての口（SkyPhotoLibraryAssembly）が門で包んだ側だけ
 //    （門を通さずに PhotoKit に触れないため）
-//  - アルバムの操作は、作るだけ。フォルダの頼み・名前の書き換え・アルバムの削除は持たない（8.5・8.21・9.4）
+//  - アルバムの操作は、作る・加える・外すだけ。フォルダの頼み・名前の書き換え・アルバムの削除・写真の削除と作成は
+//    持たない（8.5・8.14・8.21・9.4）。加える・外すは、渡された ID の通常のアルバムの変更の頼みだけを作る
+//  - 加える・外すかを決める規則（SkyAlbumWriteRules）も、写真ライブラリに触れない。こちらは単体テストで呼ぶ
 //  - 許可は全写真（.readWrite）の段で読む・求める。写真の保存で使う既存の .addOnly には触れない（4.18）
 //
 
@@ -356,6 +358,66 @@ enum SkyAlbumFetchRules {
     }
 }
 
+// MARK: - 加える・外すの規則（写真ライブラリに触れない・単体テストで呼ぶ）
+
+/// 加える・外すを書くか、何を書くかを決める規則（8.14〜8.16・9.2・9.3）
+///
+/// SDK のヘッダー（PHAssetCollectionChangeRequest.h・PhotosTypes.h・PHCollection.h）で確かめたこと（2026-11-26）：
+/// - アルバムが許さない変更を頼むと例外になる。頼む前に canPerformEditOperation で確かめる
+/// - 中身を外す（removeContent）は「ライブラリからは消さない」、中身を消す（deleteContent）は別の操作
+enum SkyAlbumWriteRules {
+    /// 加えるか外すか
+    enum Kind: String, Sendable {
+        case add, remove
+
+        /// 頼む前に確かめる、アルバムに許された変更の種類（消す側の deleteContent・delete は使わない）
+        var editOperation: PHCollectionEditOperation {
+            switch self {
+            case .add: .addContent
+            case .remove: .removeContent
+            }
+        }
+    }
+
+    /// 決めたこと
+    enum Plan: Equatable, Sendable {
+        /// この写真を 1 回の変更で書く
+        case write(Set<SkyPhotoID>)
+        /// 書くものが無い（変更を頼まない）
+        case nothingToWrite
+        /// 書かない（理由つき）
+        case refuse(SkyAlbumWriteRefusal)
+    }
+
+    /// 書くかを決める。見る順は、アルバム → 許された変更 → 写真
+    /// - Parameters:
+    ///   - album: ID で選んだ行（SkyAlbumFetchRules.album の結果）。ここでも通常のアルバムかを見る
+    ///   - canEdit: そのアルバムが kind の変更を許すか
+    ///   - requested: 頼まれた写真（重なりは 1 つにする）
+    ///   - found: 頼まれた写真のうち、今もある写真と同じ条件でライブラリに見つかった写真
+    /// - 加える：1 枚でも無ければ書かない（一部だけ加えない）。全部あれば全部を書く
+    /// - 外す：無い写真はもう外れているものとして、ある写真だけを書く。1 枚も無ければ書かない
+    static func plan(
+        _ kind: Kind,
+        album: SkyAlbumFetchRules.Row?,
+        canEdit: Bool,
+        requested: [SkyPhotoID],
+        found: Set<SkyPhotoID>
+    ) -> Plan {
+        guard let album, SkyAlbumFetchRules.isRegularAlbum(album) else { return .refuse(.albumMissing) }
+        guard canEdit else { return .refuse(.notEditable) }
+        let wanted = Set(requested)
+        let present = found.intersection(wanted)
+        switch kind {
+        case .add:
+            guard present == wanted else { return .refuse(.photosMissing) }
+            return wanted.isEmpty ? .nothingToWrite : .write(wanted)
+        case .remove:
+            return present.isEmpty ? .nothingToWrite : .write(present)
+        }
+    }
+}
+
 // MARK: - 本物の読む操作（このファイルの外から作れない）
 
 /// 本物の PhotoKit で写真を読む側。門の中でだけ呼ばれる（作るのは SkyPhotoLibraryAssembly だけ）
@@ -445,13 +507,20 @@ private final class SkyResumeOnce: @unchecked Sendable {
 
 // MARK: - 本物のアルバムの操作（このファイルの外から作れない）
 
-/// 本物の PhotoKit でアルバムを読む・探す・作る側。門の中でだけ呼ばれる（作るのは SkyPhotoLibraryAssembly だけ）
+/// 本物の PhotoKit でアルバムを読む・探す・作る・加える・外す側。門の中でだけ呼ばれる（作るのは SkyPhotoLibraryAssembly だけ）
 ///
 /// - 中身の写真と枚数は、今もある写真と同じ条件で取り出す（非表示・バーストの残り・3 つの取り出す元を入れる）。
 ///   非表示にしただけの写真を「アルバムから外された」にしないため。静止画には絞らない（アルバムの中身そのまま）
 /// - 作るときは、1 回の変更に作成だけを入れる（写真を加えない・フォルダに入れない・8.21）。
 ///   同じ名前のアルバムがあっても止めない（使うか新しく作るかは利用者が選ぶ・8.6）
+/// - 加える・外すときは、ID で読むときと同じ規則（SkyAlbumFetchRules.album）でアルバムを選び、
+///   写真は今もある写真と同じ条件で探す。1 回の変更に、そのアルバムの変更の頼みを 1 つだけ入れる
+///   （写真の変更の頼み・作成の頼み・名前の書き換えは入れない・8.14・8.15・8.21）
 private struct PhotoKitSkyAlbumBackend: SkyPhotoKitAlbumBackend {
+    func currentChangeToken() throws -> SkyChangeToken {
+        try PhotoKitSkyChangeToken.current()
+    }
+
     func fetchAlbum(id: SkyAlbumID) -> SkyAlbumSnapshot? {
         let found = Self.entries(PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id.rawValue], options: nil))
         guard let row = SkyAlbumFetchRules.album(id, in: found.rows), let collection = found.collections[row.id] else {
@@ -490,6 +559,78 @@ private struct PhotoKitSkyAlbumBackend: SkyPhotoKitAlbumBackend {
             created.set(request.placeholderForCreatedAssetCollection.localIdentifier)
         }
         return created.value
+    }
+
+    func performAddition(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkyAlbumWriteAttempt {
+        try await Self.performWrite(.add, ids: ids, album: album)
+    }
+
+    func performRemoval(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkyAlbumWriteAttempt {
+        try await Self.performWrite(.remove, ids: ids, album: album)
+    }
+
+    /// 規則で決めてから、1 回の変更で加える・外す
+    private static func performWrite(
+        _ kind: SkyAlbumWriteRules.Kind,
+        ids: [SkyPhotoID],
+        album: SkyAlbumID
+    ) async throws -> SkyAlbumWriteAttempt {
+        let found = entries(PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [album.rawValue], options: nil))
+        let row = SkyAlbumFetchRules.album(album, in: found.rows)
+        let collection = row.flatMap { found.collections[$0.id] }
+        // 許されない変更を頼むと例外になる（PHAssetCollectionChangeRequest.h）ので、頼む前に確かめる
+        let canEdit = collection?.canPerform(kind.editOperation) ?? false
+        let assets = assetsByID(ids)
+        let plan = SkyAlbumWriteRules.plan(kind, album: row, canEdit: canEdit, requested: ids, found: Set(assets.keys))
+
+        let targets: Set<SkyPhotoID>
+        switch plan {
+        case let .refuse(reason):
+            return .refused(reason)
+        case .nothingToWrite:
+            return .completed
+        case let .write(chosen):
+            targets = chosen
+        }
+        guard let collection else { return .refused(.albumMissing) }
+
+        // 頼まれた順のまま、重なりを 1 つにして並べる
+        var seen: Set<SkyPhotoID> = []
+        var ordered: [PHAsset] = []
+        for id in ids where targets.contains(id) && seen.insert(id).inserted {
+            if let asset = assets[id] { ordered.append(asset) }
+        }
+        let list = NSArray(array: ordered)
+        let applied = SkyWriteAppliedFlag()
+        try await PHPhotoLibrary.shared().performChanges {
+            // このアルバムの変更の頼みだけを作る。写真の変更の頼みは作らない（写真そのものを変えない・8.15）
+            guard let request = PHAssetCollectionChangeRequest(for: collection) else { return }
+            switch kind {
+            case .add:
+                request.addAssets(list)
+            case .remove:
+                // アルバムから外すだけ。写真ライブラリからは消さない（9.3）
+                request.removeAssets(list)
+            }
+            applied.mark()
+        }
+        // 変更の頼みが作れなかったときは、何も書いていない
+        return applied.value ? .completed : .refused(.notEditable)
+    }
+
+    /// 識別子で写真を探し、識別子から写真を引く表にする（今もある写真と同じ条件）
+    private static func assetsByID(_ ids: [SkyPhotoID]) -> [SkyPhotoID: PHAsset] {
+        // 探す写真が無ければ PhotoKit を呼ばない
+        guard !ids.isEmpty else { return [:] }
+        let result = PHAsset.fetchAssets(
+            withLocalIdentifiers: Set(ids).map(\.rawValue),
+            options: SkyScanFetchRules.existenceFetchOptions()
+        )
+        var assets: [SkyPhotoID: PHAsset] = [:]
+        result.enumerateObjects { asset, _, _ in
+            assets[SkyPhotoID(rawValue: asset.localIdentifier)] = asset
+        }
+        return assets
     }
 
     /// 取り出したアルバムを、行（識別子・名前・種類）と、識別子からアルバムを引く表にする
@@ -535,6 +676,38 @@ private final class SkyCreatedIdentifierBox: @unchecked Sendable {
     }
 }
 
+/// 変更の処理の中で、アルバムの変更の頼みを作れたかを外へ渡す旗（ロックで守る・SkyCreatedIdentifierBox と同じ形）
+private final class SkyWriteAppliedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+
+    var value: Bool { lock.withLock { stored } }
+
+    func mark() {
+        lock.withLock { stored = true }
+    }
+}
+
+// MARK: - 本物の変更履歴の印（このファイルの外から作れない）
+
+/// 変更履歴の今の印を読んで固める（iOS 16 から・PHPhotoLibrary.h）
+private enum PhotoKitSkyChangeToken {
+    static func current() throws -> SkyChangeToken {
+        // 印は NSSecureCoding（PHPersistentChangeToken.h）。固めたバイトで持つ（試作と同じ形）
+        try SkyChangeToken(archived: NSKeyedArchiver.archivedData(
+            withRootObject: PHPhotoLibrary.shared().currentChangeToken,
+            requiringSecureCoding: true
+        ))
+    }
+}
+
+/// 本物の PhotoKit で変更履歴の今の印を読む側。門の中でだけ呼ばれる（作るのは SkyPhotoLibraryAssembly だけ）
+private struct PhotoKitSkyChangeTokenBackend: SkyPhotoKitChangeTokenBackend {
+    func currentChangeToken() throws -> SkyChangeToken {
+        try PhotoKitSkyChangeToken.current()
+    }
+}
+
 // MARK: - 本物の組み立て（ここ 1 か所）
 
 /// 本物の窓口を組む口。PhotoKit を呼ぶ側はここで作って門に預け、外へは門で包んだ側だけを返す
@@ -547,5 +720,10 @@ enum SkyPhotoLibraryAssembly {
     /// 本物のアルバムの操作（使うのは出口・タスク 12 から）
     static func liveAlbums() -> any SkyAlbumAccessing {
         SkyAlbumAccessor(permission: PhotoKitSkyLibraryPermission(), backend: PhotoKitSkyAlbumBackend())
+    }
+
+    /// 本物の変更履歴の読み手（使うのは初回スキャンの前・タスク 14.3 から）
+    static func liveHistory() -> any SkyPhotoChangeHistoryReading {
+        SkyPhotoChangeHistoryReader(permission: PhotoKitSkyLibraryPermission(), backend: PhotoKitSkyChangeTokenBackend())
     }
 }

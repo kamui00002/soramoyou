@@ -73,12 +73,13 @@
     /// - 同じ文字列をほかの所（テスト・ほかのターゲット・コメント）に書かない（数が狂う）
     /// - 書き込みの試作（タスク 3）のファイルにも同じ形で 1 つ足し、`all` に並べる
     /// - 信号の部品の 2 つのファイルは、タスク 7.2 で出荷版の置き場へ移したので目印を外した
+    /// - 窓口の確かめの画面（タスク 8.5）のファイルにも同じ形で 1 つ足し、`all` に並べた
     enum SkyAlbumLabMarks {
         static let models = "SKYALBUMLAB-MARK-MODELS"
 
         /// 画面に出す並び（このフォルダのファイルの名前の順）
         static var all: [String] {
-            [models, writeProbe, writeScreen, evaluation, runner, view, reader]
+            [gatewayProbe, models, writeProbe, writeScreen, evaluation, runner, view, reader]
         }
     }
 #endif
