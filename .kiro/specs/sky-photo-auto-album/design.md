@@ -293,6 +293,7 @@ enum SkyAlbumError: Error, Equatable, Sendable {
     case loadFailed(SkyPhotoKitFailure)   // 画像を取り出せなかった（6.3・タスク8.3で足した）
     case createFailed(SkyPhotoKitFailure) // 専用アルバムを作れなかった（8.1・タスク8.4で足した）
     case removeFailed(SkyPhotoKitFailure) // 外せなかった（タスク8.5で足した）
+    case saveFailed                       // 端末の記録に書けなかった（5.7・タスク9.1で足した）
 }
 ```
 
@@ -415,6 +416,9 @@ protocol SkyAlbumRecordStoring: Sendable {
     func storageBytes() async -> Int64    // 置き場のファイルの大きさの合計（12.9）
 }
 ```
+
+- タスク9.1で作った口は`loadState`・`records`・`commit`の3つ。`eraseAll`と`storageBytes`は9.2、`counts`は使うタスク（14.1・15.3）で足す。`SkyRecordFilter`も9.1では`all`と`ids`だけで、残りは使うタスクで足す。
+- `commit`の決め事（タスク9.1）：同じ識別子が重なれば後ろのものを使い、取り除く写真は書き換えより優先する（記録に無い写真は何もしない）。状態を渡さなければ状態の行を変えない。`records`は写真の識別子の順に返す。知らない値と戻せない書き込みの窓の一覧は、飛ばさず既定の値にもせず`storeUnreadable`にする（変更履歴の印のバイトは中身を確かめない）。状態の行が2つ以上なら、読む操作と書く操作は`storeUnreadable`にする（`commit`は`saveFailed`のほかに`storeUnreadable`も投げうる）。Core Dataのエラーは中身を捨てて`saveFailed`にする（検証のエラーは落ちた行＝写真の識別子を抱えるため・14.3・14.6）。
 
 ### スキャン（`Services/SkyPhotoScanner.swift`）— 2.1, 2.2, 5.4〜5.10, 6.1〜6.6, 12.1〜12.4, 12.7, 12.8
 
@@ -583,7 +587,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 | | versionMethod・versionRevision・versionRules・pendingReason | 判定の版（2.2）・未処理の理由（6.4） |
 | | membership（無し・追加済み・自動の追加済み・除外）・reviewChoice・needsRejudge・updatedAt | 9・D10・10.9・14.2の日時 |
 | SkyAlbumStateEntity（1行） | isEnabled・isAutoAddEnabled・initialScanCompleted・albumID | ON/OFF・8.1 |
-| | changeToken・pendingSelfWrites（Binary） | `NSSecureCoding`で固めた印・書き込みの窓 |
+| | changeToken・pendingSelfWrites（Binary） | `NSSecureCoding`で固めた印・書き込みの窓（窓の一覧は、前後の印のバイトと写真の識別子をバイナリの属性リストに固める・タスク9.1） |
 
 - 位置情報・撮影日時・ファイル名・スコアの数値・画像は持たない（2.8・14.2・14.5）。
 - 写真が数万枚でも、1件ずつの更新と索引で引ける。全体を書き直すことは無い。
