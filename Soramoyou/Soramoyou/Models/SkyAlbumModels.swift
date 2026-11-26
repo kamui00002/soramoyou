@@ -176,4 +176,7 @@ enum SkyAlbumError: Error, Equatable, Sendable {
     case createFailed(SkyPhotoKitFailure)
     /// 専用アルバムから写真を外せなかった（9.2。タスク 8.5 で足した）。PhotoKit のエラーは種類だけを持つ
     case removeFailed(SkyPhotoKitFailure)
+    /// 端末の記録に書けなかった（空き容量の不足でも、読めないのでもない。タスク 9.1 で足した）
+    /// Core Data のエラーは検証に落ちた行（写真の識別子を含む）を抱えるので、中身を持たない（14.3・14.6）
+    case saveFailed
 }
