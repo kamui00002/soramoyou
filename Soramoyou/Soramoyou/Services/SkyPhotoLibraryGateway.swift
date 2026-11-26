@@ -2,13 +2,15 @@
 //  SkyPhotoLibraryGateway.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの PhotoKit の窓口（Kiro sky-photo-auto-album タスク 8.1・8.2・設計の「PhotoKitの窓口」の節）
+//  空写真の自動アルバムの PhotoKit の窓口（Kiro sky-photo-auto-album タスク 8.1〜8.3・設計の「PhotoKitの窓口」の節）
 //
 //  タスク 8.1 で作ったのは、許可の口の約束と、PhotoKit を呼ぶ前の門の 2 つ。
 //  タスク 8.2 で、写真を読む操作の約束（スキャンの対象・今もある写真）と、それを門を通して呼ぶ読み手を足した。
-//  画像を取り出す・アルバムを読む・書くの操作は、タスク 8.3〜8.5 でこのファイルに足す。
+//  タスク 8.3 で、判定用の画像と縮小画像を取り出す操作を、同じ約束と読み手に足した。
+//  アルバムを読む・書くの操作は、タスク 8.4・8.5 でこのファイルに足す。
 //
-//  - このファイルは Foundation だけを import する（約束の型に PHAsset・位置情報が出ないようにするため・2.8）
+//  - このファイルは Foundation と UIKit だけを import する（UIKit は縮小画像の UIImage と CGSize のため）。
+//    Photos は import しない（約束の型に PHAsset・位置情報が出ないようにするため・2.8）
 //
 //  - 今の許可の状態は、OS の画面を出さずに読む。全写真の許可を求めるのは requestFullAccess だけで、
 //    呼ぶのは説明の「続ける」からだけ（4.2・4.3）。門は許可を求めない（4.4）
@@ -22,6 +24,7 @@
 //
 
 import Foundation
+import UIKit
 
 // MARK: - 許可の口
 
@@ -67,11 +70,25 @@ struct SkyPhotoKitGate<Backend: Sendable>: Sendable {
     }
 }
 
+// MARK: - 画像を取り出した結果
+
+/// 判定用の画像を取り出した結果（6.1〜6.3・D14）
+///
+/// - image：判定用の画像。縮小版で取れたときは isDegraded が真
+/// - inCloudOnly：端末に無い。通信しないので取りにいかない（6.1・6.2）
+/// - failed：取り出せなかった・許可が足りなかった（6.3・4.12）。PhotoKit の詳しい情報は持たない（14.3）
+enum SkyImageFetchOutcome: Sendable {
+    case image(SkyClassificationImage)
+    case inCloudOnly
+    case failed(SkyAlbumError)
+}
+
 // MARK: - 写真を読む操作
 
-/// 写真ライブラリを読む操作（2.7〜2.11・5.13・9.9・10.12）。本物は SkyPhotoLibraryAssembly.liveReader()
+/// 写真ライブラリを読む操作（2.7〜2.11・5.13・6.1〜6.3・7.11・9.9・10.12・12.1・14.5）。
+/// 本物は SkyPhotoLibraryAssembly.liveReader()
 ///
-/// タスク 8.2 で足したのは scanTargets と existingIDs の 2 つ。判定用の画像と縮小画像はタスク 8.3 で足す
+/// タスク 8.2 で足したのは scanTargets と existingIDs の 2 つ。タスク 8.3 で classificationImage と thumbnail を足した
 protocol SkyPhotoLibraryReading: Sendable {
     /// スキャンの対象を、新しい順に識別子だけで返す（2.7・2.8）。何を入れるかは scope の値で決まる
     /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)
@@ -81,6 +98,14 @@ protocol SkyPhotoLibraryReading: Sendable {
     /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。空の集合に直さない
     ///   （空の集合は「全部消えた」の意味になり、記録から取り除かれてしまうため）
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID>
+    /// 判定用の画像を、通信せずに取り出す（6.1〜6.3・12.1・D14）。長辺は longSide に絞る。
+    /// acceptsDegraded が真なら、まず高画質で頼み、端末に無いときだけ縮小版を使って印を付ける
+    /// - Returns: 全写真の許可でなければ failed(permissionInsufficient(読んだ状態))。状態を落とさない
+    ///   （未処理の理由を「許可が変わった」にするため。iCloud だけや読み込みの失敗に直さない）
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome
+    /// 一覧に出す縮小画像を、通信せずに取り出す（7.1・7.11・14.5）。メモリの上だけで持ち、端末に保存しない
+    /// - Returns: 取り出せないとき・全写真の許可でないときは nil
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage?
 }
 
 /// PhotoKit を呼ぶ側の、読む操作の約束。門の中でだけ呼ばれる（呼ぶのは SkyPhotoLibraryReader だけ）
@@ -89,12 +114,18 @@ protocol SkyPhotoKitReadingBackend: Sendable {
     func fetchScanTargets(scope: SkyScanScope) -> [SkyPhotoID]
     /// 今もある写真を取り出す（許可は門が確かめ済み）
     func fetchExistingIDs(among ids: Set<SkyPhotoID>) -> Set<SkyPhotoID>
+    /// 判定用の画像を取り出す（許可は門が確かめ済み）
+    func fetchClassificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome
+    /// 縮小画像を取り出す（許可は門が確かめ済み）
+    func fetchThumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage?
 }
 
 /// 読む操作を、門（SkyPhotoKitGate）を通して呼ぶ読み手
 ///
 /// - どの操作も、門の callPhotoKit の中でだけ PhotoKit を呼ぶ側に触れる
-/// - 門のエラーはそのまま投げる（nil や空の値に直さない）
+/// - 投げる操作（スキャンの対象・今もある写真）は、門のエラーをそのまま投げる（nil や空の値に直さない）
+/// - 投げない操作（判定用の画像・縮小画像）は、門のエラーを判定用の画像では failed（読んだ状態のまま）に、
+///   縮小画像では nil に直す
 struct SkyPhotoLibraryReader<Backend: SkyPhotoKitReadingBackend>: SkyPhotoLibraryReading {
     /// 門。PhotoKit を呼ぶ側は門の中にしまい込み、この型には持たない
     private let gate: SkyPhotoKitGate<Backend>
@@ -109,5 +140,24 @@ struct SkyPhotoLibraryReader<Backend: SkyPhotoKitReadingBackend>: SkyPhotoLibrar
 
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
         try await gate.callPhotoKit { backend in backend.fetchExistingIDs(among: ids) }
+    }
+
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        do {
+            return try await gate.callPhotoKit { backend in
+                await backend.fetchClassificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+            }
+        } catch {
+            // 投げるのは門だけ（許可が足りない・読んだ状態つき）。状態を付けたまま failed に入れる。
+            // 本機能のエラーでないものは来ない作りだが、来たら取り出しの失敗として扱う
+            return .failed((error as? SkyAlbumError) ?? .loadFailed(.other))
+        }
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        // 門のエラー（許可が足りない）は「出せる縮小画像が無い」として nil にする
+        try? await gate.callPhotoKit { backend in
+            await backend.fetchThumbnail(for: id, pixelSize: pixelSize)
+        }
     }
 }

@@ -170,4 +170,6 @@ enum SkyAlbumError: Error, Equatable, Sendable {
     case historyUnavailable
     case addFailed(SkyPhotoKitFailure)
     case cancelled
+    /// 写真の画像を取り出せなかった（6.3。タスク 8.3 で足した）。PhotoKit のエラーは種類だけを持つ
+    case loadFailed(SkyPhotoKitFailure)
 }

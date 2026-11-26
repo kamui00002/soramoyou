@@ -11,10 +11,13 @@
 //    さらに見つけた破れの一覧が、壊した所の分だけであることを確かめる
 //  - タスク 8.2 で、読む操作（スキャンの対象・今もある写真）が門を通るかのテスト（SkyPhotoLibraryReaderTests）を足した。
 //    偽物の許可の口をこのファイルで使い回すため、同じファイルに置く
+//  - タスク 8.3 で、画像を取り出す操作（判定用の画像・縮小画像）が門を通るかのテスト（SkyPhotoLibraryImageReaderTests）を
+//    足した。8.2 の確かめは「投げる」「識別子の並びを返す」が前提なので、別の確かめにした
 //
 
 import Foundation
 @testable import Soramoyou
+import UIKit
 import XCTest
 
 final class SkyPhotoLibraryGatewayTests: XCTestCase {
@@ -582,15 +585,36 @@ private final class RecordingReadingBackend: SkyPhotoKitReadingBackend, @uncheck
     static let scanAnswer = [SkyPhotoID(rawValue: "photo-x"), SkyPhotoID(rawValue: "photo-y")]
     /// 今もある写真として返す値（渡した集合の一部）
     static let existingAnswer: Set<SkyPhotoID> = [SkyPhotoID(rawValue: "photo-b")]
+    /// 判定用の画像として返す値（タスク 8.3。向きと縮小版の印も、そのまま返るかを見る）
+    static let imageAnswer = SkyClassificationImage(cgImage: SkyTestImages.first, orientation: .right, isDegraded: true)
+    /// 縮小画像として返す値（タスク 8.3）
+    static let thumbnailAnswer = UIImage(cgImage: SkyTestImages.second)
 
     private let lock = NSLock()
     private var scanCount = 0
     private var existingCount = 0
+    private var imageCount = 0
+    private var thumbnailCount = 0
     private var scopes: [SkyScanScope] = []
     private var idSets: [Set<SkyPhotoID>] = []
+    private var imageArguments: [ImageArguments] = []
+    private var thumbnailArguments: [ThumbnailArguments] = []
 
-    /// どの操作の側でも、呼ばれた回数の合計
-    var calls: Int { lock.withLock { scanCount + existingCount } }
+    /// 判定用の画像の操作が受け取った引数
+    struct ImageArguments: Equatable {
+        let id: SkyPhotoID
+        let longSide: Int
+        let acceptsDegraded: Bool
+    }
+
+    /// 縮小画像の操作が受け取った引数
+    struct ThumbnailArguments: Equatable {
+        let id: SkyPhotoID
+        let pixelSize: CGSize
+    }
+
+    /// どの操作の側でも、呼ばれた回数の合計（タスク 8.3 の 2 つの操作も数える）
+    var calls: Int { lock.withLock { scanCount + existingCount + imageCount + thumbnailCount } }
 
     /// その操作の側が呼ばれた回数
     func calls(of operation: ReaderOperation) -> Int {
@@ -627,12 +651,48 @@ private final class RecordingReadingBackend: SkyPhotoKitReadingBackend, @uncheck
         }
         return Self.existingAnswer
     }
+
+    /// その画像の操作の側が呼ばれた回数（タスク 8.3）
+    func calls(of operation: ImageReaderOperation) -> Int {
+        lock.withLock {
+            switch operation {
+            case .classificationImage: imageCount
+            case .thumbnail: thumbnailCount
+            }
+        }
+    }
+
+    /// その画像の操作の側が、渡した引数をそのまま受け取ったか（1 回だけ呼ばれたときに見る・タスク 8.3）
+    func receivedExpectedArgument(of operation: ImageReaderOperation) -> Bool {
+        lock.withLock {
+            switch operation {
+            case .classificationImage: imageArguments == [ImageReaderOperation.passedImageArguments]
+            case .thumbnail: thumbnailArguments == [ImageReaderOperation.passedThumbnailArguments]
+            }
+        }
+    }
+
+    func fetchClassificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        lock.withLock {
+            imageCount += 1
+            imageArguments.append(ImageArguments(id: id, longSide: longSide, acceptsDegraded: acceptsDegraded))
+        }
+        return .image(Self.imageAnswer)
+    }
+
+    func fetchThumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        lock.withLock {
+            thumbnailCount += 1
+            thumbnailArguments.append(ThumbnailArguments(id: id, pixelSize: pixelSize))
+        }
+        return Self.thumbnailAnswer
+    }
 }
 
 // MARK: - 壊した読み手（陽性対照・このファイルの中だけ）
 
 /// 陽性対照 A・B：片方の操作だけ門を通さず、PhotoKit の側を直に呼ぶ作り
-private struct PartlyUngatedReader: SkyPhotoLibraryReading {
+private struct PartlyUngatedReader: ForwardsImageOperations {
     let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
     let backend: RecordingReadingBackend
     let ungated: ReaderOperation
@@ -663,7 +723,7 @@ private struct PartlyUngatedReader: SkyPhotoLibraryReading {
 }
 
 /// 陽性対照 C：今もある写真で、門のエラーを空の集合に直す作り
-private struct SwallowingReader: SkyPhotoLibraryReading {
+private struct SwallowingReader: ForwardsImageOperations {
     let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
 
     static func make(_ permission: FakePermission, _ backend: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
@@ -684,7 +744,7 @@ private struct SwallowingReader: SkyPhotoLibraryReading {
 }
 
 /// 陽性対照 D：スキャンの範囲を、渡された値でなく決めた値に取り替えて呼ぶ作り
-private struct ScopeReplacingReader: SkyPhotoLibraryReading {
+private struct ScopeReplacingReader: ForwardsImageOperations {
     let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
 
     static func make(_ permission: FakePermission, _ backend: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
@@ -701,7 +761,7 @@ private struct ScopeReplacingReader: SkyPhotoLibraryReading {
 }
 
 /// 陽性対照 E・F：読む前に、いつも全写真の許可を求めてから門を通す作り
-private struct RequestingReader: SkyPhotoLibraryReading {
+private struct RequestingReader: ForwardsImageOperations {
     let permission: FakePermission
     let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
 
@@ -733,10 +793,19 @@ private struct AlwaysBlockingReader: SkyPhotoLibraryReading {
     func existingIDs(among _: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
         throw SkyAlbumError.permissionInsufficient(.denied)
     }
+
+    // 画像の 2 つの操作（タスク 8.3）は 8.2 の確かめでは呼ばれない。いつも止める形にそろえておく
+    func classificationImage(for _: SkyPhotoID, longSide _: Int, acceptsDegraded _: Bool) async -> SkyImageFetchOutcome {
+        .failed(.permissionInsufficient(.denied))
+    }
+
+    func thumbnail(for _: SkyPhotoID, pixelSize _: CGSize) async -> UIImage? {
+        nil
+    }
 }
 
 /// 陽性対照 H：スキャンの対象を取る前に、ついでに今もある写真も（空の集合で）確かめる作り
-private struct ScanAlsoCheckingReader: SkyPhotoLibraryReading {
+private struct ScanAlsoCheckingReader: ForwardsImageOperations {
     let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
 
     static func make(_ permission: FakePermission, _ backend: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
@@ -750,5 +819,429 @@ private struct ScanAlsoCheckingReader: SkyPhotoLibraryReading {
 
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
         try await gated.existingIDs(among: ids)
+    }
+}
+
+// MARK: - 壊した読み手が、壊していない操作を素通しする形（このファイルの中だけ）
+
+/// 8.2 の壊した読み手が、タスク 8.3 で足した画像の 2 つの操作を、門で包んだ読み手へそのまま渡す形。
+/// 8.2 の確かめでは画像の操作は呼ばれないので、ここでは壊さない
+private protocol ForwardsImageOperations: SkyPhotoLibraryReading {
+    var gated: SkyPhotoLibraryReader<RecordingReadingBackend> { get }
+}
+
+extension ForwardsImageOperations {
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        await gated.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        await gated.thumbnail(for: id, pixelSize: pixelSize)
+    }
+}
+
+/// 8.3 の壊した読み手が、スキャンの対象と今もある写真の 2 つの操作を、門で包んだ読み手へそのまま渡す形。
+/// 8.3 の確かめではこの 2 つは呼ばれないので、ここでは壊さない
+private protocol ForwardsListOperations: SkyPhotoLibraryReading {
+    var gated: SkyPhotoLibraryReader<RecordingReadingBackend> { get }
+}
+
+extension ForwardsListOperations {
+    func scanTargets(scope: SkyScanScope) async throws -> [SkyPhotoID] {
+        try await gated.scanTargets(scope: scope)
+    }
+
+    func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
+        try await gated.existingIDs(among: ids)
+    }
+}
+
+// MARK: - 画像を取り出す操作が門を通るか（タスク 8.3）
+
+/// 画像を取り出す操作（判定用の画像・縮小画像）が、どちらも門を通って PhotoKit を呼ぶかのテスト
+///
+/// - 全写真でない 4 つの状態で、どちらの操作も PhotoKit を呼ぶ側を 1 度も呼ばず、許可を求めない（4.4・4.8）。
+///   投げない操作なので、判定用の画像は failed(permissionInsufficient(その状態)) を、縮小画像は nil を返す
+/// - 全写真の許可では、その操作の側を 1 回だけ呼び、引数と値をそのまま渡す
+/// - 陽性対照は、片方の操作だけ門を通さない作り・門のエラーを「端末に無い」に直す作り・状態を取り替える作り・
+///   引数を決めた値に取り替える作り・読む前に許可を求める作り・いつも止める作り・判定用の画像のついでに縮小画像も取る作り
+///   （確かめのどの行も、どれかの陽性対照で赤になるようにする）
+final class SkyPhotoLibraryImageReaderTests: XCTestCase {
+    /// 全写真でない 4 つの状態（4.4・4.8）
+    private static let nonFullStates: [SkyLibraryAuthorization] = [.notDetermined, .restricted, .denied, .limited]
+
+    // MARK: - 確かめ（本物の読み手にも、壊した作りにも同じものを掛ける）
+
+    /// 全写真でない状態ごと・操作ごとに 1 回呼び、決まりを破った点を集める（空なら守れている）
+    private func blockingViolations(_ make: ReaderFactory) async -> [String] {
+        var problems: [String] = []
+        for operation in ImageReaderOperation.allCases {
+            for state in Self.nonFullStates {
+                let permission = FakePermission([state])
+                let backend = RecordingReadingBackend()
+                let reader = make(permission, backend)
+                let result = await operation.invoke(on: reader)
+                let name = "\(operation.rawValue)/\(state.rawValue)"
+                if backend.calls != 0 { problems.append("\(name): PhotoKit を呼んだ") }
+                if permission.requests != 0 { problems.append("\(name): 許可を求めた") }
+                if result != operation.blockedResult(state) { problems.append("\(name): 止めたときの値でない") }
+                if permission.reads != 1 { problems.append("\(name): 許可を読んだ回数が 1 でない") }
+            }
+        }
+        return problems
+    }
+
+    /// 全写真の許可で操作ごとに 1 回呼び、決まりを破った点を集める
+    /// - その操作の側を 1 回だけ呼び、ほかの操作の側を呼ばない
+    /// - 引数（写真・長辺・縮小版を許すか・大きさ）と、PhotoKit の側が返した値をそのまま渡す
+    /// - 許可を求めない・許可を 1 回だけ読む
+    private func passThroughViolations(_ make: ReaderFactory) async -> [String] {
+        var problems: [String] = []
+        for operation in ImageReaderOperation.allCases {
+            let permission = FakePermission([.authorized])
+            let backend = RecordingReadingBackend()
+            let reader = make(permission, backend)
+            let result = await operation.invoke(on: reader)
+            let name = operation.rawValue
+            if backend.calls(of: operation) != 1 { problems.append("\(name): PhotoKit の側を 1 回だけ呼んでいない") }
+            if backend.calls != backend.calls(of: operation) { problems.append("\(name): ほかの操作の側を呼んだ") }
+            if !backend.receivedExpectedArgument(of: operation) { problems.append("\(name): 引数がそのまま渡らない") }
+            if result != operation.expectedValue { problems.append("\(name): 値がそのまま返らない") }
+            if permission.requests != 0 { problems.append("\(name): 許可を求めた") }
+            if permission.reads != 1 { problems.append("\(name): 許可を読んだ回数が 1 でない") }
+        }
+        return problems
+    }
+
+    // MARK: - 本物の読み手
+
+    func testImageReaderNeverCallsPhotoKitOrRequestsAccessUnlessFullAccess() async {
+        let problems = await blockingViolations(RealReader.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testImageReaderPassesArgumentsAndValuesThroughWithFullAccess() async {
+        let problems = await passThroughViolations(RealReader.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    // MARK: - 陽性対照
+
+    /// 陽性対照 A：判定用の画像だけ門を通さない作りでは、判定用の画像の 4 つの状態だけで破れが出る
+    func testBlockingPositiveControlAUngatedClassificationImage() async {
+        let problems = await blockingViolations(ImagePartlyUngatedReader.maker(ungated: .classificationImage))
+        XCTExpectFailure("判定用の画像が門を通らない作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        XCTAssertEqual(problems, Self.ungatedProblems(of: .classificationImage))
+    }
+
+    /// 陽性対照 B：縮小画像だけ門を通さない作りでは、縮小画像の 4 つの状態だけで破れが出る
+    func testBlockingPositiveControlBUngatedThumbnail() async {
+        let problems = await blockingViolations(ImagePartlyUngatedReader.maker(ungated: .thumbnail))
+        XCTExpectFailure("縮小画像が門を通らない作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        XCTAssertEqual(problems, Self.ungatedProblems(of: .thumbnail))
+    }
+
+    /// 陽性対照 C：門のエラーを「端末に無い」に直す作りでは、許可が変わったことが未処理の理由に残らない
+    func testBlockingPositiveControlCGateErrorAsInCloudOnly() async {
+        let problems = await blockingViolations(InCloudSwallowingReader.make)
+        XCTExpectFailure("門のエラーを端末に無いに直す作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        XCTAssertEqual(problems, Self.nonFullStates.map { "classificationImage/\($0.rawValue): 止めたときの値でない" })
+    }
+
+    /// 陽性対照 D：門のエラーの状態を、いつも拒否に取り替える作りでは、拒否のほかの 3 つの状態で破れが出る
+    func testBlockingPositiveControlDStateReplacingReader() async {
+        let problems = await blockingViolations(StateReplacingReader.make)
+        XCTExpectFailure("状態を取り替える作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        let expected = Self.nonFullStates.filter { $0 != .denied }.map { "classificationImage/\($0.rawValue): 止めたときの値でない" }
+        XCTAssertEqual(problems, expected)
+    }
+
+    /// 陽性対照 E：引数を決めた値（長辺 768・縮小版を許す・決まった大きさ）に取り替える作りでは、引数がそのまま渡らない
+    func testPassThroughPositiveControlEArgumentReplacingReader() async {
+        let problems = await passThroughViolations(ImageArgumentReplacingReader.make)
+        XCTExpectFailure("引数を取り替える作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        XCTAssertEqual(problems, ["classificationImage: 引数がそのまま渡らない", "thumbnail: 引数がそのまま渡らない"])
+    }
+
+    /// 陽性対照 F：読む前に許可を求める作りでは、全写真でない 4 つの状態のどれでも「許可を求めた」が出る
+    func testBlockingPositiveControlFRequestingReader() async {
+        let problems = await blockingViolations(ImageRequestingReader.make)
+        XCTExpectFailure("読む前に許可を求める作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        let expected = ImageReaderOperation.allCases.flatMap { operation in
+            Self.nonFullStates.map { state in "\(operation.rawValue)/\(state.rawValue): 許可を求めた" }
+        }
+        XCTAssertEqual(problems, expected)
+    }
+
+    /// 陽性対照 G：読む前に許可を求める作りでは、全写真の許可のときも「許可を求めた」が出る
+    func testPassThroughPositiveControlGRequestingReader() async {
+        let problems = await passThroughViolations(ImageRequestingReader.make)
+        XCTExpectFailure("読む前に許可を求める作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        XCTAssertEqual(problems, ["classificationImage: 許可を求めた", "thumbnail: 許可を求めた"])
+    }
+
+    /// 陽性対照 H：いつも止める作りでは、全写真の許可でも呼ばず・渡さず・返さず・許可を読まない
+    func testPassThroughPositiveControlHAlwaysBlockingReader() async {
+        let problems = await passThroughViolations(ImageAlwaysBlockingReader.make)
+        XCTExpectFailure("いつも止める作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        let expected = ImageReaderOperation.allCases.flatMap { operation in
+            [
+                "\(operation.rawValue): PhotoKit の側を 1 回だけ呼んでいない",
+                "\(operation.rawValue): 引数がそのまま渡らない",
+                "\(operation.rawValue): 値がそのまま返らない",
+                "\(operation.rawValue): 許可を読んだ回数が 1 でない",
+            ]
+        }
+        XCTAssertEqual(problems, expected)
+    }
+
+    /// 陽性対照 I：判定用の画像を取る前に、ついでに縮小画像も取る作りでは、ほかの操作の側を呼び、許可を 2 回読む
+    func testPassThroughPositiveControlIClassificationAlsoFetchesThumbnail() async {
+        let problems = await passThroughViolations(ThumbnailAlsoFetchingReader.make)
+        XCTExpectFailure("ついでにほかの操作を呼ぶ作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [])
+        }
+        XCTAssertEqual(problems, ["classificationImage: ほかの操作の側を呼んだ", "classificationImage: 許可を読んだ回数が 1 でない"])
+    }
+
+    /// 門を通さない操作で出るはずの破れ（陽性対照 A・B の答え）
+    private static func ungatedProblems(of operation: ImageReaderOperation) -> [String] {
+        nonFullStates.flatMap { state in
+            [
+                "\(operation.rawValue)/\(state.rawValue): PhotoKit を呼んだ",
+                "\(operation.rawValue)/\(state.rawValue): 止めたときの値でない",
+                "\(operation.rawValue)/\(state.rawValue): 許可を読んだ回数が 1 でない",
+            ]
+        }
+    }
+}
+
+// MARK: - 画像の操作のテストの道具（このファイルの中だけ）
+
+/// 確かめる画像の操作（タスク 8.3）
+private enum ImageReaderOperation: String, CaseIterable {
+    case classificationImage, thumbnail
+
+    /// 渡す写真
+    static let passedID = SkyPhotoID(rawValue: "photo-q")
+    /// 渡す長辺と「縮小版を許すか」。決めた値（768・許す）と違う値にする（決めた値に取り替える作りを見分けるため）
+    static let passedLongSide = 384
+    static let passedAcceptsDegraded = false
+    /// 渡す縮小画像の大きさ（取り替える作りの大きさと違う値）
+    static let passedPixelSize = CGSize(width: 120, height: 90)
+
+    static let passedImageArguments = RecordingReadingBackend.ImageArguments(
+        id: passedID, longSide: passedLongSide, acceptsDegraded: passedAcceptsDegraded
+    )
+    static let passedThumbnailArguments = RecordingReadingBackend.ThumbnailArguments(id: passedID, pixelSize: passedPixelSize)
+
+    /// 操作を 1 回呼び、返った値を比べられる形にする
+    func invoke(on reader: any SkyPhotoLibraryReading) async -> ImageReaderResult {
+        switch self {
+        case .classificationImage:
+            let outcome = await reader.classificationImage(
+                for: Self.passedID, longSide: Self.passedLongSide, acceptsDegraded: Self.passedAcceptsDegraded
+            )
+            return .outcome(SkyImageOutcomeShape(outcome))
+        case .thumbnail:
+            let image = await reader.thumbnail(for: Self.passedID, pixelSize: Self.passedPixelSize)
+            return .thumbnail(image.map { ObjectIdentifier($0) })
+        }
+    }
+
+    /// 全写真でない状態で止めたときの値（判定用の画像は状態つきの failed・縮小画像は nil）
+    func blockedResult(_ state: SkyLibraryAuthorization) -> ImageReaderResult {
+        switch self {
+        case .classificationImage: .outcome(.failed(.permissionInsufficient(state)))
+        case .thumbnail: .thumbnail(nil)
+        }
+    }
+
+    /// PhotoKit の側が返した値が、そのまま返ったときの形
+    var expectedValue: ImageReaderResult {
+        switch self {
+        case .classificationImage: .outcome(SkyImageOutcomeShape(.image(RecordingReadingBackend.imageAnswer)))
+        case .thumbnail: .thumbnail(ObjectIdentifier(RecordingReadingBackend.thumbnailAnswer))
+        }
+    }
+}
+
+/// 画像の操作の結果を、比べられる形にしたもの（画像は同じものかどうかだけを見る）
+private enum ImageReaderResult: Equatable {
+    case outcome(SkyImageOutcomeShape)
+    case thumbnail(ObjectIdentifier?)
+}
+
+// MARK: - 壊した画像の読み手（陽性対照・このファイルの中だけ）
+
+/// 陽性対照 A・B：片方の画像の操作だけ門を通さず、PhotoKit の側を直に呼ぶ作り
+private struct ImagePartlyUngatedReader: ForwardsListOperations {
+    let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
+    let backend: RecordingReadingBackend
+    let ungated: ImageReaderOperation
+
+    static func maker(ungated: ImageReaderOperation) -> ReaderFactory {
+        { permission, backend in
+            ImagePartlyUngatedReader(
+                gated: SkyPhotoLibraryReader(permission: permission, backend: backend),
+                backend: backend,
+                ungated: ungated
+            )
+        }
+    }
+
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        if ungated == .classificationImage {
+            return await backend.fetchClassificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+        }
+        return await gated.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        if ungated == .thumbnail {
+            return await backend.fetchThumbnail(for: id, pixelSize: pixelSize)
+        }
+        return await gated.thumbnail(for: id, pixelSize: pixelSize)
+    }
+}
+
+/// 陽性対照 C：判定用の画像で、門のエラー（許可が足りない）を「端末に無い」に直す作り
+private struct InCloudSwallowingReader: ForwardsListOperations {
+    let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
+        InCloudSwallowingReader(gated: SkyPhotoLibraryReader(permission: permission, backend: backend))
+    }
+
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        let outcome = await gated.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+        if case .failed(.permissionInsufficient(_)) = outcome {
+            return .inCloudOnly
+        }
+        return outcome
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        await gated.thumbnail(for: id, pixelSize: pixelSize)
+    }
+}
+
+/// 陽性対照 D：判定用の画像で、門のエラーの状態をいつも拒否に取り替える作り
+private struct StateReplacingReader: ForwardsListOperations {
+    let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
+        StateReplacingReader(gated: SkyPhotoLibraryReader(permission: permission, backend: backend))
+    }
+
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        let outcome = await gated.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+        if case .failed(.permissionInsufficient(_)) = outcome {
+            return .failed(.permissionInsufficient(.denied))
+        }
+        return outcome
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        await gated.thumbnail(for: id, pixelSize: pixelSize)
+    }
+}
+
+/// 陽性対照 E：引数を、渡された値でなく決めた値（設定の長辺と縮小版の可否・決まった大きさ）に取り替えて呼ぶ作り
+private struct ImageArgumentReplacingReader: ForwardsListOperations {
+    let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
+        ImageArgumentReplacingReader(gated: SkyPhotoLibraryReader(permission: permission, backend: backend))
+    }
+
+    func classificationImage(for id: SkyPhotoID, longSide _: Int, acceptsDegraded _: Bool) async -> SkyImageFetchOutcome {
+        let decided = SkyAlbumConfiguration.decided(runsIOS17OrLater: true)
+        return await gated.classificationImage(
+            for: id,
+            longSide: decided.classifier.inputLongSide,
+            acceptsDegraded: decided.scanPolicy.acceptsDegraded
+        )
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize _: CGSize) async -> UIImage? {
+        await gated.thumbnail(for: id, pixelSize: CGSize(width: 200, height: 200))
+    }
+}
+
+/// 陽性対照 F・G：読む前に、いつも全写真の許可を求めてから門を通す作り
+private struct ImageRequestingReader: ForwardsListOperations {
+    let permission: FakePermission
+    let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
+        ImageRequestingReader(permission: permission, gated: SkyPhotoLibraryReader(permission: permission, backend: backend))
+    }
+
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        _ = await permission.requestFullAccess()
+        return await gated.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        _ = await permission.requestFullAccess()
+        return await gated.thumbnail(for: id, pixelSize: pixelSize)
+    }
+}
+
+/// 陽性対照 H：許可を読まず、PhotoKit の側も呼ばずに、いつも止めたときの値を返す作り
+private struct ImageAlwaysBlockingReader: SkyPhotoLibraryReading {
+    static func make(_: FakePermission, _: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
+        ImageAlwaysBlockingReader()
+    }
+
+    func scanTargets(scope _: SkyScanScope) async throws -> [SkyPhotoID] {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+
+    func existingIDs(among _: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+
+    func classificationImage(for _: SkyPhotoID, longSide _: Int, acceptsDegraded _: Bool) async -> SkyImageFetchOutcome {
+        .failed(.permissionInsufficient(.denied))
+    }
+
+    func thumbnail(for _: SkyPhotoID, pixelSize _: CGSize) async -> UIImage? {
+        nil
+    }
+}
+
+/// 陽性対照 I：判定用の画像を取る前に、ついでに縮小画像も取る作り
+private struct ThumbnailAlsoFetchingReader: ForwardsListOperations {
+    let gated: SkyPhotoLibraryReader<RecordingReadingBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
+        ThumbnailAlsoFetchingReader(gated: SkyPhotoLibraryReader(permission: permission, backend: backend))
+    }
+
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        _ = await gated.thumbnail(for: id, pixelSize: CGSize(width: 1, height: 1))
+        return await gated.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        await gated.thumbnail(for: id, pixelSize: pixelSize)
     }
 }
