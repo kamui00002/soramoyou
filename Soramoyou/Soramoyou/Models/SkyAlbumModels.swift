@@ -131,6 +131,22 @@ struct SkyPhotoRecord: Equatable, Sendable {
     var updatedAt: Date
 }
 
+// MARK: - スキャンの種類・専用アルバムの扱い
+
+/// スキャンの種類（タスク 13.1 で、計測の `kind` のために先に置いた。スキャンの部品もこの型を使う）
+///
+/// - initial: 初回スキャン（5.1）／newPhotos: まだ判定していない写真だけの判定（D9・5.14・5.15）
+/// - diff: 起動・復帰のときの差分（段階 2・10.1）／rescan: 判定の版が上がった後の再スキャン（10.6）
+/// - 計測の値（`new_photos` など）は rawValue から作らない（SkyAlbumAnalytics の写しで決める）
+enum SkyScanKind: String, Sendable, CaseIterable {
+    case initial, newPhotos, diff, rescan
+}
+
+/// 専用アルバムを新しく作ったか、前のものを使い回したか（タスク 13.1 で、計測の `album` のために先に置いた。出口もこの型を使う）
+enum SkyAlbumAction: String, Sendable, CaseIterable {
+    case created, reused
+}
+
 // MARK: - エラー
 
 /// PhotoKit のエラーの種類。付いてくる詳しい情報（userInfo・説明の文）は持たない（14.3）
