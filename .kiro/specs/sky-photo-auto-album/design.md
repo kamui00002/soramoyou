@@ -531,8 +531,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     func apply(_ choices: [SkyPhotoID: SkyReviewChoice]) async -> SkyDeliveryResult
     func removeFromAlbum(_ id: SkyPhotoID) async; func restoreExclusion(_ id: SkyPhotoID) async; func eraseRecords() async
 }
-enum SkyThermalLevel: Sendable { case normal, high }
-enum SkyDeviceConditionEvent: Sendable { case thermalChanged(SkyThermalLevel), lowPowerChanged(Bool), memoryWarning }
+enum SkyThermalLevel: Equatable, Sendable { case normal, high }
+enum SkyDeviceConditionEvent: Equatable, Sendable { case thermalChanged(SkyThermalLevel), lowPowerChanged(Bool), memoryWarning }
 protocol SkyDeviceConditionsProviding: Sendable {
     var thermal: SkyThermalLevel { get }
     var isLowPowerMode: Bool { get }
@@ -543,6 +543,10 @@ protocol SkyDeviceConditionsProviding: Sendable {
 - `handleBecameActive`はすぐに戻り、許可の確かめ直しと差分を裏の`Task`で行う（10.16）。
 - OFFのときはスキャンを止め、自動追加もしない（3.6）。アルバムと記録は消さない（3.7）。
 - スキャンは係が持つので、画面を離れても記録は失われない（5.11）。アプリが前面の間は続け、背面に回ったら止める（D11）。
+- 端末の状態の本物は`SystemDeviceConditions`。作るときに、知らせの係と、温度・低電力を聞く口を受け取る（既定は既定の係と`ProcessInfo`。テストで差し替える）。温度はserious以上を「高い」にし、OSが知らない段もseriousとの大小で振り分ける（12.4）。
+- 温度と低電力は「高い／ふつう」「オン／オフ」が前と変わったときだけ流し、メモリの警告は来るたびに流す（12.3〜12.6）。知らせを受けたら中身は読まず、その場でOSへ聞き直す。
+- `events()`は呼ぶたびに別の流れを返す。登録の前に温度を読み（SDKのヘッダーの決まり）、登録の後で温度と低電力を読み直して前の値にする。読むのをやめる（読む`Task`を止める・流れを手放す）と、受け取りを外す。
+- 使う側は、先に`events()`で流れを取り、その後で今の値を読む（逆の順より取りこぼしのすき間が狭い。すき間は無くならない）。
 
 ### 設定の値（`Services/SkyAlbumConfiguration.swift`）— 1.16, 11.2, 11.11, 11.12, 12.1, 12.2
 
