@@ -431,7 +431,7 @@ protocol SkyAlbumRecordStoring: Sendable {
 - `newPhotos`は、段階1の「新しい写真を判定」の操作（D9・5.14・5.15）。対象は`scanTargets`で決める。見つかった写真は確認待ちに置き、自動追加の対象にしない（R9）。計測の`kind`は`new_photos`。
 
 ```swift
-enum SkyScanKind: String, Sendable { case initial, newPhotos, diff, rescan }
+enum SkyScanKind: String, Sendable, CaseIterable { case initial, newPhotos, diff, rescan }   // 型の置き場は共通の型のファイル（タスク13.1）
 struct SkyScanPolicy: Equatable, Sendable { var maxConcurrent: Int; var commitEvery: Int; var acceptsDegraded: Bool }   // 型の置き場は設定のファイル（タスク7.3）
 enum SkyScanPhase: Equatable, Sendable { case running, pausedByUser, pausedThermal, completed, stopped(SkyAlbumError?) }
 struct SkyScanProgress: Equatable, Sendable {
@@ -490,7 +490,7 @@ enum SkyAlbumRules {
 
 ```swift
 enum SkyDeliveryMode: Sendable { case reviewed, automatic }
-enum SkyAlbumAction: String, Sendable { case created, reused }   // 計測の album
+enum SkyAlbumAction: String, Sendable, CaseIterable { case created, reused }   // 計測の album。型の置き場は共通の型のファイル（タスク13.1）
 struct SkyDeliveryResult: Equatable, Sendable {
     let delivered: Set<SkyPhotoID>; let alreadyPresent: Set<SkyPhotoID>; let failure: SkyAlbumError?; let albumAction: SkyAlbumAction?
 }
@@ -615,8 +615,11 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 
 - 計測は`SkyAlbumAnalytics`だけから送る。値は列挙・整数・真偽値だけで、自由な文字列の口を作らない（P8・15.2・15.3）。
 - イベントは要件15の表の8つで、名前とパラメータは表のとおり。`reason`の`store_unreadable`（D20）と、`kind`の`new_photos`（D9）は表に足した。
-- `ms_per_photo`は、平均を10ミリ秒単位に丸める（15.2）。
+- `ms_per_photo`は、平均を10ミリ秒単位に丸める（15.2）。整数で四捨五入し、判定が0枚の回は付けない（タスク13.1の利用者の決定）。
 - ログとCrashlyticsへ渡すのは、`SkyAlbumError`と件数だけ。識別子・アルバムID・名前を補間しない（14.6）。
+- `reason`の写し：表の4つは名前どおり。`createFailed`と`addFailed`（写真の空き容量の不足も）は`add_failed`、`loadFailed`・`removeFailed`・`saveFailed`・`historyUnavailable`は`unknown`。`cancelled`は送らない（タスク13.1の利用者の決定）。
+- 値の文字列は`rawValue`から作らず、`default`の無い写しの`switch`で決める（既存の型の`rawValue`はキャメルケースのため・タスク13.1）。
+- ログとCrashlyticsへは`SkyAlbumAnalytics.record`が決まった文を`LoggingService.log`の警告で渡し、非致命のエラーとしては記録しない（タスク13.1の利用者の決定）。送る口は引数で差し替えられ、テストは本物へ送らない。
 
 ## Testing Strategy
 
