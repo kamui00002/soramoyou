@@ -2,7 +2,7 @@
 //  SkyAlbumRecordStore.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの端末の記録（Kiro sky-photo-auto-album タスク 9.1・D8）
+//  空写真の自動アルバムの端末の記録（Kiro sky-photo-auto-album タスク 9.1・9.2・D8）
 //
 //  - 記録は Core Data（SQLite）で端末の中だけに置く。サーバーへ送らない（14.1）
 //  - モデルはコードで定義する（PR で差分を読めるように）。持つ項目は 14.2 の一覧の中だけで、
@@ -11,13 +11,19 @@
 //    書くのも読むのも、裏の文脈 1 つの列の中だけで行い、メインスレッドを使わない（10.16）
 //  - 確認中の選択（外す・採る）も残し、アプリを閉じた後も続きから確かめられる（7.8・D10）
 //  - Core Data のエラーは外へそのまま出さない。検証のエラーは落ちた行（写真の識別子を含む）を抱えるため（14.3・14.6）
-//  - タスク 9.1 で作ったのは「状態を読む」「記録を読む」「1 回で保存」の 3 つだけ。
-//    置き場（Application Support/SkyAlbum/）・バックアップから外す印・読めない記録を上書きしないこと・
-//    空き容量の不足・消去・容量の目安はタスク 9.2、件数と残りの絞り込みは使うタスク（14.1・15.3）で足す
+//  - 置き場は Application Support/SkyAlbum/。記録の係は置き場を開かずに作れ、最初に使うときに開く（タスク 9.2）。
+//    開けなければ何も書かずに「記録が読めない」を返し、次に使うときにまた開いてみる（空として扱わない・P9）
+//  - 空き容量の不足は storageFull に分ける（12.7）。空き容量を前もって測る API は使わない（P14）
+//  - バックアップから外す印を、開いたときと保存のたびに、フォルダと中のファイルへ付け直す（10.13）
+//  - 消去は、読めない記録でも置き場を外してからフォルダごと消す（3.9）。容量の目安は開かずに数える（12.9）
+//  - 件数と残りの絞り込みは、使うタスク（14.1・15.3）で足す
 //
 
 import CoreData
 import Foundation
+
+// SQLite の結果の番号（SQLITE_FULL）を名前で使うため
+import SQLite3
 
 // MARK: - 記録の値の型
 
@@ -76,18 +82,26 @@ enum SkyRecordFilter: Equatable, Sendable {
 
 /// 端末の記録（D8）。本物は CoreDataSkyAlbumRecordStore
 ///
-/// タスク 9.1 で作ったのは loadState・records・commit の 3 つ。消去（eraseAll）と容量の目安（storageBytes）は
-/// タスク 9.2、件数（counts）は使うタスクで足す
+/// どの操作も、置き場を開けなければ（開くときの空き容量の不足を除いて）storeUnreadable を投げ、何も書かない。
+/// 件数（counts）は使うタスクで足す
 protocol SkyAlbumRecordStoring: Sendable {
     /// 状態の 1 行を読む。まだ無ければ SkyAlbumStoreState.initial
-    /// - Throws: 行を値の型に戻せなければ storeUnreadable
+    /// - Throws: 開けない・行を値の型に戻せなければ storeUnreadable。開くときの空き容量の不足は storageFull
     func loadState() async throws -> SkyAlbumStoreState
     /// 写真ごとの記録を、写真の識別子の順に読む
-    /// - Throws: 1 行でも値の型に戻せなければ storeUnreadable（飛ばさない。除外が黙って消えるため）
+    /// - Throws: 開けない・1 行でも値の型に戻せなければ storeUnreadable（飛ばさない。除外が黙って消えるため）。
+    ///   開くときの空き容量の不足は storageFull
     func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord]
     /// 1 回分の中身を書く。全部が反映されるか、何も反映されない（5.7）
-    /// - Throws: 書けなければ saveFailed（何も反映されていない）
+    /// - Throws: 空き容量の不足なら storageFull、開けない・状態の行が複数なら storeUnreadable、ほかは saveFailed。
+    ///   どれでも何も反映されていない
     func commit(_ batch: SkyRecordBatch) async throws
+    /// 記録・専用アルバムの ID・変更履歴の印を、置き場ごと消す（3.9）。読めない記録でも消せる。
+    /// 専用アルバムと写真ライブラリの写真には触れない。消した後も、同じ記録の係で続けて使える
+    /// - Throws: 消せなければ saveFailed
+    func eraseAll() async throws
+    /// 置き場のファイルの大きさの合計（12.9）。置き場を開かずに数える。置き場が無ければ 0
+    func storageBytes() async -> Int64
 }
 
 // MARK: - モデル（コードで定義）
@@ -192,29 +206,135 @@ enum SkyAlbumRecordModel {
     }
 }
 
-// MARK: - 置き場を開く
+// MARK: - 置き場のファイル
 
-/// 記録の置き場を開く（タスク 9.1 はフォルダを引数でもらう。実際の置き場とバックアップの印はタスク 9.2）
-enum SkyAlbumRecordContainer {
-    /// 置き場のファイルの名前（フォルダの中に、SQLite が作る付属のファイルと一緒に置かれる）
+/// 記録の置き場のファイルの扱い（開く前の形の確かめ・開く・バックアップから外す印・大きさ・消す）
+///
+/// 本物の記録と、テストの壊した作りの両方が、この部品を組んで使う
+enum SkyAlbumRecordFiles {
+    /// 置き場のファイル（主のファイル）の名前。フォルダの中に、SQLite が作る付属のファイル（-wal・-shm）と一緒に置かれる
     static let storeFileName = "SkyAlbumRecords.sqlite"
 
-    /// フォルダの中の SQLite の置き場を開いた入れ物を返す
-    /// - Parameter model: 既定は本物のモデル（テストでは壊したモデルを渡して陽性対照に使う）
-    /// - Throws: フォルダを作れない・置き場を開けなければ、そのエラー（本機能の種類に直すのは呼び手）
-    static func make(directory: URL, model: NSManagedObjectModel = SkyAlbumRecordModel.shared) throws -> NSPersistentContainer {
+    /// 本物の置き場（Application Support/SkyAlbum/・10.13）
+    static var defaultDirectory: URL {
+        URL.applicationSupportDirectory.appending(path: "SkyAlbum", directoryHint: .isDirectory)
+    }
+
+    /// フォルダの中の主のファイル
+    static func storeURL(in directory: URL) -> URL {
+        directory.appendingPathComponent(storeFileName, isDirectory: false)
+    }
+
+    /// 開く前に置き場の形を見る。SQLite が黙って空の記録として作り直してしまう形を、開く前に止める
+    ///
+    /// - 主のファイルが 0 バイト：SQLite は空のデータベースとして開き、新しい記録を書き始める（タスク 9.2 で測った）
+    /// - 主のファイルが無いのに付属のファイルが残る：主が消えている＝記録が失われている（同じく新しく作り直される）
+    /// - Throws: どちらかなら storeUnreadable（ファイルには触らない）
+    static func checkBeforeOpening(_ directory: URL) throws {
+        // 大きさは毎回作り直した URL で読む（URL は読んだ値を覚えておくため）
+        if let size = try? storeURL(in: directory).resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            guard size > 0 else { throw SkyAlbumError.storeUnreadable }
+            return
+        }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        if names.contains(where: { $0.hasPrefix(storeFileName) }) {
+            throw SkyAlbumError.storeUnreadable
+        }
+    }
+
+    /// 置き場を開いて調整役に足す。フォルダが無ければ作る
+    ///
+    /// - 移行の 2 つの旗は明示する（属性を足すだけの変更は自動で移せ、型を変えるなど移せない変更は開けない。
+    ///   開けないときにファイルが変わらないことは、タスク 9.2 のテストで確かめる）
+    /// - Parameter sqlitePragmas: SQLite の設定（本物は空。テストはページの数の上限を渡して、空き容量の不足を起こす）
+    /// - Throws: Core Data・ファイルのエラーのまま（本機能の種類に直すのは呼び手）
+    @discardableResult
+    static func addStore(
+        to coordinator: NSPersistentStoreCoordinator, in directory: URL, sqlitePragmas: [String: String] = [:]
+    ) throws -> NSPersistentStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let container = NSPersistentContainer(name: "SkyAlbumRecords", managedObjectModel: model)
-        let description = NSPersistentStoreDescription(url: directory.appendingPathComponent(storeFileName))
-        description.type = NSPersistentStore.StoreType.sqlite.rawValue
-        // 開き終わるまで待つ（既定）。開けたかを、この関数の中で確かめるため
-        description.shouldAddStoreAsynchronously = false
-        container.persistentStoreDescriptions = [description]
-        var loadError: Error?
-        // 待つ形なので、閉じた処理は戻る前に呼ばれる
-        container.loadPersistentStores { _, error in loadError = error }
-        if let loadError { throw loadError }
-        return container
+        var options: [AnyHashable: Any] = [
+            NSMigratePersistentStoresAutomaticallyOption: true,
+            NSInferMappingModelAutomaticallyOption: true,
+        ]
+        if !sqlitePragmas.isEmpty { options[NSSQLitePragmasOption] = sqlitePragmas }
+        return try coordinator.addPersistentStore(type: .sqlite, at: storeURL(in: directory), options: options)
+    }
+
+    /// バックアップから外す印を、フォルダと中のファイルへ付ける（10.13）
+    ///
+    /// 付けられなくても投げない（保存は済んでいるので、commit の「投げたら何も反映されていない」を崩さないため。
+    /// 次の保存でまた付け直す）。公式は、この印を保証ではないと書く
+    static func excludeFromBackup(_ directory: URL) {
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var folder = directory
+        try? folder.setResourceValues(values)
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for file in files {
+            var item = file
+            try? item.setResourceValues(values)
+        }
+    }
+
+    /// 置き場のファイルの大きさの合計（12.9）。開かずに、フォルダの中のファイルを足す（付属のファイルも含む）
+    ///
+    /// 大きさを読めないファイルは 0 として足す（目安のため）。フォルダが無ければ 0
+    static func totalBytes(in directory: URL) -> Int64 {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .isRegularFileKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))) ?? []
+        return files.reduce(Int64(0)) { sum, file in
+            let values = try? file.resourceValues(forKeys: keys)
+            guard values?.isRegularFile == true else { return sum }
+            return sum + Int64(values?.fileSize ?? 0)
+        }
+    }
+
+    /// フォルダごと消す（無ければ何もしない）。置き場を調整役から外してから呼ぶ
+    /// （開いたまま消すと、SQLite が「開いたまま消された」と記録する＝タスク 9.2 で測った）
+    static func removeDirectory(_ directory: URL) throws {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        try FileManager.default.removeItem(at: directory)
+    }
+}
+
+// MARK: - エラーの種類を決める
+
+/// Core Data・ファイルのエラーを本機能の種類に直す（中身は捨てる・14.3・14.6）
+enum SkyAlbumRecordErrors {
+    /// 開けなかったとき。本機能のエラーはそのまま、空き容量の不足なら storageFull（消去を勧めない）、ほかは storeUnreadable
+    static func openError(for error: Error) -> SkyAlbumError {
+        if let feature = error as? SkyAlbumError { return feature }
+        return isOutOfSpace(error) ? .storageFull : .storeUnreadable
+    }
+
+    /// 保存できなかったとき。本機能のエラーはそのまま、空き容量の不足なら storageFull、ほかは saveFailed
+    static func saveError(for error: Error) -> SkyAlbumError {
+        if let feature = error as? SkyAlbumError { return feature }
+        return isOutOfSpace(error) ? .storageFull : .saveFailed
+    }
+
+    /// エラーか、その奥のエラーのどこかに、空き容量の不足の印があるか
+    ///
+    /// 印は 3 つ：SQLite の「いっぱい」（SQLITE_FULL。Core Data はエラーの領域か userInfo の NSSQLiteErrorDomain に入れる）・
+    /// ファイルの「空きが無い」（fileWriteOutOfSpace）・端末の仕組みの「空きが無い」（ENOSPC）。
+    /// 奥のエラーは NSUnderlyingErrorKey・NSMultipleUnderlyingErrorsKey・NSDetailedErrorsKey をたどる（深さは 8 まで）
+    static func isOutOfSpace(_ error: Error) -> Bool {
+        isOutOfSpace(error as NSError, depth: 0)
+    }
+
+    private static func isOutOfSpace(_ error: NSError, depth: Int) -> Bool {
+        guard depth < 8 else { return false }
+        // SQLite の拡張の番号は、下の 8 ビットが元の番号
+        if error.domain == NSSQLiteErrorDomain, error.code & 0xFF == Int(SQLITE_FULL) { return true }
+        if let code = error.userInfo[NSSQLiteErrorDomain] as? Int, code & 0xFF == Int(SQLITE_FULL) { return true }
+        if error.domain == NSCocoaErrorDomain, error.code == CocoaError.Code.fileWriteOutOfSpace.rawValue { return true }
+        if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOSPC) { return true }
+        var children: [NSError] = []
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError { children.append(underlying) }
+        if let multiple = error.userInfo[NSMultipleUnderlyingErrorsKey] as? [NSError] { children += multiple }
+        if let detailed = error.userInfo[NSDetailedErrorsKey] as? [NSError] { children += detailed }
+        return children.contains { isOutOfSpace($0, depth: depth + 1) }
     }
 }
 
@@ -222,53 +342,50 @@ enum SkyAlbumRecordContainer {
 
 /// 端末の記録の本物（Core Data・SQLite）
 ///
-/// - 書くのも読むのも、裏の文脈 1 つの列（perform）の中だけ。メインスレッドを使わない（10.16）
-/// - 列は 1 つなので、commit どうしが混ざらない（1 回分を当てて保存するまでが 1 つの処理）
+/// - 作るときは置き場を開かない。最初に使うとき、裏の文脈の列の中で開く（開けなくても消去は呼べる）
+/// - 開けなければ何も書かずに投げる。失敗は覚えず、次に使うときにまた開いてみる（1 回の失敗で消去を勧め続けない）
+/// - 書くのも読むのも消すのも、裏の文脈 1 つの列（perform）の中だけ。メインスレッドを使わない（10.16）
+/// - 列は 1 つなので、commit と消去どうしが混ざらない（1 回分を当てて保存するまでが 1 つの処理）
 /// - 行（NSManagedObject）は列の外へ出さず、列の中で値の型に直す
 final class CoreDataSkyAlbumRecordStore: SkyAlbumRecordStoring {
-    /// 入れ物（置き場とモデルを持つ。文脈が使う間、持ち続ける）
-    private let container: NSPersistentContainer
+    /// 置き場のフォルダ
+    private let directory: URL
+    /// SQLite の設定（本物は空）
+    private let sqlitePragmas: [String: String]
+    /// 調整役（置き場を足す・外す。置き場を持っていなければ、まだ開いていない）
+    private let coordinator: NSPersistentStoreCoordinator
     /// 書き手と読み手の文脈（裏の列）
     private let context: NSManagedObjectContext
 
-    /// 開いた入れ物から作る（テストでは、壊したモデルの入れ物などを渡せる）
-    init(container: NSPersistentContainer) {
-        self.container = container
-        context = container.newBackgroundContext()
-    }
-
-    /// フォルダの中の置き場を開く
-    /// - Throws: 開けなければ storeUnreadable（Core Data のエラーは捨てる。読めない記録を上書きしないことの確かめはタスク 9.2）
-    static func open(directory: URL) throws -> CoreDataSkyAlbumRecordStore {
-        let container: NSPersistentContainer
-        do {
-            container = try SkyAlbumRecordContainer.make(directory: directory)
-        } catch {
-            throw SkyAlbumError.storeUnreadable
-        }
-        return CoreDataSkyAlbumRecordStore(container: container)
+    /// 置き場を開かずに作る
+    /// - Parameters:
+    ///   - directory: 置き場のフォルダ（本物は SkyAlbumRecordFiles.defaultDirectory。テストは一時フォルダ）
+    ///   - model: 既定は本物のモデル（テストでは属性を変えたモデルを渡して、移行を確かめる）
+    ///   - sqlitePragmas: SQLite の設定（本物は渡さない。テストはページの数の上限を渡して、空き容量の不足を起こす）
+    init(directory: URL, model: NSManagedObjectModel = SkyAlbumRecordModel.shared, sqlitePragmas: [String: String] = [:]) {
+        self.directory = directory
+        self.sqlitePragmas = sqlitePragmas
+        coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
     }
 
     func loadState() async throws -> SkyAlbumStoreState {
-        let context = context
-        return try await context.perform {
-            // 読んだ行は値の型に直してから手放す（文脈に溜めない）
-            defer { context.reset() }
-            return try SkyAlbumRecordQuery.state(in: context)
-        }
+        try await performOpened { context in try SkyAlbumRecordQuery.state(in: context) }
     }
 
     func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord] {
-        let context = context
-        return try await context.perform {
-            defer { context.reset() }
-            return try SkyAlbumRecordQuery.records(filter, in: context)
-        }
+        try await performOpened { context in try SkyAlbumRecordQuery.records(filter, in: context) }
     }
 
     func commit(_ batch: SkyRecordBatch) async throws {
         let context = context
+        let coordinator = coordinator
+        let directory = directory
+        let sqlitePragmas = sqlitePragmas
         try await context.perform {
+            // 開けなければ、何も当てずに投げる（読めない記録を上書きしない）
+            try Self.openIfNeeded(coordinator, directory: directory, sqlitePragmas: sqlitePragmas)
             do {
                 try SkyAlbumRecordCommit.apply(batch, in: context)
                 // 保存は 1 回だけ（SQLite の 1 つのまとまりになる・5.7）
@@ -276,10 +393,79 @@ final class CoreDataSkyAlbumRecordStore: SkyAlbumRecordStoring {
             } catch {
                 // 当てかけの中身を捨てる（次の commit に混ぜない）
                 context.rollback()
-                throw SkyAlbumRecordCommit.featureError(for: error)
+                throw SkyAlbumRecordErrors.saveError(for: error)
             }
             // 書いた行を文脈から手放す（数万枚でもメモリに溜めない）
             context.reset()
+            // 保存のたびに付け直す（10.13）
+            SkyAlbumRecordFiles.excludeFromBackup(directory)
+        }
+    }
+
+    func eraseAll() async throws {
+        let context = context
+        let coordinator = coordinator
+        let directory = directory
+        try await context.perform {
+            // 置き場を外してから消す（開いたまま消すと、SQLite が「開いたまま消された」と記録する）
+            context.reset()
+            for store in coordinator.persistentStores {
+                do {
+                    try coordinator.remove(store)
+                } catch {
+                    // 外せないまま消すと壊れるので、消さずに止める
+                    throw SkyAlbumError.saveFailed
+                }
+            }
+            do {
+                try SkyAlbumRecordFiles.removeDirectory(directory)
+            } catch {
+                throw SkyAlbumError.saveFailed
+            }
+        }
+    }
+
+    func storageBytes() async -> Int64 {
+        let directory = directory
+        // 開かずに数える。列の中で数えるのは、保存の途中のファイルを数えないため
+        return await context.perform { SkyAlbumRecordFiles.totalBytes(in: directory) }
+    }
+
+    /// 置き場を外す（消さない）。次に使うときにまた開く
+    func close() async {
+        let context = context
+        let coordinator = coordinator
+        await context.perform {
+            context.reset()
+            for store in coordinator.persistentStores {
+                try? coordinator.remove(store)
+            }
+        }
+    }
+
+    /// まだ開いていなければ開く（文脈の列の中で呼ぶ）
+    /// - Throws: 開く前の形の確かめに掛かれば storeUnreadable。開けなければ、空き容量の不足は storageFull、ほかは storeUnreadable
+    static func openIfNeeded(_ coordinator: NSPersistentStoreCoordinator, directory: URL, sqlitePragmas: [String: String]) throws {
+        guard coordinator.persistentStores.isEmpty else { return }
+        try SkyAlbumRecordFiles.checkBeforeOpening(directory)
+        do {
+            try SkyAlbumRecordFiles.addStore(to: coordinator, in: directory, sqlitePragmas: sqlitePragmas)
+        } catch {
+            throw SkyAlbumRecordErrors.openError(for: error)
+        }
+        SkyAlbumRecordFiles.excludeFromBackup(directory)
+    }
+
+    /// 開いてから、文脈の列の中で読む。読んだ行は値の型に直してから手放す（文脈に溜めない）
+    private func performOpened<T>(_ body: @escaping @Sendable (NSManagedObjectContext) throws -> T) async throws -> T {
+        let context = context
+        let coordinator = coordinator
+        let directory = directory
+        let sqlitePragmas = sqlitePragmas
+        return try await context.perform {
+            try Self.openIfNeeded(coordinator, directory: directory, sqlitePragmas: sqlitePragmas)
+            defer { context.reset() }
+            return try body(context)
         }
     }
 }
@@ -316,12 +502,6 @@ enum SkyAlbumRecordCommit {
             )
             try SkyAlbumRecordCoding.write(state, to: row)
         }
-    }
-
-    /// 保存の失敗を本機能の種類に直す。本機能のエラーはそのまま、Core Data のエラーは中身を捨てて saveFailed にする
-    /// （空き容量の不足を storageFull に分けるのはタスク 9.2）
-    static func featureError(for error: Error) -> SkyAlbumError {
-        (error as? SkyAlbumError) ?? .saveFailed
     }
 }
 
