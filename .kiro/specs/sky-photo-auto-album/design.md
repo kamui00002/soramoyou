@@ -393,10 +393,11 @@ protocol SkyAlbumAccessing: Sendable {
 
 ### 端末の記録（`Persistence/SkyAlbumRecordStore.swift`）— 2.2, 3.7, 3.9, 5.7, 7.8, 10.13, 12.7, 12.9, 14.1, 14.2
 
-- 置き場は`Application Support/SkyAlbum/`。フォルダにバックアップから外す印を付け、保存のたびに付け直す（10.13）。
+- 置き場は`Application Support/SkyAlbum/`。バックアップから外す印を、開いたときと保存のたびに、フォルダと中のファイルへ付ける（10.13）。付けられなくても投げない（保存は済んでいるため。次の保存で付け直す）。
 - 1回の`commit`は、全部が反映されるか何も反映されない（5.7）。保存は裏の文脈で行い、メインスレッドを使わない（10.16）。
-- 読めないときは上書きせず`storeUnreadable`を返す。利用者に記録の消去を選ばせる（P9）。
-- 書き込みの失敗が空き容量の不足なら`storageFull`を返す（12.7）。空き容量を前もって測るAPIは使わない（P14）。書き手はスキャン・出口・係だけで、どれも`commit`を通す。
+- 読めないときは上書きせず`storeUnreadable`を返す。利用者に記録の消去を選ばせる（P9）。記録の係は置き場を開かないまま作り、初めて使うとき、文脈の列の中で開く（開けなかったことは覚えず、次に使うときにまた開いてみる）。開く前に、主のファイルが0バイトのときと、主のファイルが無いのに付属のファイルが残るときは、開かないで`storeUnreadable`を返す（SQLiteが黙って空の記録として作り直すため・タスク9.2）。上書きしないのはファイルの単位で、開けるが1行だけ戻せない記録は、読むときだけ止まる（利用者の決定・タスク9.2）。
+- 書き込みの失敗が空き容量の不足なら`storageFull`を返す（12.7）。空き容量を前もって測るAPIは使わない（P14）。見分け方は、SQLiteの「いっぱい」（`SQLITE_FULL`）・`fileWriteOutOfSpace`・`ENOSPC`の3つの印を、奥のエラーまでたどって見る。開くときの失敗にも同じ見分け方を使い、空き容量の不足を`storeUnreadable`と言わない（消去を勧めないため）。書き手はスキャン・出口・係だけで、どれも`commit`を通す。
+- 消去は、文脈を空にし、置き場を外してからフォルダごと消す（開いたまま消すと、SQLiteが「開いたまま消された」と記録する）。読めない記録でも消せ、消した後も同じ係で使える。消せなければ`saveFailed`。容量の目安は、開かずにフォルダの中のファイルの大きさ（`fileSizeKey`）を足す。
 
 ```swift
 struct SkyAlbumSettings: Equatable, Sendable { var isEnabled: Bool; var isAutoAddEnabled: Bool }   // どちらも既定 false（3.2・11.1）
@@ -417,7 +418,8 @@ protocol SkyAlbumRecordStoring: Sendable {
 }
 ```
 
-- タスク9.1で作った口は`loadState`・`records`・`commit`の3つ。`eraseAll`と`storageBytes`は9.2、`counts`は使うタスク（14.1・15.3）で足す。`SkyRecordFilter`も9.1では`all`と`ids`だけで、残りは使うタスクで足す。
+- タスク9.1で作った口は`loadState`・`records`・`commit`の3つ。`eraseAll`と`storageBytes`は9.2で足した。`counts`は使うタスク（14.1・15.3）で足す。`SkyRecordFilter`も9.1では`all`と`ids`だけで、残りは使うタスクで足す。
+- 本物は`CoreDataSkyAlbumRecordStore(directory:model:sqlitePragmas:)`（置き場は`SkyAlbumRecordFiles.defaultDirectory`を渡す。`model`と`sqlitePragmas`はテストだけが渡す）。口の外に、置き場を外すだけの`close()`を持つ（テストの後片付けで使う・タスク9.2）。
 - `commit`の決め事（タスク9.1）：同じ識別子が重なれば後ろのものを使い、取り除く写真は書き換えより優先する（記録に無い写真は何もしない）。状態を渡さなければ状態の行を変えない。`records`は写真の識別子の順に返す。知らない値と戻せない書き込みの窓の一覧は、飛ばさず既定の値にもせず`storeUnreadable`にする（変更履歴の印のバイトは中身を確かめない）。状態の行が2つ以上なら、`loadState`と、状態を渡した`commit`は`storeUnreadable`にする（`commit`は`saveFailed`のほかに`storeUnreadable`も投げうる。`records`と、状態を渡さない`commit`は状態の行を見ない）。Core Dataのエラーは中身を捨てて`saveFailed`にする（検証のエラーは落ちた行＝写真の識別子を抱えるため・14.3・14.6）。
 
 ### スキャン（`Services/SkyPhotoScanner.swift`）— 2.1, 2.2, 5.4〜5.10, 6.1〜6.6, 12.1〜12.4, 12.7, 12.8
@@ -592,6 +594,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 - 位置情報・撮影日時・ファイル名・スコアの数値・画像は持たない（2.8・14.2・14.5）。
 - 写真が数万枚でも、1件ずつの更新と索引で引ける。全体を書き直すことは無い。
 - 表の属性は、14.2の列挙にすべて入っている（2026-11-23に14.2を直した）。属性を足すときは、14.2も直す。
+- 自動の移行の2つの旗は明示する。省ける属性を足すだけの変更は自動で移せて記録が残り、型を変えるなど移せない変更は`storeUnreadable`になって主のファイルは変わらない（タスク9.2のシミュレーターのテスト。アプリを更新した端末では確かめていない）。
 
 ## Error Handling
 
