@@ -1152,4 +1152,275 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "採った空を加えない作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 追加の結果を記録へ写す（タスク 10.6・R7 の後半）
+
+    /// 追加の結果を写す表を、壊した作りに流した破れ（壊した作りは書き込む記録の並びを返す）
+    private func applyResultProblems(_ flawed: @escaping (SkyApplyResultInput) -> [SkyPhotoRecord]) -> [String] {
+        SkyRuleTable.problems(SkyApplyResultTable.rows) { input in
+            SkyApplyResultOutput(flawed(input))
+        }
+    }
+
+    /// 本物の規則を、入力の一部だけ差し替えて呼ぶ（何も渡さなければ表の入力のまま）
+    private static func realWritten(
+        _ input: SkyApplyResultInput,
+        plan: SkyApplyPlan? = nil,
+        delivered: Set<SkyPhotoID>? = nil,
+        records: SkyRecordIndex? = nil
+    ) -> [SkyPhotoRecord] {
+        SkyAlbumRules.applyResult(
+            plan ?? input.plan,
+            delivered: delivered ?? input.delivered,
+            records: records ?? input.records,
+            at: input.date
+        )
+    }
+
+    /// 本物の結果のうち、加えた記録か除外の記録だけを 1 か所書き換えた作りの破れ
+    /// （片方だけを変えるので、表のどちらの側の確かめが赤にしたかを見分けられる）
+    private func applyResultChangedProblems(
+        added: @escaping (inout SkyPhotoRecord, SkyApplyResultInput) -> Void = { _, _ in },
+        excluded: @escaping (inout SkyPhotoRecord, SkyApplyResultInput) -> Void = { _, _ in }
+    ) -> [String] {
+        applyResultProblems { input in
+            var written: [SkyPhotoRecord] = []
+            for record in Self.realWritten(input) {
+                var changed = record
+                switch record.membership {
+                case .added:
+                    added(&changed, input)
+                case .excluded:
+                    excluded(&changed, input)
+                case .none:
+                    break
+                }
+                written.append(changed)
+            }
+            return written
+        }
+    }
+
+    /// 前の記録の時刻（表の行は、計画の写真の記録をみな持つ行で使う）
+    private static func previousUpdatedAt(_ record: SkyPhotoRecord, _ input: SkyApplyResultInput) -> Date {
+        input.records[record.id]?.updatedAt ?? record.updatedAt
+    }
+
+    /// 陽性対照（タスクの指定・R7・8.17）：届かなかった写真も追加済みにする作りでは赤になる（変えるのは書かない側）
+    func testApplyResultPositiveControlUndeliveredAddedFails() {
+        let problems = applyResultProblems { input in
+            Self.realWritten(input, delivered: input.delivered.union(input.plan.toAdd))
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("1 枚も加わらなかった", "一部だけ加わった", "古い版・印あり"),
+            "届かなかった写真も追加済みにする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（利用者の決定の裏）：加えた写真を自動の追加済みにする作りでは赤になる（変えるのは追加の側）
+    func testApplyResultPositiveControlAutomaticAddedFails() {
+        let problems = applyResultChangedProblems(added: { record, _ in
+            record.membership = .added(automatically: true)
+        })
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("全部加わった", "一部だけ加わった", "古い版・印あり", "計画の外の写真", "記録の無い写真"),
+            "自動の追加済みにする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：加えた写真の、書き換えた時刻を変えない作りでは赤になる（変えるのは追加の側）
+    func testApplyResultPositiveControlAddedUpdatedAtKeptFails() {
+        let problems = applyResultChangedProblems(added: { record, input in
+            record.updatedAt = Self.previousUpdatedAt(record, input)
+        })
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("全部加わった", "一部だけ加わった", "古い版・印あり", "計画の外の写真", "記録の無い写真"),
+            "加えた写真の時刻を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（利用者の決定の裏）：加えた写真の、確認の選択を未決に戻す作りでは赤になる（変えるのは追加の側）
+    func testApplyResultPositiveControlAddedReviewChoiceResetFails() {
+        let problems = applyResultChangedProblems(added: { record, _ in
+            record.reviewChoice = .undecided
+        })
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("全部加わった", "一部だけ加わった"),
+            "加えた写真の選択を未決に戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（7.9）：外した空を除外にしない作りでは赤になる（変えるのは除外の側）
+    func testApplyResultPositiveControlDroppedSkyNotExcludedFails() {
+        let problems = applyResultProblems { input in
+            Self.realWritten(input, plan: SkyApplyPlan(toAdd: input.plan.toAdd, toExclude: []))
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("全部加わった", "1 枚も加わらなかった", "除外だけ", "古い版・印あり"),
+            "外した空を除外にしない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：除外の写真の、書き換えた時刻を変えない作りでは赤になる（変えるのは除外の側）
+    func testApplyResultPositiveControlExcludedUpdatedAtKeptFails() {
+        let problems = applyResultChangedProblems(excluded: { record, input in
+            record.updatedAt = Self.previousUpdatedAt(record, input)
+        })
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("全部加わった", "1 枚も加わらなかった", "除外だけ", "古い版・印あり"),
+            "除外の写真の時刻を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（利用者の決定の裏）：除外の写真の、確認の選択を未決に戻す作りでは赤になる（変えるのは除外の側）
+    func testApplyResultPositiveControlExcludedReviewChoiceResetFails() {
+        let problems = applyResultChangedProblems(excluded: { record, _ in
+            record.reviewChoice = .undecided
+        })
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("全部加わった", "1 枚も加わらなかった", "除外だけ", "古い版・印あり"),
+            "除外の写真の選択を未決に戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（利用者の決定の裏）：1 枚も加わらなければ除外も書かない作りでは赤になる（変えるのは除外の側）
+    func testApplyResultPositiveControlExclusionSkippedWhenNothingDeliveredFails() {
+        let problems = applyResultProblems { input in
+            let nothingDelivered = input.plan.toAdd.allSatisfy { !input.delivered.contains($0) }
+            guard nothingDelivered else {
+                return Self.realWritten(input)
+            }
+            return Self.realWritten(input, plan: SkyApplyPlan(toAdd: input.plan.toAdd, toExclude: []))
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("1 枚も加わらなかった", "除外だけ"),
+            "1 枚も加わらなければ除外も書かない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（8.18）：届かなかった写真を、確認の選択を未決に戻して書く作りでは赤になる（変えるのは書かない側）
+    func testApplyResultPositiveControlUndeliveredRewrittenFails() {
+        let problems = applyResultProblems { input in
+            var written = Self.realWritten(input)
+            for id in input.plan.toAdd where !input.delivered.contains(id) {
+                guard var record = input.records[id] else {
+                    continue
+                }
+                record.reviewChoice = .undecided
+                record.updatedAt = input.date
+                written.append(record)
+            }
+            return written
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("1 枚も加わらなかった", "一部だけ加わった", "古い版・印あり"),
+            "届かなかった写真を選択を未決に戻して書く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：届いた写真を、計画によらず追加済みにする作りでは赤になる（変えるのは書かない側）
+    func testApplyResultPositiveControlDeliveredOutsidePlanAddedFails() {
+        let problems = applyResultProblems { input in
+            let planned = Set(input.plan.toAdd)
+            let outside = input.delivered.subtracting(planned).sorted { $0.rawValue < $1.rawValue }
+            return Self.realWritten(input, plan: SkyApplyPlan(toAdd: input.plan.toAdd + outside, toExclude: input.plan.toExclude))
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("計画の外の写真"),
+            "計画の外の届いた写真も追加済みにする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（7 の補足）：記録から外した写真を、区分によらず拾い直して除外にする作りでは赤になる（変えるのは書かない側）
+    func testApplyResultPositiveControlDroppedPickedFromRecordsFails() {
+        let problems = applyResultProblems { input in
+            let picked = input.records.values
+                .filter { $0.membership == .none && $0.reviewChoice == .dropped }
+                .map(\.id)
+            return Self.realWritten(
+                input, plan: SkyApplyPlan(toAdd: input.plan.toAdd, toExclude: input.plan.toExclude.union(picked))
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外だけ", "計画の外の写真"),
+            "記録から外した写真を拾い直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：記録の引けない写真に、記録を作って書く作りでは赤になる（変えるのは書かない側）
+    func testApplyResultPositiveControlMissingRecordCreatedFails() {
+        let problems = applyResultProblems { input in
+            var records = input.records
+            for id in input.plan.toAdd + Array(input.plan.toExclude) where records[id] == nil {
+                records[id] = SkyPhotoRecord(
+                    id: id,
+                    outcome: .pending(.interrupted),
+                    membership: .none,
+                    reviewChoice: .undecided,
+                    needsRejudge: false,
+                    updatedAt: input.date
+                )
+            }
+            return Self.realWritten(input, records: records)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("記録の無い写真"),
+            "記録の無い写真に記録を作る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：書き換えるときに、判定し直しの印を下ろす作りでは赤になる（追加の側と除外の側の両方を変える）
+    func testApplyResultPositiveControlRejudgeMarkClearedFails() {
+        let clear: (inout SkyPhotoRecord, SkyApplyResultInput) -> Void = { record, _ in
+            record.needsRejudge = false
+        }
+        let problems = applyResultChangedProblems(added: clear, excluded: clear)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版・印あり"),
+            "書き換えるときに印を下ろす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：書き換えるときに、判定の結果の高信頼度を落とす作りでは赤になる（追加の側と除外の側の両方を変える）
+    func testApplyResultPositiveControlHighConfidenceDroppedFails() {
+        let lower: (inout SkyPhotoRecord, SkyApplyResultInput) -> Void = { record, _ in
+            if case let .judged(classification, version) = record.outcome {
+                record.outcome = .judged(SkyClassification(verdict: classification.verdict, isHighConfidence: false), version)
+            }
+        }
+        let problems = applyResultChangedProblems(added: lower, excluded: lower)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("全部加わった", "除外だけ"),
+            "書き換えるときに高信頼度を落とす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：書き込む記録を重ねて返す作りでは赤になる（出力の件数の確かめが効いているかを見る）
+    func testApplyResultPositiveControlDuplicatedFails() {
+        let problems = applyResultProblems { input in
+            let written = Self.realWritten(input)
+            return written + written
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "全部加わった", "1 枚も加わらなかった", "一部だけ加わった", "除外だけ", "古い版・印あり", "計画の外の写真", "記録の無い写真"
+            ),
+            "書き込む記録を重ねて返す作りでは確かめが失敗するはず"
+        )
+    }
 }

@@ -8,8 +8,8 @@
 //  - 表のテストは SoramoyouTests/SkyAlbumRulesTests.swift、規則を 1 か所ずつ破った作りの陽性対照は
 //    SoramoyouTests/SkyAlbumRulesPositiveControlTests.swift に置く（壊した作りは出荷版に置かない）
 //  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）と、再スキャンの対象・判定の結果の合わせ方（タスク 10.3・R5 の後半・R6）と、
-//    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）と、追加する写真の決め方（タスク 10.5・R7 の前半）。
-//    追加の結果を記録へ写す規則などは、タスク 10.6 から足す
+//    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）と、追加する写真の決め方・追加の結果の写し方（タスク 10.5・10.6・R7）。
+//    アルバムを読めないとき・見つからないときの規則などは、タスク 10.7 から足す
 //
 
 import Foundation
@@ -209,6 +209,52 @@ enum SkyAlbumRules {
             }
         }
         return SkyApplyPlan(toAdd: toAdd, toExclude: toExclude)
+    }
+
+    /// 追加の結果を、記録へ写す（R7 の後半）
+    ///
+    /// - 加える写真のうち、アルバムに入ったと分かった写真（delivered）だけを、手の追加済みにする（8.17）。
+    ///   届かなかった写真（失敗した・断られた）は書かない。関係なしで選択も残るので、もう一度確定すればやり直せる（8.18・8.19）
+    /// - 除外の写真は、届いた写真によらず除外にする（7.9 は「確定したとき」。1 枚も加わらなかった回でも残す。
+    ///   2026-11-28 の利用者の決定）。除外は計画からだけ写し、記録から外した写真を拾い直さない
+    /// - 書き換えるのは関係と時刻だけ。確認の選択（外した・採った）・判定・版・判定し直しの印は残す
+    ///   （選択を残すのは 2026-11-28 の利用者の決定）
+    /// - 加えた写真は、いつも手の追加済みにする（段階 1 は確認の画面からだけ加える。自動の追加の記録はタスク 21.3）
+    /// - 計画に無い写真が delivered に来ても書かない。記録の引けない写真は飛ばす（判定が無く、記録を組めない）
+    /// - 返す並びは約束にしない（保存の口は並びを見ない）
+    /// - Parameters:
+    ///   - plan: applyPlan で決めた計画
+    ///   - delivered: アルバムに入っていると分かった写真（今回加えた写真と、もう入っていた写真を合わせて渡す。
+    ///     もう入っていた写真を渡さないと、確認の一覧に出続ける。2026-11-28 の利用者の決定）
+    ///   - records: 端末の記録（計画の写真の記録を引く）
+    ///   - date: 記録を書き換える時刻
+    /// - Returns: 書き込む記録（書き換えた記録だけ）
+    static func applyResult(
+        _ plan: SkyApplyPlan,
+        delivered: Set<SkyPhotoID>,
+        records: SkyRecordIndex,
+        at date: Date
+    ) -> [SkyPhotoRecord] {
+        var written: [SkyPhotoRecord] = []
+        // 加える写真：アルバムに入ったと分かった写真だけを追加済みにする（届かなかった写真は追加済みにしない）
+        for id in plan.toAdd where delivered.contains(id) {
+            guard var record = records[id] else {
+                continue
+            }
+            record.membership = .added(automatically: false)
+            record.updatedAt = date
+            written.append(record)
+        }
+        // 除外の写真：利用者が外した空の候補を、除外として残す（入れ直さない・7.10）
+        for id in plan.toExclude {
+            guard var record = records[id] else {
+                continue
+            }
+            record.membership = .excluded
+            record.updatedAt = date
+            written.append(record)
+        }
+        return written
     }
 
     /// 除外を取り消し、その写真を確認待ちの候補に戻す（R10・9.12）
