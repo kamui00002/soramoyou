@@ -8,13 +8,22 @@
 //  - 表のテストは SoramoyouTests/SkyAlbumRulesTests.swift、規則を 1 か所ずつ破った作りの陽性対照は
 //    SoramoyouTests/SkyAlbumRulesPositiveControlTests.swift に置く（壊した作りは出荷版に置かない）
 //  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）と、再スキャンの対象・判定の結果の合わせ方（タスク 10.3・R5 の後半・R6）と、
-//    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）。追加する写真の決め方などは、タスク 10.5 から足す
+//    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）と、追加する写真の決め方（タスク 10.5・R7 の前半）。
+//    追加の結果を記録へ写す規則などは、タスク 10.6 から足す
 //
 
 import Foundation
 
 /// 写真の記録を、識別子で引ける形にしたもの（規則の入力）
 typealias SkyRecordIndex = [SkyPhotoID: SkyPhotoRecord]
+
+/// 追加を確定したときに、することの計画（SkyAlbumRules.applyPlan の結果・R7 の前半）
+struct SkyApplyPlan: Equatable, Sendable {
+    /// 専用アルバムに加える写真（記録の並びのまま）
+    let toAdd: [SkyPhotoID]
+    /// 除外として記録に残す写真（利用者が外した空の候補・7.9。記録へ写すのは applyResult）
+    let toExclude: Set<SkyPhotoID>
+}
 
 /// 空写真の自動アルバムの規則（入出力を持たない関数の集まり）
 enum SkyAlbumRules {
@@ -126,7 +135,7 @@ enum SkyAlbumRules {
     ///
     /// - 出す：アルバムとまだ関係の無い（除外でも追加済みでもない）写真のうち、判定が空か保留のもの
     /// - 出さない：除外の写真（7.10・9.8）・追加済みの写真（追加済みの一覧に出る・9.1。2026-11-28 の利用者の決定）・
-    ///   非該当（段階 1 では出さない・D4）・未処理（判定が無い・7.6）
+    ///   非該当（段階 1 では出さない・D4）・未処理（空でも保留でもない・7.1。件数は理由ごとに別に出す・6.4）
     /// - 確認の選択（外した・採った）では絞らない。外した空も一覧に残し、確定の前なら取り消せる（7.4）。
     ///   続きから確かめられるよう、選択は記録のまま返す（7.8）
     /// - 判定の版と判定し直しの印も見ない（再スキャンの前の古い版の判定も、今の候補として出す）
@@ -156,6 +165,50 @@ enum SkyAlbumRules {
             }
         }
         return (sky: sky, hold: hold)
+    }
+
+    /// 追加を確定したときに、専用アルバムに加える写真と、除外として残す写真を決める（R7 の前半）
+    ///
+    /// - 見るのは、アルバムとまだ関係の無い写真だけ。除外の写真は入れ直さず（7.10・9.8）、
+    ///   追加済みの写真はもう入っているので加えない（どちらも reviewList に出ない写真）
+    /// - 空：外していなければ加える（未決も採ったも。7.5）。外していれば除外の側に入れる（7.9）
+    /// - 保留：採ったときだけ加える（7.5）。採っていない保留は、外した選択が残っていても除外にしない（保留のまま残す・7 の補足）
+    /// - 非該当と未処理：選択によらず、加えも除外もしない（6.7・7.6）
+    /// - 判定の版と判定し直しの印では絞らない（reviewList が見せた写真を、黙って加えない形にしないため）
+    /// - 加える写真は、渡された並びのまま（空と保留を分けない。並びは呼ぶ側が決める）
+    /// - Parameter records: 端末の記録（確認の画面に出した並びで渡す）
+    /// - Returns: 加える写真と、除外として残す写真
+    static func applyPlan(_ records: [SkyPhotoRecord]) -> SkyApplyPlan {
+        var toAdd: [SkyPhotoID] = []
+        var toExclude: Set<SkyPhotoID> = []
+        for record in records {
+            // 除外と追加済みの写真は、確認の候補ではない（reviewList と同じ絞り方）
+            guard record.membership == .none else {
+                continue
+            }
+            // 未処理の写真は、まだ判定が無いので加えない（6.7）
+            guard case let .judged(classification, _) = record.outcome else {
+                continue
+            }
+            switch classification.verdict {
+            case .sky:
+                // 空は、利用者が外したときだけ加えず、除外として残す
+                if record.reviewChoice == .dropped {
+                    toExclude.insert(record.id)
+                } else {
+                    toAdd.append(record.id)
+                }
+            case .hold:
+                // 保留は、利用者が採ったときだけ加える。外した保留も除外にはしない
+                if record.reviewChoice == .adopted {
+                    toAdd.append(record.id)
+                }
+            case .nonSky:
+                // 非該当は加えない（7.6）。選択が残っていても除外にしない（一覧に出していない写真のため）
+                continue
+            }
+        }
+        return SkyApplyPlan(toAdd: toAdd, toExclude: toExclude)
     }
 
     /// 除外を取り消し、その写真を確認待ちの候補に戻す（R10・9.12）

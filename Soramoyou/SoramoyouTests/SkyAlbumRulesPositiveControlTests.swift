@@ -853,4 +853,303 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "取り消すときに高信頼度を落とす作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 追加する写真（タスク 10.5・R7 の前半）
+
+    /// 追加する写真の表を、壊した作りに流した破れ
+    private func applyPlanProblems(_ flawed: ([SkyPhotoRecord]) -> SkyApplyPlan) -> [String] {
+        SkyRuleTable.problems(SkyApplyPlanTable.rows, flawed)
+    }
+
+    /// 記録ごとの決め方から、加える写真（記録の並びのまま）と除外として残す写真を組む
+    /// 壊した作りは、どちらか一方の決め方だけを差し替える（表のどちらの項目の確かめが赤にしたかを見分けるため）
+    private static func plan(
+        _ records: [SkyPhotoRecord],
+        adds: (SkyPhotoRecord) -> Bool,
+        excludes: (SkyPhotoRecord) -> Bool
+    ) -> SkyApplyPlan {
+        SkyApplyPlan(
+            toAdd: records.filter(adds).map(\.id),
+            toExclude: Set(records.filter(excludes).map(\.id))
+        )
+    }
+
+    /// 判定の区分（未処理は nil）
+    private static func verdict(_ record: SkyPhotoRecord) -> SkyVerdict? {
+        guard case let .judged(classification, _) = record.outcome else {
+            return nil
+        }
+        return classification.verdict
+    }
+
+    /// 判定と選択だけで、加えるかを決める（アルバムとの関係は見ない）
+    private static func choiceAdds(_ record: SkyPhotoRecord) -> Bool {
+        switch verdict(record) {
+        case .sky?:
+            record.reviewChoice != .dropped
+        case .hold?:
+            record.reviewChoice == .adopted
+        case .nonSky?, nil:
+            false
+        }
+    }
+
+    /// 本物と同じ加え方（関係なしの写真だけ）
+    private static func realAdds(_ record: SkyPhotoRecord) -> Bool {
+        record.membership == .none && choiceAdds(record)
+    }
+
+    /// 本物と同じ除外の決め方（関係なしで、外した空）
+    private static func realExcludes(_ record: SkyPhotoRecord) -> Bool {
+        record.membership == .none && verdict(record) == .sky && record.reviewChoice == .dropped
+    }
+
+    /// 今の版で判定したか（未処理は版が無いので、今の版として扱う）
+    private static func isCurrentVersion(_ record: SkyPhotoRecord) -> Bool {
+        guard case let .judged(_, version) = record.outcome else {
+            return true
+        }
+        return version == SkyFixture.currentVersion
+    }
+
+    /// 陽性対照（タスクの指定・7.5）：採っていない保留も加える作りでは赤になる（変えるのは加え方）
+    func testApplyPlanPositiveControlUnadoptedHoldAddedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { record in
+                    (record.membership == .none && Self.verdict(record) == .hold) || Self.realAdds(record)
+                },
+                excludes: Self.realExcludes
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("保留の選択", "混ぜた並び"),
+            "採っていない保留も加える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスクの指定・6.7）：未処理も加える作りでは赤になる（変えるのは加え方）
+    func testApplyPlanPositiveControlPendingAddedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { record in
+                    (record.membership == .none && Self.verdict(record) == nil) || Self.realAdds(record)
+                },
+                excludes: Self.realExcludes
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("未処理（4 つの理由）", "混ぜた並び"),
+            "未処理も加える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（7.6）：非該当も加える作りでは赤になる（変えるのは加え方）
+    func testApplyPlanPositiveControlNonSkyAddedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { record in
+                    (record.membership == .none && Self.verdict(record) == .nonSky) || Self.realAdds(record)
+                },
+                excludes: Self.realExcludes
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("非該当", "混ぜた並び"),
+            "非該当も加える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（7 の補足）：区分を見ずに、外した写真を除外にする作り（外した保留も除外になる）では赤になる（変えるのは除外の決め方）
+    func testApplyPlanPositiveControlDroppedAnyVerdictExcludedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: Self.realAdds,
+                excludes: { record in
+                    record.membership == .none && record.reviewChoice == .dropped
+                }
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("保留の選択", "非該当"),
+            "区分を見ずに外した写真を除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（7.10・9.8）：除外の写真も加える作りでは赤になる（変えるのは加え方）
+    func testApplyPlanPositiveControlExcludedAddedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { record in
+                    record.membership == .excluded ? Self.choiceAdds(record) : Self.realAdds(record)
+                },
+                excludes: Self.realExcludes
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外"),
+            "除外の写真も加える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：追加済みの写真も加える作りでは赤になる（変えるのは加え方）
+    func testApplyPlanPositiveControlAddedAddedAgainFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { record in
+                    if case .added = record.membership {
+                        return Self.choiceAdds(record)
+                    }
+                    return Self.realAdds(record)
+                },
+                excludes: Self.realExcludes
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("追加済み"),
+            "追加済みの写真も加える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（7.2）：外した空も加える作りでは赤になる（変えるのは加え方）
+    func testApplyPlanPositiveControlDroppedSkyAddedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { record in
+                    (record.membership == .none && Self.verdict(record) == .sky) || Self.realAdds(record)
+                },
+                excludes: Self.realExcludes
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("空の候補", "古い版・印あり", "混ぜた並び"),
+            "外した空も加える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（7.9）：外した空を除外の側に入れない作りでは赤になる（変えるのは除外の決め方）
+    func testApplyPlanPositiveControlDroppedSkyNotExcludedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(records, adds: Self.realAdds, excludes: { _ in false })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("空の候補", "古い版・印あり", "混ぜた並び"),
+            "外した空を除外にしない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：除外の側でアルバムとの関係を見ない作り（除外の写真をもう一度除外の側に入れる）では赤になる（変えるのは除外の決め方）
+    func testApplyPlanPositiveControlExclusionIgnoresMembershipFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: Self.realAdds,
+                excludes: { record in
+                    Self.verdict(record) == .sky && record.reviewChoice == .dropped
+                }
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外", "混ぜた並び"),
+            "除外の側で関係を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：加える写真を、記録の並びでなく識別子の順に並べ替える作りでは赤になる（変えるのは加える並び）
+    func testApplyPlanPositiveControlOrderBrokenFails() {
+        let problems = applyPlanProblems { records in
+            let real = SkyApplyPlanTable.rule(records)
+            return SkyApplyPlan(toAdd: real.toAdd.sorted { $0.rawValue < $1.rawValue }, toExclude: real.toExclude)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "空の候補", "保留の選択", "未処理（4 つの理由）", "除外", "追加済み", "古い版・印あり", "混ぜた並び"
+            ),
+            "識別子の順に並べ替える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：加える写真を、空を先に・保留を後に並べ替える作りでは赤になる（変えるのは加える並び）
+    func testApplyPlanPositiveControlSkyBeforeHoldFails() {
+        let problems = applyPlanProblems { records in
+            let real = SkyApplyPlanTable.rule(records)
+            let skyIDs = Set(records.filter { Self.verdict($0) == .sky }.map(\.id))
+            return SkyApplyPlan(
+                toAdd: real.toAdd.filter { skyIDs.contains($0) } + real.toAdd.filter { !skyIDs.contains($0) },
+                toExclude: real.toExclude
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版・印あり", "混ぜた並び"),
+            "空を先に並べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：古い版で判定した写真を、加えも除外もしない作りでは赤になる（混ぜた並びでは除外の側だけが変わる）
+    func testApplyPlanPositiveControlOlderVersionSkippedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { Self.isCurrentVersion($0) && Self.realAdds($0) },
+                excludes: { Self.isCurrentVersion($0) && Self.realExcludes($0) }
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版・印あり", "混ぜた並び"),
+            "古い版の写真を候補にしない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定し直しの印が付いた写真を、加えも除外もしない作りでは赤になる（混ぜた並びでは除外の側だけが変わる）
+    func testApplyPlanPositiveControlMarkedSkippedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { !$0.needsRejudge && Self.realAdds($0) },
+                excludes: { !$0.needsRejudge && Self.realExcludes($0) }
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版・印あり", "混ぜた並び"),
+            "印の付いた写真を候補にしない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（7.5）：採った空を加えない作り（未決の空だけを加える）では赤になる（変えるのは加え方）
+    func testApplyPlanPositiveControlAdoptedSkyNotAddedFails() {
+        let problems = applyPlanProblems { records in
+            Self.plan(
+                records,
+                adds: { record in
+                    Self.realAdds(record) && !(Self.verdict(record) == .sky && record.reviewChoice == .adopted)
+                },
+                excludes: Self.realExcludes
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("空の候補"),
+            "採った空を加えない作りでは確かめが失敗するはず"
+        )
+    }
 }
