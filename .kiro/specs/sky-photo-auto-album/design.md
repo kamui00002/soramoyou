@@ -186,7 +186,7 @@ stateDiagram-v2
     Completed --> Idle
 ```
 
-- 判定した写真は、小分けにまとめて保存する（5.7）。止まったときは、途中の1枚を未処理（`interrupted`）にし、ほかは未判定のまま残す。
+- 判定した写真は、小分けにまとめて保存する（5.7）。止まったときは、途中の1枚を未処理（`interrupted`）にし、ほかは未判定のまま残す。途中の1枚が前に判定済みなら、前の判定を残す（R6）。
 - 再開の対象は、記録に無い写真・未処理の写真・判定し直しの印が付いた写真だけ（5.8・5.9・6.5）。古い版で判定した写真は、再スキャンとその再開のときだけ対象にする（10.6・R5）。
 - 温度は`serious`以上を「高い」とし、`fair`以下に戻れば続ける（12.4）。アプリが背面に回ったら止める（D11）。
 - 低電力モードの間は、初回スキャンと再スキャンの前に、電池の減りが早まると示す（12.5）。差分スキャンは始めない（12.6）。
@@ -456,8 +456,8 @@ struct SkyDiffPlan: Equatable, Sendable { let toJudge: [SkyPhotoID]; let toRemov
 typealias SkyRecordIndex = [SkyPhotoID: SkyPhotoRecord]
 enum SkyAlbumRules {
     static func scanTargets(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> [SkyPhotoID]
-    static func rescanTargets(library: [SkyPhotoID], records: SkyRecordIndex) -> [SkyPhotoID]
-    static func mergeJudgement(_ outcome: SkyJudgeOutcome, into record: SkyPhotoRecord?, at date: Date) -> SkyPhotoRecord
+    static func rescanTargets(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> [SkyPhotoID]
+    static func mergeJudgement(_ outcome: SkyJudgeOutcome, for id: SkyPhotoID, in records: SkyRecordIndex, at date: Date) -> SkyPhotoRecord
     static func reviewList(_ records: [SkyPhotoRecord]) -> (sky: [SkyPhotoRecord], hold: [SkyPhotoRecord])
     static func applyPlan(_ records: [SkyPhotoRecord]) -> SkyApplyPlan
     static func applyResult(_ plan: SkyApplyPlan, delivered: Set<SkyPhotoID>, records: SkyRecordIndex, at date: Date) -> [SkyPhotoRecord]
@@ -478,8 +478,8 @@ enum SkyAlbumRules {
 - R2: `reconcile`は、`unreadable`と`missing`のとき何も返さない（4.13・9.13・9.14）。
 - R3: `reconcile`が見るのは追加済みの写真だけ。利用者が自分で入れた写真は外さない（9.10）。
 - R4: ライブラリから消えた写真は除外にせず、`vanished`に入れる（9.9・10.12）。
-- R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。古い版の写真は、`needsRejudge`でも`scanTargets`に出ない（2026-11-28の利用者の決定・タスク10.2）。版は等しいかだけで比べ、方式・Visionの版・規則の版のどれか1つでも違えばほかの版にする。
-- R6: `mergeJudgement`は`membership`を変えない（10.8・10.10）。
+- R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。古い版の写真は、`needsRejudge`でも`scanTargets`に出ない（2026-11-28の利用者の決定・タスク10.2）。版は等しいかだけで比べ、方式・Visionの版・規則の版のどれか1つでも違えばほかの版にする。`rescanTargets`が外すのは、今の版の判定済みのうち`needsRejudge`の無い写真だけ。記録に無い写真・未処理の写真・今の版で`needsRejudge`の写真も返す（止めた後の再開も同じ規則で続きになる。2026-11-28の利用者の決定・タスク10.3）。
+- R6: `mergeJudgement`は`membership`を変えない（10.8・10.10）。`reviewChoice`も変えず、判定済みの記録に未処理が来たら記録をそのまま返す（前の判定を残す。この2つは2026-11-28の利用者の決定・タスク10.3）。判定できたら`needsRejudge`を下ろす（タスク10.3）。
 - R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。
 - R8: `diffPlan`は`updatedInsideSelfWrites`を、判定し直しの理由に数えない（10.11）。
 - R9: `autoAddPlan`は、`kind`が`diff`のときの高信頼度の空だけを返す。アルバムが`present`でないか、設定で自動追加が使えなければ空を返す（11.3〜11.7・11.11）。
@@ -608,7 +608,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 | アルバム | IDのアルバムが無い | `albumMissing`を表示し、自動追加を止める。作り直しは利用者が確定する（8.8・8.9） |
 | 追加 | OSのエラー・断られた・空き容量 | 加えられなかった写真は追加済みにしない。件数とやり直しの操作を出す（8.17〜8.19） |
 | 記録 | 読めない・空き容量の不足 | 上書きしない。`storeUnavailable`で消去を選ばせ、空き容量の不足を示す（12.7） |
-| 取り出し・変更履歴 | iCloudにしか無い・失敗・印の期限切れ | 未処理に分けてほかを続ける（6.2・6.3）。履歴は全件の突き合わせに切り替える |
+| 取り出し・変更履歴 | iCloudにしか無い・失敗・印の期限切れ | 未処理に分けてほかを続ける（6.2・6.3。前に判定済みの写真は前の判定を残す・R6）。履歴は全件の突き合わせに切り替える |
 | 端末 | メモリの警告・温度 | 停止か一時停止にし、理由を示す（12.3・12.4） |
 
 ### Monitoring
@@ -632,6 +632,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
   - `applyResult`が失敗した写真を追加済みにする（R7）・`diffPlan`が窓の中の更新も数える（R8）・`autoAddPlan`が保留を返す（R9）
   - `afterRecreate`が除外も確認待ちに戻す（R11）
   - `scanTargets`が同じ版の判定済みも対象に入れる（R5・タスク10.2で足した。同じタスクで足したほかの8つの作りは、tasks.mdの10.2の結果の行）
+  - `rescanTargets`が古い版を対象から外す（R5・タスク10.3で足した。同じタスクで足したほかの作りは、tasks.mdの10.3の結果の行）
 - **記録**: 一時フォルダで保存してから開き直し、記録が残ること（5.7）。壊れたファイルで`storeUnreadable`になり、上書きしないこと。バックアップから外す印が付くこと（10.13）。
 - **スキャン**: 偽物の読み取りで、中断・再開・メモリの警告・温度・許可の低下・iCloudにしか無い写真を流す（4.12・5.6〜5.9・6.2・12.3・12.4）。
 - **窓口の門**: 全写真以外のとき、PhotoKitを呼ぶ関数が一度も呼ばれないこと（4.4）。門を外した作りでは呼ばれることを、陽性対照として確かめる。
