@@ -1423,4 +1423,158 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "書き込む記録を重ねて返す作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - アルバムの中身と照らし合わせる（タスク 10.7・R2）
+
+    /// アルバムの照合の表を、壊した作りに流した破れ
+    private func reconcileProblems(_ flawed: (SkyReconcileInput) -> SkyReconcileResult) -> [String] {
+        SkyRuleTable.problems(SkyReconcileTable.rows, flawed)
+    }
+
+    /// ライブラリに残る追加済みの写真（アルバムを空として比べたら、除外にされる写真）
+    private static func remaining(_ input: SkyReconcileInput) -> Set<SkyPhotoID> {
+        input.added.intersection(input.existing)
+    }
+
+    /// ライブラリに無い追加済みの写真（アルバムを空として比べたら、消えた写真にされる写真）
+    private static func absent(_ input: SkyReconcileInput) -> Set<SkyPhotoID> {
+        input.added.subtracting(input.existing)
+    }
+
+    /// 本物の規則を呼び、アルバムの様子が observed のときだけ、除外にする写真か消えた写真の片方を差し替えた作りを組む
+    ///
+    /// 差し替える値は、本物の「読めた」の枝に頼らずここで数える（読めたときの比べ方はタスク 10.8 まで何も返さないので、
+    /// 頼むと壊した作りが赤にならない）。読めたときは本物のまま返すので、タスク 10.8 で行が増えても赤の行は変わらない
+    private static func reconciled(
+        _ input: SkyReconcileInput,
+        when observed: SkyAlbumObservation,
+        newlyExcluded: ((SkyReconcileInput) -> Set<SkyPhotoID>)? = nil,
+        vanished: ((SkyReconcileInput) -> Set<SkyPhotoID>)? = nil
+    ) -> SkyReconcileResult {
+        let real = SkyReconcileTable.rule(input)
+        guard input.album == observed else {
+            return real
+        }
+        return SkyReconcileResult(
+            newlyExcluded: newlyExcluded?(input) ?? real.newlyExcluded,
+            vanished: vanished?(input) ?? real.vanished
+        )
+    }
+
+    /// 陽性対照（タスクの指定・R2・9.14）：見つからないときも、ライブラリに残る追加済みを除外にする作りでは赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlMissingRemainingExcludedFails() {
+        let problems = reconcileProblems { input in
+            Self.reconciled(input, when: .missing, newlyExcluded: Self.remaining)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("見つからない・追加済みが全部残る", "見つからない・一部が消えた"),
+            "見つからないときも除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（4.13・9.13）：読めないときも、ライブラリに残る追加済みを除外にする作りでは赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlUnreadableRemainingExcludedFails() {
+        let problems = reconcileProblems { input in
+            Self.reconciled(input, when: .unreadable, newlyExcluded: Self.remaining)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めない・追加済みが全部残る", "読めない・一部が見えない"),
+            "読めないときも除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（9.14・要件 9 の補足）：見つからないときに、追加済みを全部除外にする作りでは赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlMissingAllAddedExcludedFails() {
+        let problems = reconcileProblems { input in
+            Self.reconciled(input, when: .missing, newlyExcluded: { $0.added })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("見つからない・追加済みが全部残る", "見つからない・一部が消えた", "見つからない・全部消えた"),
+            "見つからないときに追加済みを全部除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（4.13）：読めないときに、追加済みを全部除外にする作りでは赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlUnreadableAllAddedExcludedFails() {
+        let problems = reconcileProblems { input in
+            Self.reconciled(input, when: .unreadable, newlyExcluded: { $0.added })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めない・追加済みが全部残る", "読めない・一部が見えない", "読めない・ライブラリが空に見える"),
+            "読めないときに追加済みを全部除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（R2）：見つからないときに、ライブラリに無い追加済みを消えた写真として返す作りでは赤になる（変えるのは消えた写真の側）
+    func testReconcilePositiveControlMissingAbsentVanishedFails() {
+        let problems = reconcileProblems { input in
+            Self.reconciled(input, when: .missing, vanished: Self.absent)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("見つからない・一部が消えた", "見つからない・全部消えた"),
+            "見つからないときに消えた写真を返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（4.13）：読めないときに、見えない追加済みを消えた写真として返す作りでは赤になる（変えるのは消えた写真の側）
+    func testReconcilePositiveControlUnreadableAbsentVanishedFails() {
+        let problems = reconcileProblems { input in
+            Self.reconciled(input, when: .unreadable, vanished: Self.absent)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めない・一部が見えない", "読めない・ライブラリが空に見える"),
+            "読めないときに見えない写真を消えた写真にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（R2）：見つからないときに、追加済みを全部消えた写真として返す作りでは赤になる（変えるのは消えた写真の側）
+    func testReconcilePositiveControlMissingAllAddedVanishedFails() {
+        let problems = reconcileProblems { input in
+            Self.reconciled(input, when: .missing, vanished: { $0.added })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("見つからない・追加済みが全部残る", "見つからない・一部が消えた", "見つからない・全部消えた"),
+            "見つからないときに追加済みを全部消えた写真にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（4.13）：読めないときに、追加済みを全部消えた写真として返す作りでは赤になる（変えるのは消えた写真の側）
+    func testReconcilePositiveControlUnreadableAllAddedVanishedFails() {
+        let problems = reconcileProblems { input in
+            Self.reconciled(input, when: .unreadable, vanished: { $0.added })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めない・追加済みが全部残る", "読めない・一部が見えない", "読めない・ライブラリが空に見える"),
+            "読めないときに追加済みを全部消えた写真にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：読めない・見つからないを、空のアルバムとして比べる作りでは赤になる
+    /// （呼ぶ側が読めなかったアルバムを中身の無いアルバムに直す形。除外の側と消えた写真の側の両方を変える）
+    func testReconcilePositiveControlComparedAsEmptyAlbumFails() {
+        let problems = reconcileProblems { input in
+            switch input.album {
+            case .unreadable, .missing:
+                SkyReconcileResult(newlyExcluded: Self.remaining(input), vanished: Self.absent(input))
+            case .present:
+                SkyReconcileTable.rule(input)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "読めない・追加済みが全部残る", "読めない・一部が見えない", "読めない・ライブラリが空に見える",
+                "見つからない・追加済みが全部残る", "見つからない・一部が消えた", "見つからない・全部消えた"
+            ),
+            "読めない・見つからないを空のアルバムとして比べる作りでは確かめが失敗するはず"
+        )
+    }
 }

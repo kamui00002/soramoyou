@@ -842,6 +842,65 @@ enum SkyApplyResultTable {
     ]
 }
 
+// MARK: - アルバムの中身と照らし合わせる（タスク 10.7・R2）
+
+/// アルバムの照合の規則の入力（SkyAlbumRules.reconcile の引数をまとめたもの）
+struct SkyReconcileInput {
+    let added: Set<SkyPhotoID>
+    let album: SkyAlbumObservation
+    let existing: Set<SkyPhotoID>
+}
+
+/// アルバムの照合の規則の表。アルバムを読めたとき（present）の行は、タスク 10.8 で足す
+///
+/// 読めないときの「今もある写真」は、許可が足りないと読めない（窓口は投げる）ので、呼ぶ側が空や古い集まりを渡しうる。
+/// 表では、全部残る・一部が見えない・空に見えるの 3 つの形で渡し、どれでも何も返さないことを見る
+enum SkyReconcileTable {
+    typealias Row = SkyRuleRow<SkyReconcileInput, SkyReconcileResult>
+
+    /// 何も返さない（新しく除外にする写真も、消えた写真も無い）
+    static let nothing = SkyReconcileResult(newlyExcluded: [], vanished: [])
+
+    /// 本物の規則を、表の入力の形で呼ぶ
+    static func rule(_ input: SkyReconcileInput) -> SkyReconcileResult {
+        SkyAlbumRules.reconcile(added: input.added, album: input.album, existing: input.existing)
+    }
+
+    /// 表の 1 行。追加済みと今もある写真は、写真の番号で書く
+    private static func row(
+        _ label: String,
+        album: SkyAlbumObservation,
+        added: [Int],
+        existing: [Int],
+        expected: SkyReconcileResult
+    ) -> Row {
+        Row(
+            label: label,
+            input: SkyReconcileInput(
+                added: Set(added.map { SkyFixture.photo($0) }),
+                album: album,
+                existing: Set(existing.map { SkyFixture.photo($0) })
+            ),
+            expected: expected
+        )
+    }
+
+    /// 表。行の名前は陽性対照の期待の破れにそのまま出る
+    static let rows: [Row] = [
+        // 読めない（全写真の許可が無い）ときは比べない。除外を増やさず、追加済みを変えない（4.13・9.13）
+        row("読めない・追加済みが全部残る", album: .unreadable, added: [3, 1, 2], existing: [1, 2, 3, 4], expected: nothing),
+        // 読めた範囲が狭いと、追加済みの一部が消えたように見える。消えた写真として返さない（記録を取り除かない）
+        row("読めない・一部が見えない", album: .unreadable, added: [3, 1, 2], existing: [2, 4], expected: nothing),
+        // 今もある写真が空でも「全部消えた」と読まない（窓口が空の集まりに直さないのと同じ考え）
+        row("読めない・ライブラリが空に見える", album: .unreadable, added: [2, 1], existing: [], expected: nothing),
+        // 見つからない（許可はあるが、アルバムが無い）ときも比べない。アルバムごと消えたときに追加済みを全部除外にしない（9.14）
+        row("見つからない・追加済みが全部残る", album: .missing, added: [3, 1, 2], existing: [1, 2, 3, 4], expected: nothing),
+        // 見つからない間は、ライブラリから消えた追加済みも返さない（比べないので、取り除きもしない・タスク 14.4）
+        row("見つからない・一部が消えた", album: .missing, added: [3, 1, 2], existing: [2, 4], expected: nothing),
+        row("見つからない・全部消えた", album: .missing, added: [2, 1], existing: [3], expected: nothing),
+    ]
+}
+
 final class SkyAlbumRulesTests: XCTestCase {
     // MARK: - スキャンの対象（タスク 10.2・R5 の前半）
 
@@ -891,5 +950,12 @@ final class SkyAlbumRulesTests: XCTestCase {
     /// 変わるのは関係と時刻だけ（届かなかった写真・計画の外の写真・記録の無い写真は書かない）
     func testApplyResultHolds() {
         SkyRuleTable.assertHolds(SkyApplyResultTable.rows, SkyApplyResultTable.rule)
+    }
+
+    // MARK: - アルバムの中身と照らし合わせる（タスク 10.7・R2）
+
+    /// アルバムを読めない・見つからないときは、追加済みと今もある写真によらず、除外にする写真も消えた写真も返さない
+    func testReconcileHolds() {
+        SkyRuleTable.assertHolds(SkyReconcileTable.rows, SkyReconcileTable.rule)
     }
 }

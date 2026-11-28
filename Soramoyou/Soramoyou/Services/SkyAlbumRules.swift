@@ -8,8 +8,8 @@
 //  - 表のテストは SoramoyouTests/SkyAlbumRulesTests.swift、規則を 1 か所ずつ破った作りの陽性対照は
 //    SoramoyouTests/SkyAlbumRulesPositiveControlTests.swift に置く（壊した作りは出荷版に置かない）
 //  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）と、再スキャンの対象・判定の結果の合わせ方（タスク 10.3・R5 の後半・R6）と、
-//    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）と、追加する写真の決め方・追加の結果の写し方（タスク 10.5・10.6・R7）。
-//    アルバムを読めないとき・見つからないときの規則などは、タスク 10.7 から足す
+//    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）と、追加する写真の決め方・追加の結果の写し方（タスク 10.5・10.6・R7）と、
+//    アルバムを読めないとき・見つからないときの照合（タスク 10.7・R2）。アルバムを読めたときの比べ方などは、タスク 10.8 から足す
 //
 
 import Foundation
@@ -23,6 +23,27 @@ struct SkyApplyPlan: Equatable, Sendable {
     let toAdd: [SkyPhotoID]
     /// 除外として記録に残す写真（利用者が外した空の候補・7.9。記録へ写すのは applyResult）
     let toExclude: Set<SkyPhotoID>
+}
+
+/// 専用アルバムを読んだ様子（SkyAlbumRules.reconcile の入力・9.13・9.14・8.8）
+///
+/// - どれにするかは呼ぶ側が決める（全写真の許可が足りなくて読めなければ unreadable、
+///   許可があってアルバム ID のアルバムがライブラリに無いときだけ missing。窓口の album(id:) の約束）
+enum SkyAlbumObservation: Equatable, Sendable {
+    /// 全写真の許可が無く、専用アルバムの中身を読めない（4.13・9.13）
+    case unreadable
+    /// 全写真の許可はあるが、記録したアルバム ID のアルバムがライブラリに無い（8.8・9.14）
+    case missing
+    /// 読めた（今の名前と中身）
+    case present(SkyAlbumSnapshot)
+}
+
+/// 追加済みの記録と、専用アルバムの今の中身を比べた結果（SkyAlbumRules.reconcile の結果・R2〜R4）
+struct SkyReconcileResult: Equatable, Sendable {
+    /// 新しく除外にする写真（写真アプリで外したとみなす・9.7）
+    let newlyExcluded: Set<SkyPhotoID>
+    /// ライブラリから消えた写真（除外にせず、記録から取り除く側・9.9）
+    let vanished: Set<SkyPhotoID>
 }
 
 /// 空写真の自動アルバムの規則（入出力を持たない関数の集まり）
@@ -255,6 +276,35 @@ enum SkyAlbumRules {
             written.append(record)
         }
         return written
+    }
+
+    /// 追加済みの記録と、専用アルバムの今の中身を比べる（R2〜R4・9.6）
+    ///
+    /// - アルバムを読めない（全写真の許可が無い）・見つからない（許可はあるが、アルバムが無い）ときは、比べずに何も返さない。
+    ///   除外を増やさず、追加済みを除外に変えず、記録から取り除く写真も返さない（4.13・9.13・9.14・R2。
+    ///   アルバムごと消えたときや読めないときに、追加済みを全部除外にしないため）
+    /// - 読めないときの existing は見ない（許可が足りないと、今もある写真を読む口は投げる。
+    ///   呼ぶ側が空の集まりを渡しても、「全部消えた」と読んで記録を取り除かないため）
+    /// - アルバムを読めたときの比べ方（追加済みだけを見る・消えた写真を除外にしない・R3・R4）は、タスク 10.8 で足す。
+    ///   それまでは読めたときも何も返さない（除外を増やさない側に倒す。呼ぶ所はタスク 10.8 の後に作る）
+    /// - Parameters:
+    ///   - added: 追加済みの写真（手で加えたか自動かは問わない）
+    ///   - album: 専用アルバムを読んだ様子
+    ///   - existing: 今もライブラリにある写真（SkyPhotoLibraryReading.existingIDs の結果）
+    /// - Returns: 新しく除外にする写真と、ライブラリから消えた写真
+    static func reconcile(
+        added: Set<SkyPhotoID>,
+        album: SkyAlbumObservation,
+        existing: Set<SkyPhotoID>
+    ) -> SkyReconcileResult {
+        switch album {
+        case .unreadable, .missing:
+            // 中身を確かめられないので比べない（記録の除外と追加済みをそのまま保つ）
+            SkyReconcileResult(newlyExcluded: [], vanished: [])
+        case .present:
+            // 比べ方はタスク 10.8 で足す（それまでは何もしない）
+            SkyReconcileResult(newlyExcluded: [], vanished: [])
+        }
     }
 
     /// 除外を取り消し、その写真を確認待ちの候補に戻す（R10・9.12）
