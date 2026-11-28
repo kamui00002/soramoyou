@@ -7,8 +7,8 @@
 //  - 規則は、記録とライブラリの「見えたもの」から「すること」を返すだけの純粋な関数にする（PhotoKit・記録・時計を呼ばない）
 //  - 表のテストは SoramoyouTests/SkyAlbumRulesTests.swift、規則を 1 か所ずつ破った作りの陽性対照は
 //    SoramoyouTests/SkyAlbumRulesPositiveControlTests.swift に置く（壊した作りは出荷版に置かない）
-//  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）と、再スキャンの対象・判定の結果の合わせ方（タスク 10.3・R5 の後半・R6）。
-//    確認の一覧などは、タスク 10.4 から足す
+//  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）と、再スキャンの対象・判定の結果の合わせ方（タスク 10.3・R5 の後半・R6）と、
+//    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）。追加する写真の決め方などは、タスク 10.5 から足す
 //
 
 import Foundation
@@ -120,5 +120,63 @@ enum SkyAlbumRules {
             record.updatedAt = date
             return record
         }
+    }
+
+    /// 確認の画面に出す写真を、「空」と「保留」に分ける（R1・7.1）
+    ///
+    /// - 出す：アルバムとまだ関係の無い（除外でも追加済みでもない）写真のうち、判定が空か保留のもの
+    /// - 出さない：除外の写真（7.10・9.8）・追加済みの写真（追加済みの一覧に出る・9.1。2026-11-28 の利用者の決定）・
+    ///   非該当（段階 1 では出さない・D4）・未処理（判定が無い・7.6）
+    /// - 確認の選択（外した・採った）では絞らない。外した空も一覧に残し、確定の前なら取り消せる（7.4）。
+    ///   続きから確かめられるよう、選択は記録のまま返す（7.8）
+    /// - 判定の版と判定し直しの印も見ない（再スキャンの前の古い版の判定も、今の候補として出す）
+    /// - 記録は書き換えず、渡された並びのまま返す（並びは呼ぶ側が決める）
+    /// - Parameter records: 端末の記録（確認の画面に出す並びで渡す）
+    /// - Returns: 空の候補と、保留の写真（どちらも records の並びのまま）
+    static func reviewList(_ records: [SkyPhotoRecord]) -> (sky: [SkyPhotoRecord], hold: [SkyPhotoRecord]) {
+        var sky: [SkyPhotoRecord] = []
+        var hold: [SkyPhotoRecord] = []
+        for record in records {
+            // アルバムと関係のある写真（除外・追加済み）は、確認待ちの候補ではない
+            guard record.membership == .none else {
+                continue
+            }
+            // 未処理の写真は、まだ判定が無いので出さない
+            guard case let .judged(classification, _) = record.outcome else {
+                continue
+            }
+            switch classification.verdict {
+            case .sky:
+                sky.append(record)
+            case .hold:
+                hold.append(record)
+            case .nonSky:
+                // 非該当は段階 1 では一覧に出さない（記録には残るので後で足せる・D4）
+                continue
+            }
+        }
+        return (sky: sky, hold: hold)
+    }
+
+    /// 除外を取り消し、その写真を確認待ちの候補に戻す（R10・9.12）
+    ///
+    /// - 除外の記録：アルバムと関係なしにし、確認の選択を未決に戻し（選び直してもらう。2026-11-28 の利用者の決定）、
+    ///   書き換えた時刻を date にする。判定の結果・版・判定し直しの印は変えない
+    /// - 除外でない記録（関係なし・追加済み）：何も変えずにそのまま返す（時刻も変えない）
+    /// - Parameters:
+    ///   - record: 取り消す写真の記録
+    ///   - date: 記録を書き換える時刻
+    /// - Returns: 書き込む記録
+    static func restore(_ record: SkyPhotoRecord, at date: Date) -> SkyPhotoRecord {
+        // 取り消せるのは除外だけ。追加済みを「関係なし」に戻すと、アルバムに入っている写真の記録を失う
+        guard record.membership == .excluded else {
+            return record
+        }
+        var restored = record
+        restored.membership = .none
+        // 選択を残すと、外した空は次の確定でまた除外になる（取り消しが黙って戻る）ので、未決にする
+        restored.reviewChoice = .undecided
+        restored.updatedAt = date
+        return restored
     }
 }

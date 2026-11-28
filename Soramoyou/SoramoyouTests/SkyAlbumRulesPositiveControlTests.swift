@@ -521,4 +521,336 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "高信頼度を落とす作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 確認の一覧（タスク 10.4・R1）
+
+    /// 確認の一覧の置き場（壊した作りを組む道具）
+    private enum ReviewPlace {
+        case sky, hold
+    }
+
+    /// 確認の一覧の表を、壊した作りに流した破れ
+    private func reviewListProblems(_ flawed: ([SkyPhotoRecord]) -> SkyReviewListOutput) -> [String] {
+        SkyRuleTable.problems(SkyReviewListTable.rows, flawed)
+    }
+
+    /// 記録ごとに置き場を決め、記録の並びのまま分ける（置き場が nil の記録は出さない）
+    private static func split(
+        _ records: [SkyPhotoRecord],
+        _ place: (SkyPhotoRecord) -> ReviewPlace?
+    ) -> SkyReviewListOutput {
+        SkyReviewListOutput(
+            sky: records.filter { place($0) == .sky },
+            hold: records.filter { place($0) == .hold }
+        )
+    }
+
+    /// 判定の区分だけで置き場を決める（アルバムとの関係は見ない。非該当と未処理は出さない）
+    private static func verdictPlace(_ record: SkyPhotoRecord) -> ReviewPlace? {
+        guard case let .judged(classification, _) = record.outcome else {
+            return nil
+        }
+        switch classification.verdict {
+        case .sky:
+            return .sky
+        case .hold:
+            return .hold
+        case .nonSky:
+            return nil
+        }
+    }
+
+    /// 本物と同じ置き場（関係なしで、判定が空か保留）
+    private static func realPlace(_ record: SkyPhotoRecord) -> ReviewPlace? {
+        record.membership == .none ? verdictPlace(record) : nil
+    }
+
+    /// 一覧の記録を 1 か所だけ書き換える
+    private static func mapped(
+        _ output: SkyReviewListOutput,
+        _ change: (inout SkyPhotoRecord) -> Void
+    ) -> SkyReviewListOutput {
+        // change は逃がさない引数なので、変数に入れる閉包でなく、その場の繰り返しで書き換える
+        var sky = output.sky
+        var hold = output.hold
+        for index in sky.indices {
+            change(&sky[index])
+        }
+        for index in hold.indices {
+            change(&hold[index])
+        }
+        return SkyReviewListOutput(sky: sky, hold: hold)
+    }
+
+    /// 陽性対照（タスクの指定・R1）：除外の写真も一覧に残す作りでは赤になる
+    func testReviewListPositiveControlExcludedKeptFails() {
+        let problems = reviewListProblems { records in
+            Self.split(records) { record in
+                if case .added = record.membership {
+                    return nil
+                }
+                return Self.verdictPlace(record)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外", "混ぜた並び"),
+            "除外を一覧に残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（利用者の決定の裏）：追加済みの写真も一覧に出す作りでは赤になる
+    func testReviewListPositiveControlAddedShownFails() {
+        let problems = reviewListProblems { records in
+            Self.split(records) { record in
+                record.membership == .excluded ? nil : Self.verdictPlace(record)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("追加済み", "混ぜた並び"),
+            "追加済みも一覧に出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（D4 の裏）：非該当を保留の一覧に入れる作りでは赤になる
+    func testReviewListPositiveControlNonSkyShownAsHoldFails() {
+        let problems = reviewListProblems { records in
+            Self.split(records) { record in
+                if record.membership == .none, case let .judged(classification, _) = record.outcome,
+                   classification.verdict == .nonSky
+                {
+                    return .hold
+                }
+                return Self.realPlace(record)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("非該当", "混ぜた並び"),
+            "非該当を保留に入れる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：未処理を保留の一覧に入れる作りでは赤になる
+    func testReviewListPositiveControlPendingShownAsHoldFails() {
+        let problems = reviewListProblems { records in
+            Self.split(records) { record in
+                if record.membership == .none, case .pending = record.outcome {
+                    return .hold
+                }
+                return Self.realPlace(record)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("未処理（4 つの理由）", "混ぜた並び"),
+            "未処理を保留に入れる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：外した選択の写真を一覧から落とす作り（確定の前に取り消せない）では赤になる
+    func testReviewListPositiveControlDroppedHiddenFails() {
+        let problems = reviewListProblems { records in
+            Self.split(records) { record in
+                record.reviewChoice == .dropped ? nil : Self.realPlace(record)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("確認の選択", "混ぜた並び"),
+            "外した写真を落とす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：採った保留だけを出す作り（追加する写真の決め方と取り違える）では赤になる
+    func testReviewListPositiveControlOnlyAdoptedHoldShownFails() {
+        let problems = reviewListProblems { records in
+            Self.split(records) { record in
+                let place = Self.realPlace(record)
+                return place == .hold && record.reviewChoice != .adopted ? nil : place
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "空と保留", "非該当", "未処理（4 つの理由）", "除外", "追加済み", "確認の選択", "古い版・印あり", "混ぜた並び"
+            ),
+            "採った保留だけを出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：記録の並びを保たず、識別子の順に並べ替える作りでは赤になる
+    func testReviewListPositiveControlOrderBrokenFails() {
+        let problems = reviewListProblems { records in
+            let real = SkyReviewListTable.rule(records)
+            return SkyReviewListOutput(
+                sky: real.sky.sorted { $0.id.rawValue < $1.id.rawValue },
+                hold: real.hold.sorted { $0.id.rawValue < $1.id.rawValue }
+            )
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("空と保留", "確認の選択", "古い版・印あり", "混ぜた並び"),
+            "識別子の順に並べ替える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：空と保留の一覧を取り違える作りでは赤になる
+    func testReviewListPositiveControlSkyAndHoldSwappedFails() {
+        let problems = reviewListProblems { records in
+            let real = SkyReviewListTable.rule(records)
+            return SkyReviewListOutput(sky: real.hold, hold: real.sky)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "空と保留", "非該当", "未処理（4 つの理由）", "除外", "追加済み", "確認の選択", "古い版・印あり", "混ぜた並び"
+            ),
+            "空と保留を取り違える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定し直しの印が付いた写真を一覧に出さない作りでは赤になる
+    func testReviewListPositiveControlMarkedHiddenFails() {
+        let problems = reviewListProblems { records in
+            Self.split(records) { record in
+                record.needsRejudge ? nil : Self.realPlace(record)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版・印あり", "混ぜた並び"),
+            "印の付いた写真を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：古い版で判定した写真を一覧に出さない作りでは赤になる
+    func testReviewListPositiveControlOlderVersionHiddenFails() {
+        let problems = reviewListProblems { records in
+            Self.split(records) { record in
+                if case let .judged(_, version) = record.outcome, version != SkyFixture.currentVersion {
+                    return nil
+                }
+                return Self.realPlace(record)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版・印あり", "混ぜた並び"),
+            "古い版の写真を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：一覧の記録の確認の選択を、未決に書き換えて返す作り（続きから確かめられない）では赤になる
+    func testReviewListPositiveControlReviewChoiceResetFails() {
+        let problems = reviewListProblems { records in
+            Self.mapped(SkyReviewListTable.rule(records)) { record in
+                record.reviewChoice = .undecided
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("確認の選択", "混ぜた並び"),
+            "確認の選択を未決に書き換える作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 除外の取り消し（タスク 10.4・R10）
+
+    /// 除外の取り消しの表を、壊した作りに流した破れ
+    private func restoreProblems(_ flawed: (SkyRestoreInput) -> SkyPhotoRecord) -> [String] {
+        SkyRuleTable.problems(SkyRestoreTable.rows, flawed)
+    }
+
+    /// 本物の結果を、除外の記録を戻すときだけ 1 か所書き換えた作りの破れ
+    private func restoreChangedProblems(
+        _ change: @escaping (inout SkyPhotoRecord, SkyRestoreInput) -> Void
+    ) -> [String] {
+        restoreProblems { input in
+            var record = SkyRestoreTable.rule(input)
+            if input.record.membership == .excluded {
+                change(&record, input)
+            }
+            return record
+        }
+    }
+
+    /// 陽性対照（タスクの指定・R10）：取り消しても除外のまま残す作りでは赤になる
+    func testRestorePositiveControlExclusionKeptFails() {
+        let problems = restoreChangedProblems { record, _ in
+            record.membership = .excluded
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の空・外した", "除外の保留・採った", "除外の古い版・印あり", "除外の非該当", "除外の未処理"),
+            "取り消しても除外のまま残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（利用者の決定の裏）：取り消しても、確認の選択を残す作りでは赤になる
+    func testRestorePositiveControlReviewChoiceKeptFails() {
+        let problems = restoreChangedProblems { record, input in
+            record.reviewChoice = input.record.reviewChoice
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の空・外した", "除外の保留・採った", "除外の非該当"),
+            "確認の選択を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取り消しても、書き換えた時刻を変えない作りでは赤になる
+    func testRestorePositiveControlUpdatedAtKeptFails() {
+        let problems = restoreChangedProblems { record, input in
+            record.updatedAt = input.record.updatedAt
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の空・外した", "除外の保留・採った", "除外の古い版・印あり", "除外の非該当", "除外の未処理"),
+            "書き換えた時刻を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：除外でない記録も、関係なし・未決に戻す作りでは赤になる
+    func testRestorePositiveControlNonExcludedResetFails() {
+        let problems = restoreProblems { input in
+            var record = input.record
+            record.membership = .none
+            record.reviewChoice = .undecided
+            record.updatedAt = input.date
+            return record
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("関係なし・外した", "追加済み（手）・採った", "追加済み（自動）・印あり"),
+            "除外でない記録も戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取り消すときに、判定し直しの印を下ろす作りでは赤になる
+    func testRestorePositiveControlRejudgeMarkClearedFails() {
+        let problems = restoreChangedProblems { record, _ in
+            record.needsRejudge = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の古い版・印あり"),
+            "取り消すときに印を下ろす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取り消すときに、判定の結果の高信頼度を落とす作りでは赤になる
+    func testRestorePositiveControlHighConfidenceDroppedFails() {
+        let problems = restoreChangedProblems { record, _ in
+            if case let .judged(classification, version) = record.outcome {
+                record.outcome = .judged(SkyClassification(verdict: classification.verdict, isHighConfidence: false), version)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の空・外した", "除外の古い版・印あり"),
+            "取り消すときに高信頼度を落とす作りでは確かめが失敗するはず"
+        )
+    }
 }

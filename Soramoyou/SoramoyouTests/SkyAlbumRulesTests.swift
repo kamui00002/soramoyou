@@ -359,6 +359,196 @@ enum SkyMergeJudgementTable {
     ]
 }
 
+// MARK: - 確認の一覧（タスク 10.4・R1）
+
+/// 確認の一覧の規則の出力（SkyAlbumRules.reviewList のタプルを、表で比べられる形に写したもの）
+struct SkyReviewListOutput: Equatable {
+    let sky: [SkyPhotoRecord]
+    let hold: [SkyPhotoRecord]
+}
+
+/// 確認の一覧の規則の表。入力の記録の並びは、識別子の順と違えておく（並べ替える作りを赤にするため）
+enum SkyReviewListTable {
+    typealias Row = SkyRuleRow<[SkyPhotoRecord], SkyReviewListOutput>
+
+    /// 本物の規則を、表の出力の形で呼ぶ
+    static func rule(_ records: [SkyPhotoRecord]) -> SkyReviewListOutput {
+        let list = SkyAlbumRules.reviewList(records)
+        return SkyReviewListOutput(sky: list.sky, hold: list.hold)
+    }
+
+    /// 表の 1 行。期待は写真の番号で書き、入力の記録そのものを引いて組む（記録を書き換えずに返すことも確かめる）
+    /// 番号を書き間違えると期待が短くなり、本物の確かめが赤になって気づける
+    private static func row(_ label: String, records: [SkyPhotoRecord], sky: [Int], hold: [Int]) -> Row {
+        let byID = SkyFixture.index(records)
+        let pick = { (numbers: [Int]) in numbers.compactMap { byID[SkyFixture.photo($0)] } }
+        return Row(label: label, input: records, expected: SkyReviewListOutput(sky: pick(sky), hold: pick(hold)))
+    }
+
+    /// 表。行の名前は陽性対照の期待の破れにそのまま出る。どの行にも、出る空と出る保留を置く
+    static let rows: [Row] = [
+        // 関係なしの空と保留は、それぞれの一覧に記録の並びのまま出る（7.1）。高信頼度でも空の一覧に出る
+        row("空と保留", records: [
+            SkyFixture.record(4, SkyFixture.judged(.sky, highConfidence: true)),
+            SkyFixture.record(2, SkyFixture.judged(.hold)),
+            SkyFixture.record(3, SkyFixture.judged(.sky)),
+            SkyFixture.record(1, SkyFixture.judged(.hold)),
+        ], sky: [4, 3], hold: [2, 1]),
+        // 非該当は、段階 1 では一覧に出ない（D4）
+        row("非該当", records: [
+            SkyFixture.record(3, SkyFixture.judged(.nonSky)),
+            SkyFixture.record(2, SkyFixture.judged(.hold)),
+            SkyFixture.record(1, SkyFixture.judged(.sky)),
+        ], sky: [1], hold: [2]),
+        // 未処理は、4 つの理由のどれでも出ない（判定が無い・7.6）
+        row("未処理（4 つの理由）", records: [
+            SkyFixture.record(6, .pending(.iCloudOnly)),
+            SkyFixture.record(5, SkyFixture.judged(.sky)),
+            SkyFixture.record(4, .pending(.loadFailed)),
+            SkyFixture.record(3, .pending(.permissionChanged)),
+            SkyFixture.record(2, SkyFixture.judged(.hold)),
+            SkyFixture.record(1, .pending(.interrupted)),
+        ], sky: [5], hold: [2]),
+        // 除外は、空でも保留でも、選択によらず出ない（R1・7.10・9.8）
+        row("除外", records: [
+            SkyFixture.record(5, SkyFixture.judged(.sky), membership: .excluded, reviewChoice: .dropped),
+            SkyFixture.record(4, SkyFixture.judged(.hold), membership: .excluded, reviewChoice: .adopted),
+            SkyFixture.record(3, SkyFixture.judged(.sky, highConfidence: true), membership: .excluded),
+            SkyFixture.record(2, SkyFixture.judged(.sky)),
+            SkyFixture.record(1, SkyFixture.judged(.hold)),
+        ], sky: [2], hold: [1]),
+        // 追加済みは、手でも自動でも出ない（追加済みの一覧に出る・9.1。利用者の決定）。
+        // 保留の追加済みは、空で入れた後に保留と判定し直すと起こる（関係は判定し直しで変わらない・R6）
+        row("追加済み", records: [
+            SkyFixture.record(6, SkyFixture.judged(.sky), membership: .added(automatically: false)),
+            SkyFixture.record(5, SkyFixture.judged(.hold), membership: .added(automatically: true), reviewChoice: .adopted),
+            SkyFixture.record(4, SkyFixture.judged(.sky, highConfidence: true), membership: .added(automatically: true)),
+            SkyFixture.record(3, SkyFixture.judged(.hold), membership: .added(automatically: false)),
+            SkyFixture.record(2, SkyFixture.judged(.sky)),
+            SkyFixture.record(1, SkyFixture.judged(.hold)),
+        ], sky: [2], hold: [1]),
+        // 確認の選択では絞らず、選択も記録のまま返す（取り消し・7.4、続きから・7.8）。
+        // 採った空と外した保留は、選んだ後に判定し直すと起こる（選択は判定し直しで変わらない・R6）
+        row("確認の選択", records: [
+            SkyFixture.record(4, SkyFixture.judged(.sky), reviewChoice: .dropped),
+            SkyFixture.record(3, SkyFixture.judged(.hold), reviewChoice: .adopted),
+            SkyFixture.record(2, SkyFixture.judged(.hold), reviewChoice: .dropped),
+            SkyFixture.record(1, SkyFixture.judged(.sky), reviewChoice: .adopted),
+        ], sky: [4, 1], hold: [3, 2]),
+        // 判定の版と判定し直しの印は見ない（再スキャンの前の古い版の判定も、今の候補として出す）
+        row("古い版・印あり", records: [
+            SkyFixture.record(3, SkyFixture.judged(.sky, version: SkyFixture.olderVersion), needsRejudge: true),
+            SkyFixture.record(2, SkyFixture.judged(.hold, version: SkyFixture.olderVersion)),
+            SkyFixture.record(1, SkyFixture.judged(.sky), needsRejudge: true),
+        ], sky: [3, 1], hold: [2]),
+        // 全部の種類を混ぜても、出るものだけが記録の並びのまま出る
+        row("混ぜた並び", records: [
+            SkyFixture.record(8, SkyFixture.judged(.hold), reviewChoice: .adopted),
+            SkyFixture.record(3, SkyFixture.judged(.sky), membership: .excluded, reviewChoice: .dropped),
+            SkyFixture.record(6, SkyFixture.judged(.sky)),
+            SkyFixture.record(1, SkyFixture.judged(.nonSky)),
+            SkyFixture.record(7, .pending(.interrupted)),
+            SkyFixture.record(2, SkyFixture.judged(.hold), membership: .added(automatically: true)),
+            SkyFixture.record(
+                5, SkyFixture.judged(.sky, version: SkyFixture.olderVersion), reviewChoice: .dropped, needsRejudge: true
+            ),
+            SkyFixture.record(4, SkyFixture.judged(.hold)),
+        ], sky: [6, 5], hold: [8, 4]),
+    ]
+}
+
+// MARK: - 除外の取り消し（タスク 10.4・R10）
+
+/// 除外の取り消しの規則の入力（SkyAlbumRules.restore の引数をまとめたもの）
+struct SkyRestoreInput {
+    let record: SkyPhotoRecord
+    let date: Date
+}
+
+/// 除外の取り消しの規則の表。取り消す写真はいつも 1 番で、前の記録の時刻は SkyFixture.date()
+enum SkyRestoreTable {
+    typealias Row = SkyRuleRow<SkyRestoreInput, SkyPhotoRecord>
+
+    /// 記録を書き換える時刻（前の記録の時刻より後）
+    static let restoredAt = SkyFixture.date(100)
+
+    /// 本物の規則を、表の入力の形で呼ぶ
+    static func rule(_ input: SkyRestoreInput) -> SkyPhotoRecord {
+        SkyAlbumRules.restore(input.record, at: input.date)
+    }
+
+    /// 表の 1 行
+    private static func row(_ label: String, record: SkyPhotoRecord, expected: SkyPhotoRecord) -> Row {
+        Row(label: label, input: SkyRestoreInput(record: record, date: restoredAt), expected: expected)
+    }
+
+    /// 表。行の名前は陽性対照の期待の破れにそのまま出る
+    static let rows: [Row] = [
+        // 除外は、関係なし・未決になり、時刻が変わる。判定（高信頼度も）はそのまま（9.12・利用者の決定）
+        row(
+            "除外の空・外した",
+            record: SkyFixture.record(
+                1, SkyFixture.judged(.sky, highConfidence: true), membership: .excluded, reviewChoice: .dropped
+            ),
+            expected: SkyFixture.record(1, SkyFixture.judged(.sky, highConfidence: true), updatedAt: restoredAt)
+        ),
+        // 採った保留を入れた後に外した写真も、未決に戻る（選び直してもらう）
+        row(
+            "除外の保留・採った",
+            record: SkyFixture.record(1, SkyFixture.judged(.hold), membership: .excluded, reviewChoice: .adopted),
+            expected: SkyFixture.record(1, SkyFixture.judged(.hold), updatedAt: restoredAt)
+        ),
+        // 判定の版と判定し直しの印は変えない（次のスキャンの対象の決め方を変えないため）
+        row(
+            "除外の古い版・印あり",
+            record: SkyFixture.record(
+                1, SkyFixture.judged(.sky, highConfidence: true, version: SkyFixture.olderVersion),
+                membership: .excluded, needsRejudge: true
+            ),
+            expected: SkyFixture.record(
+                1, SkyFixture.judged(.sky, highConfidence: true, version: SkyFixture.olderVersion),
+                needsRejudge: true, updatedAt: restoredAt
+            )
+        ),
+        // 除外の後に非該当と判定し直された写真も、関係なしに戻る（一覧には出ない・限りとして結果の行に書く）
+        row(
+            "除外の非該当",
+            record: SkyFixture.record(1, SkyFixture.judged(.nonSky), membership: .excluded, reviewChoice: .dropped),
+            expected: SkyFixture.record(1, SkyFixture.judged(.nonSky), updatedAt: restoredAt)
+        ),
+        // 未処理の除外も、関係なしに戻る
+        row(
+            "除外の未処理",
+            record: SkyFixture.record(1, .pending(.iCloudOnly), membership: .excluded),
+            expected: SkyFixture.record(1, .pending(.iCloudOnly), updatedAt: restoredAt)
+        ),
+        // 除外でない記録は、時刻も含めて何も変わらない
+        row(
+            "関係なし・外した",
+            record: SkyFixture.record(1, SkyFixture.judged(.sky), reviewChoice: .dropped),
+            expected: SkyFixture.record(1, SkyFixture.judged(.sky), reviewChoice: .dropped)
+        ),
+        row(
+            "追加済み（手）・採った",
+            record: SkyFixture.record(
+                1, SkyFixture.judged(.hold), membership: .added(automatically: false), reviewChoice: .adopted
+            ),
+            expected: SkyFixture.record(
+                1, SkyFixture.judged(.hold), membership: .added(automatically: false), reviewChoice: .adopted
+            )
+        ),
+        row(
+            "追加済み（自動）・印あり",
+            record: SkyFixture.record(
+                1, SkyFixture.judged(.sky, highConfidence: true), membership: .added(automatically: true), needsRejudge: true
+            ),
+            expected: SkyFixture.record(
+                1, SkyFixture.judged(.sky, highConfidence: true), membership: .added(automatically: true), needsRejudge: true
+            )
+        ),
+    ]
+}
+
 final class SkyAlbumRulesTests: XCTestCase {
     // MARK: - スキャンの対象（タスク 10.2・R5 の前半）
 
@@ -379,5 +569,19 @@ final class SkyAlbumRulesTests: XCTestCase {
     /// アルバムとの関係と確認の選択を変えず、判定済みの写真に未処理が来たら前の判定を残す
     func testMergeJudgementHolds() {
         SkyRuleTable.assertHolds(SkyMergeJudgementTable.rows, SkyMergeJudgementTable.rule)
+    }
+
+    // MARK: - 確認の一覧（タスク 10.4・R1）
+
+    /// 関係なしで判定が空か保留の写真だけが、記録のまま並びどおりに出る（除外・追加済み・非該当・未処理は出ない）
+    func testReviewListHolds() {
+        SkyRuleTable.assertHolds(SkyReviewListTable.rows, SkyReviewListTable.rule)
+    }
+
+    // MARK: - 除外の取り消し（タスク 10.4・R10）
+
+    /// 除外だけが関係なし・未決に戻り、ほかの記録は何も変わらない
+    func testRestoreHolds() {
+        SkyRuleTable.assertHolds(SkyRestoreTable.rows, SkyRestoreTable.rule)
     }
 }
