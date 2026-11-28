@@ -7,7 +7,8 @@
 //  - 規則は、記録とライブラリの「見えたもの」から「すること」を返すだけの純粋な関数にする（PhotoKit・記録・時計を呼ばない）
 //  - 表のテストは SoramoyouTests/SkyAlbumRulesTests.swift、規則を 1 か所ずつ破った作りの陽性対照は
 //    SoramoyouTests/SkyAlbumRulesPositiveControlTests.swift に置く（壊した作りは出荷版に置かない）
-//  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）だけ。再スキャンの対象・判定の結果の合わせ方などは、タスク 10.3 から足す
+//  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）と、再スキャンの対象・判定の結果の合わせ方（タスク 10.3・R5 の後半・R6）。
+//    確認の一覧などは、タスク 10.4 から足す
 //
 
 import Foundation
@@ -44,6 +45,80 @@ enum SkyAlbumRules {
                 // 今の版で、編集されたと分かった写真だけを判定し直す。ほかの版は印があっても再スキャンまで待つ
                 return judgedVersion == version && record.needsRejudge
             }
+        }
+    }
+
+    /// 再スキャン（判定の版が上がった後に、利用者が始める）とその再開で判定する写真を決める（R5 の後半）
+    ///
+    /// - 対象にする：ほかの版で判定した写真（10.6）・未処理の写真（6.5）・記録に無い写真・
+    ///   今の版で判定済みで、判定し直しの印が付いた写真（再スキャンはこの規則だけで対象を決めるので、
+    ///   scanTargets の対象も含める。2026-11-28 の利用者の決定）
+    /// - 対象にしない：今の版で判定済みで、印の無い写真だけ（10.2）。止めた後の再開も同じ規則で続きになる
+    /// - 版は等しいかだけを見る（scanTargets と同じ）。並びは library のまま。記録にあってもライブラリに無い写真は返さない
+    /// - アルバムとの関係（除外・追加済み）と確認の選択は見ない（判定し直しても関係は変えない・10.8）
+    /// - Parameters:
+    ///   - library: スキャンの範囲の写真（新しい順。SkyPhotoLibraryReading.scanTargets の結果）
+    ///   - records: 端末の記録
+    ///   - version: いま組んでいる判定の版
+    /// - Returns: 判定する写真（library の並びのまま）
+    static func rescanTargets(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> [SkyPhotoID] {
+        library.filter { id in
+            // 記録に無い・未処理の写真は、再スキャンでも判定する
+            guard let record = records[id], case let .judged(_, judgedVersion) = record.outcome else {
+                return true
+            }
+            // 今の版で判定済みで、編集もされていない写真だけを外す
+            return judgedVersion != version || record.needsRejudge
+        }
+    }
+
+    /// 1 枚の判定の結果を、その写真の記録に合わせる（R6・どの種類のスキャンでも使う）
+    ///
+    /// - 記録が無い：アルバムと関係なし・未決・印なしの記録を作る
+    /// - 判定済みの結果が来た：判定の結果を置き換え、判定し直しの印を下ろし、書き換えた時刻を date にする
+    /// - 未処理が来て、前の記録が未処理：理由と書き換えた時刻だけを置き換える
+    /// - 未処理が来て、前の記録が判定済み：記録をそのまま返す（前の判定を残す。版と印もそのままなので、
+    ///   次の判定でまた試す。2026-11-28 の利用者の決定）
+    /// - アルバムとの関係（除外・追加済み）と確認の選択（外した・採った）は、どの場合も変えない
+    ///   （10.8・10.10。確認の選択を保つのは 2026-11-28 の利用者の決定）
+    /// - Parameters:
+    ///   - outcome: いま判定した結果（未処理を含む）
+    ///   - id: 判定した写真
+    ///   - records: 端末の記録（id の記録を引く）
+    ///   - date: 記録を書き換える時刻
+    /// - Returns: 書き込む記録
+    static func mergeJudgement(
+        _ outcome: SkyJudgeOutcome,
+        for id: SkyPhotoID,
+        in records: SkyRecordIndex,
+        at date: Date
+    ) -> SkyPhotoRecord {
+        guard var record = records[id] else {
+            // まだ記録の無い写真（初回スキャン・新しい写真）
+            return SkyPhotoRecord(
+                id: id,
+                outcome: outcome,
+                membership: .none,
+                reviewChoice: .undecided,
+                needsRejudge: false,
+                updatedAt: date
+            )
+        }
+        switch (record.outcome, outcome) {
+        case (.judged, .pending):
+            // 判定し直せなかった（取り出せない・途中で止まった）。前の判定を失わないよう、何も変えない
+            return record
+        case (.pending, .pending):
+            // 未処理のまま。理由だけを今のものにする
+            record.outcome = outcome
+            record.updatedAt = date
+            return record
+        case (_, .judged):
+            // 判定できた。関係と確認の選択は残し、印は下ろす（下ろさないと判定し直しの対象に出続ける）
+            record.outcome = outcome
+            record.needsRejudge = false
+            record.updatedAt = date
+            return record
         }
     }
 }
