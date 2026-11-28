@@ -623,7 +623,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 
 ## Testing Strategy
 
-すべてXCTestで書く。PhotoKit・記録・判定・端末の状態は、`SoramoyouTests/SkyAlbumFakes.swift`の偽物に替える。
+すべてXCTestで書く。PhotoKit・記録・判定・端末の状態は、`SoramoyouTests/SkyAlbumFakes.swift`の偽物に替える。許可・読み取り・変更履歴・アルバムの4つの口は、1つの偽物の写真ライブラリが1つの中身でまとめて持つ（許可の低下と写真の消失を、どの口からも同じ形で見せるため）。偽物が口のコメントの約束を守るかは`SoramoyouTests/SkyAlbumFakesTests.swift`で確かめ、記録は同じ台本を本物の記録にも流して比べる。
 
 - **規則（16.10）**: R1〜R11を表の形のテストで確かめる。写真の消失・アルバムの消失と改名・版の変化・書き込みの窓を含める。
 - **陽性対照（16.11）**: 規則を1つずつ破った作りをテストの中に置き、同じ表を流す。`XCTExpectFailure`の中で、毎回失敗することを確かめる。破る作りは次のとおり。
@@ -677,7 +677,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 | `Services/SkyAlbumAnalytics.swift`・`Utils/SkyAlbumCopy.swift` | 1 | 計測の型と窓口・画面の文言 |
 | `ViewModels/SkyAlbumHomeViewModel.swift`・`SkyAlbumReviewViewModel.swift`・`SkyAlbumManageViewModel.swift` | 1 | 画面の状態 |
 | `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面 |
-| `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物・規則・陽性対照 |
+| `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumFakesTests.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物とその確かめ・規則・陽性対照 |
 | `SoramoyouTests/SkyAlbumRecordStoreTests.swift`・`SkyPhotoScannerTests.swift`・`PhotoKitSkyLibraryGateTests.swift` | 1 | 記録・スキャン・門 |
 | `SoramoyouTests/SkyAlbumAnalyticsTests.swift`・`SkyAlbumCopyTests.swift` | 1 | 計測・文言 |
 | `SoramoyouTests/SkyClassifierPoCHarnessTests.swift` | 0 | 方式Bのシミュレーター用（入力が無ければスキップ） |
