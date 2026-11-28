@@ -480,7 +480,7 @@ enum SkyAlbumRules {
 - R4: ライブラリから消えた写真は除外にせず、`vanished`に入れる（9.9・10.12）。
 - R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。古い版の写真は、`needsRejudge`でも`scanTargets`に出ない（2026-11-28の利用者の決定・タスク10.2）。版は等しいかだけで比べ、方式・Visionの版・規則の版のどれか1つでも違えばほかの版にする。`rescanTargets`が外すのは、今の版の判定済みのうち`needsRejudge`の無い写真だけ。記録に無い写真・未処理の写真・今の版で`needsRejudge`の写真も返す（止めた後の再開も同じ規則で続きになる。2026-11-28の利用者の決定・タスク10.3）。
 - R6: `mergeJudgement`は`membership`を変えない（10.8・10.10）。`reviewChoice`も変えず、判定済みの記録に未処理が来たら記録をそのまま返す（前の判定を残す。この2つは2026-11-28の利用者の決定・タスク10.3）。判定できたら`needsRejudge`を下ろす（タスク10.3）。
-- R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。`applyPlan`が見るのは`membership`が無しの写真だけで、除外と追加済みの写真は`toAdd`にも`toExclude`にも入れない。空は外していなければ`toAdd`に、外していれば`toExclude`に入れる（7.9。除外の写真は`applyPlan`で決め、`applyResult`は記録へ写すだけ。2026-11-28の利用者の決定・タスク10.5）。採っていない保留は、外した選択が残っていても`toExclude`に入れない（7の補足）。判定の版と`needsRejudge`では絞らず、`toAdd`は渡された並びのまま返す（タスク10.5）。
+- R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。`applyPlan`が見るのは`membership`が無しの写真だけで、除外と追加済みの写真は`toAdd`にも`toExclude`にも入れない。空は外していなければ`toAdd`に、外していれば`toExclude`に入れる（7.9。除外の写真は`applyPlan`で決め、`applyResult`は記録へ写すだけ。2026-11-28の利用者の決定・タスク10.5）。採っていない保留は、外した選択が残っていても`toExclude`に入れない（7の補足）。判定の版と`needsRejudge`では絞らず、`toAdd`は渡された並びのまま返す（タスク10.5）。`applyResult`は、`toAdd`のうち`delivered`にある写真だけを手の追加済みにし、届かなかった写真は書かない（記録がそのまま残るので、もう一度確定すればやり直せる・8.18）。`toExclude`は`delivered`によらず除外にする（1枚も加わらなかった回でも残す。2026-11-28の利用者の決定）。書き換えるのは`membership`と`updatedAt`だけで、`reviewChoice`・判定・版・`needsRejudge`は残す（`reviewChoice`を残すのは2026-11-28の利用者の決定）。加えた写真はいつも手の追加済みにする（自動で加えた写真の記録の仕方はタスク21.3。2026-11-28の利用者の決定）。`delivered`は、アルバムに入っていると分かった写真と読む（`SkyDeliveryResult`の`delivered`と`alreadyPresent`を合わせて渡す。2026-11-28の利用者の決定）。計画に無い写真と、記録の無い写真は書かない。返すのは書き換えた記録だけで、並びは約束にしない（タスク10.6）。
 - R8: `diffPlan`は`updatedInsideSelfWrites`を、判定し直しの理由に数えない（10.11）。
 - R9: `autoAddPlan`は、`kind`が`diff`のときの高信頼度の空だけを返す。アルバムが`present`でないか、設定で自動追加が使えなければ空を返す（11.3〜11.7・11.11）。
 - R10: `restore`は、除外を確認待ちの候補に戻す（9.12）。除外の記録は`membership`を無しに、`reviewChoice`を未決にし（選び直してもらう。2026-11-28の利用者の決定・タスク10.4）、`updatedAt`を渡した時刻にする。判定・版・`needsRejudge`は変えない。除外でない記録は、時刻も含めてそのまま返す（タスク10.4）。
@@ -629,7 +629,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 - **陽性対照（16.11）**: 規則を1つずつ破った作りをテストの中に置き、同じ表を流す。`XCTExpectFailure`の中で、毎回失敗することを確かめる。破る作りは次のとおり。
   - `reconcile`が`missing`でも除外にする（R2）・自分で入れた写真も除外にする（R3）・消えた写真を除外にする（R4）
   - 除外を`reviewList`に残す（R1）・`mergeJudgement`が`membership`を戻す（R6）
-  - `applyResult`が失敗した写真を追加済みにする（R7）・`diffPlan`が窓の中の更新も数える（R8）・`autoAddPlan`が保留を返す（R9）
+  - `applyResult`が失敗した写真を追加済みにする（R7・タスク10.6で足した。同じタスクで足したほかの作りは、tasks.mdの10.6の結果の行）・`diffPlan`が窓の中の更新も数える（R8）・`autoAddPlan`が保留を返す（R9）
   - `afterRecreate`が除外も確認待ちに戻す（R11）
   - `scanTargets`が同じ版の判定済みも対象に入れる（R5・タスク10.2で足した。同じタスクで足したほかの8つの作りは、tasks.mdの10.2の結果の行）
   - `rescanTargets`が古い版を対象から外す（R5・タスク10.3で足した。同じタスクで足したほかの作りは、tasks.mdの10.3の結果の行）
