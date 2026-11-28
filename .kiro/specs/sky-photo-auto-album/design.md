@@ -478,7 +478,7 @@ enum SkyAlbumRules {
 - R2: `reconcile`は、`unreadable`と`missing`のとき何も返さない（4.13・9.13・9.14）。
 - R3: `reconcile`が見るのは追加済みの写真だけ。利用者が自分で入れた写真は外さない（9.10）。
 - R4: ライブラリから消えた写真は除外にせず、`vanished`に入れる（9.9・10.12）。
-- R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。
+- R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。古い版の写真は、`needsRejudge`でも`scanTargets`に出ない（2026-11-28の利用者の決定・タスク10.2）。版は等しいかだけで比べ、方式・Visionの版・規則の版のどれか1つでも違えばほかの版にする。
 - R6: `mergeJudgement`は`membership`を変えない（10.8・10.10）。
 - R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。
 - R8: `diffPlan`は`updatedInsideSelfWrites`を、判定し直しの理由に数えない（10.11）。
@@ -631,6 +631,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
   - 除外を`reviewList`に残す（R1）・`mergeJudgement`が`membership`を戻す（R6）
   - `applyResult`が失敗した写真を追加済みにする（R7）・`diffPlan`が窓の中の更新も数える（R8）・`autoAddPlan`が保留を返す（R9）
   - `afterRecreate`が除外も確認待ちに戻す（R11）
+  - `scanTargets`が同じ版の判定済みも対象に入れる（R5・タスク10.2で足した。同じタスクで足したほかの8つの作りは、tasks.mdの10.2の結果の行）
 - **記録**: 一時フォルダで保存してから開き直し、記録が残ること（5.7）。壊れたファイルで`storeUnreadable`になり、上書きしないこと。バックアップから外す印が付くこと（10.13）。
 - **スキャン**: 偽物の読み取りで、中断・再開・メモリの警告・温度・許可の低下・iCloudにしか無い写真を流す（4.12・5.6〜5.9・6.2・12.3・12.4）。
 - **窓口の門**: 全写真以外のとき、PhotoKitを呼ぶ関数が一度も呼ばれないこと（4.4）。門を外した作りでは呼ばれることを、陽性対照として確かめる。
