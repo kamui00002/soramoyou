@@ -475,7 +475,7 @@ enum SkyAlbumRules {
 **Invariants（テストで確かめる規則）**
 
 - R1: 除外の写真は、`reviewList`と`autoAddPlan`のどちらにも出ない（7.10・9.8・11.5）。`reviewList`が出すのは、`membership`が無しの写真のうち、判定が空か保留のものだけ。追加済みの写真も出さない（9.1の一覧に出る。2026-11-28の利用者の決定・タスク10.4）。非該当と未処理も出さない。`reviewChoice`・判定の版・`needsRejudge`では絞らず、記録は書き換えずに渡された並びのまま返す（タスク10.4）。
-- R2: `reconcile`は、`unreadable`と`missing`のとき何も返さない（4.13・9.13・9.14）。
+- R2: `reconcile`は、`unreadable`と`missing`のとき何も返さない（4.13・9.13・9.14）。`newlyExcluded`と`vanished`を空にし、どちらのときも`added`と`existing`を見ない（見つからないときも、消えた写真を返さない。取り除くのは、読めたときの比べ方（R4）と差分スキャン（10.12）。読めないときは`existingIDs`も投げるので、呼ぶ側が空を渡しうる。タスク10.7）。どちらにするかは呼ぶ側が決め、許可が足りずに読めなければ`unreadable`、`album(id:)`が`nil`を返したときだけ`missing`にする（タスク14.4）。`present`の枝は、タスク10.8で比べ方に置き換えるまで、何も返さない仮の枝（2026-11-29の利用者の決定）。
 - R3: `reconcile`が見るのは追加済みの写真だけ。利用者が自分で入れた写真は外さない（9.10）。
 - R4: ライブラリから消えた写真は除外にせず、`vanished`に入れる（9.9・10.12）。
 - R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。古い版の写真は、`needsRejudge`でも`scanTargets`に出ない（2026-11-28の利用者の決定・タスク10.2）。版は等しいかだけで比べ、方式・Visionの版・規則の版のどれか1つでも違えばほかの版にする。`rescanTargets`が外すのは、今の版の判定済みのうち`needsRejudge`の無い写真だけ。記録に無い写真・未処理の写真・今の版で`needsRejudge`の写真も返す（止めた後の再開も同じ規則で続きになる。2026-11-28の利用者の決定・タスク10.3）。
@@ -627,7 +627,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 
 - **規則（16.10）**: R1〜R11を表の形のテストで確かめる。写真の消失・アルバムの消失と改名・版の変化・書き込みの窓を含める。
 - **陽性対照（16.11）**: 規則を1つずつ破った作りをテストの中に置き、同じ表を流す。`XCTExpectFailure`の中で、毎回失敗することを確かめる。破る作りは次のとおり。
-  - `reconcile`が`missing`でも除外にする（R2）・自分で入れた写真も除外にする（R3）・消えた写真を除外にする（R4）
+  - `reconcile`が`missing`でも除外にする（R2・タスク10.7で足した。同じタスクで足したほかの作りは、tasks.mdの10.7の結果の行）・自分で入れた写真も除外にする（R3）・消えた写真を除外にする（R4。R3とR4はタスク10.8で足す）
   - 除外を`reviewList`に残す（R1）・`mergeJudgement`が`membership`を戻す（R6）
   - `applyResult`が失敗した写真を追加済みにする（R7・タスク10.6で足した。同じタスクで足したほかの作りは、tasks.mdの10.6の結果の行）・`diffPlan`が窓の中の更新も数える（R8）・`autoAddPlan`が保留を返す（R9）
   - `afterRecreate`が除外も確認待ちに戻す（R11）
