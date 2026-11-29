@@ -1424,7 +1424,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         )
     }
 
-    // MARK: - アルバムの中身と照らし合わせる（タスク 10.7・R2）
+    // MARK: - アルバムを読めないとき・見つからないとき（タスク 10.7・R2）
 
     /// アルバムの照合の表を、壊した作りに流した破れ
     private func reconcileProblems(_ flawed: (SkyReconcileInput) -> SkyReconcileResult) -> [String] {
@@ -1443,8 +1443,8 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
 
     /// 本物の規則を呼び、アルバムの様子が observed のときだけ、除外にする写真か消えた写真の片方を差し替えた作りを組む
     ///
-    /// 差し替える値は、本物の「読めた」の枝に頼らずここで数える（読めたときの比べ方はタスク 10.8 まで何も返さないので、
-    /// 頼むと壊した作りが赤にならない）。読めたときは本物のまま返すので、タスク 10.8 で行が増えても赤の行は変わらない
+    /// 差し替える値は、本物の「読めた」の枝に頼らずここで数える（タスク 10.7 の時は、読めたときの枝が何も返さない仮の枝で、
+    /// 頼むと壊した作りが赤にならなかった）。読めたときは本物のまま返すので、タスク 10.8 で足した行は赤にならない
     private static func reconciled(
         _ input: SkyReconcileInput,
         when observed: SkyAlbumObservation,
@@ -1575,6 +1575,203 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
                 "見つからない・追加済みが全部残る", "見つからない・一部が消えた", "見つからない・全部消えた"
             ),
             "読めない・見つからないを空のアルバムとして比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - アルバムを読めたときの比べ方（タスク 10.8・R3・R4）
+
+    /// 本物の規則を呼び、アルバムを読めたときだけ、除外にする写真か消えた写真の片方を差し替えた作りを組む
+    ///
+    /// 差し替える値は、本物に頼らず入力（追加済み・アルバムの中身・今もある写真）から数える。
+    /// 読めない・見つからないときは本物のまま返すので、タスク 10.7 の行は赤にならない
+    private static func comparedWhenPresent(
+        _ input: SkyReconcileInput,
+        newlyExcluded: ((SkyReconcileInput, Set<SkyPhotoID>) -> Set<SkyPhotoID>)? = nil,
+        vanished: ((SkyReconcileInput, Set<SkyPhotoID>) -> Set<SkyPhotoID>)? = nil
+    ) -> SkyReconcileResult {
+        let real = SkyReconcileTable.rule(input)
+        guard case let .present(snapshot) = input.album else {
+            return real
+        }
+        return SkyReconcileResult(
+            newlyExcluded: newlyExcluded?(input, snapshot.memberIDs) ?? real.newlyExcluded,
+            vanished: vanished?(input, snapshot.memberIDs) ?? real.vanished
+        )
+    }
+
+    /// 読めたときの行を全部（表の順）。差の向きを取り違えた作りは、読めたときの行を全部赤にする
+    private static let allPresentRowsBroken = broken(
+        "読めた・追加済みが全部残る", "読めた・写真アプリで外した", "読めた・ライブラリから消えた",
+        "読めた・外したのと消えたのが混ざる", "読めた・名前が変わった", "読めた・アルバムにあるのにライブラリに無い",
+        "読めた・自分で入れた写真が今もある写真に出ない", "読めた・自分で入れた写真が今もある写真に出る",
+        "読めた・今もある写真に追加済みでない写真が混ざる", "読めた・アルバムが空"
+    )
+
+    /// 陽性対照（9.7）：読めても除外にしない作り（タスク 10.7 の仮の枝と同じく除外を返さない作り）では赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlPresentNeverExcludesFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, newlyExcluded: { _, _ in [] })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "読めた・写真アプリで外した", "読めた・外したのと消えたのが混ざる", "読めた・名前が変わった",
+                "読めた・自分で入れた写真が今もある写真に出ない", "読めた・自分で入れた写真が今もある写真に出る",
+                "読めた・今もある写真に追加済みでない写真が混ざる", "読めた・アルバムが空"
+            ),
+            "読めても除外にしない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスクの指定・R4・9.9）：ライブラリから消えた写真も除外にする作りでは赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlPresentVanishedExcludedFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, newlyExcluded: { input, members in input.added.subtracting(members) })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めた・ライブラリから消えた", "読めた・外したのと消えたのが混ざる", "読めた・名前が変わった"),
+            "消えた写真も除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスクの指定・R3・9.10）：利用者が自分で入れた写真も除外にする作りでは赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlPresentSelfAddedExcludedFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, newlyExcluded: { input, members in
+                input.added.subtracting(members).intersection(input.existing).union(members.subtracting(input.added))
+            })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めた・自分で入れた写真が今もある写真に出ない", "読めた・自分で入れた写真が今もある写真に出る"),
+            "自分で入れた写真も除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（R3）：追加済みに絞らず、今もある写真のうちアルバムに無い写真を除外にする作りでは赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlPresentExistingNotAddedExcludedFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, newlyExcluded: { input, members in input.existing.subtracting(members) })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めた・今もある写真に追加済みでない写真が混ざる", "読めた・アルバムが空"),
+            "追加済みに絞らずに除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（9.7）：差の向きを取り違え、アルバムに残る追加済みを除外にする作りでは赤になる（変えるのは除外の側）
+    func testReconcilePositiveControlPresentKeptExcludedFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, newlyExcluded: { input, members in
+                input.added.intersection(input.existing).intersection(members)
+            })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.allPresentRowsBroken,
+            "アルバムに残る写真を除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（R4・9.9）：ライブラリから消えた写真を返さない作りでは赤になる（変えるのは消えた写真の側）
+    func testReconcilePositiveControlPresentNeverVanishesFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, vanished: { _, _ in [] })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めた・ライブラリから消えた", "読めた・外したのと消えたのが混ざる", "読めた・名前が変わった"),
+            "消えた写真を返さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（2026-11-29 の利用者の決定）：アルバムにある追加済みも、今もある写真に出なければ消えた写真にする作りでは
+    /// 赤になる（変えるのは消えた写真の側）
+    func testReconcilePositiveControlPresentInAlbumVanishedFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, vanished: { input, _ in input.added.subtracting(input.existing) })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めた・アルバムにあるのにライブラリに無い"),
+            "アルバムにある写真も消えた写真にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（R3・9.10）：利用者が自分で入れた写真も、今もある写真に出なければ消えた写真にする作りでは赤になる
+    /// （変えるのは消えた写真の側）
+    func testReconcilePositiveControlPresentSelfAddedVanishedFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, vanished: { input, members in
+                input.added.subtracting(members).subtracting(input.existing)
+                    .union(members.subtracting(input.added).subtracting(input.existing))
+            })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めた・自分で入れた写真が今もある写真に出ない"),
+            "自分で入れた写真も消えた写真にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（9.7・9.8）：アルバムに無い追加済みを、ライブラリにあっても消えた写真にする作りでは赤になる
+    /// （記録から取り除かれ、外した写真がまた候補に出うる。変えるのは消えた写真の側）
+    func testReconcilePositiveControlPresentRemovedVanishedFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, vanished: { input, members in input.added.subtracting(members) })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "読めた・写真アプリで外した", "読めた・外したのと消えたのが混ざる", "読めた・名前が変わった",
+                "読めた・自分で入れた写真が今もある写真に出ない", "読めた・自分で入れた写真が今もある写真に出る",
+                "読めた・今もある写真に追加済みでない写真が混ざる", "読めた・アルバムが空"
+            ),
+            "アルバムに無い追加済みを全部消えた写真にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（9.9）：差の向きを取り違え、ライブラリに残る追加済みを消えた写真にする作りでは赤になる（変えるのは消えた写真の側）
+    func testReconcilePositiveControlPresentRemainingVanishedFails() {
+        let problems = reconcileProblems { input in
+            Self.comparedWhenPresent(input, vanished: { input, _ in input.added.intersection(input.existing) })
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.allPresentRowsBroken,
+            "ライブラリに残る写真を消えた写真にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（16.10・タスク 10.8）：アルバムの名前が決まった名前と違えば比べない作りでは赤になる（除外の側と消えた写真の側の両方）
+    func testReconcilePositiveControlPresentRenamedNotComparedFails() {
+        let problems = reconcileProblems { input in
+            if case let .present(snapshot) = input.album, snapshot.title != SkyReconcileTable.decidedTitle {
+                return SkyReconcileTable.nothing
+            }
+            return SkyReconcileTable.rule(input)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めた・名前が変わった"),
+            "名前が変わったら比べない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（9.7・9.14）：中身が空のアルバムを、見つからないとして扱う作りでは赤になる（除外の側と消えた写真の側の両方）
+    func testReconcilePositiveControlPresentEmptyAsMissingFails() {
+        let problems = reconcileProblems { input in
+            if case let .present(snapshot) = input.album, snapshot.memberIDs.isEmpty {
+                return SkyAlbumRules.reconcile(added: input.added, album: .missing, existing: input.existing)
+            }
+            return SkyReconcileTable.rule(input)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("読めた・アルバムが空"),
+            "空のアルバムを見つからないとして扱う作りでは確かめが失敗するはず"
         )
     }
 }

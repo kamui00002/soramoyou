@@ -842,7 +842,7 @@ enum SkyApplyResultTable {
     ]
 }
 
-// MARK: - アルバムの中身と照らし合わせる（タスク 10.7・R2）
+// MARK: - アルバムの中身と照らし合わせる（タスク 10.7・10.8・R2〜R4）
 
 /// アルバムの照合の規則の入力（SkyAlbumRules.reconcile の引数をまとめたもの）
 struct SkyReconcileInput {
@@ -851,19 +851,57 @@ struct SkyReconcileInput {
     let existing: Set<SkyPhotoID>
 }
 
-/// アルバムの照合の規則の表。アルバムを読めたとき（present）の行は、タスク 10.8 で足す
+/// アルバムの照合の規則の表（読めない・見つからないはタスク 10.7、読めたときはタスク 10.8）
 ///
 /// 読めないときの「今もある写真」は、許可が足りないと読めない（窓口は投げる）ので、呼ぶ側が空や古い集まりを渡しうる。
-/// 表では、全部残る・一部が見えない・空に見えるの 3 つの形で渡し、どれでも何も返さないことを見る
+/// 表では、全部残る・一部が見えない・空に見えるの 3 つの形で渡し、どれでも何も返さないことを見る。
+/// 読めたときは、追加済みの写真を「アルバムにあるか」「今もある写真に出るか」で振り分けた形と、
+/// 追加済みでない写真（自分で入れた写真・今もある写真にだけ出る写真）が混ざる形を置く。期待は写真の番号で直に書く
 enum SkyReconcileTable {
     typealias Row = SkyRuleRow<SkyReconcileInput, SkyReconcileResult>
 
     /// 何も返さない（新しく除外にする写真も、消えた写真も無い）
     static let nothing = SkyReconcileResult(newlyExcluded: [], vanished: [])
 
+    /// 決まったアルバムの名前（読めたときの行のふつうの名前）
+    static let decidedTitle = SkyAlbumConfiguration.decided(runsIOS17OrLater: true).albumTitle
+
+    /// 写真アプリで変えた後の名前（名前が変わった行）
+    static let renamedTitle = "空の写真"
+
     /// 本物の規則を、表の入力の形で呼ぶ
     static func rule(_ input: SkyReconcileInput) -> SkyReconcileResult {
         SkyAlbumRules.reconcile(added: input.added, album: input.album, existing: input.existing)
+    }
+
+    /// 期待の結果。新しく除外にする写真と消えた写真を、写真の番号で書く
+    private static func result(excluded: [Int], vanished: [Int]) -> SkyReconcileResult {
+        SkyReconcileResult(
+            newlyExcluded: Set(excluded.map { SkyFixture.photo($0) }),
+            vanished: Set(vanished.map { SkyFixture.photo($0) })
+        )
+    }
+
+    /// 読めたときの表の 1 行。アルバムの中身も、写真の番号で書く（アルバムの識別子はどの行も同じ）
+    private static func presentRow(
+        _ label: String,
+        title: String = decidedTitle,
+        added: [Int],
+        members: [Int],
+        existing: [Int],
+        expected: SkyReconcileResult
+    ) -> Row {
+        row(
+            label,
+            album: .present(SkyAlbumSnapshot(
+                id: SkyFixture.album(1),
+                title: title,
+                memberIDs: Set(members.map { SkyFixture.photo($0) })
+            )),
+            added: added,
+            existing: existing,
+            expected: expected
+        )
     }
 
     /// 表の 1 行。追加済みと今もある写真は、写真の番号で書く
@@ -898,6 +936,54 @@ enum SkyReconcileTable {
         // 見つからない間は、ライブラリから消えた追加済みも返さない（比べないので、取り除きもしない・タスク 14.4）
         row("見つからない・一部が消えた", album: .missing, added: [3, 1, 2], existing: [2, 4], expected: nothing),
         row("見つからない・全部消えた", album: .missing, added: [2, 1], existing: [3], expected: nothing),
+        // 読めた：追加済みが全部アルバムに残っていれば、何もしない（9.6）
+        presentRow(
+            "読めた・追加済みが全部残る", added: [3, 1, 2], members: [1, 2, 3], existing: [1, 2, 3],
+            expected: nothing
+        ),
+        // ライブラリに残っていてアルバムに無い追加済みは、写真アプリで外したとみなして除外にする（9.7）
+        presentRow(
+            "読めた・写真アプリで外した", added: [3, 1, 2], members: [2], existing: [1, 2, 3],
+            expected: result(excluded: [1, 3], vanished: [])
+        ),
+        // ライブラリにもアルバムにも無い追加済みは、除外にせず消えた写真にする（9.9）
+        presentRow(
+            "読めた・ライブラリから消えた", added: [3, 1, 2], members: [2], existing: [2],
+            expected: result(excluded: [], vanished: [1, 3])
+        ),
+        presentRow(
+            "読めた・外したのと消えたのが混ざる", added: [4, 3, 1, 2], members: [2], existing: [1, 2],
+            expected: result(excluded: [1], vanished: [3, 4])
+        ),
+        // 名前が変わっても、同じ中身なら同じ結果（名前は見ない・16.10）
+        presentRow(
+            "読めた・名前が変わった", title: renamedTitle, added: [4, 3, 1, 2], members: [2], existing: [1, 2],
+            expected: result(excluded: [1], vanished: [3, 4])
+        ),
+        // アルバムにある追加済みは、今もある写真に出なくても消えた写真にしない（2026-11-29 の利用者の決定）
+        presentRow(
+            "読めた・アルバムにあるのにライブラリに無い", added: [2, 1], members: [1, 2], existing: [2],
+            expected: nothing
+        ),
+        // 利用者が自分で入れた写真（5）は、除外にも消えた写真にもしない（9.10）。ふつうは今もある写真に出ない
+        presentRow(
+            "読めた・自分で入れた写真が今もある写真に出ない", added: [2, 1], members: [1, 5], existing: [1, 2],
+            expected: result(excluded: [2], vanished: [])
+        ),
+        presentRow(
+            "読めた・自分で入れた写真が今もある写真に出る", added: [2, 1], members: [1, 5], existing: [1, 2, 5],
+            expected: result(excluded: [2], vanished: [])
+        ),
+        // 今もある写真に、追加済みでない写真（7）が混ざっても見ない（見るのは追加済みだけ）
+        presentRow(
+            "読めた・今もある写真に追加済みでない写真が混ざる", added: [2, 1], members: [1], existing: [1, 2, 7],
+            expected: result(excluded: [2], vanished: [])
+        ),
+        // 中身が空でも、読めたなら比べる（「見つからない・追加済みが全部残る」と同じ追加済みと今もある写真で、全部除外になる）
+        presentRow(
+            "読めた・アルバムが空", added: [3, 1, 2], members: [], existing: [1, 2, 3, 4],
+            expected: result(excluded: [1, 2, 3], vanished: [])
+        ),
     ]
 }
 
@@ -952,9 +1038,11 @@ final class SkyAlbumRulesTests: XCTestCase {
         SkyRuleTable.assertHolds(SkyApplyResultTable.rows, SkyApplyResultTable.rule)
     }
 
-    // MARK: - アルバムの中身と照らし合わせる（タスク 10.7・R2）
+    // MARK: - アルバムの中身と照らし合わせる（タスク 10.7・10.8・R2〜R4）
 
-    /// アルバムを読めない・見つからないときは、追加済みと今もある写真によらず、除外にする写真も消えた写真も返さない
+    /// アルバムを読めない・見つからないときは、追加済みと今もある写真によらず、除外にする写真も消えた写真も返さない。
+    /// 読めたときは、追加済みのうちライブラリに残ってアルバムに無い写真だけが除外に、ライブラリにもアルバムにも無い写真だけが
+    /// 消えた写真になり、追加済みでない写真とアルバムの名前は結果を変えない
     func testReconcileHolds() {
         SkyRuleTable.assertHolds(SkyReconcileTable.rows, SkyReconcileTable.rule)
     }
