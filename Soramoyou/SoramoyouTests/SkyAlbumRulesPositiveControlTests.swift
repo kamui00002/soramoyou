@@ -1774,4 +1774,263 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "空のアルバムを見つからないとして扱う作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 作り直した後に確認待ちへ戻す（タスク 10.9・R11）
+
+    /// 作り直した後の表を、壊した作りに流した破れ（壊した作りは書き込む記録の並びを返す）
+    private func afterRecreateProblems(_ flawed: @escaping (SkyAfterRecreateInput) -> [SkyPhotoRecord]) -> [String] {
+        SkyRuleTable.problems(SkyAfterRecreateTable.rows) { input in
+            SkyAfterRecreateOutput(flawed(input))
+        }
+    }
+
+    /// 本物の規則を、入力の一部だけ差し替えて呼ぶ（何も渡さなければ表の入力のまま）
+    private static func realRecreated(
+        _ input: SkyAfterRecreateInput,
+        records: [SkyPhotoRecord]? = nil,
+        existing: Set<SkyPhotoID>? = nil
+    ) -> [SkyPhotoRecord] {
+        SkyAlbumRules.afterRecreate(records ?? input.records, existing: existing ?? input.existing, at: input.date)
+    }
+
+    /// 本物の結果の、書き込む記録だけを 1 か所書き換えた作りの破れ（change には前の記録も渡す）
+    private func afterRecreateChangedProblems(
+        _ change: @escaping (inout SkyPhotoRecord, SkyPhotoRecord) -> Void
+    ) -> [String] {
+        afterRecreateProblems { input in
+            let previous = SkyFixture.index(input.records)
+            return Self.realRecreated(input).map { record in
+                var changed = record
+                if let before = previous[record.id] {
+                    change(&changed, before)
+                }
+                return changed
+            }
+        }
+    }
+
+    /// 本物が記録を書く行（表の 1〜8 行目）。書く記録の中身を変える作りは、どれもここで赤になる
+    private static let afterRecreateWrittenRows = broken(
+        "追加済みが全部残る", "ライブラリから消えた追加済み", "ライブラリに残る除外", "ライブラリから消えた除外",
+        "関係なしの写真", "古い版・印あり", "判定し直された追加済み", "今もある写真に記録の無い写真"
+    )
+
+    /// 陽性対照（タスクの指定・8.22 の補足）：除外も、追加済みと同じくライブラリに残れば確認待ちに戻す作りでは赤になる
+    func testAfterRecreatePositiveControlRemainingExclusionRestoredFails() {
+        let problems = afterRecreateProblems { input in
+            // 除外の記録を追加済みに見せて本物の規則に渡す（ライブラリに残る除外だけが戻る）
+            let treated = input.records.map { record -> SkyPhotoRecord in
+                var treated = record
+                if record.membership == .excluded {
+                    treated.membership = .added(automatically: false)
+                }
+                return treated
+            }
+            return Self.realRecreated(input, records: treated)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ライブラリに残る除外"),
+            "ライブラリに残る除外も戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスクの指定・8.22 の補足）：除外を、ライブラリの有無によらず取り消しと同じく戻す作りでは赤になる
+    func testAfterRecreatePositiveControlAllExclusionsRestoredFails() {
+        let problems = afterRecreateProblems { input in
+            let restored = input.records
+                .filter { $0.membership == .excluded }
+                .map { SkyAlbumRules.restore($0, at: input.date) }
+            return Self.realRecreated(input) + restored
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ライブラリに残る除外", "ライブラリから消えた除外"),
+            "除外を全部戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（8.22）：ライブラリの有無を見ずに、追加済みを全部戻す作りでは赤になる
+    func testAfterRecreatePositiveControlExistingIgnoredFails() {
+        let problems = afterRecreateProblems { input in
+            Self.realRecreated(input, existing: Set(input.records.map(\.id)))
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ライブラリから消えた追加済み", "追加済みがライブラリに 1 枚も無い"),
+            "ライブラリの有無を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（8.22）：手の追加済みだけを戻し、自動の追加済みを残す作りでは赤になる
+    func testAfterRecreatePositiveControlAutomaticAddedKeptFails() {
+        let problems = afterRecreateProblems { input in
+            let previous = SkyFixture.index(input.records)
+            return Self.realRecreated(input).filter {
+                previous[$0.id]?.membership != SkyAlbumMembership.added(automatically: true)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("追加済みが全部残る", "関係なしの写真", "古い版・印あり", "判定し直された追加済み"),
+            "自動の追加済みを残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（8.22）：自動の追加済みだけを戻し、手の追加済みを残す作りでは赤になる
+    /// （上の作りの鏡。手の追加済みだけを書く行でも、書き落としが赤になるかを見る）
+    func testAfterRecreatePositiveControlManualAddedKeptFails() {
+        let problems = afterRecreateProblems { input in
+            let previous = SkyFixture.index(input.records)
+            return Self.realRecreated(input).filter {
+                previous[$0.id]?.membership != SkyAlbumMembership.added(automatically: false)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "追加済みが全部残る", "ライブラリから消えた追加済み", "ライブラリに残る除外", "ライブラリから消えた除外",
+                "古い版・印あり", "判定し直された追加済み", "今もある写真に記録の無い写真"
+            ),
+            "手の追加済みを残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：アルバムと関係なしの記録も、未決・渡した時刻にして書く作りでは赤になる
+    func testAfterRecreatePositiveControlUnrelatedRewrittenFails() {
+        let problems = afterRecreateProblems { input in
+            let unrelated = input.records
+                .filter { $0.membership == .none }
+                .map { record -> SkyPhotoRecord in
+                    var rewritten = record
+                    rewritten.reviewChoice = .undecided
+                    rewritten.updatedAt = input.date
+                    return rewritten
+                }
+            return Self.realRecreated(input) + unrelated
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("関係なしの写真"),
+            "関係なしの記録も書く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（利用者の決定の裏）：戻すときに、前の確認の選択を残す作りでは赤になる
+    func testAfterRecreatePositiveControlReviewChoiceKeptFails() {
+        let problems = afterRecreateChangedProblems { record, before in
+            record.reviewChoice = before.reviewChoice
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("追加済みが全部残る", "ライブラリから消えた追加済み", "古い版・印あり", "判定し直された追加済み"),
+            "前の選択を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：戻すときに、書き換えた時刻を変えない作りでは赤になる
+    func testAfterRecreatePositiveControlUpdatedAtKeptFails() {
+        let problems = afterRecreateChangedProblems { record, before in
+            record.updatedAt = before.updatedAt
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.afterRecreateWrittenRows,
+            "戻すときに時刻を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（8.22）：確認待ちに戻さず、追加済みのまま選択と時刻だけを書く作りでは赤になる
+    func testAfterRecreatePositiveControlMembershipKeptFails() {
+        let problems = afterRecreateChangedProblems { record, before in
+            record.membership = before.membership
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.afterRecreateWrittenRows,
+            "追加済みのまま残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：戻すときに、判定し直しの印を下ろす作りでは赤になる
+    func testAfterRecreatePositiveControlRejudgeMarkClearedFails() {
+        let problems = afterRecreateChangedProblems { record, _ in
+            record.needsRejudge = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版・印あり"),
+            "戻すときに印を下ろす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：戻すときに、判定の結果の高信頼度を落とす作りでは赤になる
+    func testAfterRecreatePositiveControlHighConfidenceDroppedFails() {
+        let problems = afterRecreateChangedProblems { record, _ in
+            if case let .judged(classification, version) = record.outcome {
+                record.outcome = .judged(SkyClassification(verdict: classification.verdict, isHighConfidence: false), version)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("追加済みが全部残る", "古い版・印あり"),
+            "戻すときに高信頼度を落とす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（9.7）：空と保留の追加済みだけを戻し、非該当・未処理の追加済みを残す作りでは赤になる
+    func testAfterRecreatePositiveControlNonCandidateKeptFails() {
+        let problems = afterRecreateProblems { input in
+            Self.realRecreated(input).filter { record in
+                guard case let .judged(classification, _) = record.outcome else {
+                    return false
+                }
+                return classification.verdict != .nonSky
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("判定し直された追加済み"),
+            "非該当・未処理の追加済みを残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：今もある写真のうち記録の無い写真に、記録を作って書く作りでは赤になる
+    func testAfterRecreatePositiveControlMissingRecordCreatedFails() {
+        let problems = afterRecreateProblems { input in
+            let recorded = Set(input.records.map(\.id))
+            let created = input.existing
+                .subtracting(recorded)
+                .sorted { $0.rawValue < $1.rawValue }
+                .map { id in
+                    SkyPhotoRecord(
+                        id: id,
+                        outcome: .pending(.interrupted),
+                        membership: .none,
+                        reviewChoice: .undecided,
+                        needsRejudge: false,
+                        updatedAt: input.date
+                    )
+                }
+            return Self.realRecreated(input) + created
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("今もある写真に記録の無い写真"),
+            "記録の無い写真に記録を作る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：書き込む記録を重ねて返す作りでは赤になる（出力の件数の確かめが効いているかを見る）
+    func testAfterRecreatePositiveControlDuplicatedFails() {
+        let problems = afterRecreateProblems { input in
+            let written = Self.realRecreated(input)
+            return written + written
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.afterRecreateWrittenRows,
+            "書き込む記録を重ねて返す作りでは確かめが失敗するはず"
+        )
+    }
 }
