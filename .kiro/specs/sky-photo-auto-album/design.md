@@ -440,11 +440,14 @@ struct SkyScanProgress: Equatable, Sendable {
 }
 actor SkyPhotoScanner {
     init(reader: SkyPhotoLibraryReading, classifier: SkyPhotoClassifying, store: SkyAlbumRecordStoring,
-         conditions: SkyDeviceConditionsProviding, policy: SkyScanPolicy)
+         conditions: SkyDeviceConditionsProviding, policy: SkyScanPolicy, now: @escaping @Sendable () -> Date = { Date() })
     func start(kind: SkyScanKind, targets: [SkyPhotoID]) -> AsyncStream<SkyScanProgress>
     func pause(); func resume(); func stop()
 }
 ```
+
+- タスク11.2で作ったのは、`SkyScanPhase`の`running`・`completed`・`stopped`と、`SkyScanProgress`と、`init(reader:classifier:store:policy:now:)`・`start`まで。`conditions`と`pause`・`resume`・`stop`、`pausedByUser`・`pausedThermal`はタスク11.4で足す（空の形を置かない）。`pending`はタスク11.3まで空のまま流す。`now`は記録を書き換える時刻を読む時計で（`mergeJudgement`の`at`に渡す）、テストでは止まった時計を渡す。
+- `start`は、渡された対象を`commitEvery`枚ずつの窓に分け、窓の中は`maxConcurrent`枚まで同時に判定する。窓を判定し終えた直後に、その窓の判定できた写真の記録だけを`records(.ids)`で読み、`mergeJudgement`で合わせて1回`commit`する（書く記録が無い窓では、読みと保存をしない）。保存のたびに`running`を流し、渡された並びを1回回し終えたら`completed`を流す（対象を選び直さない）。記録を読めない・保存できないときは、その場で`stopped(そのエラー)`を流して終える（本機能のエラーでないものは`storeUnreadable`・`saveFailed`に直す）。保存に失敗した窓の判定は残らず、次に判定し直す（上の「止まった時点までに判定した写真は、すべて記録に残す」は、タスク11.4の止め方の決め事）。取り出せない写真と判定器が投げた写真は、タスク11.3までは記録へ書かず、数えないで次へ進む（2026-11-30の利用者の決定・タスク11.2）。
 
 ### 規則（`Services/SkyAlbumRules.swift`）— 5.8, 5.9, 6.5, 6.7, 7.5, 7.6, 7.9, 7.10, 8.8, 8.9, 8.11, 8.17, 9.6〜9.14, 10.2, 10.3, 10.5〜10.12, 11.3〜11.7
 
@@ -636,7 +639,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
   - `restore`が除外のまま残す（R10・タスク10.4で足した。同じタスクで足したほかの作りは、tasks.mdの10.4の結果の行）
   - `applyPlan`が採っていない保留を入れる（R7・タスク10.5で足した。同じタスクで足したほかの作りは、tasks.mdの10.5の結果の行）
 - **記録**: 一時フォルダで保存してから開き直し、記録が残ること（5.7）。壊れたファイルで`storeUnreadable`になり、上書きしないこと。バックアップから外す印が付くこと（10.13）。
-- **スキャン**: 偽物の読み取りで、中断・再開・メモリの警告・温度・許可の低下・iCloudにしか無い写真を流す（4.12・5.6〜5.9・6.2・12.3・12.4）。
+- **スキャン**: 偽物の読み取りで、中断・再開・メモリの警告・温度・許可の低下・iCloudにしか無い写真を流す（4.12・5.6〜5.9・6.2・12.3・12.4）。タスク11.2の台本は12場面（並び・窓・同時数・関係を保つ・保存できない・記録を読めない・取り出せない写真と判定器の失敗など。陽性対照は、tasks.mdの11.2の結果の行）。中断・再開・温度・メモリの警告・許可の低下はタスク11.4、未処理はタスク11.3で足す。
 - **窓口の門**: 全写真以外のとき、PhotoKitを呼ぶ関数が一度も呼ばれないこと（4.4）。門を外した作りでは呼ばれることを、陽性対照として確かめる。
 - **計測と文言**: キーに`auth`・`token`・`secret`・`password`・`api_key`が無いこと（P6）。文言に「フォルダ」・🔖・お気に入り🔖の言葉が無いこと（13.2・13.3）。
 - **段階0の目印**: PoCのファイルに独自の目印の文字列を置く。Releaseの成果物に無く、Debugにはあることを確かめる（1.3・1.21。Debugの側が陽性対照）。
@@ -682,7 +685,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 | `ViewModels/SkyAlbumHomeViewModel.swift`・`SkyAlbumReviewViewModel.swift`・`SkyAlbumManageViewModel.swift` | 1 | 画面の状態 |
 | `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面 |
 | `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumFakesTests.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物とその確かめ・規則・陽性対照 |
-| `SoramoyouTests/SkyAlbumRecordStoreTests.swift`・`SkyPhotoScannerTests.swift`・`PhotoKitSkyLibraryGateTests.swift` | 1 | 記録・スキャン・門 |
+| `SoramoyouTests/SkyAlbumRecordStoreTests.swift`・`SkyPhotoScannerTests.swift`・`SkyPhotoScannerPositiveControlTests.swift`・`PhotoKitSkyLibraryGateTests.swift` | 1 | 記録・スキャン（とその陽性対照）・門 |
 | `SoramoyouTests/SkyAlbumAnalyticsTests.swift`・`SkyAlbumCopyTests.swift` | 1 | 計測・文言 |
 | `SoramoyouTests/SkyClassifierPoCHarnessTests.swift` | 0 | 方式Bのシミュレーター用（入力が無ければスキップ） |
 
