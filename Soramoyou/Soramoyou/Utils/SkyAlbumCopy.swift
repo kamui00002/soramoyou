@@ -2,7 +2,7 @@
 //  SkyAlbumCopy.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの画面の文言（Kiro sky-photo-auto-album タスク13.2・要件13.1〜13.5）
+//  空写真の自動アルバムの画面の文言（Kiro sky-photo-auto-album タスク13.2・タスク13.3・要件13.1〜13.8・要件10.15）
 //
 //  - 本機能の画面は、文言をここからだけ読む（画面に日本語を直接書かない）。
 //    単体テスト（SkyAlbumCopyTests）が、実際に出る文言を 1 か所で確かめられるようにするため
@@ -19,7 +19,22 @@
 //      「ウィジェット」の両方を入れる（要件13.4）。「ウィジェット」は、ほかの文で使うことを禁じない（要件13.4 は区別を示すことだけを求める）
 //    - 「アルバムから外す」の周りの文には「削除」「消」「ゴミ箱」を書かない。否定の形（削除されません）でも書かず、
 //      「写真は写真ライブラリに残ります」で言い切る（要件13.5）
-//  - 説明の 5 項目・許可の状態ごとの説明・件数・進み具合・結果・エラーの文は、タスク13.3 で足す
+//  - タスク13.3 で足したもの（2026-12-01 に利用者が 56 の文を承認）
+//    - Key に 43（許可の状態ごとの説明・スキャンの進み具合と件数・失敗したとき・エラーの理由）、
+//      AlbumNameKey に 1（専用アルバムを作れたが、端末の記録に書けなかったとき）
+//    - Explanation：説明の画面に並べる 6 つ（要件3.4 の 5 項目＋要件10.15 の時機の文）。画面（タスク15.1）は allCases を
+//      この順に回し、タスク13.2 の区別の文（AlbumNameKey.distinction・要件13.4）を別に並べる
+//    - CountKey（数を 1 つ含む文）・CountAlbumKey（数とアルバムの名前を含む文）。数は 3 桁ごとに「,」を入れた
+//      決まった書き方にする（「1,234枚」。端末の言語に左右されない）。数を 2 つ含む文は作らず、見出しの行と
+//      「{数}枚」の行に分ける（2026-12-01 の利用者の決定）
+//    - storageSizeText(bytes:)：端末の記録の大きさ（要件12.9）。「約1.2 MB」の形を、整数の計算だけで作る
+//    - pendingReasonKey・errorKey：未処理の理由とエラーから、出す文のキーへの写し（どちらも default の無い switch）
+//    - ほかのキーの文を差し込む文（「続ける」を押すと…など）は、ここで text(Key.x) を引いて差し込む
+//      （ボタンの文を変えても、案内の文が古いボタンの名前のまま残らないようにするため）
+//  - 約束しない（要件13.7・要件10.15）：精度の語（必ず・確実・正確・100%・完璧）と時機の語（撮ってすぐ・撮影の直後・
+//    すぐに追加・バックグラウンド・閉じていても）を、どの文にも書かない。時機の文は「いつ判定するか」だけを肯定で書く
+//  - 「削除」を書くのは Explanation.explainNoChange の 1 行だけ。要件13.6 が、説明に「アプリは写真を一切削除しない」と
+//    書くことを求めるため（外す周りの文ではないので、要件13.5 の決まりに当たらない）
 //  - import は Foundation だけ（SwiftUI を入れない。文言はただの文字列で、画面の部品に頼らない）
 //
 
@@ -31,7 +46,10 @@ import Foundation
 ///
 /// 使い方：`SkyAlbumCopy.text(.scanButton)`・
 /// `SkyAlbumCopy.text(.featureSubtitle, albumName: name)`（name は呼び手が渡す。画面は、係が持つ写真アプリでの今の名前を渡す・要件8.13）・
-/// `SkyAlbumCopy.symbol(.settingsSection)`
+/// `SkyAlbumCopy.symbol(.settingsSection)`・
+/// `SkyAlbumCopy.Explanation.allCases.map { SkyAlbumCopy.text($0) }`・`SkyAlbumCopy.text(.photoCount, count: n)`・
+/// `SkyAlbumCopy.text(.addedSummary, count: n, albumName: name)`・`SkyAlbumCopy.storageSizeText(bytes: b)`・
+/// `SkyAlbumCopy.errorKey(error).map { SkyAlbumCopy.text($0) }`
 enum SkyAlbumCopy {
     // MARK: - キー（名前を含まない文）
 
@@ -44,7 +62,7 @@ enum SkyAlbumCopy {
         /// 本機能の名前（設定画面の行の題・説明の画面の題・本機能の画面の題で共用）
         case featureName
 
-        // MARK: 説明の画面（タスク15.1。説明の 5 項目はタスク13.3）
+        // MARK: 説明の画面（タスク15.1。説明の 5 項目と時機の文は Explanation・タスク13.3）
 
         /// 本機能をオンにする操作
         case enableButton
@@ -85,7 +103,7 @@ enum SkyAlbumCopy {
         /// 「写真」アプリでのアルバムの名前を示す欄の見出し（要件8.13）
         case albumNameLabel
 
-        // MARK: 候補の確認（タスク15.6・タスク15.7。枚数つきの確定の文はタスク13.3）
+        // MARK: 候補の確認（タスク15.6・タスク15.7。枚数つきの確定の文は CountAlbumKey・タスク13.3）
 
         /// 「空」の候補の区画の題（要件7.1 の文言）
         case skySectionTitle
@@ -127,6 +145,106 @@ enum SkyAlbumCopy {
         case albumMissingTitle
         /// 専用アルバムを作り直す操作（要件8.10）
         case recreateButton
+
+        // MARK: 許可の状態ごとの説明（タスク15.2・タスク13.3・要件4.1〜4.12）
+
+        /// 許可の理由の画面の題（要件4.1。本文は Explanation.explainFullAccess を使う）
+        case permissionRationaleTitle
+        /// 「続ける」を押すと OS の許可の画面が出ることの案内（要件4.1・要件4.2。「続ける」の文を差し込む）
+        case permissionNextHint
+        /// 許可しなくても、そらもようのほかの機能は使えることの案内（要件4.15）
+        case permissionOptionalNote
+        /// 限定・拒否・制限で、本機能を使えないときの題（要件4.6・要件4.9・要件4.10）
+        case unavailableTitle
+        /// 限定アクセスで使えない理由（要件4.6。限定アクセスでは専用アルバムを作ることも開くこともできない）
+        case limitedReason
+        /// 許可が拒否されていて使えない理由（要件4.9）
+        case deniedReason
+        /// 端末の設定で制限されていて使えない理由（要件4.10。この状態では設定アプリの操作を出さず、許可も求めない）
+        case restrictedReason
+        /// 設定アプリで許可を変える方法（要件4.7・要件4.9。「設定アプリを開く」と、選択肢の 2 つの名前を差し込む）
+        case settingsHowTo
+        /// 設定アプリの選択肢の名前（今の iOS の表示。リポの実機の記録は iOS 27 で「フルアクセス」。要件4.7 の文と一致）
+        case fullAccessOptionName
+        /// 設定アプリの選択肢の名前（iOS 16 の表示。要件4.7 の文と一致）。選択肢の名前に括弧を重ねないよう、キーを分けた
+        case fullAccessOptionLegacyName
+
+        // MARK: スキャンの進み具合・件数・止まったとき（タスク15.3〜15.5・タスク13.3）
+
+        /// 初回スキャンの前の案内（要件5.2・要件5.13・要件10.14。「写真をスキャン」の文を差し込む）
+        case initialScanHint
+        /// スキャン中の題（要件5.4）
+        case scanningTitle
+        /// スキャン中に画面を離れても続き、アプリを閉じると止まることの案内（要件5.11・D11・要件10.15）
+        case scanningNote
+        /// 対象の総数の見出し（要件5.4。値は CountKey.photoCount で並べる）
+        case progressTotalLabel
+        /// 判定した数の見出し（要件5.4）
+        case progressJudgedLabel
+        /// 「非該当」の見出し（要件5.4。画面では「空ではない」と言い換える＝2026-12-01 の利用者の決定）
+        case nonSkyLabel
+        /// 「未処理」の見出し（要件5.4・要件6.4。画面では「判定できなかった」と言い換える＝nonSkyLabel と同じ決定）
+        case pendingLabel
+        /// 未処理の写真は、次の判定でもう一度試すことの案内（要件6.5）
+        case pendingNote
+        /// 未処理の理由の名前：iCloud にだけある（要件6.4・SkyPendingReason.iCloudOnly）
+        case pendingICloudOnly
+        /// 未処理の理由の名前：読み込めなかった（要件6.4・SkyPendingReason.loadFailed。
+        /// 判定器が投げた写真もこの理由になるので、取り出しの失敗と両方を覆う言葉にした）
+        case pendingLoadFailed
+        /// 未処理の理由の名前：許可が変わった（要件6.4・SkyPendingReason.permissionChanged）
+        case pendingPermissionChanged
+        /// 未処理の理由の名前：途中で止まった（要件6.4・SkyPendingReason.interrupted）
+        case pendingInterrupted
+        /// iCloud にだけある写真は、ダウンロードせずに後回しにすることの案内（要件6.1）
+        case iCloudOnlyNote
+        /// 利用者が中断したときの題（要件5.6）
+        case pausedTitle
+        /// 「再開」で続きから判定することの案内（要件5.8。「再開」の文を差し込む）
+        case resumeHint
+        /// 温度が高くて一時止めたことと、その理由（要件12.4）
+        case pausedThermalMessage
+        /// スキャンが止まったときの題（要件4.12・要件12.3・要件12.7。理由の文は errorKey で引いて添える）
+        case scanStoppedTitle
+        /// 低電力モードの間、初回スキャンと再スキャンを始める前に出す知らせ（要件12.5）
+        case lowPowerNotice
+        /// スキャンが終わったときの題（要件5.12）
+        case scanFinishedTitle
+        /// 終わった後、アルバムに入れる前に確かめるよう促す文（要件5.12・要件13.7）
+        case checkBeforeAddingNote
+        /// 判定の版が上がったとき、再スキャンできることの知らせ（要件10.6〜10.8。「もう一度ぜんぶ判定する」の文を差し込む）
+        case rescanAvailableMessage
+        /// 端末の記録の大きさの見出し（要件12.9。値は storageSizeText(bytes:)）
+        case storageUsageLabel
+
+        // MARK: 失敗したとき（タスク15.5・タスク15.7・タスク15.8・タスク14.4・タスク13.3）
+
+        /// 追加に失敗した後のやり直しの操作（要件8.18）
+        case retryAddButton
+        /// 専用アルバムを作れなかったときの題（要件8.1・要件8.18）
+        case createFailedTitle
+        /// アルバムから外せなかったときの題（要件9.2。外す周りの文なので、削除の語を書かない）
+        case removeFailedTitle
+        /// 除外を候補に戻せなかったときの題（要件9.12）
+        case restoreFailedTitle
+        /// 判定の記録を消せなかったときの題（要件3.9）
+        case eraseFailedTitle
+        /// 専用アルバムが見つからないときの説明（要件8.8・要件8.22。題は albumMissingTitle）
+        case albumMissingMessage
+
+        // MARK: エラーの理由（errorKey で引く・タスク13.3・要件13.8）
+
+        /// 許可が変わって止めた（要件4.12。permissionInsufficient と、PhotoKit に断られた accessDenied）
+        case errorPermission
+        /// iPhone の空き容量が足りない（要件12.7。端末の記録の storageFull と、写真の側の notEnoughSpace の両方。
+        /// 記録の消去は勧めない＝design.md の記録の節の「空き容量の不足を storeUnreadable と言わない」）
+        case errorStorageFull
+        /// 端末の記録を読めない（storeUnreadable。記録の消去を案内し、アルバムと写真が残ることで言い切る）
+        case errorStoreUnreadable
+        /// OS の確認の表示で取りやめた（要件8.19。自動ではやり直さない）
+        case errorDeclined
+        /// そのほかの失敗（もう一度試してもらう）
+        case errorTryAgain
     }
 
     // MARK: - キー（アルバムの名前を含む文）
@@ -145,6 +263,11 @@ enum SkyAlbumCopy {
         case conflictMessage
         /// 「アルバムから外す」の確認の題（要件13.5・要件9.5）
         case removeConfirmTitle
+        /// 専用アルバムを作れたが、端末の記録に書けなかったとき（タスク12.1 の申し送り・タスク13.3）。
+        /// 次の準備は「同じ名前のアルバムがある」になるので、「今あるアルバムを使う」を選ぶよう案内する。
+        /// エラーの種類だけでは「作った後か」を見分けられない（記録を開くときの空き容量の不足も storageFull になる）ので、
+        /// 出す条件はタスク14.5・タスク15.7 で決める
+        case createdButNotRecorded
     }
 
     // MARK: - 印（SF Symbols）
@@ -156,6 +279,50 @@ enum SkyAlbumCopy {
         case settingsSection
         /// 「アルバムから外す」の印
         case removeFromAlbum
+    }
+
+    // MARK: - 説明（タスク13.3・要件3.4・要件13.6・要件13.7・要件10.15）
+
+    /// 説明の画面に、この順で全部並べる文。画面（タスク15.1）は allCases を回す
+    ///
+    /// - 要件3.4 の 5 項目を 1 項目 1 行で書き、最後に要件10.15 の時機の文を置く
+    /// - Key に入れず別の列挙にしたのは、画面が allCases を回せば「説明に 5 項目がそろう」をテストで言い切れるから
+    ///   （Key に入れて画面用の並びを手で書くと、入れ忘れても緑になる）
+    /// - 説明の画面には、これに加えてタスク13.2 の区別の文（AlbumNameKey.distinction・要件13.4）を並べる
+    enum Explanation: CaseIterable, Sendable {
+        /// 5 項目の 1：写真を端末の中だけで判定し、外へ送らない
+        case explainOnDevice
+        /// 5 項目の 2：「写真」アプリに専用アルバムを 1 つ作る（作るのは初めて追加を確定したとき・要件8.1）
+        case explainOneAlbum
+        /// 5 項目の 3：写真をコピー・変更・削除しない（要件13.6「一切削除しない」もここに書く。削除の語を書く唯一の行）
+        case explainNoChange
+        /// 5 項目の 4：全写真の許可が要ることと、その理由（許可の理由の画面・要件4.1 の本文にも使う）
+        case explainFullAccess
+        /// 5 項目の 5：判定は間違えることもある（要件13.7）
+        case explainMayBeWrong
+        /// 時機の文（要件10.15）。禁じた時機の語を否定の形でも書かず、いつ判定するかだけを肯定で言い切る
+        case explainTiming
+    }
+
+    // MARK: - 数を含む文（タスク13.3・要件13.8）
+
+    /// 数を 1 つ含む文のキー。数は引数で受ける（数を直書きしない）
+    enum CountKey: CaseIterable, Sendable {
+        /// 「{数}枚」。見出しの行（空・保留・空ではない・判定できなかった・対象の写真 など）の隣に並べる値
+        /// （要件5.4・要件5.12・要件6.4・要件7.1・要件4.5）
+        case photoCount
+        /// まだ確かめていない候補の件数（要件10.4）
+        case awaitingReviewCount
+        /// アルバムに入れられなかった写真の件数（要件8.18。下に errorKey の文を添える）
+        case addFailedCount
+    }
+
+    /// 数とアルバムの名前を含む文のキー。数と名前は引数で受ける（どちらも直書きしない）
+    enum CountAlbumKey: CaseIterable, Sendable {
+        /// 追加を確定する前に、入れる枚数と追加先を示す文（要件7.7）
+        case confirmAddSummary
+        /// 追加が終わった後に、入れた枚数と、写真アプリでの見つけ方（アルバムの名前）を示す文（要件8.20）
+        case addedSummary
     }
 
     // MARK: - 文を引く
@@ -208,6 +375,55 @@ enum SkyAlbumCopy {
         case .undoExcludeButton: "候補に戻す"
         case .albumMissingTitle: "「写真」アプリのアルバムが見つかりません"
         case .recreateButton: "アルバムを作り直す"
+        // 許可の状態ごとの説明（ボタンや選択肢の名前は、ここで引いて差し込む。Key と型を書いて、別の text を引かないようにする）
+        case .permissionRationaleTitle: "すべての写真へのアクセスの許可が要ります"
+        case .permissionNextHint: "「\(text(Key.permissionContinueButton))」を押すと、iPhoneの許可の画面が出ます。"
+        case .permissionOptionalNote: "許可しなくても、そらもようのほかの機能は、これまでどおり使えます。"
+        case .unavailableTitle: "今は、この機能を使えません"
+        case .limitedReason: "一部の写真だけへのアクセスでは、「写真」アプリのアルバムを作ったり開いたりできないため、この機能を使えません。"
+        case .deniedReason: "写真へのアクセスが許可されていないため、この機能を使えません。"
+        case .restrictedReason: "このiPhoneの設定で、写真へのアクセスが制限されているため、この機能を使えません。"
+        case .settingsHowTo:
+            "使うには、「\(text(Key.openSettingsButton))」を押して、「写真」で「\(text(Key.fullAccessOptionName))」（iOS 16では「\(text(Key.fullAccessOptionLegacyName))」）を選んでください。"
+        case .fullAccessOptionName: "フルアクセス"
+        case .fullAccessOptionLegacyName: "すべての写真"
+        // スキャンの進み具合・件数・止まったとき
+        case .initialScanHint: "「\(text(Key.scanButton))」を押すと、写真ライブラリの写真を、新しいものから順に判定します。"
+        case .scanningTitle: "写真を判定しています"
+        case .scanningNote: "判定の間に、ほかの画面へ移っても続きます。アプリを閉じると止まります。"
+        case .progressTotalLabel: "対象の写真"
+        case .progressJudgedLabel: "判定した写真"
+        case .nonSkyLabel: "空ではない"
+        case .pendingLabel: "判定できなかった"
+        case .pendingNote: "判定できなかった写真は、次に判定するときに、もう一度試します。"
+        case .pendingICloudOnly: "iCloudにだけある写真"
+        case .pendingLoadFailed: "読み込めなかった写真"
+        case .pendingPermissionChanged: "許可が変わって判定できなかった写真"
+        case .pendingInterrupted: "判定の途中で止まった写真"
+        case .iCloudOnlyNote: "iCloudにだけある写真は、通信量を使わないよう、ダウンロードせずに後回しにします。"
+        case .pausedTitle: "中断しました"
+        case .resumeHint: "「\(text(Key.resumeButton))」を押すと、続きから判定します。"
+        case .pausedThermalMessage: "iPhoneが熱くなっているため、判定を一時止めています。温度が下がったら、続きから判定します。"
+        case .scanStoppedTitle: "判定を止めました"
+        case .lowPowerNotice: "低電力モードがオンです。判定を始めると、電池の減りが早くなることがあります。"
+        case .scanFinishedTitle: "判定が終わりました"
+        case .checkBeforeAddingNote: "判定は間違えることがあります。アルバムに入れる前に、写真を確かめてください。"
+        case .rescanAvailableMessage:
+            "判定のしかたが新しくなりました。「\(text(Key.rescanButton))」を押すと、前に判定した写真も判定し直します。アルバムに入れた写真と、入れないことにした写真は、そのままです。"
+        case .storageUsageLabel: "この端末の判定の記録の大きさ"
+        // 失敗したとき
+        case .retryAddButton: "もう一度アルバムに入れる"
+        case .createFailedTitle: "「写真」アプリにアルバムを作れませんでした"
+        case .removeFailedTitle: "アルバムから外せませんでした"
+        case .restoreFailedTitle: "候補に戻せませんでした"
+        case .eraseFailedTitle: "記録を消せませんでした"
+        case .albumMissingMessage: "アルバムを作り直すと、前に入れた写真のうち、写真ライブラリに残っているものを、もう一度確かめてから入れられます。"
+        // エラーの理由
+        case .errorPermission: "写真へのアクセスの許可が変わったため、止めました。続けるには、すべての写真へのアクセスの許可が要ります。"
+        case .errorStorageFull: "iPhoneの空き容量が足りません。空きができてから、もう一度お試しください。"
+        case .errorStoreUnreadable: "この端末の判定の記録を読めませんでした。記録を消すと、最初から判定し直せます。「写真」アプリのアルバムと写真は残ります。"
+        case .errorDeclined: "確認の表示で取りやめたため、そのままにしています。"
+        case .errorTryAgain: "うまくいきませんでした。もう一度お試しください。"
         }
     }
 
@@ -233,6 +449,127 @@ enum SkyAlbumCopy {
             "「写真」アプリに「\(albumName)」というアルバムが、すでにあります。そのアルバムを使うか、新しく作るかを選んでください。新しく作る場合、今あるアルバムには触れません。"
         case .removeConfirmTitle:
             "「写真」アプリのアルバム「\(albumName)」から外しますか？"
+        case .createdButNotRecorded:
+            "「写真」アプリにアルバム「\(albumName)」を作りましたが、この端末の記録に残せませんでした。次に入れるとき「\(text(Key.conflictTitle))」と出たら、「\(text(Key.conflictUseButton))」を選んでください。"
+        }
+    }
+
+    /// 説明の文を返す（タスク13.3・要件3.4・要件13.6・要件13.7・要件10.15）
+    /// - Parameter item: 説明のキー
+    /// - Returns: 画面に出す文
+    static func text(_ item: Explanation) -> String {
+        // default を書かない（上の text(_:) と同じ理由）
+        switch item {
+        case .explainOnDevice:
+            "写真が空かどうかは、このiPhoneの中だけで判定します。この機能が、写真をインターネットへ送ることはありません。"
+        case .explainOneAlbum:
+            "はじめてアルバムに入れるときに、iPhoneの「写真」アプリにアルバムを1つ作ります。"
+        case .explainNoChange:
+            "写真をコピーしたり、変更したりはしません。アルバムに入れるのは、写真ライブラリにある写真そのものです。そらもようが写真を削除することは、一切ありません。"
+        case .explainFullAccess:
+            "空の写真を探すため、すべての写真へのアクセスの許可が要ります。一部の写真だけの許可では、「写真」アプリのアルバムを作ったり開いたりできないためです。"
+        case .explainMayBeWrong:
+            "判定は間違えることがあります。空の写真を見落としたり、空ではない写真を空と判定したりすることもあるので、アルバムに入れる前に確かめられます。"
+        case .explainTiming:
+            "写真の判定は、そらもようを開いて、この機能の画面から始めたときに行います。新しく撮った写真は、次に判定したときに判定し、空か保留と判定されたものを、確かめる候補に出します。"
+        }
+    }
+
+    /// 数を 1 つ含む文を返す（タスク13.3・要件13.8）
+    /// - Parameters:
+    ///   - key: 文のキー
+    ///   - count: 文に入れる数（3 桁ごとに「,」を入れて書く）
+    /// - Returns: 画面に出す文
+    static func text(_ key: CountKey, count: Int) -> String {
+        let number = countText(count)
+        // default を書かない（上の text(_:) と同じ理由）
+        return switch key {
+        case .photoCount: "\(number)枚"
+        case .awaitingReviewCount: "まだ確かめていない写真が\(number)枚あります"
+        case .addFailedCount: "\(number)枚の写真を、アルバムに入れられませんでした。"
+        }
+    }
+
+    /// 数とアルバムの名前を含む文を返す（タスク13.3・要件7.7・要件8.20）
+    /// - Parameters:
+    ///   - key: 文のキー
+    ///   - count: 文に入れる数（3 桁ごとに「,」を入れて書く）
+    ///   - albumName: アルバムの名前（text(_:albumName:) と同じく呼び手が渡す。画面は、係が持つ写真アプリでの今の名前を渡す・
+    ///     要件8.13。アルバムがまだ無いときに渡す名前は、画面のタスク15.x で決める）
+    /// - Returns: 画面に出す文
+    static func text(_ key: CountAlbumKey, count: Int, albumName: String) -> String {
+        let number = countText(count)
+        // default を書かない（上の text(_:) と同じ理由）
+        return switch key {
+        case .confirmAddSummary:
+            "\(number)枚の写真を、「写真」アプリのアルバム「\(albumName)」に入れます。"
+        case .addedSummary:
+            "\(number)枚の写真を、「写真」アプリのアルバム「\(albumName)」に入れました。「写真」アプリで、この名前のアルバムを開くと見られます。"
+        }
+    }
+
+    /// 端末の記録の大きさの文を返す（タスク13.3・要件12.9）。例：「約1.2 MB」
+    ///
+    /// 決まり（端末の言語に左右されず、期待の文を 1 字まで決められるよう、整数の計算だけで作る。
+    /// ByteCountFormatter や formatted() は端末の言語で数字と単位の書き方が変わるので使わない）
+    /// - 1000 で 1 段上がる十進の数え方（KB・MB・GB・TB。設定アプリの「iPhoneストレージ」と同じ数え方）
+    /// - 小数 1 桁。丸めは四捨五入（ちょうど半分は上げる）を 1 回だけ（丸めを 2 回重ねると、ずれることがあるため）
+    /// - いちばん小さい単位は KB。丸めた値が 1000.0 以上になる単位は使わず、1 つ上の単位にする（TB が上限）
+    /// - 0 と負の数は「約0.0 KB」（負の大きさは無いので 0 とみなす）
+    /// - 数字と単位の間は半角の空白 1 つ
+    /// - Parameter bytes: 大きさ（バイト。SkyAlbumRecordStoring.storageBytes() の値）
+    /// - Returns: 画面に出す文
+    static func storageSizeText(bytes: Int64) -> String {
+        let units = ["KB", "MB", "GB", "TB"]
+        let value = max(bytes, 0)
+        var index = 0
+        // 0.1 KB（= 100 バイト）単位の数。単位を 1 つ上げるたびに 1000 倍の大きさで割り直す
+        var divisor: Int64 = 100
+        var tenths = roundedDivision(value, by: divisor)
+        while tenths >= 10000, index < units.count - 1 {
+            index += 1
+            divisor *= 1000
+            tenths = roundedDivision(value, by: divisor)
+        }
+        return "約\(tenths / 10).\(tenths % 10) \(units[index])"
+    }
+
+    /// 未処理の理由の名前のキーを返す（タスク13.3・要件6.4）
+    /// - Parameter reason: 未処理の理由
+    /// - Returns: 名前のキー（文は text(_:) で引く）
+    static func pendingReasonKey(_ reason: SkyPendingReason) -> Key {
+        // default を書かない（理由が増えたら、ここが組めなくなる＝名前を書き足す合図）
+        switch reason {
+        case .iCloudOnly: .pendingICloudOnly
+        case .loadFailed: .pendingLoadFailed
+        case .permissionChanged: .pendingPermissionChanged
+        case .interrupted: .pendingInterrupted
+        }
+    }
+
+    /// エラーの理由の文のキーを返す（タスク13.3・要件13.8）
+    ///
+    /// - 失敗した操作の題（addFailedCount・createFailedTitle・removeFailedTitle・scanStoppedTitle など）は画面が選び、
+    ///   その下にこの文を添える
+    /// - permissionInsufficient は状態（限定・拒否・制限）ごとに写さず、全部 errorPermission にする
+    ///   （状態ごとの区画は、係の状態 needsPermission から画面が出す。2026-12-01 の Claude の決定）
+    /// - storageFull（端末の記録）と notEnoughSpace（写真の側）は、どちらも errorStorageFull。記録の消去を勧めない
+    /// - accessDenied は許可の案内へ回す（createFailed(.accessDenied) はタスク12.1 の申し送り）
+    /// - Parameter error: 本機能のエラー
+    /// - Returns: 文のキー。cancelled（利用者が止めた）は失敗でないので nil（文を出さない）
+    static func errorKey(_ error: SkyAlbumError) -> Key? {
+        // default を書かない（エラーの種類が増えたら、ここが組めなくなる＝写し先を決める合図）
+        switch error {
+        case .permissionInsufficient: .errorPermission
+        case .albumMissing: .albumMissingTitle
+        case .storageFull: .errorStorageFull
+        case .storeUnreadable: .errorStoreUnreadable
+        // 段階1 でも、アルバムへ書き込む門で印が読めないときに返る（design.md の書き込みの決め事 ⑥）
+        case .historyUnavailable: .errorTryAgain
+        case .saveFailed: .errorTryAgain
+        case .cancelled: nil
+        case let .addFailed(failure), let .loadFailed(failure), let .createFailed(failure), let .removeFailed(failure):
+            failureKey(failure)
         }
     }
 
@@ -245,5 +582,39 @@ enum SkyAlbumCopy {
         case .settingsSection: "rectangle.stack"
         case .removeFromAlbum: "rectangle.stack.badge.minus"
         }
+    }
+
+    // MARK: - 内側の道具
+
+    /// PhotoKit のエラーの種類から、理由の文のキーを返す（errorKey の 4 つの操作で共通）
+    private static func failureKey(_ failure: SkyPhotoKitFailure) -> Key {
+        // default を書かない（種類が増えたら、ここが組めなくなる）
+        switch failure {
+        case .accessDenied: .errorPermission
+        case .notEnoughSpace: .errorStorageFull
+        case .userCancelled: .errorDeclined
+        case .operationInterrupted, .other: .errorTryAgain
+        }
+    }
+
+    /// 数を、端末の言語に左右されない決まった書き方にする（3 桁ごとに「,」。例：1234567 → "1,234,567"）
+    private static func countText(_ count: Int) -> String {
+        // magnitude は Int.min でも溢れない（符号は最後に付け直す）
+        let digits = String(count.magnitude)
+        var grouped = ""
+        for (offset, digit) in digits.enumerated() {
+            // 右から数えて 3 桁ごとの境目に「,」を置く（先頭には置かない）
+            if offset > 0, (digits.count - offset) % 3 == 0 {
+                grouped.append(",")
+            }
+            grouped.append(digit)
+        }
+        return count < 0 ? "-" + grouped : grouped
+    }
+
+    /// 割り算を四捨五入する（ちょうど半分は上げる）。value は 0 以上、divisor は 1 以上
+    /// （value + divisor / 2 の形は value が大きいと溢れるので、商と余りで決める）
+    private static func roundedDivision(_ value: Int64, by divisor: Int64) -> Int64 {
+        value / divisor + (value % divisor * 2 >= divisor ? 1 : 0)
     }
 }
