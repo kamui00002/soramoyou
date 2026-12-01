@@ -2,19 +2,22 @@
 //  SkyAlbumExitPositiveControlTests.swift ⭐️
 //  SoramoyouTests
 //
-//  空写真の自動アルバムの出口（専用アルバムの準備・同じ名前のアルバムの扱い・確かめた写真を渡す部分）の陽性対照
-//  （Kiro sky-photo-auto-album タスク12.1・タスク12.2・要件16.11）
+//  空写真の自動アルバムの出口（専用アルバムの準備・同じ名前のアルバムの扱い・確かめた写真を渡す部分・
+//  消えた後の作り直しと改名）の陽性対照（Kiro sky-photo-auto-album タスク12.1・タスク12.2・タスク12.3・要件16.11）
 //
 //  - 出口を 1 か所だけ壊した作り（FlawedAlbumExit）を、本物と同じ台本（SkyAlbumExitTests の SkyAlbumExitScript）の
-//    全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面の順）に流す
+//    全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面の順）に流す
 //  - 見つけた破れが、壊した所の分とぴったり同じで、本物の確かめ（破れが空）が XCTExpectFailure の中で赤になることを見る
 //    （SkyRuleTable.assertFlawCaught）。期待の破れ（赤のマス）は、流す前に場面から手で決めた
 //  - 壊した作りはこのファイルの中だけに置く（出荷版に切り替えの旗を置かない）
-//  - 準備と受け方を壊した作り（1〜26）は、渡す口を本物と同じに動かす（渡す口は、準備と受け方の壊した読み方・書き方を通さない）。
-//    渡す口を壊した作り（27〜54）は、準備と受け方を本物と同じに動かす
-//  - 赤の無いマス（114 マス中 3）：R5・R6 の記録（作れないと書く ID が無いので、当てはまる作りが無い）／
+//  - 準備と受け方を壊した作り（1〜26）は、渡す口と作り直しを本物と同じに動かす（渡す口と作り直しは、準備と受け方の
+//    壊した読み方・書き方を通さない）。渡す口を壊した作り（27〜54・69）は、準備と受け方と作り直しを本物と同じに動かす。
+//    作り直しを壊した作り（55〜77。69 を除く）は、作り直しの中だけを壊す
+//  - タスク12.3 で足した作り直しの続きの場面（C12・C15 は準備、C13 は渡す手で終わる）と改名の場面（N1 は渡す手）は、
+//    準備や渡す口を壊した作り（3・4・5・6・7・12・29・38・39・40・42・43・46）でも赤になるので、その分を期待に足した
+//  - 赤の無いマス（162 マス中 3）：R5・R6 の記録（作れないと書く ID が無いので、当てはまる作りが無い）／
 //    R1 の結果（返すのは窓口が返した ID・決まった名前・空の中身だけで、ここを変える作りは呼び出しと記録の方で赤になる）。
-//    渡す場面（D1〜D15）の 45 マスは、どれも少なくとも 1 つの作りで赤になる
+//    渡す場面（D1〜D15）の 45 マスと、作り直しの場面（C1〜C15）・改名の場面（N1）の 48 マスは、どれも少なくとも 1 つの作りで赤になる
 //
 
 import Foundation
@@ -73,6 +76,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 3（要件8.3・要件8.4）：記録の ID を見ずに名前で探す作りでは赤になる
+    ///
+    /// タスク12.3 で、作り直しの続きで準備を読む C12・C15 も赤に足した（作り直した a02 が同じ名前で見つかり conflict になる）
     func testPositiveControl03RecordedIDIgnoredFails() async {
         let problems = await Self.problems(.ignoreRecordedID)
         SkyRuleTable.assertFlawCaught(
@@ -82,48 +87,66 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("P2", [.outcome, .calls]),
                 ("P3", [.outcome, .calls]),
                 ("P4", [.outcome, .calls]),
-                ("P5", [.calls])
+                ("P5", [.calls]),
+                ("C12", [.outcome, .calls]),
+                ("C15", [.outcome, .calls])
             ),
             "記録の ID を見ずに名前で探す作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 4（要件8.4）：記録に ID があっても先に名前で探す作りでは赤になる
+    ///
+    /// タスク12.3 で、作り直しの続きで準備を読む C12・C15 の呼び出しも赤に足した
     func testPositiveControl04TitleSearchedBeforeRecordedIDFails() async {
         let problems = await Self.problems(.searchTitleBeforeRecordedID)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("P1", [.calls]), ("P2", [.calls]), ("P3", [.calls]), ("P4", [.calls]), ("P5", [.calls])),
+            expected: Self.broken(
+                ("P1", [.calls]),
+                ("P2", [.calls]),
+                ("P3", [.calls]),
+                ("P4", [.calls]),
+                ("P5", [.calls]),
+                ("C12", [.calls]),
+                ("C15", [.calls])
+            ),
             "記録に ID があっても先に名前で探す作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 5（要件8.8・要件8.4）：消えたら名前で探す作りでは赤になる
+    ///
+    /// タスク12.3 で、作れたが書けなかった後の準備 C15 も赤に足した（作り直しで作った a02 が同じ名前で見つかる）
     func testPositiveControl05TitleSearchedWhenMissingFails() async {
         let problems = await Self.problems(.searchTitleWhenMissing)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("P4", [.outcome, .calls])),
+            expected: Self.broken(("P4", [.outcome, .calls]), ("C15", [.outcome, .calls])),
             "消えたら名前で探す作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 6（要件8.9）：消えたら作る作りでは赤になる
+    ///
+    /// タスク12.3 で、作れたが書けなかった後の準備 C15 も赤に足した（準備で作って書こうとし、空き容量の不足で unavailable になる）
     func testPositiveControl06CreatedWhenMissingFails() async {
         let problems = await Self.problems(.createWhenMissing)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("P4", Self.everyItem)),
+            expected: Self.broken(("P4", Self.everyItem), ("C15", Self.everyItem)),
             "消えたら作る作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 7（要件8.8・要件8.9）：消えたら記録の ID を消す作りでは赤になる
+    ///
+    /// タスク12.3 で、作れたが書けなかった後の準備 C15 の記録も赤に足した（書こうとして投げた commit も試みた回数に入る）
     func testPositiveControl07RecordedIDClearedWhenMissingFails() async {
         let problems = await Self.problems(.clearIDWhenMissing)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("P4", [.record])),
+            expected: Self.broken(("P4", [.record]), ("C15", [.record])),
             "消えたら記録の ID を消す作りでは確かめが失敗するはず"
         )
     }
@@ -169,11 +192,13 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 12（prepare は読むだけ）：ready のたびに記録を書き直す作りでは赤になる
+    ///
+    /// タスク12.3 で、作り直しの続きで準備を読む C12 の記録も赤に足した
     func testPositiveControl12RewrittenOnReadyFails() async {
         let problems = await Self.problems(.rewriteOnReady)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("P1", [.record]), ("P2", [.record]), ("P3", [.record])),
+            expected: Self.broken(("P1", [.record]), ("P2", [.record]), ("P3", [.record]), ("C12", [.record])),
             "ready のたびに記録を書き直す作りでは確かめが失敗するはず"
         )
     }
@@ -368,6 +393,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 29（1 回の変更で加える）：写真ごとに加える口を呼ぶ作りでは赤になる
+    ///
+    /// タスク12.3 で、2 枚を渡す C13（作り直しの続き）と N1（改名）の呼び出しと記録も赤に足した
     func testPositiveControl29AddedOnePhotoAtATimeFails() async {
         let problems = await Self.problems(.addOnePhotoAtATime)
         SkyRuleTable.assertFlawCaught(
@@ -379,7 +406,9 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("D9", [.calls, .record]),
                 ("D10", Self.everyItem),
                 ("D12", [.calls]),
-                ("D15", [.calls])
+                ("D15", [.calls]),
+                ("C13", [.calls, .record]),
+                ("N1", [.calls, .record])
             ),
             "写真ごとに加える口を呼ぶ作りでは確かめが失敗するはず"
         )
@@ -481,26 +510,44 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 38（要件10.11：書き込みの窓を残す）：書き込みの窓を状態に残さない作りでは赤になる
+    ///
+    /// タスク12.3 で、渡す手を持つ C13・N1 の記録も赤に足した
     func testPositiveControl38WriteWindowDroppedFails() async {
         let problems = await Self.problems(.dropWriteWindow)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("D1", [.record]), ("D2", [.record]), ("D9", [.record])),
+            expected: Self.broken(
+                ("D1", [.record]),
+                ("D2", [.record]),
+                ("D9", [.record]),
+                ("C13", [.record]),
+                ("N1", [.record])
+            ),
             "書き込みの窓を残さない作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 39（1 回の保存）：書き換えた記録と状態を 2 回に分けて保存する作りでは赤になる
+    ///
+    /// タスク12.3 で、渡す手を持つ C13・N1 の記録も赤に足した
     func testPositiveControl39RecordsAndStateCommittedSeparatelyFails() async {
         let problems = await Self.problems(.commitRecordsAndStateSeparately)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("D1", [.record]), ("D2", [.record]), ("D9", [.record])),
+            expected: Self.broken(
+                ("D1", [.record]),
+                ("D2", [.record]),
+                ("D9", [.record]),
+                ("C13", [.record]),
+                ("N1", [.record])
+            ),
             "記録と状態を 2 回に分けて保存する作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 40（タスク8.5 の申し送り）：今もある写真で絞らずに加える作りでは赤になる
+    ///
+    /// タスク12.3 で、渡す手を持つ C13・N1 の呼び出しも赤に足した
     func testPositiveControl40ExistenceNotCheckedFails() async {
         let problems = await Self.problems(.skipExistenceCheck)
         SkyRuleTable.assertFlawCaught(
@@ -514,7 +561,9 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("D12", [.calls]),
                 ("D13", [.calls]),
                 ("D14", [.calls]),
-                ("D15", [.calls])
+                ("D15", [.calls]),
+                ("C13", [.calls]),
+                ("N1", [.calls])
             ),
             "今もある写真で絞らない作りでは確かめが失敗するはず"
         )
@@ -531,6 +580,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 42（記録を書き換える時刻は時計で読む）：渡された時計を使わない作りでは赤になる
+    ///
+    /// タスク12.3 で、渡す手を持つ C13・N1 の記録も赤に足した（壊したのは渡す口の時計だけ）
     func testPositiveControl42ClockIgnoredFails() async {
         let problems = await Self.problems(.ignoreClock)
         SkyRuleTable.assertFlawCaught(
@@ -546,13 +597,17 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("D8", [.record]),
                 ("D9", [.record]),
                 ("D10", [.record]),
-                ("D15", [.record])
+                ("D15", [.record]),
+                ("C13", [.record]),
+                ("N1", [.record])
             ),
             "時計を使わない作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 43（計画の並びのまま加える）：加える写真を識別子の順に並べ替える作りでは赤になる
+    ///
+    /// タスク12.3 で、並びを識別子の順と違えて 2 枚を渡す C13・N1 の呼び出しも赤に足した
     func testPositiveControl43AddedInIdentifierOrderFails() async {
         let problems = await Self.problems(.addInIdentifierOrder)
         SkyRuleTable.assertFlawCaught(
@@ -564,7 +619,9 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("D9", [.calls]),
                 ("D10", [.calls]),
                 ("D12", [.calls]),
-                ("D15", [.calls])
+                ("D15", [.calls]),
+                ("C13", [.calls]),
+                ("N1", [.calls])
             ),
             "加える並びを識別子の順にする作りでは確かめが失敗するはず"
         )
@@ -591,6 +648,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 46（加わった写真ともう入っていた写真を分けて返す）：結果の 2 つを取り違える作りでは赤になる
+    ///
+    /// タスク12.3 で、渡す手で終わる C13・N1 の結果も赤に足した
     func testPositiveControl46DeliveredAndPresentSwappedFails() async {
         let problems = await Self.problems(.swapDeliveredAndPresent)
         SkyRuleTable.assertFlawCaught(
@@ -603,7 +662,9 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("D9", [.outcome]),
                 ("D10", [.outcome]),
                 ("D12", [.outcome]),
-                ("D13", [.outcome])
+                ("D13", [.outcome]),
+                ("C13", [.outcome]),
+                ("N1", [.outcome])
             ),
             "結果の加わった写真ともう入っていた写真を取り違える作りでは確かめが失敗するはず"
         )
@@ -689,11 +750,346 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
             "残りが無くても今もある写真を確かめる作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 作り直し（recreate）と改名を壊した作り（タスク12.3）
+
+    /// 陽性対照 55（二度押しで 2 つ目を作らない・要件8.12）：記録の ID のアルバムがあっても作る作りでは赤になる
+    func testPositiveControl55RecreatedWhenPresentFails() async {
+        let problems = await Self.problems(.recreateEvenWhenPresent)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C2", Self.everyItem), ("C3", Self.everyItem)),
+            "記録の ID のアルバムがあっても作る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 56（作り直しは ID があって消えたときだけ・要件8.1）：記録に ID が無くても作る作りでは赤になる
+    func testPositiveControl56RecreatedWithoutRecordedIDFails() async {
+        let problems = await Self.problems(.recreateWithoutRecordedID)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C4", Self.everyItem)),
+            "記録に ID が無くても作る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 57（要件4.14）：許可の不足を消えたと扱って作り直しへ進む作りでは赤になる
+    ///
+    /// 限定アクセスでは今もある写真の確かめも同じ許可の門で投げるので、結果と記録は本物と同じになり、呼び出しだけが赤になる
+    func testPositiveControl57RecreatedOnPermissionErrorFails() async {
+        let problems = await Self.problems(.recreateOnPermissionError)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C5", [.calls])),
+            "許可の不足を消えたと扱って作り直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 58（要件8.4：名前の一致だけで使わない）：作り直しで名前で探して同じ名前のアルバムを使う作りでは赤になる
+    func testPositiveControl58SameTitledAdoptedOnRecreateFails() async {
+        let problems = await Self.problems(.adoptSameTitledOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.calls]),
+                ("C3", [.calls]),
+                ("C8", [.calls]),
+                ("C9", [.calls]),
+                ("C10", [.calls]),
+                ("C11", Self.everyItem),
+                ("C12", [.calls]),
+                ("C13", [.calls]),
+                ("C14", [.calls]),
+                ("C15", [.calls])
+            ),
+            "作り直しで名前で探して使う作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 59（要件8.10：新しい ID で記録を置き換える）：記録の ID を置き換えない作りでは赤になる
+    func testPositiveControl59RecordedIDNotReplacedFails() async {
+        let problems = await Self.problems(.keepOldIDOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.record]),
+                ("C3", Self.everyItem),
+                ("C10", [.record]),
+                ("C11", [.record]),
+                ("C12", Self.everyItem),
+                ("C13", Self.everyItem)
+            ),
+            "記録の ID を置き換えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 60（要件8.22・タスク10.9 の規則）：前の追加済みを確認待ちに戻さない作りでは赤になる
+    func testPositiveControl60AfterRecreateSkippedFails() async {
+        let problems = await Self.problems(.skipAfterRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.record]),
+                ("C3", [.record]),
+                ("C11", [.record]),
+                ("C12", [.record]),
+                ("C13", [.record])
+            ),
+            "前の追加済みを確認待ちに戻さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 61（要件8.22：ライブラリに残るものだけを戻す）：今もある写真を確かめずに追加済みを全部戻す作りでは赤になる
+    func testPositiveControl61ReturnedWithoutExistenceCheckFails() async {
+        let problems = await Self.problems(.returnWithoutExistenceCheck)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.calls, .record]),
+                ("C3", [.calls]),
+                ("C8", [.calls]),
+                ("C9", [.calls]),
+                ("C11", [.calls]),
+                ("C12", [.calls]),
+                ("C13", [.calls]),
+                ("C14", [.calls]),
+                ("C15", [.calls])
+            ),
+            "今もある写真を確かめずに戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 62（1 回の保存・タスク10.9 の申し送り）：新しい ID と戻した記録を 2 回に分けて保存する作りでは赤になる
+    func testPositiveControl62IDAndRecordsCommittedSeparatelyFails() async {
+        let problems = await Self.problems(.commitIDAndRecordsSeparately)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.record]),
+                ("C3", [.record]),
+                ("C11", [.record]),
+                ("C12", [.record]),
+                ("C13", [.record])
+            ),
+            "新しい ID と戻した記録を 2 回に分けて保存する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 63（要件8.11）：作り直したアルバムに前の追加済みを入れ直す作りでは赤になる
+    func testPositiveControl63PreviousPhotosReaddedFails() async {
+        let problems = await Self.problems(.readdPreviousOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.calls]),
+                ("C3", [.outcome, .calls]),
+                ("C9", [.calls]),
+                ("C11", [.calls]),
+                ("C12", [.outcome, .calls]),
+                ("C13", Self.everyItem),
+                ("C14", [.calls]),
+                ("C15", [.calls])
+            ),
+            "前の追加済みを入れ直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 64（2 つ目を作らない）：作り直しで作れなければ 1 回頼み直す作りでは赤になる
+    func testPositiveControl64RecreateCreationRetriedFails() async {
+        let problems = await Self.problems(.retryRecreateCreation)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C8", [.calls])),
+            "作り直しで作れなければ頼み直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 65（記録を読む前に作らない）：作り直しで記録を読む前に作る作りでは赤になる
+    func testPositiveControl65CreatedBeforeLoadingOnRecreateFails() async {
+        let problems = await Self.problems(.createBeforeLoadingOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.calls]),
+                ("C2", [.calls]),
+                ("C3", [.calls]),
+                ("C4", [.calls]),
+                ("C5", [.calls]),
+                ("C6", [.calls]),
+                ("C7", [.calls]),
+                ("C8", [.calls]),
+                ("C9", [.calls]),
+                ("C10", [.calls]),
+                ("C11", [.calls]),
+                ("C12", [.calls]),
+                ("C13", [.calls]),
+                ("C14", [.calls]),
+                ("C15", [.calls])
+            ),
+            "作り直しで記録を読む前に作る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 66（2 つ目を作らない）：作り直しで保存できなければもう一度作って保存する作りでは赤になる
+    func testPositiveControl66CreatedAgainWhenRecreateSaveFailsFails() async {
+        let problems = await Self.problems(.createAgainWhenRecreateSaveFails)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C9", [.calls, .record]),
+                ("C14", [.calls, .record]),
+                ("C15", [.calls, .record])
+            ),
+            "作り直しで保存できなければもう一度作る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 67（作ったアルバムを返す）：作り直しで前の ID を返す作りでは赤になる
+    func testPositiveControl67OldIDReturnedFails() async {
+        let problems = await Self.problems(.returnOldIDOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C1", [.outcome]), ("C10", [.outcome]), ("C11", [.outcome])),
+            "作り直しで前の ID を返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 68（追加済みが無ければ確かめない）：作り直しで追加済みが無くても今もある写真を確かめる作りでは赤になる
+    func testPositiveControl68ExistenceCheckedWithoutAddedFails() async {
+        let problems = await Self.problems(.checkExistenceWithoutAdded)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C10", [.calls])),
+            "追加済みが無くても今もある写真を確かめる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 69（要件8.12：名前が変えられても同じ ID のアルバムを使い続ける）：
+    /// 渡すとき名前が決まった名前と違えば「消えた」と扱う作りでは赤になる
+    func testPositiveControl69RenamedAsMissingOnDeliverFails() async {
+        let problems = await Self.problems(.renamedAsMissingOnDeliver)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("N1", Self.everyItem)),
+            "渡すとき名前が違えば消えたと扱う作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 70（記録を書き換える時刻は時計で読む）：作り直しで渡された時計を使わない作りでは赤になる
+    ///
+    /// C13 は、作り直しで戻した写真を続きの渡す手が止まった時計の時刻で書き直すので、赤にならない
+    func testPositiveControl70ClockIgnoredOnRecreateFails() async {
+        let problems = await Self.problems(.ignoreClockOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C1", [.record]), ("C3", [.record]), ("C11", [.record]), ("C12", [.record])),
+            "作り直しで時計を使わない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 71（要件4.14）：作り直しで許可の不足を albumMissing にする作りでは赤になる
+    func testPositiveControl71PermissionAsMissingOnRecreateFails() async {
+        let problems = await Self.problems(.permissionAsMissingOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C5", [.outcome])),
+            "作り直しで許可の不足を albumMissing にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 72（読めない記録を書き直さない）：作り直しで記録の状態を読めなければ初期値で書き直して続ける作りでは赤になる
+    func testPositiveControl72UnreadableStoreOverwrittenOnRecreateFails() async {
+        let problems = await Self.problems(.overwriteUnreadableStoreOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C6", [.outcome, .record])),
+            "作り直しで読めない記録を初期値で書き直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 73（作る前に読む）：作り直しで写真の記録を読めなければ空として続ける作りでは赤になる
+    func testPositiveControl73UnreadableRecordsTreatedAsEmptyOnRecreateFails() async {
+        let problems = await Self.problems(.treatUnreadableRecordsAsEmptyOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C7", Self.everyItem)),
+            "作り直しで読めない写真の記録を空として続ける作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 74（エラーを直さない）：作り直しの失敗を全部 createFailed(.other) にする作りでは赤になる
+    func testPositiveControl74EveryRecreateFailureAsCreateFailedFails() async {
+        let problems = await Self.problems(.everyFailureAsCreateFailedOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C4", [.outcome]),
+                ("C5", [.outcome]),
+                ("C6", [.outcome]),
+                ("C7", [.outcome]),
+                ("C8", [.outcome]),
+                ("C9", [.outcome]),
+                ("C14", [.outcome])
+            ),
+            "作り直しの失敗を全部 createFailed にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 75（要件4.14）：作り直しで取り出せないときに記録の ID を空にして書く作りでは赤になる
+    func testPositiveControl75RecordedIDClearedWhenUnreadableOnRecreateFails() async {
+        let problems = await Self.problems(.clearIDWhenUnreadableOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("C5", [.record])),
+            "作り直しで取り出せないときに記録の ID を空にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 76（1 回の保存・作った後に書く）：戻した記録を作る前に保存し、新しい ID を作った後に別に書く作りでは赤になる
+    func testPositiveControl76ReturnedCommittedBeforeCreatingFails() async {
+        let problems = await Self.problems(.commitReturnedBeforeCreating)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.record]),
+                ("C3", [.record]),
+                ("C8", [.record]),
+                ("C9", [.calls]),
+                ("C11", [.record]),
+                ("C12", [.record]),
+                ("C13", [.record]),
+                ("C14", [.calls]),
+                ("C15", [.calls])
+            ),
+            "戻した記録を作る前に保存する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 77（要件8.10：読んだ状態の albumID だけを差し替える）：初期値に新しい ID だけを入れて書く作りでは赤になる
+    ///
+    /// 作り直しの中の、陽性対照 25（受け方）にあたる作り。書けない C9・C14・C15 は試みた回数も反映も本物と同じなので赤にならない
+    func testPositiveControl77RecreatedOntoInitialStateFails() async {
+        let problems = await Self.problems(.recordOntoInitialStateOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("C1", [.record]),
+                ("C3", [.record]),
+                ("C10", [.record]),
+                ("C11", [.record]),
+                ("C12", [.record]),
+                ("C13", [.record])
+            ),
+            "作り直しで初期値に ID だけを入れて書く作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 壊した出口
 
 /// 出口を 1 か所だけ壊した作り。旗が指す所のほかは、本物（PhotosAlbumExit）と同じ決め方をする
+///
+/// 壊した所の番号は Flaw の case のコメントと同じ（55〜77 はタスク12.3 で足した。69 は渡す口、ほかは作り直しの中）
 private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
     /// 壊す所（1 つだけ）
     enum Flaw: Sendable {
@@ -805,6 +1201,52 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
         case assumeDeliveredWhenHistoryUnavailable
         /// 54：もう入っている写真を飛ばした後に写真が残っていなくても、空の集まりで今もある写真を確かめる
         case checkExistenceWhenNothingLeft
+        /// 55：作り直しで、記録の ID のアルバムがあっても作る（二度押しで 2 つ目を作る）
+        case recreateEvenWhenPresent
+        /// 56：作り直しで、記録に ID が無くても作る
+        case recreateWithoutRecordedID
+        /// 57：作り直しで、記録の ID のアルバムを許可の不足で読めないとき、消えたと扱って作り直しへ進む
+        case recreateOnPermissionError
+        /// 58：作り直しで、作る前に名前で探し、同じ名前のアルバムがあればそれを使う（無ければ作る）
+        case adoptSameTitledOnRecreate
+        /// 59：作り直しで、記録の ID を新しい ID に置き換えない（読んだ状態のまま書く）
+        case keepOldIDOnRecreate
+        /// 60：作り直しで、前の追加済みを確認待ちに戻さない（afterRecreate をしない）
+        case skipAfterRecreate
+        /// 61：作り直しで、今もある写真を確かめずに、前の追加済みを全部戻す
+        case returnWithoutExistenceCheck
+        /// 62：作り直しで、新しい ID（状態）を 1 回目、戻した記録を 2 回目の commit で書く（1 回目が投げたら 2 回目は試みない）
+        case commitIDAndRecordsSeparately
+        /// 63：作り直しで、作ったアルバムに、戻した写真（前の追加済みでライブラリに残る写真）を入れ直す
+        case readdPreviousOnRecreate
+        /// 64：作り直しで、作れなければ 1 回頼み直す
+        case retryRecreateCreation
+        /// 65：作り直しで、記録を読む前に作る（作ったアルバムは、作る段に来たらそのまま使う）
+        case createBeforeLoadingOnRecreate
+        /// 66：作り直しで、保存できなければ、もう一度作って保存する
+        case createAgainWhenRecreateSaveFails
+        /// 67：作り直しで、作ったアルバムでなく前の ID を返す
+        case returnOldIDOnRecreate
+        /// 68：作り直しで、追加済みが無くても、空の集まりで今もある写真を確かめる
+        case checkExistenceWithoutAdded
+        /// 69：渡すとき、記録の ID のアルバムの名前が決まった名前と違えば「消えた」と扱う（albumMissing）
+        case renamedAsMissingOnDeliver
+        /// 70：作り直しで、戻した記録の時刻に、渡された時計でなく Date() を使う
+        case ignoreClockOnRecreate
+        /// 71：作り直しで、記録の ID のアルバムを許可の不足で読めないとき、albumMissing を投げる
+        case permissionAsMissingOnRecreate
+        /// 72：作り直しで、記録の状態を読めなければ、初期値で書き直して続ける
+        case overwriteUnreadableStoreOnRecreate
+        /// 73：作り直しで、写真の記録を読めなければ、空の記録として続ける
+        case treatUnreadableRecordsAsEmptyOnRecreate
+        /// 74：作り直しの失敗を全部 createFailed(.other) にする
+        case everyFailureAsCreateFailedOnRecreate
+        /// 75：作り直しで、記録の ID のアルバムを取り出せないとき、記録の ID を空にして書く
+        case clearIDWhenUnreadableOnRecreate
+        /// 76：作り直しで、戻した記録を作る前に保存し、新しい ID は作った後に別の commit で書く
+        case commitReturnedBeforeCreating
+        /// 77：作り直しで、読んだ状態でなく、初期値に新しい ID だけを入れて書く（設定・印・窓・初回済みを消す）
+        case recordOntoInitialStateOnRecreate
     }
 
     private let flaw: Flaw
@@ -1192,6 +1634,10 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
             return .failure(Self.featureError(error))
         }
         if let found {
+            // 壊した所 69：名前が決まった名前と違えば「消えた」と扱う（本物は名前で見直さない・要件8.12）
+            if flaw == .renamedAsMissingOnDeliver, found.title != title {
+                return .failure(.albumMissing)
+            }
             return .success(found)
         }
         switch flaw {
@@ -1333,6 +1779,185 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
                 throw error
             }
         }
+    }
+
+    // MARK: 作り直す（タスク12.3）
+
+    /// 作り直す（本物の recreate と同じ流れ）
+    ///
+    /// 記録の状態は、準備と受け方の load() を通さずに読み、作る口も create() を、書く口も recordAlbumID を通さない
+    /// （準備と受け方の壊した所 1〜26 を作り直しに効かせない）。壊した所 55〜77（69 を除く）は、作り直しの中だけにある
+    func recreate() async throws -> SkyAlbumSnapshot {
+        do {
+            return try await recreateFeature()
+        } catch {
+            // 壊した所 74：作り直しの失敗を全部 createFailed(.other) にする
+            if flaw == .everyFailureAsCreateFailedOnRecreate {
+                throw SkyAlbumError.createFailed(.other)
+            }
+            throw Self.featureError(error)
+        }
+    }
+
+    /// 作り直しの 1〜3（本物と同じ。消えていれば rebuild へ）
+    private func recreateFeature() async throws -> SkyAlbumSnapshot {
+        // 壊した所 65：記録を読む前に作る
+        var createdEarly: SkyAlbumID?
+        if flaw == .createBeforeLoadingOnRecreate {
+            createdEarly = try await albums.createAlbum(titled: title)
+        }
+        let state: SkyAlbumStoreState
+        do {
+            state = try await store.loadState()
+        } catch {
+            // 壊した所 72：読めない記録を初期値で書き直して続ける
+            guard flaw == .overwriteUnreadableStoreOnRecreate else {
+                throw error
+            }
+            try await store.commit(SkyRecordBatch(state: .initial))
+            state = .initial
+        }
+        guard let recordedID = state.albumID else {
+            // 壊した所 56：記録に ID が無くても作る
+            guard flaw == .recreateWithoutRecordedID else {
+                throw SkyAlbumError.albumMissing
+            }
+            return try await rebuild(state: state, recordedID: nil, createdEarly: createdEarly)
+        }
+        // 壊した所 55：記録の ID のアルバムがあっても作る
+        if let found = try await readRecorded(recordedID, state: state), flaw != .recreateEvenWhenPresent {
+            return found
+        }
+        return try await rebuild(state: state, recordedID: recordedID, createdEarly: createdEarly)
+    }
+
+    /// 記録の ID のアルバムを読む（本物の 3。許可が足りなければ投げる）
+    private func readRecorded(_ albumID: SkyAlbumID, state: SkyAlbumStoreState) async throws -> SkyAlbumSnapshot? {
+        do {
+            return try await albums.album(id: albumID)
+        } catch {
+            // 壊した所 75：取り出せないときに記録の ID を空にして書く
+            if flaw == .clearIDWhenUnreadableOnRecreate {
+                try? await store.commit(SkyRecordBatch(state: Self.cleared(state)))
+            }
+            if Self.isPermissionError(error) {
+                switch flaw {
+                case .recreateOnPermissionError:
+                    // 壊した所 57：許可の不足を「消えた」と扱い、作り直しへ進む
+                    return nil
+                case .permissionAsMissingOnRecreate:
+                    // 壊した所 71：許可の不足を albumMissing にする
+                    throw SkyAlbumError.albumMissing
+                default:
+                    break
+                }
+            }
+            throw error
+        }
+    }
+
+    /// 消えた後に作り直す（本物の 4〜7）
+    private func rebuild(
+        state: SkyAlbumStoreState,
+        recordedID: SkyAlbumID?,
+        createdEarly: SkyAlbumID?
+    ) async throws -> SkyAlbumSnapshot {
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            // 壊した所 73：写真の記録を読めなければ、空の記録として続ける
+            guard flaw == .treatUnreadableRecordsAsEmptyOnRecreate else {
+                throw error
+            }
+            records = []
+        }
+        let previouslyAdded = Set(records.compactMap { record -> SkyPhotoID? in
+            guard case .added = record.membership else {
+                return nil
+            }
+            return record.id
+        })
+        let existing: Set<SkyPhotoID> = if flaw == .returnWithoutExistenceCheck {
+            // 壊した所 61：今もある写真を確かめずに、前の追加済みを全部戻す
+            previouslyAdded
+        } else if !previouslyAdded.isEmpty || flaw == .checkExistenceWithoutAdded {
+            // 本物は追加済みがあるときだけ確かめる。壊した所 68：追加済みが無くても（空の集まりで）確かめる
+            try await reader.existingIDs(among: previouslyAdded)
+        } else {
+            []
+        }
+        // 壊した所 70：時計を使わない
+        let date = flaw == .ignoreClockOnRecreate ? Date() : now()
+        // 壊した所 60：前の追加済みを確認待ちに戻さない
+        let returned: [SkyPhotoRecord] = flaw == .skipAfterRecreate
+            ? []
+            : SkyAlbumRules.afterRecreate(records, existing: existing, at: date)
+        // 壊した所 76：戻した記録を、作る前に保存する（新しい ID は、作った後に記録なしで書く）
+        if flaw == .commitReturnedBeforeCreating, !returned.isEmpty {
+            try await store.commit(SkyRecordBatch(upserts: returned))
+        }
+        var createdID = try await createForRecreate(createdEarly: createdEarly)
+        // 壊した所 63：作ったアルバムに、戻した写真を入れ直す（要件8.11 に反する）
+        if flaw == .readdPreviousOnRecreate, !returned.isEmpty {
+            _ = try await albums.add(returned.map(\.id).sorted { $0.rawValue < $1.rawValue }, to: createdID)
+        }
+        let upserts: [SkyPhotoRecord] = flaw == .commitReturnedBeforeCreating ? [] : returned
+        do {
+            try await commitRecreation(upserts, createdID: createdID, onto: state)
+        } catch {
+            // 壊した所 66：保存できなければ、もう一度作って保存する
+            guard flaw == .createAgainWhenRecreateSaveFails else {
+                throw error
+            }
+            createdID = try await albums.createAlbum(titled: title)
+            try await commitRecreation(upserts, createdID: createdID, onto: state)
+        }
+        // 壊した所 67：前の ID を返す
+        let shownID = flaw == .returnOldIDOnRecreate ? (recordedID ?? createdID) : createdID
+        return SkyAlbumSnapshot(id: shownID, title: title, memberIDs: [])
+    }
+
+    /// 作り直しで作る（本物の 5。決まった名前で 1 回だけ作る）
+    private func createForRecreate(createdEarly: SkyAlbumID?) async throws -> SkyAlbumID {
+        // 壊した所 65 の続き：記録を読む前に作ったアルバムを使う
+        if let createdEarly {
+            return createdEarly
+        }
+        // 壊した所 58：名前で探して、同じ名前のアルバムがあれば使う（要件8.4 に反する）
+        if flaw == .adoptSameTitledOnRecreate, let first = try await albums.albums(titled: title).first {
+            return first.id
+        }
+        do {
+            return try await albums.createAlbum(titled: title)
+        } catch {
+            // 壊した所 64：作れなければ 1 回頼み直す
+            guard flaw == .retryRecreateCreation else {
+                throw error
+            }
+            return try await albums.createAlbum(titled: title)
+        }
+    }
+
+    /// 戻した記録と、読んだ状態の albumID だけを差し替えた状態を書く（本物の 6。本物は 1 回の commit）
+    private func commitRecreation(
+        _ upserts: [SkyPhotoRecord],
+        createdID: SkyAlbumID,
+        onto state: SkyAlbumStoreState
+    ) async throws {
+        // 壊した所 77：読んだ状態でなく、初期値に ID だけを入れる
+        var next = flaw == .recordOntoInitialStateOnRecreate ? SkyAlbumStoreState.initial : state
+        // 壊した所 59：記録の ID を新しい ID に置き換えない
+        if flaw != .keepOldIDOnRecreate {
+            next.albumID = createdID
+        }
+        // 壊した所 62：新しい ID（状態）を 1 回目、戻した記録を 2 回目の commit で書く
+        if flaw == .commitIDAndRecordsSeparately, !upserts.isEmpty {
+            try await store.commit(SkyRecordBatch(state: next))
+            try await store.commit(SkyRecordBatch(upserts: upserts))
+            return
+        }
+        try await store.commit(SkyRecordBatch(upserts: upserts, state: next))
     }
 
     // MARK: 共通

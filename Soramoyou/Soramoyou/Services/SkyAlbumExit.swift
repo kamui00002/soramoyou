@@ -2,18 +2,26 @@
 //  SkyAlbumExit.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの出口（専用アルバムへ渡す部分）（Kiro sky-photo-auto-album タスク12.1・タスク12.2・設計の「出口」の節）
+//  空写真の自動アルバムの出口（専用アルバムへ渡す部分）（Kiro sky-photo-auto-album タスク12.1・タスク12.2・タスク12.3・設計の「出口」の節）
 //
 //  タスク12.1 で作ったのは、専用アルバムの準備（prepare）と、同じ名前のアルバムがあるときの選んだ結果の受け方（resolve）の 2 つ。
 //  タスク12.2 で、確かめた写真を渡す口（SkyCandidateExit・その結果の SkyDeliveryResult）と、PhotosAlbumExit の deliver を足した。
-//  消えた後の作り直し（recreate）はタスク12.3 で、確認なしで渡す形（自動追加）はタスク21.3 で足す（空の形を置かない）。
+//  タスク12.3 で、消えた後の作り直し（recreate）を PhotosAlbumExit に足した（SkyCandidateExit の口には入れない）。
+//  確認なしで渡す形（自動追加）はタスク21.3 で足す（空の形を置かない）。
+//
+//  - recreate は、記録に ID があってそのアルバムが消えたときだけ、利用者が作り直しを確定した後に作る（要件8.9・要件8.10）。
+//    新しい ID への置き換えと、前の追加済みを確認待ちに戻した記録（タスク10.9 の規則 afterRecreate）を 1 回の保存で書き、
+//    新しいアルバムには写真を入れない（要件8.11・要件8.22）
+//  - 写真アプリで名前が変えられても、記録の ID のアルバムを使い続け、名前を戻さない（要件8.12）。
+//    出口には名前を変える口が無く（アルバムの口にも無い）、prepare・resolve・deliver・recreate は ID で読んだアルバムを名前で見直さない
 //
 //  - deliver は、追加を確定したときの計画（SkyApplyPlan）を受け、記録の ID のアルバムの中身を読んで、もう入っている写真を飛ばし
 //    （要件8.16）、今もある写真だけを計画の並びのまま 1 回の変更で加える。結果は、追加済みと除外を 1 回の保存で記録に残す
 //    （タスク10.6 の規則 applyResult）。deliver はアルバムを作らず、名前でも探さない（記録に ID が無い・消えたときは albumMissing）
 //  - 専用アルバムは、端末の記録に残したアルバム ID だけで見分ける。名前の一致だけで使わない（要件8.4）
-//  - prepare は読むだけで、アルバムを作らず、記録も書かない。作って ID を記録に残すのは、
+//  - prepare は読むだけで、アルバムを作らず、記録も書かない。記録に ID が無いときに作って ID を記録に残すのは、
 //    利用者が初めて追加を確定したときの resolve(.createNew) だけ（要件8.1 の「初めて追加を確定したとき」）。
+//    記録の ID のアルバムが消えた後に作るのは、利用者が作り直しを確定したときの recreate だけ（要件8.9・要件8.10）。
 //    画面を開いたときに prepare を呼んでも、アルバムが勝手に増えないようにするため
 //  - 記録に ID が無く同じ名前のアルバムがあれば、prepare が conflict(要約の一覧) を返し、
 //    利用者が選んだ結果（使う・新しく作る）を resolve で受ける（要件8.6）。画面は作らない
@@ -88,7 +96,8 @@ protocol SkyCandidateExit: Sendable {
 
 /// 専用アルバムの出口（設計の PhotosAlbumExit）
 ///
-/// 準備（prepare）と選んだ結果の受け方（resolve）はタスク12.1、渡す口（deliver）はタスク12.2 で作った。
+/// 準備（prepare）と選んだ結果の受け方（resolve）はタスク12.1、渡す口（deliver）はタスク12.2、
+/// 消えた後の作り直し（recreate）はタスク12.3 で作った（recreate は SkyCandidateExit の口に入れない）。
 ///
 /// - 受け取るのは、アルバムの口・今もある写真を確かめる読み取りの口・記録の口・決まった名前（設定の albumTitle）・
 ///   記録を書き換える時刻を読む時計の 5 つ。状態は持たない
@@ -191,7 +200,7 @@ final class PhotosAlbumExit: SkyCandidateExit {
     /// - Returns: 専用アルバムの様子
     /// - Throws: 本機能のエラー。門と記録のエラーはそのまま（createFailed(.accessDenied) も直さない。
     ///   出口は許可の口を持たないため）。本機能のエラーでないもの（取り消し）は cancelled。
-    ///   作れたが記録に書けなかったときは、書けなかったエラーを投げる（作ったアルバムは残る。消す口が無い・要件9.4）
+    ///   作れたが記録に書けなかったときは、書けなかったエラーを投げる（作ったアルバムは残る。アルバムの口にアルバムを消す口が無い・設計の写真ライブラリの窓口の注）
     func resolve(_ choice: SkyAlbumChoice) async throws -> SkyAlbumSnapshot {
         do {
             return try await resolveFeature(choice)
@@ -240,6 +249,41 @@ final class PhotosAlbumExit: SkyCandidateExit {
             alreadyPresent: attempt.alreadyPresent,
             failure: attempt.failure ?? recordFailure
         )
+    }
+
+    // MARK: - 消えた後の作り直し
+
+    /// 利用者が作り直しを確定したときに、消えた専用アルバムを作り直す（要件8.9・要件8.10・要件8.11・要件8.22・タスク12.3）
+    ///
+    /// 記録に ID があって、そのアルバムが消えたときだけの口（ID が無いときに作るのは resolve(.createNew)）。
+    /// 呼び手は prepare の missing を受けて、利用者が作り直しを確定したときだけ呼ぶ（利用者の操作なしに作らない・要件8.9）
+    ///
+    /// 1. 記録の状態を読む。読めなければ何も呼ばずに投げる（作らない）
+    /// 2. 記録に ID が無ければ、作らずに albumMissing を投げる（準備を読み直す合図。作り直しは「ID があって消えた」ときだけ）
+    /// 3. 記録の ID でアルバムを読む。あれば作らず、記録も書かずに、そのアルバムを返す
+    ///    （二度押しで 2 つ目を作らない。名前が写真アプリで変えられていても、そのまま返して名前を戻さない・要件8.12）。
+    ///    許可が足りずに読めなければ、消えたと扱わずに投げる（要件4.14）
+    /// 4. 消えていたら、作る前に写真の記録を全部読み、前の追加済みの写真だけを、今もライブラリにあるか確かめる
+    ///    （追加済みが無ければ確かめない。写真ライブラリへの問い合わせを、要らないのに 1 回増やさないため）。
+    ///    読めない・確かめられなければ、作らずに投げる（作った後の失敗の口を増やさないため）
+    /// 5. 決まった名前で作る口を 1 回だけ呼ぶ（同じ名前のアルバムを名前で探さない・要件8.4。失敗しても頼み直さない）
+    /// 6. 前の追加済みでライブラリに残る写真を確認待ちに戻した記録（タスク10.9 の規則 afterRecreate・R11・要件8.22）と、
+    ///    1. で読んだ状態の albumID だけを新しい ID に差し替えた状態を、1 回の commit で書く（要件8.10）。
+    ///    作った後に状態を読み直さない（作った後の失敗の口を増やさないため）
+    /// 7. 作ったアルバム（新しい ID・決まった名前・空の中身）を返す。新しいアルバムに写真は入れない
+    ///    （前の追加済みを、利用者の確認なしにまとめて入れ直さない・要件8.11）
+    ///
+    /// - Returns: 専用アルバムの様子（3. ならそのアルバム、作ったなら空のアルバム）
+    /// - Throws: 本機能のエラー。門と記録のエラーはそのまま（resolve と同じ写し方）。本機能のエラーでないもの（取り消し）は cancelled。
+    ///   作れたが記録に書けなかったときは、書けなかったエラーを投げる。作ったアルバムは残り（アルバムの口にアルバムを消す口が無い・設計の写真ライブラリの窓口の注）、
+    ///   記録は前の ID のままなので、次の prepare も missing になる。そこでもう一度作り直すと、同じ名前の空のアルバムが増える
+    ///   （限りとして残す。利用者が決めた）
+    func recreate() async throws -> SkyAlbumSnapshot {
+        do {
+            return try await recreateFeature()
+        } catch {
+            throw Self.featureError(error)
+        }
     }
 
     // MARK: - Private Methods
@@ -409,6 +453,55 @@ final class PhotosAlbumExit: SkyCandidateExit {
         var next = state
         next.albumID = albumID
         try await store.commit(SkyRecordBatch(state: next))
+    }
+
+    /// recreate の中身（エラーの写しは recreate が行う）
+    private func recreateFeature() async throws -> SkyAlbumSnapshot {
+        // 1. 記録の状態を読む（読めなければここで投げ、ライブラリを呼ばない）
+        let state = try await store.loadState()
+
+        // 2. 記録に ID が無ければ作らない（ID が無いときに作るのは、確定のときの resolve(.createNew) だけ・要件8.1）
+        guard let recordedID = state.albumID else {
+            throw SkyAlbumError.albumMissing
+        }
+
+        // 3. 記録の ID のアルバムがあれば、作らず書かずに返す（二度押し・名前が変えられていても、そのまま・要件8.12）。
+        //    許可が足りなければ album(id:) が投げるので、消えたとは扱わずにそのまま投げる（要件4.14）
+        if let snapshot = try await albums.album(id: recordedID) {
+            return snapshot
+        }
+
+        // 4. 消えていた。作る前に、前の追加済みの写真を読み、今もライブラリにあるかを確かめる
+        //    （作った後に読めない・確かめられないと、作ったアルバムだけが残るため、作る前に読む）
+        let records = try await store.records(.all)
+        // 前の追加済み（手で加えたか自動かと、判定は問わない・R11）
+        let previouslyAdded = Set(records.compactMap { record -> SkyPhotoID? in
+            guard case .added = record.membership else {
+                return nil
+            }
+            return record.id
+        })
+        // 追加済みが無ければ、確かめる写真が無いので読み取りの口を呼ばない（タスク12.2 の渡す口と同じ考え方）。
+        // afterRecreate には「追加済みを全部入れて読んだ」今もある写真を渡す（入れ忘れた追加済みは、次の照合で除外になる・タスク10.9）
+        let existing: Set<SkyPhotoID> = if previouslyAdded.isEmpty {
+            []
+        } else {
+            try await reader.existingIDs(among: previouslyAdded)
+        }
+        // 戻す記録は、作る前に決めておく（規則は値を返すだけで、失敗の口を持たない）
+        let returned = SkyAlbumRules.afterRecreate(records, existing: existing, at: now())
+
+        // 5. 決まった名前で 1 回だけ作る（名前で探さない・要件8.4。失敗しても頼み直さない＝2 つ目を作らない）
+        let createdID = try await albums.createAlbum(titled: title)
+
+        // 6. 戻した記録と、1. で読んだ状態の albumID だけを差し替えた状態を、1 回の commit で書く（全部か無しか・要件5.7）。
+        //    分けて書くと、間で止まったときに新しい ID だけが残り、追加済みのまま残った写真が次の照合で全部除外になるため（タスク10.9 の申し送り）
+        var next = state
+        next.albumID = createdID
+        try await store.commit(SkyRecordBatch(upserts: returned, state: next))
+
+        // 7. 作った直後のアルバムは空。読み直さずに返す。前の追加済みは入れない（確認の画面で確定したときだけ入る・要件8.11）
+        return SkyAlbumSnapshot(id: createdID, title: title, memberIDs: [])
     }
 
     /// 本機能のエラーはそのまま、それ以外（取り消し）は cancelled にする（中身は捨てる・要件14.3）
