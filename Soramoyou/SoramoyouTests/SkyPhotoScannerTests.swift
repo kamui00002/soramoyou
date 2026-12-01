@@ -2,14 +2,17 @@
 //  SkyPhotoScannerTests.swift ⭐️
 //  SoramoyouTests
 //
-//  空写真の自動アルバムのスキャンの台本のテスト（Kiro sky-photo-auto-album タスク11.2・要件16.10）
+//  空写真の自動アルバムのスキャンの台本のテスト（Kiro sky-photo-auto-album タスク11.2・タスク11.3・要件16.10）
 //
 //  - 台本（SkyScannerScript）は場面ごとに、偽物の写真ライブラリ・判定・記録を組んでスキャンを 1 回流し、
 //    6 つの項目（① 最後の記録 ② 保存のまとめ方 ③ 読み取りの呼び出し ④ 書かない ⑤ 同時に判定した数 ⑥ 流れ）を期待と比べる
 //  - 陽性対照（SkyPhotoScannerPositiveControlTests）も同じ台本を流す（台本の写しを作らない）。破れの文は「場面：項目：違う」
 //  - 期待は直に書く（スキャンと同じ計算で期待を作らない）。時計は止まった時計（どの場面でも同じ時刻を返す）
 //  - 対象の並びが識別子の順と違う場面を置く（並べ替える作りを赤にするため）
-//  - ④ はアルバムを置いた場面（1・6）だけで、⑤ は同時数の場面（5）だけで見る（⑤ は時間の安全網が要るため）
+//  - 未処理（タスク11.3）は場面12〜15 で見る。未処理の件数（理由ごと）は ⑥ の進み具合の中で比べる。
+//    完了する場面の期待は「判定した数＋未処理の合計＝総数」で検算してある
+//  - 場面16 は、合わせた記録が今の記録と等しくても書くこと（書かない条件を記録の等しさで決めないこと・タスク11.3）を見る
+//  - ④ はアルバムを置いた場面（1・6・15）だけで、⑤ は同時数の場面（5）だけで見る（⑤ は時間の安全網が要るため）
 //  - 同時に 1 枚の場面は ③ の並びまで比べる。同時に 2 枚以上の場面（5）は、並びを見ずに中身だけを比べる
 //  - テストのモジュールで共有する名前は SkyScanner で始める（ほかのタスクのテストと名前をぶつけないため）
 //
@@ -77,6 +80,8 @@ enum SkyScannerHook: Sendable {
     case writeBeforeFetch(number: Int, record: SkyPhotoRecord)
     /// number 枚目を取り出す前から、保存を error で失敗させる（場面10）
     case commitFailsFromFetch(number: Int, error: SkyAlbumError)
+    /// number 枚目を取り出す前に、偽物の許可を authorization に下げる（場面13。その 1 枚から、取り出しが許可の不足になる）
+    case lowersPermissionBeforeFetch(number: Int, authorization: SkyLibraryAuthorization)
 }
 
 /// 場面の期待
@@ -404,8 +409,11 @@ enum SkyScannerScript {
             )
         ),
         // 12 取り出せない写真と判定器の失敗：再スキャン。同時に 1 枚・10 枚ごと・アルバムなし。
-        //   端末に無い（p05・p02）・取り出しの失敗（p04）・判定器が投げる（p03）写真は、記録に書かず数えずに次へ進む
-        //   （タスク11.2 の仮の枝。未処理の記録はタスク11.3）。p02 は古い版で判定済みの記録のまま残る
+        //   端末に無い（p05・p02）・取り出しの失敗（p04）・判定器が投げる（p03）写真は、理由を付けた未処理にして、
+        //   止めずにほかの写真の判定を続ける（要件6.2・6.3・タスク11.3）。判定器が投げた写真の理由は「取り出しの失敗」。
+        //   p05・p04・p03 は記録が無いので、新しい未処理の記録を書く（時刻は止まった時計）。
+        //   p02 は古い版で判定済みの記録のまま残し、書かない（規則が記録をそのまま返すので書き直さない）が、
+        //   この回の未処理（端末に無い）として数える。判定した数 2＋未処理 4＝総数 6
         scene(
             12, "取り出せない写真と判定器の失敗",
             kind: .rescan, library: [6, 5, 4, 3, 2, 1],
@@ -418,13 +426,146 @@ enum SkyScannerScript {
                 records: [
                     SkyFixture.record(1, SkyFixture.judged(.hold), updatedAt: clock),
                     SkyFixture.record(2, SkyFixture.judged(.sky, version: SkyFixture.olderVersion)),
+                    freshPending(3, .loadFailed),
+                    freshPending(4, .loadFailed),
+                    freshPending(5, .iCloudOnly),
                     SkyFixture.record(6, SkyFixture.judged(.sky), updatedAt: clock),
                 ],
-                commits: [ids(1, 6)],
+                commits: [ids(1, 3, 4, 5, 6)],
                 calls: [fetch(6), fetch(5), fetch(4), fetch(3), fetch(2), fetch(1)],
                 progress: [
-                    progress(.rescan, total: 6, judged: 2, sky: 1, hold: 1, nonSky: 0, .running),
-                    progress(.rescan, total: 6, judged: 2, sky: 1, hold: 1, nonSky: 0, .completed),
+                    progress(
+                        .rescan, total: 6, judged: 2, sky: 1, hold: 1, nonSky: 0,
+                        pending: [.iCloudOnly: 2, .loadFailed: 2], .running
+                    ),
+                    progress(
+                        .rescan, total: 6, judged: 2, sky: 1, hold: 1, nonSky: 0,
+                        pending: [.iCloudOnly: 2, .loadFailed: 2], .completed
+                    ),
+                ]
+            )
+        ),
+        // 13 途中で許可が下がる：5 枚を 2 枚ごと（2・2・1）。3 枚目を取り出す前に、偽物の許可を「拒否」に下げる。
+        //   3〜5 枚目は「許可が変わった」の未処理として新しい記録を書き、数える。スキャンは止まらずに最後の窓まで回り、
+        //   completed で終える（止めるのはタスク11.4）。判定した数 2＋未処理 3＝総数 5
+        scene(
+            13, "途中で許可が下がる",
+            library: Array(1 ... 5), commitEvery: 2,
+            hook: .lowersPermissionBeforeFetch(number: 3, authorization: .denied),
+            expected: SkyScannerExpectation(
+                records: [
+                    fresh(1, .sky), fresh(2, .sky),
+                    freshPending(3, .permissionChanged),
+                    freshPending(4, .permissionChanged),
+                    freshPending(5, .permissionChanged),
+                ],
+                commits: [ids(1, 2), ids(3, 4), ids(5)],
+                calls: (1 ... 5).map { fetch($0) },
+                progress: [
+                    progress(.initial, total: 5, judged: 2, sky: 2, hold: 0, nonSky: 0, .running),
+                    progress(
+                        .initial, total: 5, judged: 2, sky: 2, hold: 0, nonSky: 0,
+                        pending: [.permissionChanged: 2], .running
+                    ),
+                    progress(
+                        .initial, total: 5, judged: 2, sky: 2, hold: 0, nonSky: 0,
+                        pending: [.permissionChanged: 3], .running
+                    ),
+                    progress(
+                        .initial, total: 5, judged: 2, sky: 2, hold: 0, nonSky: 0,
+                        pending: [.permissionChanged: 3], .completed
+                    ),
+                ]
+            )
+        ),
+        // 14 未処理の理由が変わる：新しい写真の判定。並びは識別子の順と違える（p02・p01）。
+        //   p02 ははじめの記録が未処理（端末に無い）で、今回は取り出しの失敗（PhotoKit の中断の種類）。
+        //   記録の理由は「取り出しの失敗」に、時刻は止まった時計に変わる（未処理→未処理は書く）。
+        //   PhotoKit の中断の種類でも「途中で止まった」にはしない（途中で止まったはタスク11.4 の止め方だけが使う）。
+        //   p01 は判定できる（非該当）。判定した数 1＋未処理 1＝総数 2
+        scene(
+            14, "未処理の理由が変わる",
+            kind: .newPhotos, library: [2, 1],
+            records: [SkyFixture.record(2, .pending(.iCloudOnly))],
+            commitEvery: 100,
+            verdicts: [1: .nonSky],
+            imageOutcomes: [2: .failed(.loadFailed(.operationInterrupted))],
+            expected: SkyScannerExpectation(
+                records: [fresh(1, .nonSky), freshPending(2, .loadFailed)],
+                commits: [ids(1, 2)],
+                calls: [fetch(2), fetch(1)],
+                progress: [
+                    progress(
+                        .newPhotos, total: 2, judged: 1, sky: 0, hold: 0, nonSky: 1,
+                        pending: [.loadFailed: 1], .running
+                    ),
+                    progress(
+                        .newPhotos, total: 2, judged: 1, sky: 0, hold: 0, nonSky: 1,
+                        pending: [.loadFailed: 1], .completed
+                    ),
+                ]
+            )
+        ),
+        // 15 判定済みだけ取り出せない窓：再スキャン。4 枚を 2 枚ごと。アルバムを置き、書かないことも見る。
+        //   1 つ目の窓は、古い版で判定済みの記録の写真 2 枚（p01 は手で加えた追加済み・端末に無い／p02 は取り出しの失敗）。
+        //   書く記録が無いので保存しない（記録は読む）が、running は流れて未処理が数えられる。
+        //   2 つ目の窓（p03 保留・p04 空）は判定して保存する。判定した数 2＋未処理 2＝総数 4
+        scene(
+            15, "判定済みだけ取り出せない窓",
+            kind: .rescan, library: Array(1 ... 4),
+            records: [
+                SkyFixture.record(
+                    1, SkyFixture.judged(.sky, version: SkyFixture.olderVersion),
+                    membership: .added(automatically: false)
+                ),
+                SkyFixture.record(2, SkyFixture.judged(.nonSky, version: SkyFixture.olderVersion)),
+            ],
+            album: [1], commitEvery: 2,
+            verdicts: [3: .hold, 4: .sky],
+            imageOutcomes: [1: .inCloudOnly, 2: .failed(.loadFailed(.other))],
+            expected: SkyScannerExpectation(
+                records: [
+                    SkyFixture.record(
+                        1, SkyFixture.judged(.sky, version: SkyFixture.olderVersion),
+                        membership: .added(automatically: false)
+                    ),
+                    SkyFixture.record(2, SkyFixture.judged(.nonSky, version: SkyFixture.olderVersion)),
+                    fresh(3, .hold),
+                    fresh(4, .sky),
+                ],
+                commits: [ids(3, 4)],
+                calls: (1 ... 4).map { fetch($0) },
+                progress: [
+                    progress(
+                        .rescan, total: 4, judged: 0, sky: 0, hold: 0, nonSky: 0,
+                        pending: [.iCloudOnly: 1, .loadFailed: 1], .running
+                    ),
+                    progress(
+                        .rescan, total: 4, judged: 2, sky: 1, hold: 1, nonSky: 0,
+                        pending: [.iCloudOnly: 1, .loadFailed: 1], .running
+                    ),
+                    progress(
+                        .rescan, total: 4, judged: 2, sky: 1, hold: 1, nonSky: 0,
+                        pending: [.iCloudOnly: 1, .loadFailed: 1], .completed
+                    ),
+                ]
+            )
+        ),
+        // 16 同じ判定を書き直す：今の版で判定済み（空・関係なし・未決・印なし）で、時刻が止まった時計と同じ記録の写真 1 枚。
+        //   今回も空と判定するので、合わせた記録ははじめの記録と等しい。それでも書く（保存の集合に入る）。
+        //   書かない条件は「結果が未処理で、今の記録が判定済み」で決め、記録の等しさでは決めない（タスク11.3 の決め方の裏側）
+        scene(
+            16, "同じ判定を書き直す",
+            library: [1],
+            records: [SkyFixture.record(1, SkyFixture.judged(.sky), updatedAt: clock)],
+            commitEvery: 100,
+            expected: SkyScannerExpectation(
+                records: [SkyFixture.record(1, SkyFixture.judged(.sky), updatedAt: clock)],
+                commits: [ids(1)],
+                calls: [fetch(1)],
+                progress: [
+                    progress(.initial, total: 1, judged: 1, sky: 1, hold: 0, nonSky: 0, .running),
+                    progress(.initial, total: 1, judged: 1, sky: 1, hold: 0, nonSky: 0, .completed),
                 ]
             )
         ),
@@ -476,6 +617,11 @@ enum SkyScannerScript {
         SkyFixture.record(number, SkyFixture.judged(verdict), updatedAt: clock)
     }
 
+    /// 新しく作られた未処理の記録（その理由・関係なし・未決・印なし・止まった時計の時刻。タスク11.3）
+    private static func freshPending(_ number: Int, _ reason: SkyPendingReason) -> SkyPhotoRecord {
+        SkyFixture.record(number, .pending(reason), updatedAt: clock)
+    }
+
     /// 写真の番号の集合
     private static func ids(_ numbers: Int...) -> Set<SkyPhotoID> {
         Set(numbers.map(SkyFixture.photo))
@@ -486,7 +632,7 @@ enum SkyScannerScript {
         .classificationImage(SkyFixture.photo(number), longSide: longSide, acceptsDegraded: acceptsDegraded)
     }
 
-    /// 進み具合（未処理の件数はタスク11.3 まで空）
+    /// 進み具合（未処理の件数は理由ごと。既定は空＝未処理が 1 件も無い。1 件以上の理由だけを書く）
     private static func progress(
         _ kind: SkyScanKind,
         total: Int,
@@ -494,11 +640,12 @@ enum SkyScannerScript {
         sky: Int,
         hold: Int,
         nonSky: Int,
+        pending: [SkyPendingReason: Int] = [:],
         _ phase: SkyScanPhase
     ) -> SkyScanProgress {
         SkyScanProgress(
             kind: kind, total: total, judged: judged, sky: sky, hold: hold, nonSky: nonSky,
-            pending: [:], phase: phase
+            pending: pending, phase: phase
         )
     }
 
@@ -586,7 +733,7 @@ enum SkyScannerScript {
             library.setImageOutcome(outcome, for: SkyFixture.photo(number))
         }
 
-        // 判定（決めていない写真は空。判定の結果を決め忘れても投げないように、場面 1〜11 の写真は全部判定できる）
+        // 判定（決めていない写真は空。判定の結果を決め忘れても投げないように、判定器が投げると決めた写真〔場面12〕のほかは全部判定できる）
         let classifier = FakeSkyClassifier(library: library, inputLongSide: scene.inputLongSide)
         classifier.fallback = SkyClassification(verdict: .sky, isHighConfidence: false)
         for (number, verdict) in scene.verdicts {
@@ -604,7 +751,7 @@ enum SkyScannerScript {
 
         // 取り出しの前の処理
         let gauge = OverlapGauge()
-        library.setImageFetchHook(fetchHook(scene.hook, store: store, gauge: gauge))
+        library.setImageFetchHook(fetchHook(scene.hook, library: library, store: store, gauge: gauge))
 
         // ④ の「前」は、アルバムを作った後で取る（準備でも印が進むため）
         let photosBefore = library.photos
@@ -675,6 +822,7 @@ enum SkyScannerScript {
     /// 取り出しの前に呼ぶ処理を作る（場面の種類ごと）
     private static func fetchHook(
         _ hook: SkyScannerHook,
+        library: FakeSkyLibrary,
         store: FakeSkyRecordStore,
         gauge: OverlapGauge
     ) -> FakeSkyLibrary.ImageFetchHook? {
@@ -702,6 +850,13 @@ enum SkyScannerScript {
             { _, fetchNumber in
                 guard fetchNumber == number else { return }
                 store.errors.commit = error
+            }
+        case let .lowersPermissionBeforeFetch(number, authorization):
+            // ライブラリはこの処理を抱えるので、弱く持つ（互いに抱え合って残らないように）
+            { [weak library] _, fetchNumber in
+                guard fetchNumber == number else { return }
+                // 下げた許可は戻さない（この 1 枚から後の取り出しは、全部が許可の不足になる）
+                library?.authorization = authorization
             }
         }
     }
