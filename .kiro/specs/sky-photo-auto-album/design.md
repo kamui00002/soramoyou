@@ -87,7 +87,7 @@
 | 10.5, 10.6, 10.7, 10.8, 10.13, 10.14, 10.15 | 判定の版・再スキャン・端末の中だけ・約束しない | SkyClassifierVersion・SkyAlbumRules.rescanTargets・mergeJudgement・SkyAlbumRecordStore（バックアップから外す）・SkyAlbumCopy | 1 |
 | 10.9, 10.10, 10.11, 10.12 | 変更履歴・自分の書き込み・消えた写真 | SkyPhotoChangeHistoryReading・SkyAlbumRules.diffPlan（書き込みの窓） | 2 |
 | 11.1, 11.2, 11.8, 11.9, 11.10, 11.11, 11.12 | 別のトグル・決まるまで隠す・ラベルが無い端末では隠す・件数・一覧・OFF | SkyAlbumConfiguration・SkyAlbumHomeView・SkyAlbumManageView・SkyAlbumCoordinator | 2 |
-| 11.3, 11.4, 11.5, 11.6, 11.7 | 自動追加の対象 | SkyAlbumRules.autoAddPlan・PhotosAlbumExit（automatic） | 2 |
+| 11.3, 11.4, 11.5, 11.6, 11.7 | 自動追加の対象 | SkyAlbumRules.autoAddPlan・PhotosAlbumExit（確認なしで渡す形・タスク21.3） | 2 |
 | 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.8 | 小さい画像・少しずつ・メモリ・温度・低電力・複製なし | SkyScanPolicy・SkyPhotoScanner・SkyDeviceConditionsProviding・SkyAlbumCoordinator | 1・2 |
 | 12.7, 12.9, 12.10, 12.11 | 空き容量の不足・容量の目安・実測と許容値 | SkyAlbumError.storageFull・SkyAlbumRecordStoring.storageBytes・開発者の運用手順 | 1 |
 | 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8 | 文言 | SkyAlbumCopy・SkyAlbumCopyTests | 1 |
@@ -216,6 +216,7 @@ sequenceDiagram
 - 加えられなかった写真は、追加済みにしない（8.17）。確認の表示を断られたら、自動ではやり直さない（8.19）。
 - アルバムが無く、同じ名前も無ければ作る（8.1）。消えた後は、利用者が作り直しを確定するまで作らない（8.9・8.10）。
 - タスク12.1で、`prepare`は読むだけにした。図の`prepare`は、`needsCreation`と`unavailable`も返す。確定のとき、係は`needsCreation`なら`resolve(.createNew)`を、`conflict`なら利用者の選択を`resolve`に渡してから`deliver`を呼ぶ（2026-11-30の利用者の決定・タスク12.1）。
+- タスク12.2で、図の`deliver`は`applyPlan`の計画（加える写真と除外）を受ける形にした（2026-12-01の利用者の決定）。中身を読んだ後、残りを読み取りの口（`existingIDs`）で今もある写真に絞ってから加える（図には読み取りの口を描いていない）。`SkyDeliveryResult`は加わった写真・もう入っていた写真・失敗だけを持ち、名前を持たない。終わりに示す名前は、係が`prepare`・`resolve`の返したアルバムから取る（8.20）。
 
 ### 差分スキャンと中身の比較（段階2。比較は段階1から）
 
@@ -253,7 +254,7 @@ flowchart TD
 | CoreDataSkyAlbumRecordStore | アダプター | 端末の記録（置き場はD8で決定） | 2.2, 3.9, 5.7, 10.13, 12.7, 12.9, 14.1, 14.2 | Core Data（P0） | Service・State |
 | SkyPhotoScanner | 中心 | 少しずつ判定し、記録する | 5.4〜5.10, 6.1〜6.6, 12.1〜12.4 | 読み取り・判定・記録・端末の状態（P0） | Service・State |
 | SkyAlbumRules | 中心 | 見えたものから、することを決める | 5.8, 7.5〜7.10, 8.8, 9.6〜9.14, 10.2〜10.12, 11.3〜11.7 | 無し | Service |
-| PhotosAlbumExit | 中心 | 確かめた写真を専用アルバムへ渡す | 2.3〜2.6, 8.1〜8.20 | アルバムの口・記録（P0） | Service |
+| PhotosAlbumExit | 中心 | 確かめた写真を専用アルバムへ渡す | 2.3〜2.6, 8.1〜8.20 | アルバムの口・読み取りの口（今もある写真の確かめ）・記録（P0） | Service |
 | SystemDeviceConditions | アダプター | 温度・低電力・メモリの警告 | 12.3〜12.6 | ProcessInfo・UIApplication（P1） | Event |
 | SkyAlbumCoordinator | 中心 | 状態の保持と流れの組み立て | 3.5〜3.7, 4.11, 5.11, 9.6, 10.1, 10.16, 11.10 | 上のすべて（P0） | State |
 | SkyAlbumAnalytics | 計測 | イベントを型で送る | 14.3, 15.1〜15.4 | LoggingService（P1） | Event |
@@ -390,7 +391,7 @@ protocol SkyAlbumAccessing: Sendable {
 - 読む操作の決め事（タスク8.2）。①今もある写真の確かめには、スキャンの範囲を掛けない（非表示・バーストの残り・3つの取り出す元を全部入れる。非表示にしただけの写真を記録から取り除かないため）。②スクリーンショットとLive Photoは取り出した行の細かい種類で外し、枚数の上限は外した後に数える（`fetchLimit`は使わない。述語は公式の頁の表にあるキーだけで組む）。③本物のPhotoKitを呼ぶ側はファイルの外から作れず、外へ出すのは組み立ての口が門で包んだ読み手だけ。④読み手は門のエラーを空の集合へ直さず、そのまま投げる（空の集合は「全部消えた」の意味になる）。
 - 画像を取り出す決め事（タスク8.3）。①縮小版の印は、どちらの段で取れたかで付ける（`PHImageResultIsDegradedKey`は「後でもっと良い画像が届く」の意味で、試作の実機では速い形式の約120pxの画像に付かなかった）。②縮小版の段へ行くのは、高画質の段が「端末に無い」（inCloud）で、縮小版を許すときだけ。エラー・取り消し・画像が無いだけでは行かない。inCloudはエラーより先に見る。画像とエラーが一緒なら失敗にする（試作と同じ順）。③門のエラーは、判定用の画像では`failed(permissionInsufficient(読んだ状態))`、縮小画像ではnilにする。④縮小画像も通信せず、同じ順で頼み、縮小版はいつも許す。形は枠を埋める形（aspectFill）で、大きさは目安（resizeModeのfast）。⑤写真は今もある写真と同じ条件で探し、無ければ`loadFailed(.other)`かnil。取り出しの失敗は`SkyAlbumError.loadFailed`で、PhotoKitのエラーの種類を持つ。
 - アルバムの操作の決め事（タスク8.4）。①専用アルバムとして扱うのは通常のアルバム（`.album`・`.albumRegular`）だけ。名前で探すときは取り出す引数で絞り、行を受ける関数でも種類を見る（IDでの取得は種類を識別子から推し量るので、IDで読む側も見る。アプリの作ったアルバムがこの種類で返ることは、タスク8.5の実機で見る）。②名前は文字列の完全一致（合成済みと分解済みは同じ、大文字と小文字・全角と半角・前後の空白は別）で、述語に名前を渡さない。同じ名前は全部返す。名前がnilなら一致させず、画面には空の文字列で出す。名前は伏せない（14.6の一覧に無い。ログに補間しないのは呼び手）。③中身と枚数は今もある写真と同じ条件で取り出す（非表示も入れる・`estimatedAssetCount`は使わない・静止画に絞らない）。写真アプリの見た目の枚数とずれうる。④作るときは1回の変更に作成だけを入れ、同じ名前があっても止めない。PhotoKitのエラーは門の処理の中で`createFailed`（PhotoKitのエラーの種類つき）に直し、仮の印が無い・空なら`createFailed(.other)`。頼み直さない。⑤門のエラーはnil・空の配列・`createFailed`に直さない。
-- 書き込みの決め事（タスク8.5）。①直前の印→書く→直後の印の3手は、1回の門の処理の中で行う。印を読むのもPhotoKitの呼び出しに数える。②加えるとき、頼んだ写真のどれかがライブラリに無ければ、書かずに`addFailed(.other)`。頼む写真が空なら、書かずに印だけ読む。③外すとき、無い写真はもう外れている扱いにする。全部無ければ書かない。④アルバムはIDで読む規則（8.4の①）と同じに取り出し、無ければ`albumMissing`。頼む前に編集できるかを見て（ヘッダーでは、許さない変更は例外になる）、できなければ`addFailed(.other)`か`removeFailed(.other)`。⑤PhotoKitのエラーは門の処理の中で`addFailed`・`removeFailed`（PhotoKitのエラーの種類つき）に直し、頼み直さない（8.19）。⑥直前の印が読めなければ、書かずに`historyUnavailable`。直後の印が読めないのは書けた後で、同じ`historyUnavailable`を返す（この語の「全件の突き合わせへ」の意味と重なるので、タスク12で中身を読み直す）。⑦窓の写真（`ids`）は、頼んだ写真の集合。
+- 書き込みの決め事（タスク8.5）。①直前の印→書く→直後の印の3手は、1回の門の処理の中で行う。印を読むのもPhotoKitの呼び出しに数える。②加えるとき、頼んだ写真のどれかがライブラリに無ければ、書かずに`addFailed(.other)`。頼む写真が空なら、書かずに印だけ読む。③外すとき、無い写真はもう外れている扱いにする。全部無ければ書かない。④アルバムはIDで読む規則（8.4の①）と同じに取り出し、無ければ`albumMissing`。頼む前に編集できるかを見て（ヘッダーでは、許さない変更は例外になる）、できなければ`addFailed(.other)`か`removeFailed(.other)`。⑤PhotoKitのエラーは門の処理の中で`addFailed`・`removeFailed`（PhotoKitのエラーの種類つき）に直し、頼み直さない（8.19）。⑥直前の印が読めなければ、書かずに`historyUnavailable`。直後の印が読めないのは書けた後で、同じ`historyUnavailable`を返す（この語の「全件の突き合わせへ」の意味と重なるので、出口の`deliver`は中身を読み直し、加えようとした写真のうち入っていた写真を届いたとする・タスク12.2）。⑦窓の写真（`ids`）は、頼んだ写真の集合。
 
 ### 端末の記録（`Persistence/SkyAlbumRecordStore.swift`）— 2.2, 3.7, 3.9, 5.7, 7.8, 10.13, 12.7, 12.9, 14.1, 14.2
 
@@ -494,30 +495,32 @@ enum SkyAlbumRules {
 ### 出口（`Services/SkyAlbumExit.swift`）— 2.3〜2.6, 8.1〜8.11, 8.14〜8.20, 11.3, 11.7
 
 ```swift
-enum SkyDeliveryMode: Sendable { case reviewed, automatic }
-enum SkyAlbumAction: String, Sendable, CaseIterable { case created, reused }   // 計測の album。型の置き場は共通の型のファイル（タスク13.1）
+enum SkyAlbumAction: String, Sendable, CaseIterable { case created, reused }   // 計測の album。型の置き場は共通の型のファイル（タスク13.1）。出口の結果には入れず、係が決める（タスク12.2・タスク14.5）
 struct SkyDeliveryResult: Equatable, Sendable {
-    let delivered: Set<SkyPhotoID>; let alreadyPresent: Set<SkyPhotoID>; let failure: SkyAlbumError?; let albumAction: SkyAlbumAction?
+    let delivered: Set<SkyPhotoID>; let alreadyPresent: Set<SkyPhotoID>; let failure: SkyAlbumError?
 }
-protocol SkyCandidateExit: Sendable { func deliver(_ ids: [SkyPhotoID], mode: SkyDeliveryMode) async -> SkyDeliveryResult }
+protocol SkyCandidateExit: Sendable { func deliver(_ plan: SkyApplyPlan) async -> SkyDeliveryResult }   // 投げない（失敗は failure）
 enum SkyAlbumPreparation: Equatable, Sendable {
     case ready(SkyAlbumSnapshot), needsCreation, conflict([SkyAlbumSummary]), missing, unavailable(SkyAlbumError)
 }
 enum SkyAlbumChoice: Equatable, Sendable { case use(SkyAlbumID), createNew }
 final class PhotosAlbumExit: SkyCandidateExit {
-    init(albums: SkyAlbumAccessing, store: SkyAlbumRecordStoring, title: String)
+    init(albums: SkyAlbumAccessing, reader: SkyPhotoLibraryReading, store: SkyAlbumRecordStoring, title: String,
+         now: @escaping @Sendable () -> Date = { Date() })              // reader は今もある写真の確かめだけ・now は記録を書き換える時刻
     func prepare() async -> SkyAlbumPreparation                          // conflict は IDが無く同じ名前がある（8.6）
     func resolve(_ choice: SkyAlbumChoice) async throws -> SkyAlbumSnapshot
+    func deliver(_ plan: SkyApplyPlan) async -> SkyDeliveryResult        // 入っている写真を飛ばして1回で加え、記録と状態を1回で保存（8.16・タスク12.2）
     func recreate() async throws -> SkyAlbumSnapshot                     // 消えた後の作り直し。前の追加済みは afterRecreate で確認待ちへ（D7）
 }
 ```
 
-- タスク12.1で作ったのは、`SkyAlbumPreparation`・`SkyAlbumChoice`と、`PhotosAlbumExit`の`init`・`prepare`・`resolve`まで（準拠は付けず`Sendable`だけ）。`SkyCandidateExit`への準拠と`deliver`・`SkyDeliveryMode`・`SkyDeliveryResult`はタスク12.2で、`recreate`はタスク12.3で足す。
+- タスク12.1で作ったのは、`SkyAlbumPreparation`・`SkyAlbumChoice`と、`PhotosAlbumExit`の`init`・`prepare`・`resolve`まで（準拠は付けず`Sendable`だけ）。タスク12.2で、`SkyCandidateExit`・`SkyDeliveryResult`と、`PhotosAlbumExit`の`SkyCandidateExit`への準拠・`deliver`を足し、`init`に読み取りの口（`reader`。今もある写真の確かめだけに使う）と、記録を書き換える時刻を読む時計（`now`）を足した。`deliver`は計画（`SkyApplyPlan`）を受ける（2026-12-01の利用者の決定・タスク12.2）。渡し方の種類（`SkyDeliveryMode`）は置かず、確認なしで渡す形はタスク21.3で足す。結果に計測の`albumAction`は入れない（準備と選択の道筋を知っている係が決める・タスク14.5。案で利用者が承認した・タスク12.2）。`recreate`はタスク12.3で足す。
 - `prepare`は読むだけで、作らず記録も書かない。記録にIDがあるときは`album(id:)`だけで読み（ある→`ready`・無い→`missing`）、IDが無いときは`albums(titled:)`だけで探す（無い→`needsCreation`・ある→`conflict`）。許可が足りなければ、どちらも`unavailable(permissionInsufficient)`にする（4.14）。作ってIDを記録に残すのは、確定のときの`resolve(.createNew)`だけ（8.1の「初めて追加を確定したとき」。2026-11-30の利用者の決定・タスク12.1）。`resolve`は、記録にIDがあれば選択を見ずにそのアルバムを返し（無ければ`albumMissing`。記録は書かない）、`use`はIDで読めるかだけを見る（`conflict`の一覧にあったIDを渡すのは呼び手の約束）。記録は、読んだ状態の`albumID`だけを差し替えて1回で書く。作れたが書けなかったときは、作ったアルバムが残り、次の`prepare`は`conflict`になる。
 - 8.8の「消えたことを表示し、自動追加を止める」は、出口では`missing`を返すところまで。消えたことを示すのはタスク14.4、アルバムが`present`でないときに`autoAddPlan`の返す値を空にするのはタスク21.2（R9）。
 
-- `deliver`は、アルバムの中身を先に読み、入っている写真を`alreadyPresent`にして飛ばす（8.16）。
-- `automatic`のとき、アルバムが`ready`でなければ何も作らずに失敗を返す（11.7）。
+- `deliver`は、まず記録の状態を読む（読めなければライブラリを呼ばず、保存もせずに`failure`に入れて返す）。`toAdd`が空（除外だけ）なら、アルバムも読み取りの口も呼ばない。記録のIDで`album(id:)`だけを読み、IDが無い・`nil`なら作らず名前でも探さずに`albumMissing`、投げたらそのエラーを失敗にする（作るのは`resolve`だけ・8.1・8.4・8.9・4.14）。中身にもう入っている写真を`alreadyPresent`にして飛ばし（8.16）、残りを`existingIDs`で今もある写真に絞る（消えた写真は加えず、記録も書かない・タスク8.5の申し送り）。飛ばした後に残りが無ければ、確かめる写真が無いので`existingIDs`も`add`も呼ばない（タスク12.2）。残りを計画の並びのまま1回の`add`で加え、頼み直さない（8.19）。`add`が`historyUnavailable`を投げたら、中身を読み直し、加えようとした写真のうち入っていた写真を`delivered`にする（窓は無し・タスク8.5の⑥）。
+- 最後に、計画の写真の記録を`records(.ids)`で読み、`applyResult`に`delivered`と`alreadyPresent`を合わせて渡す（R7。途中で止まった回も除外を残す・タスク10.6の利用者の決定）。書き込みの窓があれば、状態を読み直して`pendingSelfWrites`の後ろに足し、書き換えた記録と状態を1回の`commit`で書く（書くものが無ければ書かない）。記録や状態を読めない・保存できないときは保存せず、それを失敗にする。`failure`は最初の1つ（加える段の失敗が、記録の段の失敗より先）。保存できなかった回は、アルバムには加わっているが記録は変わらない（次の確定で、その写真は`alreadyPresent`になる）。
+- 確認なしで渡す形（11.3・11.7）は、タスク21.3で足す。そのとき、アルバムが`ready`でなければ何も作らずに失敗を返す（11.7。今の`deliver`も、記録にIDが無い・消えたときは作らない）。
 - 空カレンダーの出口は、同じ`SkyCandidateExit`の別の実装として後で足す（2.6）。判定と確認は、出口の種類で変わらない（2.4）。
 
 ### 係と端末の状態（`Services/SkyAlbumCoordinator.swift`・`Services/SkyDeviceConditions.swift`）— 3.5〜3.7, 4.11, 5.11, 9.6, 10.1, 10.16, 11.10, 12.3〜12.6
@@ -676,6 +679,7 @@ enum SkyAlbumCopy {
   - `applyPlan`が採っていない保留を入れる（R7・タスク10.5で足した。同じタスクで足したほかの作りは、tasks.mdの10.5の結果の行）
 - **記録**: 一時フォルダで保存してから開き直し、記録が残ること（5.7）。壊れたファイルで`storeUnreadable`になり、上書きしないこと。バックアップから外す印が付くこと（10.13）。
 - **スキャン**: 偽物の読み取りで、中断・再開・メモリの警告・温度・許可の低下・iCloudにしか無い写真を流す（4.12・5.6〜5.9・6.2・12.3・12.4）。台本は16場面。タスク11.2で12場面（並び・窓・同時数・関係を保つ・保存できない・記録を読めない・取り出せない写真と判定器の失敗など）を作り、タスク11.3で、途中で許可が下がる（止めずに続ける）・未処理の理由が変わる・判定済みだけ取り出せない窓・同じ判定を書き直す、の4場面を足して、取り出せない写真と判定器の失敗の場面の期待を、未処理を書いて数える形に直した。未処理の件数は、進み具合の流れの中で比べる（陽性対照は、tasks.mdの11.2と11.3の結果の行）。中断・再開・温度・メモリの警告と、許可の低下で止めることはタスク11.4で足す。
+- **出口**: 偽物のアルバムと記録で台本を流す。項目は結果・呼び出し・記録の3つ。タスク12.1は準備10場面と選んだ結果の受け方13場面、タスク12.2は渡す15場面（全部を新しく加える・もう入っている・除外だけ・IDが無い・消えた・許可の不足・加えられない・消えた写真・直前と直後の印が読めない・状態や記録を読めない・保存できないなど）。陽性対照は、tasks.mdの12.1・12.2の結果の行（入っている写真を飛ばさない作り＝タスク12.4の指定は、タスク12.2で前倒しした）。作り直しの流しと、名前を直書きする作りの陽性対照は、タスク12.4で足す。
 - **窓口の門**: 全写真以外のとき、PhotoKitを呼ぶ関数が一度も呼ばれないこと（4.4）。門を外した作りでは呼ばれることを、陽性対照として確かめる。
 - **計測と文言**: キーに`auth`・`token`・`secret`・`password`・`api_key`が無いこと（P6）。文言に「フォルダ」・🔖・お気に入り🔖の言葉が無いこと（13.2・13.3）。タスク13.2で、禁じる言葉・印の確かめと陽性対照を作った（文の表・名前の表・印の表・表がキーの全種類を覆う。陽性対照は、tasks.mdの13.2の結果の行）。タスク13.3は表に行を足し、説明の5項目がそろう確かめを足す。
 - **段階0の目印**: PoCのファイルに独自の目印の文字列を置く。Releaseの成果物に無く、Debugにはあることを確かめる（1.3・1.21。Debugの側が陽性対照）。
