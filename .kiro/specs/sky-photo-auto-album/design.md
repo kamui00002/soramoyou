@@ -576,6 +576,36 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 - 自動追加のトグルを出すのは、`highConfidenceThreshold`が入り、かつ`addShowsSystemConfirmation == false`のときだけ。値は本書で決めない。
 - `scanScope`の値は2026-11-23に決めた。Live Photoを入れ（D1）、スクリーンショットを外す（D3）。期間と枚数の上限は`nil`にする（D2）。非表示・パソコンから同期した写真・バーストの残りは入れない（D19）。
 
+### 文言（`Utils/SkyAlbumCopy.swift`）— 10.15, 13.1〜13.8
+
+```swift
+enum SkyAlbumCopy {
+    /// 名前を含まない文（35）
+    enum Key: CaseIterable, Sendable {
+        case settingsSectionTitle, featureName                                   // 設定画面
+        case enableButton, enableHint                                            // 説明の画面
+        case permissionContinueButton, openSettingsButton                        // 許可の画面
+        case scanButton, newPhotosButton, rescanButton, pauseButton, resumeButton, reviewTitle, addedListTitle, excludedListTitle
+        case disableButton, eraseRecordsButton, eraseConfirmButton, albumNameLabel // 本機能の画面
+        case skySectionTitle, holdSectionTitle, holdSectionNote, dropButton, dropHint, adoptButton, undoChoiceButton, confirmAddButton // 候補の確認
+        case conflictTitle, conflictUseButton, conflictCreateButton              // 同じ名前のアルバム（8.6）
+        case removeButton, removeConfirmMessage, removeConfirmAction, undoExcludeButton, albumMissingTitle, recreateButton // 追加済みと除外の一覧
+    }
+    /// アルバムの名前を含む文（6）。名前は引数で受ける
+    enum AlbumNameKey: CaseIterable, Sendable { case featureSubtitle, distinction, disableNote, eraseConfirmMessage, conflictMessage, removeConfirmTitle }
+    /// 印（SF Symbolsの名前）
+    enum Symbol: CaseIterable, Sendable { case settingsSection, removeFromAlbum }
+    static func text(_ key: Key) -> String
+    static func text(_ key: AlbumNameKey, albumName: String) -> String
+    static func symbol(_ symbol: Symbol) -> String
+}
+```
+
+- 画面は文言をここからだけ読む。キーから文を引く関数にし（`default`の無い`switch`）、単体テストの表がキーの全種類をちょうど1回ずつ覆うかを確かめる（手書きの一覧は、入れ忘れても緑になるため・タスク13.2）。
+- 名前を含む文は、名前を`albumName`で受ける。画面は係の`albumTitle`（写真アプリでの今の名前・8.13）を渡す。設定の`albumTitle`は作る前の決まった名前（D22）で、文言の型に直書きしない。アルバムがまだ無いときに渡す名前は、画面のタスク（15.x）で決める。
+- 機能の名前は「空の写真を写真アプリのアルバムへ」（2026-11-30の利用者の決定・タスク13.2）。言葉の決まり（13.1〜13.5）と禁じる言葉・印は、tasks.mdの13.2の結果の行。
+- タスク13.2で作ったのは、名前・題・ボタン・区別の文（13.4）・外す／消すの確認（13.5・9.5・3.7・3.9）。説明の5項目・許可の状態ごとの説明・件数・進み具合・結果・エラーの文（3.4・10.15・13.6〜13.8）は、タスク13.3で同じ型と表に足す。
+
 ### 段階0の試作（`DebugTools/SkyAlbumLab/`・ファイル全体を`#if DEBUG`）— 1.1〜1.25
 
 - **SkyClassifierPoCRunner**: 評価用写真を、正解の区分ごとのアルバムから読む（D18）。中身は試作の中の読み取り専用の関数で読み、アルバムの口は使わない（1.1）。写真ごとに信号を1回取り、しきい値と画像の大きさを掃引する。
@@ -646,7 +676,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 - **記録**: 一時フォルダで保存してから開き直し、記録が残ること（5.7）。壊れたファイルで`storeUnreadable`になり、上書きしないこと。バックアップから外す印が付くこと（10.13）。
 - **スキャン**: 偽物の読み取りで、中断・再開・メモリの警告・温度・許可の低下・iCloudにしか無い写真を流す（4.12・5.6〜5.9・6.2・12.3・12.4）。タスク11.2の台本は12場面（並び・窓・同時数・関係を保つ・保存できない・記録を読めない・取り出せない写真と判定器の失敗など。陽性対照は、tasks.mdの11.2の結果の行）。中断・再開・温度・メモリの警告・許可の低下はタスク11.4、未処理はタスク11.3で足す。
 - **窓口の門**: 全写真以外のとき、PhotoKitを呼ぶ関数が一度も呼ばれないこと（4.4）。門を外した作りでは呼ばれることを、陽性対照として確かめる。
-- **計測と文言**: キーに`auth`・`token`・`secret`・`password`・`api_key`が無いこと（P6）。文言に「フォルダ」・🔖・お気に入り🔖の言葉が無いこと（13.2・13.3）。
+- **計測と文言**: キーに`auth`・`token`・`secret`・`password`・`api_key`が無いこと（P6）。文言に「フォルダ」・🔖・お気に入り🔖の言葉が無いこと（13.2・13.3）。タスク13.2で、禁じる言葉・印の確かめと陽性対照を作った（文の表・名前の表・印の表・表がキーの全種類を覆う。陽性対照は、tasks.mdの13.2の結果の行）。タスク13.3は表に行を足し、説明の5項目がそろう確かめを足す。
 - **段階0の目印**: PoCのファイルに独自の目印の文字列を置く。Releaseの成果物に無く、Debugにはあることを確かめる（1.3・1.21。Debugの側が陽性対照）。
 - **実機（運用）**: 16.9の許可ごとの手の確かめ・12.10の実測・15.5の着弾。投稿の撮影日時と印（16.2〜16.5）は、既存のテストと手の確かめで見る（D21）。
 - **Emulator**: 中身の増えた投稿を保存し、`firestore.rules:99-103`・`:164`を通ることを確かめる（16.6）。
@@ -692,7 +722,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 | `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumFakesTests.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物とその確かめ・規則・陽性対照 |
 | `SoramoyouTests/SkyAlbumRecordStoreTests.swift`・`SkyPhotoScannerTests.swift`・`SkyPhotoScannerPositiveControlTests.swift`・`PhotoKitSkyLibraryGateTests.swift` | 1 | 記録・スキャン（とその陽性対照）・門 |
 | `SoramoyouTests/SkyAlbumExitTests.swift`・`SkyAlbumExitPositiveControlTests.swift` | 1 | 出口とその陽性対照 |
-| `SoramoyouTests/SkyAlbumAnalyticsTests.swift`・`SkyAlbumCopyTests.swift` | 1 | 計測・文言 |
+| `SoramoyouTests/SkyAlbumAnalyticsTests.swift`・`SkyAlbumCopyTests.swift`・`SkyAlbumCopyPositiveControlTests.swift` | 1 | 計測・文言（とその陽性対照） |
 | `SoramoyouTests/SkyClassifierPoCHarnessTests.swift` | 0 | 方式Bのシミュレーター用（入力が無ければスキップ） |
 
 ### 手を入れる既存のファイル
