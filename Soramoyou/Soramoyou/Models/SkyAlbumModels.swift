@@ -142,7 +142,8 @@ enum SkyScanKind: String, Sendable, CaseIterable {
     case initial, newPhotos, diff, rescan
 }
 
-/// 専用アルバムを新しく作ったか、前のものを使い回したか（タスク 13.1 で、計測の `album` のために先に置いた。出口もこの型を使う）
+/// 専用アルバムを新しく作ったか、前のものを使い回したか（タスク 13.1 で、計測の `album` のために先に置いた）。
+/// 出口の渡す口の結果には入れない（タスク12.2）。準備と選択の道筋を知っている係が決める（タスク14.5）
 enum SkyAlbumAction: String, Sendable, CaseIterable {
     case created, reused
 }

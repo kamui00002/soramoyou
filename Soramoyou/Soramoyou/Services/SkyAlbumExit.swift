@@ -2,12 +2,15 @@
 //  SkyAlbumExit.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの出口（専用アルバムへ渡す部分）（Kiro sky-photo-auto-album タスク12.1・設計の「出口」の節）
+//  空写真の自動アルバムの出口（専用アルバムへ渡す部分）（Kiro sky-photo-auto-album タスク12.1・タスク12.2・設計の「出口」の節）
 //
 //  タスク12.1 で作ったのは、専用アルバムの準備（prepare）と、同じ名前のアルバムがあるときの選んだ結果の受け方（resolve）の 2 つ。
-//  写真を渡す口（SkyCandidateExit への準拠・deliver・SkyDeliveryMode・SkyDeliveryResult）はタスク12.2 で、
-//  消えた後の作り直し（recreate）はタスク12.3 で足す。
+//  タスク12.2 で、確かめた写真を渡す口（SkyCandidateExit・その結果の SkyDeliveryResult）と、PhotosAlbumExit の deliver を足した。
+//  消えた後の作り直し（recreate）はタスク12.3 で、確認なしで渡す形（自動追加）はタスク21.3 で足す（空の形を置かない）。
 //
+//  - deliver は、追加を確定したときの計画（SkyApplyPlan）を受け、記録の ID のアルバムの中身を読んで、もう入っている写真を飛ばし
+//    （要件8.16）、今もある写真だけを計画の並びのまま 1 回の変更で加える。結果は、追加済みと除外を 1 回の保存で記録に残す
+//    （タスク10.6 の規則 applyResult）。deliver はアルバムを作らず、名前でも探さない（記録に ID が無い・消えたときは albumMissing）
 //  - 専用アルバムは、端末の記録に残したアルバム ID だけで見分ける。名前の一致だけで使わない（要件8.4）
 //  - prepare は読むだけで、アルバムを作らず、記録も書かない。作って ID を記録に残すのは、
 //    利用者が初めて追加を確定したときの resolve(.createNew) だけ（要件8.1 の「初めて追加を確定したとき」）。
@@ -50,35 +53,82 @@ enum SkyAlbumChoice: Equatable, Sendable {
     case createNew
 }
 
+// MARK: - 渡す口と、その結果
+
+/// 確かめた写真を渡した結果（deliver が返す・要件8.16〜8.19・タスク10.6）
+///
+/// - delivered：今回の 1 回の変更で加わった写真。直後の印が読めなかったときは、中身を読み直して入っていた写真
+/// - alreadyPresent：渡す前からアルバムに入っていたので、飛ばした写真（重ねて加えない・要件8.16）
+/// - failure：途中で止まった・記録に残せなかったときの最初のエラー（無ければ nil）。
+///   失敗があっても、delivered と alreadyPresent には分かった分だけが入る
+/// - 記録へ写すとき（applyResult）は、delivered と alreadyPresent を合わせて渡す
+///   （もう入っていた写真も追加済みにする。2026-11-28 の利用者の決定・タスク10.6）
+/// - 計測の「作った／使い回した」（SkyAlbumAction）は持たない。準備と選択の道筋を知っていて、
+///   sky_album_applied を送るのは係（タスク14.5）のため（タスク12.2 の利用者の決定）
+struct SkyDeliveryResult: Equatable, Sendable {
+    let delivered: Set<SkyPhotoID>
+    let alreadyPresent: Set<SkyPhotoID>
+    let failure: SkyAlbumError?
+}
+
+/// 確かめた写真を受け取る出口の口（要件2.3・要件2.6）
+///
+/// - 候補の部品（判定と確認）は、この口へ計画を渡すだけで、出口の種類によって振る舞いを変えない（要件2.4）
+/// - 今回の出口は専用アルバム（PhotosAlbumExit）だけ（要件2.5）。空カレンダーへの追加などの出口は、
+///   同じ口の別の実装として後で足す（要件2.6）
+/// - 受けるのは、確認の画面で確定した計画だけ。確認なしで渡す形（自動追加）はタスク21.3 で足す
+protocol SkyCandidateExit: Sendable {
+    /// 追加を確定したときの計画を渡す（加える写真は計画の並びのまま。除外は記録に残す）
+    /// - Parameter plan: SkyAlbumRules.applyPlan で決めた計画
+    /// - Returns: 渡した結果（投げない。止まったときは failure に入れる）
+    func deliver(_ plan: SkyApplyPlan) async -> SkyDeliveryResult
+}
+
 // MARK: - 出口（専用アルバム）
 
 /// 専用アルバムの出口（設計の PhotosAlbumExit）
 ///
-/// タスク12.1 では、準備（prepare）と選んだ結果の受け方（resolve）だけを持つ。
+/// 準備（prepare）と選んだ結果の受け方（resolve）はタスク12.1、渡す口（deliver）はタスク12.2 で作った。
 ///
-/// - 受け取るのは、アルバムの口・記録の口・決まった名前（設定の albumTitle）の 3 つ。状態は持たない
-/// - 門（アルバムの口）と記録のエラーは、そのまま返す。missing・needsCreation・createFailed に直さない
+/// - 受け取るのは、アルバムの口・今もある写真を確かめる読み取りの口・記録の口・決まった名前（設定の albumTitle）・
+///   記録を書き換える時刻を読む時計の 5 つ。状態は持たない
+/// - 門（アルバムの口・読み取りの口）と記録のエラーは、そのまま返す。missing・needsCreation・createFailed に直さない
 /// - 本機能のエラーでないもの（取り消し）は cancelled に写す
-final class PhotosAlbumExit: Sendable {
+final class PhotosAlbumExit: SkyCandidateExit {
     // MARK: - Properties
 
-    /// アルバムの口（ID で読む・名前で探す・作る）
+    /// アルバムの口（ID で読む・名前で探す・作る・加える）
     private let albums: any SkyAlbumAccessing
-    /// 端末の記録の口（アルバム ID を読む・書く）
+    /// 写真ライブラリを読む口（渡す前に、今もある写真を確かめるだけに使う・タスク8.5 の申し送り）
+    private let reader: any SkyPhotoLibraryReading
+    /// 端末の記録の口（アルバム ID を読む・書く。渡した結果を書く）
     private let store: any SkyAlbumRecordStoring
     /// 専用アルバムの決まった名前（設定の albumTitle・要件8.2）
     private let title: String
+    /// 記録を書き換える時刻を読む時計（applyResult の at に渡す。テストでは止まった時計に替える）
+    private let now: @Sendable () -> Date
 
     // MARK: - Init
 
     /// - Parameters:
     ///   - albums: アルバムの口（本物は SkyPhotoLibraryAssembly.liveAlbums()。テストでは偽物に替える）
+    ///   - reader: 写真ライブラリを読む口（本物は SkyPhotoLibraryAssembly.liveReader()。今もある写真の確かめだけに使う）
     ///   - store: 端末の記録の口
     ///   - title: 専用アルバムの決まった名前（設定の albumTitle）
-    init(albums: any SkyAlbumAccessing, store: any SkyAlbumRecordStoring, title: String) {
+    ///   - now: 記録を書き換える時刻を読む時計。既定はクロージャで包む
+    ///     （`Date.init` をそのまま渡すと @Sendable への変換の警告が出るため。スキャンと同じ形）
+    init(
+        albums: any SkyAlbumAccessing,
+        reader: any SkyPhotoLibraryReading,
+        store: any SkyAlbumRecordStoring,
+        title: String,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.albums = albums
+        self.reader = reader
         self.store = store
         self.title = title
+        self.now = now
     }
 
     // MARK: - 準備
@@ -150,7 +200,174 @@ final class PhotosAlbumExit: Sendable {
         }
     }
 
+    // MARK: - 渡す
+
+    /// 確かめた写真を専用アルバムへ渡し、結果を記録に残す（要件2.3・要件8.16〜8.19・タスク10.6）
+    ///
+    /// 1. 記録の状態を読む。読めなければ、ライブラリを呼ばず保存もせずに、そのエラーを failure に入れて返す
+    /// 2. 加える写真が無ければ（除外だけ）、アルバムも読み取りの口も呼ばずに 6 へ
+    /// 3. 記録の ID でアルバムを読む。ID が無い・nil なら albumMissing、投げたらそのエラーを失敗にして 6 へ
+    ///    （どれもアルバムを作らず、名前でも探さない。作るのは resolve だけ・要件8.1・要件8.4・要件8.9）
+    /// 4. 中身にもう入っている写真を alreadyPresent にして飛ばし（要件8.16）、残りを今もある写真に絞る
+    ///    （消えた写真は加えず、記録も書かない・タスク8.5 の申し送り）。確かめられなければ、そのエラーを失敗にして 6 へ。
+    ///    飛ばした後に残りが無ければ、読み取りの口も加える口も呼ばずに 6 へ
+    /// 5. 残りがあれば、計画の並びのまま 1 回の変更で加える（頼み直さない・要件8.19）。
+    ///    直後の印が読めない（historyUnavailable）ときは書けた後でありうるので、中身を読み直し、入っていた写真を delivered にする
+    /// 6. 計画の写真（加える写真と除外）の記録を読み、applyResult で書き換える（失敗した回も除外を残す・タスク10.6 の利用者の決定）。
+    ///    書き込みの窓があれば、状態を読み直して窓を足す。書き換えた記録と状態を 1 回の commit で書く（書くものが無ければ書かない）
+    /// - Parameter plan: 追加を確定したときの計画（SkyAlbumRules.applyPlan の結果）
+    /// - Returns: 渡した結果。failure は最初の 1 つ（加える段のエラーが、記録の段のエラーより先）
+    func deliver(_ plan: SkyApplyPlan) async -> SkyDeliveryResult {
+        // 1. 記録の状態を読む（読めなければ、ライブラリを呼ばず、保存もしない）
+        let state: SkyAlbumStoreState
+        do {
+            state = try await store.loadState()
+        } catch {
+            return SkyDeliveryResult(delivered: [], alreadyPresent: [], failure: Self.featureError(error))
+        }
+
+        // 2〜5. 専用アルバムへ加える（止まっても投げず、分かった分と最初のエラーを持ち帰る）
+        let attempt = await addToAlbum(plan.toAdd, albumID: state.albumID)
+
+        // 6. 結果を記録に残す（加える段で止まった回も、除外ともう入っていた写真は書く）
+        let recordFailure = await recordResult(
+            plan,
+            delivered: attempt.delivered.union(attempt.alreadyPresent),
+            window: attempt.window
+        )
+        return SkyDeliveryResult(
+            delivered: attempt.delivered,
+            alreadyPresent: attempt.alreadyPresent,
+            failure: attempt.failure ?? recordFailure
+        )
+    }
+
     // MARK: - Private Methods
+
+    /// 専用アルバムへ加える段の結果（deliver の中だけで使う）
+    private struct AddAttempt {
+        /// 今回の 1 回の変更で加わった写真
+        var delivered: Set<SkyPhotoID> = []
+        /// もう入っていたので飛ばした写真
+        var alreadyPresent: Set<SkyPhotoID> = []
+        /// 加えられたときの書き込みの窓（直後の印が読めなかったとき・加えなかったときは無い）
+        var window: SkySelfWriteWindow?
+        /// 止まったときのエラー
+        var failure: SkyAlbumError?
+    }
+
+    /// 専用アルバムへ加える（deliver の 2〜5）。投げない（止まったときは failure に入れる）
+    /// - Parameters:
+    ///   - toAdd: 計画の加える写真（並びのまま加える）
+    ///   - albumID: 記録の専用アルバムの ID
+    private func addToAlbum(_ toAdd: [SkyPhotoID], albumID: SkyAlbumID?) async -> AddAttempt {
+        var attempt = AddAttempt()
+
+        // 2. 加える写真が無ければ（除外だけ）、アルバムも読み取りの口も呼ばない
+        guard !toAdd.isEmpty else {
+            return attempt
+        }
+
+        // 3. 記録の ID が無ければ、作らず名前でも探さない（作るのは確定のときの resolve だけ・要件8.1・要件8.4）
+        guard let albumID else {
+            attempt.failure = .albumMissing
+            return attempt
+        }
+        let snapshot: SkyAlbumSnapshot
+        do {
+            guard let found = try await albums.album(id: albumID) else {
+                // 全写真の許可があって無い＝消えた（要件8.8）。作り直すのはタスク12.3 の口だけ（要件8.9）
+                attempt.failure = .albumMissing
+                return attempt
+            }
+            snapshot = found
+        } catch {
+            // 許可が足りないのは「消えた」ではない（要件4.14）。エラーのまま返す
+            attempt.failure = Self.featureError(error)
+            return attempt
+        }
+
+        // 4. もう入っている写真は飛ばす（同じ写真を重ねない・要件8.16）。残りの並びは計画のまま
+        attempt.alreadyPresent = Set(toAdd).intersection(snapshot.memberIDs)
+        let notYetAdded = toAdd.filter { !snapshot.memberIDs.contains($0) }
+        // 今もある写真だけに絞る（消えた写真が 1 枚でも混ざると、加える口が全部を断るため・タスク8.5 の申し送り）。
+        // 並びは集合から作らず、計画の並びから絞って作る。
+        // 飛ばした後に写真が残っていなければ（全部もう入っていた）、確かめる写真が無いので読み取りの口も呼ばない
+        // （写真ライブラリへの問い合わせを、要らないのに 1 回増やさないため・タスク12.2）
+        var remaining: [SkyPhotoID] = []
+        if !notYetAdded.isEmpty {
+            do {
+                let existing = try await reader.existingIDs(among: Set(notYetAdded))
+                remaining = notYetAdded.filter { existing.contains($0) }
+            } catch {
+                // 許可が足りないなど。空の集合（全部消えた）に直さず、加えずに止める
+                attempt.failure = Self.featureError(error)
+                return attempt
+            }
+        }
+        // 加える写真が残っていなければ、加える口を呼ばない（書き込みの窓も作らない）
+        guard !remaining.isEmpty else {
+            return attempt
+        }
+
+        // 5. 1 回の変更で加える（全部か無しか。頼み直さない・要件8.19）
+        do {
+            attempt.window = try await albums.add(remaining, to: albumID)
+            attempt.delivered = Set(remaining)
+        } catch SkyAlbumError.historyUnavailable {
+            // 直後の印が読めないのは、書けた後のことがある（タスク8.5）。直前の印が読めずに書いていないこともあるので、
+            // 中身を読み直して、加えようとした写真のうち入っていた写真だけを届いたとする（窓は無い）
+            attempt.delivered = await rereadDelivered(remaining, in: albumID)
+            attempt.failure = .historyUnavailable
+        } catch {
+            // 加えられなかった（断られた・空き容量の不足・許可の変更など）。全部か無しかなので、何も加わっていない（要件8.17）
+            attempt.failure = Self.featureError(error)
+        }
+        return attempt
+    }
+
+    /// 直後の印が読めなかったときに中身を読み直し、加えようとした写真のうち入っていた写真を返す
+    ///
+    /// 読み直せない（投げた）・消えていた（nil）ときは空にする（届いたと分からない写真は追加済みにしない・要件8.17）
+    private func rereadDelivered(_ requested: [SkyPhotoID], in albumID: SkyAlbumID) async -> Set<SkyPhotoID> {
+        guard let snapshot = try? await albums.album(id: albumID) else {
+            return []
+        }
+        return Set(requested).intersection(snapshot.memberIDs)
+    }
+
+    /// 渡した結果を記録に残す（deliver の 6）
+    ///
+    /// - 計画の写真（加える写真と除外）の記録を読み、applyResult で書き換える。delivered（加えた写真ともう入っていた写真）だけを
+    ///   追加済みにし、除外は届き方によらず除外にする（要件8.17・タスク10.6）。時刻は時計の今
+    /// - 書き込みの窓があれば、状態を読み直してから窓を足す（加えている間に書かれた状態の項目を消さないため）
+    /// - 書き換えた記録と状態を 1 回の commit で書く（全部か無しか・要件5.7）。書くものが無ければ commit しない
+    /// - Returns: 記録や状態を読めない・保存できなかったときのエラー（読めなければ保存しない）。書けた・書くものが無ければ nil
+    private func recordResult(
+        _ plan: SkyApplyPlan,
+        delivered: Set<SkyPhotoID>,
+        window: SkySelfWriteWindow?
+    ) async -> SkyAlbumError? {
+        do {
+            let records = try await store.records(.ids(Set(plan.toAdd).union(plan.toExclude)))
+            let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
+            let written = SkyAlbumRules.applyResult(plan, delivered: delivered, records: index, at: now())
+            var nextState: SkyAlbumStoreState?
+            if let window {
+                // 状態は読み直す（最初に読んだ状態を丸ごと書き戻さない）。前の窓は残し、今回の窓を後ろに足す
+                var latest = try await store.loadState()
+                latest.pendingSelfWrites.append(window)
+                nextState = latest
+            }
+            guard !written.isEmpty || nextState != nil else {
+                return nil
+            }
+            try await store.commit(SkyRecordBatch(upserts: written, state: nextState))
+            return nil
+        } catch {
+            return Self.featureError(error)
+        }
+    }
 
     /// resolve の中身（エラーの写しは resolve が行う）
     private func resolveFeature(_ choice: SkyAlbumChoice) async throws -> SkyAlbumSnapshot {

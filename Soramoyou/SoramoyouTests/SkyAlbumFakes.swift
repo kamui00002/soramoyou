@@ -227,6 +227,9 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         var remove: SkyPhotoKitFailure?
         /// 真なら印を読めない（今の印と、書き込みの直前の印が historyUnavailable）
         var historyUnavailable = false
+        /// 真なら、加える・外すの直後の印だけを読めない（書いて印を進めた後に historyUnavailable を投げる。書いたものは残る）。
+        /// 本物で「直後の印が読めないのは書けた後」になる形を作る（タスク12.2 で足した）
+        var historyUnavailableAfterWrite = false
     }
 
     /// アルバムの中身
@@ -529,6 +532,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
             albumsByID[album] = target
             tokenNumber += 1
         }
+        // 直後の印を読めない（書いた後なので、書いたものと進めた印は残す）
+        guard !failuresValue.historyUnavailableAfterWrite else { throw SkyAlbumError.historyUnavailable }
         return SkySelfWriteWindow(before: before, after: Self.token(tokenNumber), ids: requested)
     }
 
