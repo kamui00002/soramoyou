@@ -258,7 +258,7 @@ flowchart TD
 | SystemDeviceConditions | アダプター | 温度・低電力・メモリの警告 | 12.3〜12.6 | ProcessInfo・UIApplication（P1） | Event |
 | SkyAlbumCoordinator | 中心 | 状態の保持と流れの組み立て | 3.5〜3.7, 4.11, 5.11, 9.6, 10.1, 10.16, 11.10 | 上のすべて（P0） | State |
 | SkyAlbumAnalytics | 計測 | イベントを型で送る | 14.3, 15.1〜15.4 | LoggingService（P1） | Event |
-| SkyAlbumCopy | 文言 | 画面の文言を1か所に集める | 10.15, 13.1〜13.8 | 無し | — |
+| SkyAlbumCopy | 文言 | 画面の文言を1か所に集める（説明・許可の状態ごとの説明・件数・エラーの写しも） | 3.4, 4.1, 4.6, 4.7, 4.9, 4.10, 4.12, 5.4, 5.12, 6.4, 7.7, 8.18, 8.20, 10.4, 10.7, 10.15, 12.4, 12.5, 12.7, 12.9, 13.1〜13.8 | 共通の型（SkyPendingReason・SkyAlbumError・SkyPhotoKitFailure。写しのため） | — |
 | Home・Review・ManageのViewModelとView | UI | 状態と件数・候補の確認・追加済みと除外の一覧 | 3.8, 4.5〜4.10, 5.1〜5.12, 7.1〜7.11, 8.13, 8.20, 9.1〜9.12, 11.8, 11.9, 12.9 | Coordinator（P0） | State |
 | Intro・Permission・ConflictSheet | UI | 説明・許可の理由・同じ名前の選択 | 3.3, 3.4, 4.1, 4.2, 8.6 | Coordinator（P0） | — |
 
@@ -580,11 +580,11 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 - 自動追加のトグルを出すのは、`highConfidenceThreshold`が入り、かつ`addShowsSystemConfirmation == false`のときだけ。値は本書で決めない。
 - `scanScope`の値は2026-11-23に決めた。Live Photoを入れ（D1）、スクリーンショットを外す（D3）。期間と枚数の上限は`nil`にする（D2）。非表示・パソコンから同期した写真・バーストの残りは入れない（D19）。
 
-### 文言（`Utils/SkyAlbumCopy.swift`）— 10.15, 13.1〜13.8
+### 文言（`Utils/SkyAlbumCopy.swift`）— 3.4, 10.15, 13.1〜13.8（許可・件数・エラーの文は 4.x・5.4・6.4・8.18・8.20・12.x の画面が使う）
 
 ```swift
 enum SkyAlbumCopy {
-    /// 名前を含まない文（35）
+    /// 名前を含まない文（78。タスク13.2の35＋タスク13.3の43）
     enum Key: CaseIterable, Sendable {
         case settingsSectionTitle, featureName                                   // 設定画面
         case enableButton, enableHint                                            // 説明の画面
@@ -594,13 +594,34 @@ enum SkyAlbumCopy {
         case skySectionTitle, holdSectionTitle, holdSectionNote, dropButton, dropHint, adoptButton, undoChoiceButton, confirmAddButton // 候補の確認
         case conflictTitle, conflictUseButton, conflictCreateButton              // 同じ名前のアルバム（8.6）
         case removeButton, removeConfirmMessage, removeConfirmAction, undoExcludeButton, albumMissingTitle, recreateButton // 追加済みと除外の一覧
+        case permissionRationaleTitle, permissionNextHint, permissionOptionalNote, unavailableTitle, limitedReason, deniedReason, restrictedReason
+        case settingsHowTo, fullAccessOptionName, fullAccessOptionLegacyName      // 許可の状態ごとの説明（タスク13.3）
+        case initialScanHint, scanningTitle, scanningNote, progressTotalLabel, progressJudgedLabel, nonSkyLabel, pendingLabel, pendingNote
+        case pendingICloudOnly, pendingLoadFailed, pendingPermissionChanged, pendingInterrupted, iCloudOnlyNote, pausedTitle, resumeHint
+        case pausedThermalMessage, scanStoppedTitle, lowPowerNotice, scanFinishedTitle, checkBeforeAddingNote, rescanAvailableMessage, storageUsageLabel // スキャンの進み具合・件数・止まったとき（タスク13.3）
+        case retryAddButton, createFailedTitle, removeFailedTitle, restoreFailedTitle, eraseFailedTitle, albumMissingMessage // 失敗したとき（タスク13.3）
+        case errorPermission, errorStorageFull, errorStoreUnreadable, errorDeclined, errorTryAgain // エラーの理由（errorKeyで引く・タスク13.3）
     }
-    /// アルバムの名前を含む文（6）。名前は引数で受ける
-    enum AlbumNameKey: CaseIterable, Sendable { case featureSubtitle, distinction, disableNote, eraseConfirmMessage, conflictMessage, removeConfirmTitle }
+    /// アルバムの名前を含む文（7）。名前は引数で受ける
+    enum AlbumNameKey: CaseIterable, Sendable {
+        case featureSubtitle, distinction, disableNote, eraseConfirmMessage, conflictMessage, removeConfirmTitle
+        case createdButNotRecorded                                               // 作れたが記録に書けなかった（タスク12.1の申し送り・タスク13.3）
+    }
     /// 印（SF Symbolsの名前）
     enum Symbol: CaseIterable, Sendable { case settingsSection, removeFromAlbum }
+    /// 説明の画面に、この順で全部並べる文（3.4の5項目＋10.15の時機の文・タスク13.3）
+    enum Explanation: CaseIterable, Sendable { case explainOnDevice, explainOneAlbum, explainNoChange, explainFullAccess, explainMayBeWrong, explainTiming }
+    /// 数を1つ含む文／数とアルバムの名前を含む文（タスク13.3）
+    enum CountKey: CaseIterable, Sendable { case photoCount, awaitingReviewCount, addFailedCount }
+    enum CountAlbumKey: CaseIterable, Sendable { case confirmAddSummary, addedSummary }
     static func text(_ key: Key) -> String
     static func text(_ key: AlbumNameKey, albumName: String) -> String
+    static func text(_ item: Explanation) -> String
+    static func text(_ key: CountKey, count: Int) -> String
+    static func text(_ key: CountAlbumKey, count: Int, albumName: String) -> String
+    static func storageSizeText(bytes: Int64) -> String                   // 12.9。「約1.2 MB」
+    static func pendingReasonKey(_ reason: SkyPendingReason) -> Key       // 6.4
+    static func errorKey(_ error: SkyAlbumError) -> Key?                  // 13.8。cancelled は nil（文を出さない）
     static func symbol(_ symbol: Symbol) -> String
 }
 ```
@@ -608,7 +629,13 @@ enum SkyAlbumCopy {
 - 画面は文言をここからだけ読む。キーから文を引く関数にし（`default`の無い`switch`）、単体テストの表がキーの全種類をちょうど1回ずつ覆うかを確かめる（手書きの一覧は、入れ忘れても緑になるため・タスク13.2）。
 - 名前を含む文は、名前を`albumName`で受ける。画面は係の`albumTitle`（写真アプリでの今の名前・8.13）を渡す。設定の`albumTitle`は作る前の決まった名前（D22）で、文言の型に直書きしない。アルバムがまだ無いときに渡す名前は、画面のタスク（15.x）で決める。
 - 機能の名前は「空の写真を写真アプリのアルバムへ」（2026-11-30の利用者の決定・タスク13.2）。言葉の決まり（13.1〜13.5）と禁じる言葉・印は、tasks.mdの13.2の結果の行。
-- タスク13.2で作ったのは、名前・題・ボタン・区別の文（13.4）・外す／消すの確認（13.5・9.5・3.7・3.9）。説明の5項目・許可の状態ごとの説明・件数・進み具合・結果・エラーの文（3.4・10.15・13.6〜13.8）は、タスク13.3で同じ型と表に足す。
+- タスク13.2で作ったのは、名前・題・ボタン・区別の文（13.4）・外す／消すの確認（13.5・9.5・3.7・3.9）。タスク13.3で、説明の5項目と時機の文（3.4・13.6・13.7・10.15）・許可の状態ごとの説明（4.1・4.6・4.7・4.9・4.10・4.12）・件数・進み具合・結果・エラーの文（13.8）を同じ型と表に足した。文は合わせて97で、13.3の56は2026-12-01に利用者が承認した（案の55と、4.7の答えで足した1つ）。
+- 説明は`Explanation`の全種類を、画面（タスク15.1）がこの順に回す（Keyに入れて画面用の並びを手で書くと、入れ忘れても緑になるため）。説明の画面には、区別の文（`AlbumNameKey.distinction`）を別に並べる。許可の理由の画面（4.1）の本文は`explainFullAccess`を使う。
+- 数を含む文は、署名ごとに列挙を分ける（数1つ＝`CountKey`／数と名前＝`CountAlbumKey`）。数を2つ含む文は作らず、見出しの行と「{数}枚」の行に分ける（2026-12-01の利用者の決定）。数は3桁ごとに「,」を入れた決まった書き方にし、大きさは整数の計算だけで「約1.2 MB」の形にする（1000で1段・小数1桁・四捨五入は1回・KBからTB・0と負の数は「約0.0 KB」。どちらも端末の言語に左右されない。Claudeの決定）。
+- 写し：`pendingReasonKey`は未処理の理由の4つを名前のキーへ写す（`loadFailed`は判定器が投げた写真も含むので「読み込めなかった写真」）。`errorKey`はエラーを理由の文のキーへ写し、失敗した操作の題は画面が選んでその下に添える。`permissionInsufficient`は状態ごとに写さず全部`errorPermission`にする（状態ごとの区画は係の`needsPermission`から画面が出す。Claudeの決定）。`storageFull`と写真の側の`notEnoughSpace`は同じ`errorStorageFull`で、記録の消去を勧めない（上の記録の節の決まり）。`accessDenied`は許可の文へ回す（`createFailed(.accessDenied)`はタスク12.1の申し送り）。`cancelled`は`nil`。
+- ほかのキーの文を差し込む文は、型の中で`text(Key.x)`を引いて差し込む（ボタンの文を変えても、案内が古い名前のまま残らない）。4.7の選択肢の名前は`fullAccessOptionName`（「フルアクセス」）と`fullAccessOptionLegacyName`（「すべての写真」）の2つに分け（括弧を重ねないため。Claudeの決定）、変え方の文（`settingsHowTo`）は両方を書く（2026-12-01の利用者の決定）。「フルアクセス」の根拠は、リポにあるiOS 27の実機の記録だけ（iOS 16〜26は見ていない）。
+- 言葉の決まりの足し（タスク13.3）：約束の語10（精度の「必ず」「確実」「正確」「100%」「完璧」と、時機の「撮ってすぐ」「撮影の直後」「すぐに追加」「バックグラウンド」「閉じていても」）を全部の文で使わない（2026-12-01の利用者の決定）。「削除」を書くのは`explainNoChange`の1行だけ（13.6）。止まった理由（メモリの警告・アプリを閉じた）の文は持たない（`stopped(nil)`は理由を持たない。Claudeの決定）。
+- `createdButNotRecorded`（作れたが記録に書けなかった）を出す条件は、エラーの種類だけでは見分けられない（記録を開くときの空き容量の不足も`storageFull`になる）ので、タスク14.5・15.7で決める。0枚のときの文・8.20の枚数・アルバムがまだ無いときに渡す名前・`storeUnreadable`の案内先も、画面のタスクで決める（Claudeの決定）。
 
 ### 段階0の試作（`DebugTools/SkyAlbumLab/`・ファイル全体を`#if DEBUG`）— 1.1〜1.25
 
@@ -681,7 +708,7 @@ enum SkyAlbumCopy {
 - **スキャン**: 偽物の読み取りで、中断・再開・メモリの警告・温度・許可の低下・iCloudにしか無い写真を流す（4.12・5.6〜5.9・6.2・12.3・12.4）。台本は16場面。タスク11.2で12場面（並び・窓・同時数・関係を保つ・保存できない・記録を読めない・取り出せない写真と判定器の失敗など）を作り、タスク11.3で、途中で許可が下がる（止めずに続ける）・未処理の理由が変わる・判定済みだけ取り出せない窓・同じ判定を書き直す、の4場面を足して、取り出せない写真と判定器の失敗の場面の期待を、未処理を書いて数える形に直した。未処理の件数は、進み具合の流れの中で比べる（陽性対照は、tasks.mdの11.2と11.3の結果の行）。中断・再開・温度・メモリの警告と、許可の低下で止めることはタスク11.4で足す。
 - **出口**: 偽物のアルバムと記録で台本を流す。項目は結果・呼び出し・記録の3つ。タスク12.1は準備10場面と選んだ結果の受け方13場面、タスク12.2は渡す15場面（全部を新しく加える・もう入っている・除外だけ・IDが無い・消えた・許可の不足・加えられない・消えた写真・直前と直後の印が読めない・状態や記録を読めない・保存できないなど）。陽性対照は、tasks.mdの12.1・12.2の結果の行（入っている写真を飛ばさない作り＝タスク12.4の指定は、タスク12.2で前倒しした）。作り直しの流しと、名前を直書きする作りの陽性対照は、タスク12.4で足す。
 - **窓口の門**: 全写真以外のとき、PhotoKitを呼ぶ関数が一度も呼ばれないこと（4.4）。門を外した作りでは呼ばれることを、陽性対照として確かめる。
-- **計測と文言**: キーに`auth`・`token`・`secret`・`password`・`api_key`が無いこと（P6）。文言に「フォルダ」・🔖・お気に入り🔖の言葉が無いこと（13.2・13.3）。タスク13.2で、禁じる言葉・印の確かめと陽性対照を作った（文の表・名前の表・印の表・表がキーの全種類を覆う。陽性対照は、tasks.mdの13.2の結果の行）。タスク13.3は表に行を足し、説明の5項目がそろう確かめを足す。
+- **計測と文言**: キーに`auth`・`token`・`secret`・`password`・`api_key`が無いこと（P6）。文言に「フォルダ」・🔖・お気に入り🔖の言葉が無いこと（13.2・13.3）。タスク13.2で、禁じる言葉・印の確かめと陽性対照を作った（文の表・名前の表・印の表・表がキーの全種類を覆う。陽性対照は、tasks.mdの13.2の結果の行）。タスク13.3で、約束の語（13.7・10.15）と差し込みを文の表の項目に足し、説明の5項目・数の表・大きさの表・未処理の理由とエラーの写しの確かめを足した（確かめは9つ。陽性対照は、tasks.mdの13.3の結果の行）。
 - **段階0の目印**: PoCのファイルに独自の目印の文字列を置く。Releaseの成果物に無く、Debugにはあることを確かめる（1.3・1.21。Debugの側が陽性対照）。
 - **実機（運用）**: 16.9の許可ごとの手の確かめ・12.10の実測・15.5の着弾。投稿の撮影日時と印（16.2〜16.5）は、既存のテストと手の確かめで見る（D21）。
 - **Emulator**: 中身の増えた投稿を保存し、`firestore.rules:99-103`・`:164`を通ることを確かめる（16.6）。
