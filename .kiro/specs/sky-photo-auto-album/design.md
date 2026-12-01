@@ -215,6 +215,7 @@ sequenceDiagram
 - 1回の確定を、1回の`performChanges`にまとめる。公式は、呼ぶたびに確認を出すと書くため（`research.md`の§3）。
 - 加えられなかった写真は、追加済みにしない（8.17）。確認の表示を断られたら、自動ではやり直さない（8.19）。
 - アルバムが無く、同じ名前も無ければ作る（8.1）。消えた後は、利用者が作り直しを確定するまで作らない（8.9・8.10）。
+- タスク12.1で、`prepare`は読むだけにした。図の`prepare`は、`needsCreation`と`unavailable`も返す。確定のとき、係は`needsCreation`なら`resolve(.createNew)`を、`conflict`なら利用者の選択を`resolve`に渡してから`deliver`を呼ぶ（2026-11-30の利用者の決定・タスク12.1）。
 
 ### 差分スキャンと中身の比較（段階2。比較は段階1から）
 
@@ -510,6 +511,10 @@ final class PhotosAlbumExit: SkyCandidateExit {
 }
 ```
 
+- タスク12.1で作ったのは、`SkyAlbumPreparation`・`SkyAlbumChoice`と、`PhotosAlbumExit`の`init`・`prepare`・`resolve`まで（準拠は付けず`Sendable`だけ）。`SkyCandidateExit`への準拠と`deliver`・`SkyDeliveryMode`・`SkyDeliveryResult`はタスク12.2で、`recreate`はタスク12.3で足す。
+- `prepare`は読むだけで、作らず記録も書かない。記録にIDがあるときは`album(id:)`だけで読み（ある→`ready`・無い→`missing`）、IDが無いときは`albums(titled:)`だけで探す（無い→`needsCreation`・ある→`conflict`）。許可が足りなければ、どちらも`unavailable(permissionInsufficient)`にする（4.14）。作ってIDを記録に残すのは、確定のときの`resolve(.createNew)`だけ（8.1の「初めて追加を確定したとき」。2026-11-30の利用者の決定・タスク12.1）。`resolve`は、記録にIDがあれば選択を見ずにそのアルバムを返し（無ければ`albumMissing`。記録は書かない）、`use`はIDで読めるかだけを見る（`conflict`の一覧にあったIDを渡すのは呼び手の約束）。記録は、読んだ状態の`albumID`だけを差し替えて1回で書く。作れたが書けなかったときは、作ったアルバムが残り、次の`prepare`は`conflict`になる。
+- 8.8の「消えたことを表示し、自動追加を止める」は、出口では`missing`を返すところまで。消えたことを示すのはタスク14.4、アルバムが`present`でないときに`autoAddPlan`の返す値を空にするのはタスク21.2（R9）。
+
 - `deliver`は、アルバムの中身を先に読み、入っている写真を`alreadyPresent`にして飛ばす（8.16）。
 - `automatic`のとき、アルバムが`ready`でなければ何も作らずに失敗を返す（11.7）。
 - 空カレンダーの出口は、同じ`SkyCandidateExit`の別の実装として後で足す（2.6）。判定と確認は、出口の種類で変わらない（2.4）。
@@ -686,6 +691,7 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 | `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面 |
 | `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumFakesTests.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物とその確かめ・規則・陽性対照 |
 | `SoramoyouTests/SkyAlbumRecordStoreTests.swift`・`SkyPhotoScannerTests.swift`・`SkyPhotoScannerPositiveControlTests.swift`・`PhotoKitSkyLibraryGateTests.swift` | 1 | 記録・スキャン（とその陽性対照）・門 |
+| `SoramoyouTests/SkyAlbumExitTests.swift`・`SkyAlbumExitPositiveControlTests.swift` | 1 | 出口とその陽性対照 |
 | `SoramoyouTests/SkyAlbumAnalyticsTests.swift`・`SkyAlbumCopyTests.swift` | 1 | 計測・文言 |
 | `SoramoyouTests/SkyClassifierPoCHarnessTests.swift` | 0 | 方式Bのシミュレーター用（入力が無ければスキップ） |
 
