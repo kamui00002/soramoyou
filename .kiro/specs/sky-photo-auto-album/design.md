@@ -409,7 +409,7 @@ protocol SkyAlbumAccessing: Sendable {
 struct SkyAlbumSettings: Equatable, Sendable { var isEnabled: Bool; var isAutoAddEnabled: Bool }   // どちらも既定 false（3.2・11.1）
 struct SkyAlbumStoreState: Equatable, Sendable {
     var settings: SkyAlbumSettings; var albumID: SkyAlbumID?; var changeToken: SkyChangeToken?
-    var pendingSelfWrites: [SkySelfWriteWindow]; var initialScanCompleted: Bool
+    var pendingSelfWrites: [SkySelfWriteWindow]; var initialScanCompleted: Bool; var lastSeenAuthorization: SkyLibraryAuthorization?
 }
 struct SkyRecordBatch: Sendable { var upserts: [SkyPhotoRecord]; var removals: Set<SkyPhotoID>; var state: SkyAlbumStoreState? }
 enum SkyRecordFilter: Sendable { case all, reviewCandidates, added, excluded, pending, ids(Set<SkyPhotoID>) }
@@ -421,11 +421,13 @@ protocol SkyAlbumRecordStoring: Sendable {
     func commit(_ batch: SkyRecordBatch) async throws
     func eraseAll() async throws          // 記録・アルバムID・印を消す（3.9）
     func storageBytes() async -> Int64    // 置き場のファイルの大きさの合計（12.9）
+    func storeExists() async -> Bool       // 置き場があるか（開かずに見る・タスク14.2）
 }
 ```
 
-- タスク9.1で作った口は`loadState`・`records`・`commit`の3つ。`eraseAll`と`storageBytes`は9.2で足した。`counts`はタスク14.1で足した。`SkyRecordFilter`も9.1では`all`と`ids`だけで、残りは使うタスクで足す。
+- タスク9.1で作った口は`loadState`・`records`・`commit`の3つ。`eraseAll`と`storageBytes`は9.2で足した。`counts`はタスク14.1で足した。`storeExists`と、状態の行の`lastSeenAuthorization`はタスク14.2で足した。`SkyRecordFilter`も9.1では`all`と`ids`だけで、残りは使うタスクで足す。
 - 件数の数え方（タスク14.1）：`sky`・`hold`・`nonSky`は判定済みの区分ごと（アルバムとの関係と判定の版によらない）。`awaitingReview`は確認の一覧の規則（R1の`reviewList`）と同じ絞り方。`added`は追加済みの全部（自動も含む）、`autoAdded`はそのうち自動。`excluded`は除外。`pending`は未処理の理由ごとで、1件以上の理由だけを入れる。状態の行は見ない。数え方は`SkyRecordCounts(tallying:)`の1か所で、偽物も同じ関数で数える。本物は全部の行を値の型に戻してから数え、1行でも戻せなければ`storeUnreadable`（`records`と同じ。飛ばして数えない）。
+- 最後に読んだ許可の状態（タスク14.2）は、起動をまたいで許可の状態が変わったかを比べる基準。省ける文字の属性で、まだ読んでいなければ無い。知らない文字列は「まだ読んでいない」と見なさず、`storeUnreadable`を投げる（黙って基準が消えないため）。`storeExists`は、開かずにフォルダがあるかを見る。読む・数える・書くとフォルダができ、消去で無くなる（容量の目安を数えても、できない）。使ったことのない端末で、起動・復帰のたびに空の置き場を作らないための口（置き場を開かないのは利用者の決定）
 - 本物は`CoreDataSkyAlbumRecordStore(directory:model:sqlitePragmas:)`（置き場は`SkyAlbumRecordFiles.defaultDirectory`を渡す。`model`と`sqlitePragmas`はテストだけが渡す）。口の外に、置き場を外すだけの`close()`を持つ（テストの後片付けで使う・タスク9.2）。
 - `commit`の決め事（タスク9.1）：同じ識別子が重なれば後ろのものを使い、取り除く写真は書き換えより優先する（記録に無い写真は何もしない）。状態を渡さなければ状態の行を変えない。`records`は写真の識別子の順に返す。知らない値と戻せない書き込みの窓の一覧は、飛ばさず既定の値にもせず`storeUnreadable`にする（変更履歴の印のバイトは中身を確かめない）。状態の行が2つ以上なら、`loadState`と、状態を渡した`commit`は`storeUnreadable`にする（`commit`は`saveFailed`のほかに`storeUnreadable`も投げうる。`records`と、状態を渡さない`commit`は状態の行を見ない）。Core Dataのエラーは中身を捨てて`saveFailed`にする（検証のエラーは落ちた行＝写真の識別子を抱えるため・14.3・14.6）。
 
@@ -552,7 +554,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     func reloadState() async                                            // 記録と許可を読み直す（書かない・送らない。タスク14.1で足した）
     func setEnabled(_ enabled: Bool) async; func requestPermissionFromExplanation() async
     func startScan(_ kind: SkyScanKind) async; func pauseScan() async; func resumeScan() async
-    func handleBecameActive()                                           // すぐ戻る。4.11、段階2で差分（10.1）
+    @discardableResult func handleBecameActive() -> Task<Void, Never>   // すぐ戻る。並べた確かめ直しを返す（テストが待つ）。4.11、段階2で差分（10.1）
     func refreshOnOpen() async                                          // 9.6
     func apply(_ choices: [SkyPhotoID: SkyReviewChoice]) async -> SkyDeliveryResult
     func removeFromAlbum(_ id: SkyPhotoID) async; func restoreExclusion(_ id: SkyPhotoID) async; func eraseRecords() async
@@ -566,11 +568,13 @@ protocol SkyDeviceConditionsProviding: Sendable {
 }
 ```
 
-- `handleBecameActive`はすぐに戻り、許可の確かめ直しと差分を裏の`Task`で行う（10.16）。
+- `handleBecameActive`はすぐに戻り、許可の確かめ直し（段階2では差分も）を係の列に並べて裏で行う（10.16）。列に並べるまでを同期で済ませ、並べた`Task`を返す（本番は待たない。テストはこれで待つ）。
 - OFFのときはスキャンを止め、自動追加もしない（3.6）。アルバムと記録は消さない（3.7）。
 - スキャンは係が持つので、画面を離れても記録は失われない（5.11）。アプリが前面の間は続け、背面に回ったら止める（D11）。
 - タスク14.1で作ったのは、`SkyAlbumFeatureState`（7つの場合分けを全部置き、出すのは`off`・`needsPermission`・`readyForInitialScan`・`idle`・`storeUnavailable`の5つ）・`state`・`reloadState`・`setEnabled`まで。`init`は許可の口・記録・スキャン・計測を送る口を受け取り、何も読まない（10.16）。出口・設定の値・端末の状態は、使うタスクで足す。`shared`は、本番の組み立てを作るタスク（15.1か14.5の早い方）で足す（案で利用者が承認した）。
-- 状態は、状態の行の読みの結果と許可の状態から、入出力の無い`SkyAlbumStateStep.decide`で決める（初回スキャン済みなら件数を読んで`idle`）。ON・OFFは状態の行を読み直し、`isEnabled`だけを差し替えて書く。読めなければ書かない（P9）。同じ値なら書かない。計測は値が変わって保存できたときだけ送る（案で利用者が承認した）。係の操作は呼ばれた順に1つずつ流す。OFFはスキャンを止めてから列に並び（前の操作を待たない）、保存が失敗しても止める。
+- 状態は、状態の行の読みの結果と許可の状態から、入出力の無い`SkyAlbumStateStep.decide`で決める（初回スキャン済みなら件数を読んで`idle`）。ON・OFFは状態の行を読み直し、OFFは`isEnabled`だけを、ONは`isEnabled`と今の許可の状態（基準・タスク14.2）を差し替えて書く。読めなければ書かない（P9）。同じ値なら書かない。計測は値が変わって保存できたときだけ送る（案で利用者が承認した）。係の操作は呼ばれた順に1つずつ流す。OFFはスキャンを止めてから列に並び（前の操作を待たない）、保存が失敗しても止める。
+- タスク14.2で、`handleBecameActive`と`requestPermissionFromExplanation`を作った。許可を求めるのは説明の「続ける」からだけ。列の中で状態の行を読み、ONかつ未決定のときだけ求める（4.1〜4.3・4.10）。求めた後は答えを基準に書き、保存できたら`sky_album_permission_result`（`requested=true`）を送る。記録が読めなければ求めない。
+- 復帰の確かめ直し（タスク14.2）：置き場が無ければ開かずに`off`。読めなければ比べず・書かず・送らない（P9）。ONの間だけ、基準と今の許可を比べる（起動をまたいで比べる・OFFの間は比べない。ここまでの3つは利用者の決定）。変わっていれば基準を書き、保存できて前の基準があれば送る（`requested=false`）。基準が無ければ書くだけ。基準の保存に失敗しても送らず、表示は今の許可に合わせる。求める操作と復帰は同じ列に通す（同じ変化を2回送らないため）。この4つはClaudeが決めた。
 - 端末の状態の本物は`SystemDeviceConditions`。作るときに、知らせの係と、温度・低電力を聞く口を受け取る（既定は既定の係と`ProcessInfo`。テストで差し替える）。温度はserious以上を「高い」にし、OSが知らない段もseriousとの大小で振り分ける（12.4）。
 - 温度と低電力は「高い／ふつう」「オン／オフ」が前と変わったときだけ流し、メモリの警告は来るたびに流す（12.3〜12.6）。知らせを受けたら中身は読まず、その場でOSへ聞き直す。
 - `events()`は呼ぶたびに別の流れを返す。登録の前に温度を読み（SDKのヘッダーの決まり）、登録の後で温度と低電力を読み直して前の値にする。読むのをやめる（読む`Task`を止める・流れを手放す）と、受け取りを外す。
@@ -679,6 +683,7 @@ enum SkyAlbumCopy {
 | | membership（無し・追加済み・自動の追加済み・除外）・reviewChoice・needsRejudge・updatedAt | 9・D10・10.9・14.2の日時 |
 | SkyAlbumStateEntity（1行） | isEnabled・isAutoAddEnabled・initialScanCompleted・albumID | ON/OFF・8.1 |
 | | changeToken・pendingSelfWrites（Binary） | `NSSecureCoding`で固めた印・書き込みの窓（窓の一覧は、前後の印のバイトと写真の識別子をバイナリの属性リストに固める・タスク9.1） |
+| | lastSeenAuthorization（String・省ける） | 最後に読んだ全写真の許可の状態（起動をまたいで比べる基準・タスク14.2）。知らない値は読めない記録 |
 
 - 位置情報・撮影日時・ファイル名・スコアの数値・画像は持たない（2.8・14.2・14.5）。
 - 写真が数万枚でも、1件ずつの更新と索引で引ける。全体を書き直すことは無い。
