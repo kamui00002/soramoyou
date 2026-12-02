@@ -255,6 +255,7 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
     // MARK: - 確かめ 8：戻せない行は飛ばさず storeUnreadable
 
     /// 知らない値の行と、戻せない窓のバイトを置き場に直に書き、読むと storeUnreadable になるかを見る
+    /// （知らない値の行は、件数を読むときも見る・タスク14.1）
     private func unreadableViolations(_ open: @escaping Opener) async -> [String] {
         await Self.withScratch { scratch in
             await Self.unreadableProblems(scratch.tracking(open), photoDirectory: scratch.directory(), stateDirectory: scratch.directory())
@@ -271,6 +272,9 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
             let photoStore = try open(photoDirectory)
             if await !Self.throwsUnreadable({ _ = try await photoStore.records(.all) }) {
                 problems.append("知らない値の行で storeUnreadable を投げなかった")
+            }
+            if await !Self.throwsUnreadable({ _ = try await photoStore.counts() }) {
+                problems.append("知らない値の行で件数が storeUnreadable を投げなかった")
             }
             try await Self.writeRawRow(in: stateDirectory, entity: SkyAlbumRecordModel.stateEntityName) { row in
                 try SkyAlbumRecordCoding.write(Self.sampleState, to: row)
@@ -958,7 +962,7 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
     /// 陽性対照 U1：戻せない行を飛ばす作り（compactMap と try? の形）
     func testUnreadablePositiveControlU1SkipsRows() async {
         let problems = await unreadableViolations(Self.brokenOpener { $0.skipsUnreadableRows = true })
-        expectViolations(problems, ["知らない値の行で storeUnreadable を投げなかった"])
+        expectViolations(problems, ["知らない値の行で storeUnreadable を投げなかった", "知らない値の行で件数が storeUnreadable を投げなかった"])
     }
 
     /// 陽性対照 U2：戻せない窓を空の一覧にする作り
@@ -1664,6 +1668,11 @@ private final class BrokenRecordStore: TestRecordStore, @unchecked Sendable {
             }
             return try rows.map(SkyAlbumRecordCoding.record(from:))
         }
+    }
+
+    /// 既定の旗なら本物と同じ（records が本物の読み方）。戻せない行を飛ばす旗のときは、件数も飛ばして数える
+    func counts() async throws -> SkyRecordCounts {
+        try await SkyRecordCounts(tallying: records(.all))
     }
 
     func commit(_ batch: SkyRecordBatch) async throws {

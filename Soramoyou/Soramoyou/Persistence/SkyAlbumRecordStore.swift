@@ -16,7 +16,8 @@
 //  - 空き容量の不足は storageFull に分ける（12.7）。空き容量を前もって測る API は使わない（P14）
 //  - バックアップから外す印を、開いたときと保存のたびに、フォルダと中のファイルへ付け直す（10.13）
 //  - 消去は、読めない記録でも置き場を外してからフォルダごと消す（3.9）。容量の目安は開かずに数える（12.9）
-//  - 件数と残りの絞り込みは、使うタスク（14.1・15.3）で足す
+//  - 件数（counts）はタスク 14.1 で足した。全部の行を値の型に戻してから数える（records と同じ厳しさ）。
+//    残りの絞り込みは、使うタスク（15.3）で足す
 //
 
 import CoreData
@@ -72,18 +73,72 @@ struct SkyRecordBatch: Sendable {
 
 /// 記録を読むときの絞り込み
 ///
-/// タスク 9.1 で作ったのは all と ids だけ。確認待ち・追加済み・除外・未処理は、使うタスク（14.1・15.3）で足す
+/// タスク 9.1 で作ったのは all と ids だけ。確認待ち・追加済み・除外・未処理は、使うタスク（15.3）で足す
 enum SkyRecordFilter: Equatable, Sendable {
     case all
     case ids(Set<SkyPhotoID>)
+}
+
+/// 記録の件数（本機能の画面の件数・タスク 14.1）
+///
+/// - sky・hold・nonSky：判定済みの写真を区分ごとに数える（アルバムとの関係と判定の版によらない）
+/// - awaitingReview：確認の画面に出す写真の数（規則の reviewList と同じ絞り方＝関係が無しで、判定が空か保留）
+/// - added：追加済みの全部（自動で加えたものも含む）。autoAdded：そのうち自動で加えたもの
+/// - excluded：除外の写真
+/// - pending：未処理の写真を理由ごとに数える。1 件以上の理由だけを入れる（0 件の鍵は入れない）
+struct SkyRecordCounts: Equatable, Sendable {
+    var sky: Int
+    var hold: Int
+    var nonSky: Int
+    var awaitingReview: Int
+    var added: Int
+    var autoAdded: Int
+    var excluded: Int
+    var pending: [SkyPendingReason: Int]
+
+    /// 記録が 1 件も無いときの件数（全部 0・未処理の鍵なし）
+    static let zero = SkyRecordCounts(
+        sky: 0, hold: 0, nonSky: 0, awaitingReview: 0, added: 0, autoAdded: 0, excluded: 0, pending: [:]
+    )
+}
+
+extension SkyRecordCounts {
+    /// 記録の並びから数える（入出力なし。本物の記録と偽物の記録の両方がこれで数える）
+    /// - Parameter records: 端末の記録の全部
+    init(tallying records: [SkyPhotoRecord]) {
+        self = .zero
+        for record in records {
+            switch record.outcome {
+            case let .judged(classification, _):
+                switch classification.verdict {
+                case .sky: sky += 1
+                case .hold: hold += 1
+                case .nonSky: nonSky += 1
+                }
+            case let .pending(reason):
+                pending[reason, default: 0] += 1
+            }
+            switch record.membership {
+            case .none:
+                break
+            case let .added(automatically):
+                added += 1
+                if automatically { autoAdded += 1 }
+            case .excluded:
+                excluded += 1
+            }
+        }
+        // 確認待ちは、確認の画面と同じ規則で数える（数え方を 2 か所に書かない・R1）
+        let review = SkyAlbumRules.reviewList(records)
+        awaitingReview = review.sky.count + review.hold.count
+    }
 }
 
 // MARK: - 記録の口
 
 /// 端末の記録（D8）。本物は CoreDataSkyAlbumRecordStore
 ///
-/// どの操作も、置き場を開けなければ（開くときの空き容量の不足を除いて）storeUnreadable を投げ、何も書かない。
-/// 件数（counts）は使うタスクで足す
+/// どの操作も、置き場を開けなければ（開くときの空き容量の不足を除いて）storeUnreadable を投げ、何も書かない
 protocol SkyAlbumRecordStoring: Sendable {
     /// 状態の 1 行を読む。まだ無ければ SkyAlbumStoreState.initial
     /// - Throws: 開けない・行を値の型に戻せなければ storeUnreadable。開くときの空き容量の不足は storageFull
@@ -92,6 +147,10 @@ protocol SkyAlbumRecordStoring: Sendable {
     /// - Throws: 開けない・1 行でも値の型に戻せなければ storeUnreadable（飛ばさない。除外が黙って消えるため）。
     ///   開くときの空き容量の不足は storageFull
     func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord]
+    /// 写真ごとの記録の件数（SkyRecordCounts の数え方・タスク 14.1）。状態の行は見ない
+    /// - Throws: 開けない・1 行でも値の型に戻せなければ storeUnreadable（records と同じ。飛ばして数えない）。
+    ///   開くときの空き容量の不足は storageFull
+    func counts() async throws -> SkyRecordCounts
     /// 1 回分の中身を書く。全部が反映されるか、何も反映されない（5.7）
     /// - Throws: 空き容量の不足なら storageFull、開けない・状態の行が複数なら storeUnreadable、ほかは saveFailed。
     ///   どれでも何も反映されていない
@@ -376,6 +435,11 @@ final class CoreDataSkyAlbumRecordStore: SkyAlbumRecordStoring {
 
     func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord] {
         try await performOpened { context in try SkyAlbumRecordQuery.records(filter, in: context) }
+    }
+
+    func counts() async throws -> SkyRecordCounts {
+        // 全部の行を値の型に戻してから数える（1 行でも戻せなければ投げる＝records と同じ厳しさ）
+        try await performOpened { context in try SkyRecordCounts(tallying: SkyAlbumRecordQuery.records(.all, in: context)) }
     }
 
     func commit(_ batch: SkyRecordBatch) async throws {

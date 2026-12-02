@@ -11,6 +11,7 @@
 //    口のコメントに書いた約束と照らして確かめる
 //  - どの確かめにも「わざと壊した作りで赤になる」陽性対照を同じファイルに置く。名前に PositiveControl が付くテストが陽性対照。
 //    陽性対照は、見つけた破れの一覧が壊した所の分とぴったり同じであることも見る。壊した作り（Flawed…）は、このファイルの中だけにある
+//  - タスク14.1 で、偽物の記録の件数（15 節）と、commit の当てる前に呼ぶ処理（16 節）の確かめを足した
 //
 
 import Foundation
@@ -1015,6 +1016,218 @@ final class SkyAlbumFakesTests: XCTestCase {
             problems, expected: ["止めた流れが外れない"], "止めた流れも数える作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 15. 偽物の記録の件数（本物と同じ台本）
+
+    /// 同じ台本を流し、件数の決め事と違う所を集める（空なら同じ）
+    ///
+    /// はじめは 0・書いた記録を判定の区分・確認待ち・アルバムとの関係・未処理の理由ごとに数える・
+    /// 書き換えと取り除きの後に数え直す・消した後は 0。期待の数は手で数えた値（数え方の関数で作らない）
+    private func countsScriptProblems(_ store: any SkyAlbumRecordStoring) async -> [String] {
+        var problems: [String] = []
+        do {
+            if try await store.counts() != .zero {
+                problems.append("はじめの件数が 0 でない")
+            }
+
+            try await store.commit(SkyRecordBatch(upserts: [
+                SkyFixture.record(1, SkyFixture.judged(.sky)),
+                SkyFixture.record(2, SkyFixture.judged(.hold)),
+                SkyFixture.record(3, SkyFixture.judged(.nonSky)),
+                SkyFixture.record(4, SkyFixture.judged(.sky), membership: .added(automatically: false)),
+                SkyFixture.record(5, SkyFixture.judged(.sky), membership: .added(automatically: true)),
+                SkyFixture.record(6, SkyFixture.judged(.hold), membership: .excluded),
+                SkyFixture.record(7, .pending(.iCloudOnly)),
+                SkyFixture.record(8, .pending(.iCloudOnly)),
+                SkyFixture.record(9, .pending(.interrupted)),
+            ]))
+            // 確認待ちは p01（空）と p02（保留）。p04・p05 は追加済み、p06 は除外なので数えない
+            let written = SkyRecordCounts(
+                sky: 3, hold: 2, nonSky: 1, awaitingReview: 2, added: 2, autoAdded: 1, excluded: 1,
+                pending: [.iCloudOnly: 2, .interrupted: 1]
+            )
+            if try await store.counts() != written {
+                problems.append("書いた後の件数が違う")
+            }
+
+            try await store.commit(SkyRecordBatch(
+                upserts: [SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded)],
+                removals: [SkyFixture.photo(5), SkyFixture.photo(7)]
+            ))
+            // p01 が除外になり、確認待ちは p02 だけ。p05（自動で追加済み）と p07（iCloudOnly）が減る
+            let rewritten = SkyRecordCounts(
+                sky: 2, hold: 2, nonSky: 1, awaitingReview: 1, added: 1, autoAdded: 0, excluded: 2,
+                pending: [.iCloudOnly: 1, .interrupted: 1]
+            )
+            if try await store.counts() != rewritten {
+                problems.append("書き換えと取り除きの後の件数が違う")
+            }
+
+            try await store.eraseAll()
+            if try await store.counts() != .zero {
+                problems.append("消した後の件数が 0 でない")
+            }
+        } catch {
+            problems.append("途中で失敗した：\(error)")
+        }
+        return problems
+    }
+
+    func testCountsScriptHoldsOnFakeStore() async {
+        let problems = await countsScriptProblems(FakeSkyRecordStore())
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 本物の記録にも同じ台本を流す（偽物の件数が本物と同じことの突き合わせ）
+    func testCountsScriptHoldsOnRealStore() async {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SkyAlbumFakesTests-\(UUID().uuidString)", isDirectory: true)
+        let store = CoreDataSkyAlbumRecordStore(directory: directory)
+        let problems = await countsScriptProblems(store)
+        // 置き場を外してからフォルダを消す（開いたまま消すと、SQLite が「開いたまま消された」と記録する）
+        await store.close()
+        try? FileManager.default.removeItem(at: directory)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：最初に読んだ件数を使い回す作りでは赤になる
+    func testCountsScriptPositiveControlStaleCountsFails() async {
+        let problems = await countsScriptProblems(FlawedRecordStore(.staleCounts))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["書いた後の件数が違う", "書き換えと取り除きの後の件数が違う"],
+            "件数を使い回す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：0 件の理由も鍵に入れて件数を返す作りでは、4 つの確かめが全部赤になる
+    func testCountsScriptPositiveControlZeroReasonKeysFails() async {
+        let problems = await countsScriptProblems(FlawedRecordStore(.zeroReasonKeys))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["はじめの件数が 0 でない", "書いた後の件数が違う", "書き換えと取り除きの後の件数が違う", "消した後の件数が 0 でない"],
+            "0 件の理由も鍵に入れる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：消去で状態の行だけ初期値に戻し、写真の記録を残す作りでは赤になる
+    func testCountsScriptPositiveControlEraseKeepsRecordsFails() async {
+        let problems = await countsScriptProblems(FlawedRecordStore(.eraseKeepsRecords))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["消した後の件数が 0 でない"],
+            "消去で写真の記録を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 16. 偽物の記録：commit の当てる前に呼ぶ処理
+
+    /// 当てる前に呼ぶ処理の付け方（偽物の記録の setCommitHook か、壊した作りの同じ口）
+    private typealias InstallCommitHook = (FakeSkyRecordStore.CommitHook?) -> Void
+
+    /// 2 つの commit の中身が同じか（SkyRecordBatch は比べる口を持たないので、項目ごとに比べる）
+    private static func sameBatch(_ lhs: SkyRecordBatch, _ rhs: SkyRecordBatch) -> Bool {
+        lhs.upserts == rhs.upserts && lhs.removals == rhs.removals && lhs.state == rhs.state
+    }
+
+    /// commit のたびに処理が 1 回、渡した中身と何回目か（1 から・投げた commit も数える）を受け取り、
+    /// 処理の中ではその commit の中身がまだ入っておらず、処理が返った後には入っている
+    ///
+    /// commit は 3 回（1 回目と 3 回目は通り、2 回目は決めたエラーで投げる）。処理の中では全部の記録を読み、
+    /// commit の直前に読んだ記録と比べる
+    private func commitHookProblems(
+        _ store: any SkyAlbumRecordStoring,
+        base: FakeSkyRecordStore,
+        installHook: InstallCommitHook
+    ) async -> [String] {
+        let first = SkyRecordBatch(upserts: [SkyFixture.record(1, SkyFixture.judged(.sky))])
+        let failing = SkyRecordBatch(upserts: [SkyFixture.record(2, SkyFixture.judged(.hold))])
+        let third = SkyRecordBatch(upserts: [SkyFixture.record(3, SkyFixture.judged(.nonSky))], removals: [SkyFixture.photo(1)])
+        let calls = LockedList<CommitHookCall>()
+        installHook { batch, number in
+            let inside = try? await store.records(.all)
+            calls.append(CommitHookCall(attemptNumber: number, batch: batch, recordsInside: inside))
+        }
+        var problems: [String] = []
+        do {
+            let beforeFirst = try await store.records(.all)
+            try await store.commit(first)
+            let afterFirst = try await store.records(.all)
+
+            let beforeFailing = try await store.records(.all)
+            base.errors.commit = .storageFull
+            if await !Self.throwsError(.storageFull, { try await store.commit(failing) }) {
+                problems.append("決めたエラーで commit が投げない")
+            }
+            base.errors.commit = nil
+
+            let beforeThird = try await store.records(.all)
+            try await store.commit(third)
+            let afterThird = try await store.records(.all)
+
+            let sent = [first, failing, third]
+            let seen = calls.values
+            let calledOncePerCommit = seen.count == sent.count
+                && zip(seen, sent).enumerated().allSatisfy { index, pair in
+                    pair.0.attemptNumber == index + 1 && Self.sameBatch(pair.0.batch, pair.1)
+                }
+            if !calledOncePerCommit {
+                problems.append("処理が commit ごとに 1 回、中身と回数つきで呼ばれない")
+            }
+            if seen.map(\.recordsInside) != [beforeFirst, beforeFailing, beforeThird] {
+                problems.append("処理の中で、その commit の中身がもう入っている")
+            }
+            // 投げた commit は何も当てないので、通った 1 回目と 3 回目だけを見る
+            if afterFirst != first.upserts || afterThird != third.upserts {
+                problems.append("処理が返った後に、その commit の中身が入っていない")
+            }
+        } catch {
+            problems.append("途中で失敗した：\(error)")
+        }
+        return problems
+    }
+
+    func testFakeStoreCommitHookRunsBeforeApplying() async {
+        let base = FakeSkyRecordStore()
+        let problems = await commitHookProblems(base, base: base, installHook: { base.setCommitHook($0) })
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：当てた後で処理を呼ぶ作りでは赤になる
+    func testFakeStoreCommitHookPositiveControlAfterApplyingFails() async {
+        let flawed = FlawedRecordStore(.hookAfterApplying)
+        let problems = await commitHookProblems(flawed, base: flawed.base, installHook: { flawed.setCommitHook($0) })
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["処理の中で、その commit の中身がもう入っている"], "当てた後で呼ぶ作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：何回目かを、投げた commit を数えずに渡す作りでは赤になる
+    func testFakeStoreCommitHookPositiveControlNumbersOnlyAppliedFails() async {
+        let flawed = FlawedRecordStore(.numbersOnlyApplied)
+        let problems = await commitHookProblems(flawed, base: flawed.base, installHook: { flawed.setCommitHook($0) })
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["処理が commit ごとに 1 回、中身と回数つきで呼ばれない"], "投げた commit を数えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：処理を呼んだ後、通る commit を当てずに返る作りでは赤になる
+    func testFakeStoreCommitHookPositiveControlSkipsApplyingFails() async {
+        let flawed = FlawedRecordStore(.skipsApplyingAfterHook)
+        let problems = await commitHookProblems(flawed, base: flawed.base, installHook: { flawed.setCommitHook($0) })
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["処理が返った後に、その commit の中身が入っていない"], "当てずに返る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：決めたエラーを投げずに返る作りでは赤になる
+    func testFakeStoreCommitHookPositiveControlSwallowsErrorFails() async {
+        let flawed = FlawedRecordStore(.swallowsCommitError)
+        let problems = await commitHookProblems(flawed, base: flawed.base, installHook: { flawed.setCommitHook($0) })
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["決めたエラーで commit が投げない"], "エラーを投げずに返る作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 確かめの道具（このファイルの中だけ）
@@ -1050,6 +1263,13 @@ private final class LockedList<Element: Sendable>: @unchecked Sendable {
     }
 }
 
+/// commit の当てる前に呼ぶ処理に来た 1 回分（何回目か・渡された中身・処理の中で読んだ全部の記録〔読めなければ nil〕）
+private struct CommitHookCall: Sendable {
+    let attemptNumber: Int
+    let batch: SkyRecordBatch
+    let recordsInside: [SkyPhotoRecord]?
+}
+
 // MARK: - わざと壊した作り（陽性対照用・このファイルの中だけ）
 
 /// 1 か所だけ壊した記録。壊していない所は偽物の記録（base）へそのまま渡す
@@ -1067,13 +1287,54 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
         case eraseKeepsState
         /// 決めたエラーのとき、当ててから投げる
         case appliesBeforeThrowing
+        /// 最初に呼ばれたときの件数を覚え、その後もずっとそれを返す
+        case staleCounts
+        /// commit の当てる前に呼ぶ処理を、base の commit で当てた後に呼ぶ
+        case hookAfterApplying
+        /// 件数に、0 件の未処理の理由も鍵として入れて返す
+        case zeroReasonKeys
+        /// 消去で状態の行だけ初期値に戻し、写真の記録を残す
+        case eraseKeepsRecords
+        /// commit の当てる前に呼ぶ処理に、何回目かを、当てた commit の数＋1 で渡す（投げた commit を数えない）
+        case numbersOnlyApplied
+        /// commit の当てる前に呼ぶ処理を呼んだ後、決めたエラーなら投げるが、通るときに当てずに返る
+        case skipsApplyingAfterHook
+        /// 決めたエラーを投げずに返る（何も当てない）
+        case swallowsCommitError
     }
 
     let base = FakeSkyRecordStore()
     private let flaw: Flaw
+    private let lock = NSLock()
+    /// 当てた後で呼ぶ・当てずに返る壊し方のときの、当てる前に呼ぶはずの処理
+    private var commitHook: FakeSkyRecordStore.CommitHook?
+    /// 当てずに返る壊し方のときの、commit が呼ばれた回数（投げたものも数える）
+    private var ownAttempts = 0
+    /// 件数を使い回す壊し方のときの、最初に読んだ件数
+    private var rememberedCounts: SkyRecordCounts?
 
     init(_ flaw: Flaw) {
         self.flaw = flaw
+    }
+
+    /// commit の当てる前に呼ぶ処理を置く（当てた後で呼ぶ・当てずに返る壊し方のときは自分で持ち、
+    /// 投げた commit を数えない壊し方のときは、回数を差し替える処理で包んで base に置く）
+    func setCommitHook(_ hook: FakeSkyRecordStore.CommitHook?) {
+        switch flaw {
+        case .hookAfterApplying, .skipsApplyingAfterHook:
+            lock.withLock { commitHook = hook }
+        case .numbersOnlyApplied:
+            guard let hook else {
+                base.setCommitHook(nil)
+                return
+            }
+            let store = base
+            store.setCommitHook { batch, _ in
+                await hook(batch, store.commits.count + 1)
+            }
+        default:
+            base.setCommitHook(hook)
+        }
     }
 
     func loadState() async throws -> SkyAlbumStoreState {
@@ -1083,6 +1344,25 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
     func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord] {
         let records = try await base.records(filter)
         return flaw == .unsortedRecords ? Array(records.reversed()) : records
+    }
+
+    func counts() async throws -> SkyRecordCounts {
+        if flaw == .zeroReasonKeys {
+            var counts = try await base.counts()
+            for reason in SkyPendingReason.allCases where counts.pending[reason] == nil {
+                counts.pending[reason] = 0
+            }
+            return counts
+        }
+        guard flaw == .staleCounts else {
+            return try await base.counts()
+        }
+        if let remembered = lock.withLock({ rememberedCounts }) {
+            return remembered
+        }
+        let counts = try await base.counts()
+        lock.withLock { rememberedCounts = counts }
+        return counts
     }
 
     func commit(_ batch: SkyRecordBatch) async throws {
@@ -1103,12 +1383,48 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
             try await base.commit(batch)
             base.errors.commit = error
             throw error
-        case .unsortedRecords, .eraseKeepsState:
+        case .hookAfterApplying:
+            // base の commit で当ててから（投げたときも）処理を呼ぶ。何回目かは base が数えた回数を使う
+            let outcome: Result<Void, any Error>
+            do {
+                try await base.commit(batch)
+                outcome = .success(())
+            } catch {
+                outcome = .failure(error)
+            }
+            if let hook = lock.withLock({ commitHook }) {
+                await hook(batch, base.commitAttempts)
+            }
+            try outcome.get()
+        case .skipsApplyingAfterHook:
+            // 回数を自分で数えて処理を呼び、決めたエラーなら投げる。通るときは当てずに返る
+            let (attemptNumber, hook) = lock.withLock { () -> (Int, FakeSkyRecordStore.CommitHook?) in
+                ownAttempts += 1
+                return (ownAttempts, commitHook)
+            }
+            if let hook {
+                await hook(batch, attemptNumber)
+            }
+            if let error = base.errors.commit {
+                throw error
+            }
+        case .swallowsCommitError:
+            do {
+                try await base.commit(batch)
+            } catch {
+                // 決めたエラーを投げずに返る（base は投げるときに何も当てていない）
+            }
+        case .unsortedRecords, .eraseKeepsState, .staleCounts, .zeroReasonKeys, .eraseKeepsRecords, .numbersOnlyApplied:
             try await base.commit(batch)
         }
     }
 
     func eraseAll() async throws {
+        if flaw == .eraseKeepsRecords {
+            // 状態の行だけ初期値に戻し、写真の記録は残す
+            try await base.commit(SkyRecordBatch(state: .initial))
+            return
+        }
         guard flaw == .eraseKeepsState else {
             try await base.eraseAll()
             return

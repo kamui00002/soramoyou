@@ -15,7 +15,8 @@
 //    本物の確かめ（破れが空）が XCTExpectFailure の中で赤になることを見る。壊した関数は、各テストのファイルの中に置く
 //    （出荷版に切り替えの旗を置かないため）
 //  - 写真とアルバムの識別子は見本の短い文字列（p01・a01）。ランダムに見える文字列は使わない
-//  - 偽物が持つのは、今ある口だけ（変更履歴の差分・件数・確認待ちなどの絞り込みは、口を足すタスクで偽物にも足す）
+//  - 偽物が持つのは、今ある口だけ（変更履歴の差分・確認待ちなどの絞り込みは、口を足すタスクで偽物にも足す）。
+//    記録の件数（counts）はタスク14.1 で足した（数え方は本物と同じ SkyRecordCounts(tallying:)）
 //
 
 import CoreGraphics
@@ -571,14 +572,22 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
 /// - 同じ識別子の書き換えが重なれば後ろのもの・取り除く写真は書き換えより優先・記録に無い写真の取り除きは何もしない・
 ///   状態を渡さなければ状態を変えない・records は識別子の文字列の順（見本の ASCII の識別子では本物と同じ順）
 /// - 失敗は errors で決める。投げた操作は何も変えない（commit も全部か無しか）
+/// - 件数（counts）は、本物と同じ SkyRecordCounts(tallying:) で今の記録から数える（タスク14.1）
+/// - commit の当てる前に呼ぶ処理（setCommitHook）を置ける（タスク14.1）。処理が返るまで、その commit は何も当てない。
+///   保存を待たせて、係の操作の順を確かめるため。エラーは処理が返った後に見る
 /// - 本物と同じ決め事かは、SkyAlbumFakesTests で同じ台本を本物にも流して比べる
 final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
+    /// commit の当てる前に呼ぶ処理（渡された中身と、何回目の commit か〔1 から・投げたものも数える〕を受け取る）
+    typealias CommitHook = @Sendable (_ batch: SkyRecordBatch, _ attemptNumber: Int) async -> Void
+
     /// 操作ごとに投げるエラー（nil なら投げない）
     struct Errors: Sendable {
         var loadState: SkyAlbumError?
         var records: SkyAlbumError?
         var commit: SkyAlbumError?
         var eraseAll: SkyAlbumError?
+        /// 件数を読むときのエラー（タスク14.1）
+        var counts: SkyAlbumError?
     }
 
     private let lock = NSLock()
@@ -588,6 +597,7 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
     private var committed: [SkyRecordBatch] = []
     private var attempts = 0
     private var bytes: Int64
+    private var commitHook: CommitHook?
 
     /// - Parameters:
     ///   - records: はじめの記録（同じ識別子が重なれば後ろのもの）
@@ -623,6 +633,11 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
         set { lock.withLock { bytes = newValue } }
     }
 
+    /// commit の当てる前に呼ぶ処理を置く（nil で外す）
+    func setCommitHook(_ hook: CommitHook?) {
+        lock.withLock { commitHook = hook }
+    }
+
     // MARK: 記録の口
 
     func loadState() async throws -> SkyAlbumStoreState {
@@ -649,9 +664,25 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
         }
     }
 
-    func commit(_ batch: SkyRecordBatch) async throws {
+    func counts() async throws -> SkyRecordCounts {
         try lock.withLock {
+            if let error = errorsValue.counts {
+                throw error
+            }
+            return SkyRecordCounts(tallying: Array(rows.values))
+        }
+    }
+
+    func commit(_ batch: SkyRecordBatch) async throws {
+        let (attemptNumber, hook) = lock.withLock { () -> (Int, CommitHook?) in
             attempts += 1
+            return (attempts, commitHook)
+        }
+        // 当てる前に呼ぶ（返るまで、この commit は何も当てない）
+        if let hook {
+            await hook(batch, attemptNumber)
+        }
+        try lock.withLock {
             // 投げるときは何も当てない（全部か無しか・5.7）
             if let error = errorsValue.commit {
                 throw error
