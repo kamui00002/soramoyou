@@ -12,6 +12,7 @@
 //  - どの確かめにも「わざと壊した作りで赤になる」陽性対照を同じファイルに置く。名前に PositiveControl が付くテストが陽性対照。
 //    陽性対照は、見つけた破れの一覧が壊した所の分とぴったり同じであることも見る。壊した作り（Flawed…）は、このファイルの中だけにある
 //  - タスク14.1 で、偽物の記録の件数（15 節）と、commit の当てる前に呼ぶ処理（16 節）の確かめを足した
+//  - タスク14.2 で、偽物の記録の置き場の有無（17 節・本物にも流す）と、許可を求めたときに呼ぶ処理（18 節）の確かめを足した
 //
 
 import Foundation
@@ -1228,6 +1229,150 @@ final class SkyAlbumFakesTests: XCTestCase {
             problems, expected: ["決めたエラーで commit が投げない"], "エラーを投げずに返る作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 17. 偽物の記録：置き場があるか（本物と同じ台本・タスク14.2）
+
+    /// 同じ台本を流し、置き場の有無の決め事と違う所を集める（空なら同じ）
+    ///
+    /// はじめは無い・状態の行／件数／記録を読む、または書くと「ある」に変わる・消すと「無い」に戻る。
+    /// 読む・書くの 1 つごとに消して、次の 1 つを「無い」から始める
+    private func storeExistsScriptProblems(_ store: any SkyAlbumRecordStoring) async -> [String] {
+        var problems: [String] = []
+        if await store.storeExists() {
+            problems.append("はじめに置き場がある")
+        }
+        let steps: [(String, () async throws -> Void)] = [
+            ("状態の行を読んだ", { _ = try await store.loadState() }),
+            ("件数を読んだ", { _ = try await store.counts() }),
+            ("記録を読んだ", { _ = try await store.records(.all) }),
+            ("書いた", { try await store.commit(SkyRecordBatch(upserts: [SkyFixture.record(1, SkyFixture.judged(.sky))])) }),
+        ]
+        for (label, step) in steps {
+            do {
+                try await step()
+                if await !store.storeExists() {
+                    problems.append("\(label)後に置き場が無い")
+                }
+                try await store.eraseAll()
+                if await store.storeExists() {
+                    problems.append("\(label)後に消しても置き場が残る")
+                }
+            } catch {
+                problems.append("\(label)ところで途中で失敗した：\(error)")
+            }
+        }
+        return problems
+    }
+
+    func testStoreExistsScriptHoldsOnFakeStore() async {
+        let problems = await storeExistsScriptProblems(FakeSkyRecordStore())
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 本物の記録にも同じ台本を流す（偽物の置き場の有無が本物と同じことの突き合わせ。本物が開かずに見ることも、
+    /// はじめの 1 行で見る）
+    func testStoreExistsScriptHoldsOnRealStore() async {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SkyAlbumFakesTests-\(UUID().uuidString)", isDirectory: true)
+        let store = CoreDataSkyAlbumRecordStore(directory: directory)
+        let problems = await storeExistsScriptProblems(store)
+        // 置き場を外してからフォルダを消す（開いたまま消すと、SQLite が「開いたまま消された」と記録する）
+        await store.close()
+        try? FileManager.default.removeItem(at: directory)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：書いたときだけ置き場ができ、読んでもできない作りでは、読む 3 つが赤になる
+    func testStoreExistsScriptPositiveControlReadsDoNotCreateStoreFails() async {
+        let problems = await storeExistsScriptProblems(FlawedRecordStore(.readsDoNotCreateStore))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["状態の行を読んだ後に置き場が無い", "件数を読んだ後に置き場が無い", "記録を読んだ後に置き場が無い"],
+            "読んでも置き場ができない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：消しても置き場が残る作りでは、消した後の 4 つが赤になる
+    func testStoreExistsScriptPositiveControlEraseKeepsStoreFails() async {
+        let problems = await storeExistsScriptProblems(FlawedRecordStore(.eraseKeepsStore))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: [
+                "状態の行を読んだ後に消しても置き場が残る", "件数を読んだ後に消しても置き場が残る",
+                "記録を読んだ後に消しても置き場が残る", "書いた後に消しても置き場が残る",
+            ],
+            "消しても置き場が残る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：あるかを見るときに置き場を開く作りでは、はじめと消した後の 5 つが赤になる
+    func testStoreExistsScriptPositiveControlCheckOpensFails() async {
+        let problems = await storeExistsScriptProblems(FlawedRecordStore(.existsCheckOpens))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: [
+                "はじめに置き場がある",
+                "状態の行を読んだ後に消しても置き場が残る", "件数を読んだ後に消しても置き場が残る",
+                "記録を読んだ後に消しても置き場が残る", "書いた後に消しても置き場が残る",
+            ],
+            "あるかを見るときに開く作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 18. 偽物の写真ライブラリ：許可を求めたときの処理（タスク14.2）
+
+    /// 本物の偽物の写真ライブラリで確かめる形
+    private static let realPermission: (FakeSkyLibrary) -> PermissionUnderTest = { base in
+        PermissionUnderTest(port: base, installHook: { base.setRequestHook($0) })
+    }
+
+    /// 壊した許可の口で確かめる形
+    private static func flawedPermission(_ flaw: FlawedPermission.Flaw) -> (FakeSkyLibrary) -> PermissionUnderTest {
+        { base in
+            let flawed = FlawedPermission(base: base, flaw: flaw)
+            return PermissionUnderTest(port: flawed, installHook: { flawed.setRequestHook($0) })
+        }
+    }
+
+    /// 未決定で許可を求めると、処理が 1 回呼ばれ、処理の中では許可の状態がもう答え（限定）に変わっている
+    private func requestHookProblems(_ make: (FakeSkyLibrary) -> PermissionUnderTest) async -> [String] {
+        let base = FakeSkyLibrary(authorization: .notDetermined)
+        base.requestResult = .limited
+        let target = make(base)
+        let seen = LockedList<SkyLibraryAuthorization>()
+        target.installHook {
+            seen.append(base.currentStatus())
+        }
+        _ = await target.port.requestFullAccess()
+        var problems: [String] = []
+        if seen.values.count != 1 {
+            problems.append("処理が 1 回だけ呼ばれない")
+        } else if seen.values != [.limited] {
+            problems.append("処理の中で許可の状態がまだ変わっていない")
+        }
+        return problems
+    }
+
+    func testFakeLibraryRequestHookRunsAfterChange() async {
+        let problems = await requestHookProblems(Self.realPermission)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：許可の状態を変える前に処理を呼ぶ作りでは赤になる
+    func testFakeLibraryRequestHookPositiveControlBeforeChangeFails() async {
+        let problems = await requestHookProblems(Self.flawedPermission(.hookBeforeChange))
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["処理の中で許可の状態がまだ変わっていない"], "変える前に呼ぶ作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：処理を呼ばない作りでは赤になる
+    func testFakeLibraryRequestHookPositiveControlSkipsHookFails() async {
+        let problems = await requestHookProblems(Self.flawedPermission(.skipsHook))
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["処理が 1 回だけ呼ばれない"], "処理を呼ばない作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 確かめの道具（このファイルの中だけ）
@@ -1261,6 +1406,12 @@ private final class LockedList<Element: Sendable>: @unchecked Sendable {
     func append(_ item: Element) {
         lock.withLock { items.append(item) }
     }
+}
+
+/// 確かめる許可の口（口と、求めたときに呼ぶ処理の付け方・タスク14.2）
+private struct PermissionUnderTest {
+    let port: any SkyLibraryPermissionProviding
+    let installHook: (FakeSkyLibrary.RequestHook?) -> Void
 }
 
 /// commit の当てる前に呼ぶ処理に来た 1 回分（何回目か・渡された中身・処理の中で読んだ全部の記録〔読めなければ nil〕）
@@ -1301,11 +1452,19 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
         case skipsApplyingAfterHook
         /// 決めたエラーを投げずに返る（何も当てない）
         case swallowsCommitError
+        /// 置き場の有無を自分で持ち、書いたときだけ「ある」にする（読んでも置き場ができない・タスク14.2）
+        case readsDoNotCreateStore
+        /// 置き場の有無を自分で持ち、消しても「無い」に戻さない（タスク14.2）
+        case eraseKeepsStore
+        /// 置き場があるかを見るときに、先に状態の行を読む（置き場を開いてしまう・タスク14.2）
+        case existsCheckOpens
     }
 
     let base = FakeSkyRecordStore()
     private let flaw: Flaw
     private let lock = NSLock()
+    /// 置き場の有無を自分で持つ壊し方のときの、置き場があるか
+    private var ownExists = false
     /// 当てた後で呼ぶ・当てずに返る壊し方のときの、当てる前に呼ぶはずの処理
     private var commitHook: FakeSkyRecordStore.CommitHook?
     /// 当てずに返る壊し方のときの、commit が呼ばれた回数（投げたものも数える）
@@ -1337,16 +1496,25 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
         }
     }
 
+    /// 置き場の有無を自分で持つ壊し方のときに、読んだ・書いたことを残す（読んでもできない壊し方では、読みを残さない）
+    private func noteOpened(byReading: Bool) {
+        guard !(byReading && flaw == .readsDoNotCreateStore) else { return }
+        lock.withLock { ownExists = true }
+    }
+
     func loadState() async throws -> SkyAlbumStoreState {
-        try await base.loadState()
+        noteOpened(byReading: true)
+        return try await base.loadState()
     }
 
     func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord] {
+        noteOpened(byReading: true)
         let records = try await base.records(filter)
         return flaw == .unsortedRecords ? Array(records.reversed()) : records
     }
 
     func counts() async throws -> SkyRecordCounts {
+        noteOpened(byReading: true)
         if flaw == .zeroReasonKeys {
             var counts = try await base.counts()
             for reason in SkyPendingReason.allCases where counts.pending[reason] == nil {
@@ -1366,6 +1534,7 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
     }
 
     func commit(_ batch: SkyRecordBatch) async throws {
+        noteOpened(byReading: false)
         switch flaw {
         case .earlierUpsertWins:
             try await base.commit(SkyRecordBatch(upserts: batch.upserts.reversed(), removals: batch.removals, state: batch.state))
@@ -1414,7 +1583,8 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
             } catch {
                 // 決めたエラーを投げずに返る（base は投げるときに何も当てていない）
             }
-        case .unsortedRecords, .eraseKeepsState, .staleCounts, .zeroReasonKeys, .eraseKeepsRecords, .numbersOnlyApplied:
+        case .unsortedRecords, .eraseKeepsState, .staleCounts, .zeroReasonKeys, .eraseKeepsRecords, .numbersOnlyApplied,
+             .readsDoNotCreateStore, .eraseKeepsStore, .existsCheckOpens:
             try await base.commit(batch)
         }
     }
@@ -1427,6 +1597,10 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
         }
         guard flaw == .eraseKeepsState else {
             try await base.eraseAll()
+            // 置き場の有無を自分で持つ壊し方のとき（消しても残す壊し方では戻さない）
+            if flaw != .eraseKeepsStore {
+                lock.withLock { ownExists = false }
+            }
             return
         }
         let ids = try await base.records(.all).map(\.id)
@@ -1435,6 +1609,60 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
 
     func storageBytes() async -> Int64 {
         await base.storageBytes()
+    }
+
+    func storeExists() async -> Bool {
+        switch flaw {
+        case .readsDoNotCreateStore, .eraseKeepsStore:
+            return lock.withLock { ownExists }
+        case .existsCheckOpens:
+            // 見る前に読んでしまう（読みが置き場を作る）
+            _ = try? await base.loadState()
+            return await base.storeExists()
+        default:
+            return await base.storeExists()
+        }
+    }
+}
+
+/// 1 か所だけ壊した許可の口（タスク14.2）。許可を求めたときに呼ぶ処理を自分で持ち、許可の状態は偽物の写真ライブラリ（base）で変える
+private final class FlawedPermission: SkyLibraryPermissionProviding, @unchecked Sendable {
+    enum Flaw {
+        /// 許可の状態を変える前に処理を呼ぶ
+        case hookBeforeChange
+        /// 処理を呼ばない
+        case skipsHook
+    }
+
+    private let base: FakeSkyLibrary
+    private let flaw: Flaw
+    private let lock = NSLock()
+    private var hook: FakeSkyLibrary.RequestHook?
+
+    init(base: FakeSkyLibrary, flaw: Flaw) {
+        self.base = base
+        self.flaw = flaw
+    }
+
+    func setRequestHook(_ hook: FakeSkyLibrary.RequestHook?) {
+        lock.withLock { self.hook = hook }
+    }
+
+    func currentStatus() -> SkyLibraryAuthorization {
+        base.currentStatus()
+    }
+
+    func requestFullAccess() async -> SkyLibraryAuthorization {
+        switch flaw {
+        case .hookBeforeChange:
+            let installed = lock.withLock { self.hook }
+            if let installed {
+                await installed()
+            }
+            return await base.requestFullAccess()
+        case .skipsHook:
+            return await base.requestFullAccess()
+        }
     }
 }
 

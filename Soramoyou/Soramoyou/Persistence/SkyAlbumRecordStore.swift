@@ -18,6 +18,7 @@
 //  - 消去は、読めない記録でも置き場を外してからフォルダごと消す（3.9）。容量の目安は開かずに数える（12.9）
 //  - 件数（counts）はタスク 14.1 で足した。全部の行を値の型に戻してから数える（records と同じ厳しさ）。
 //    残りの絞り込みは、使うタスク（15.3）で足す
+//  - 状態の行の「最後に読んだ許可の状態」と、置き場があるかを開かずに見る口（storeExists）は、タスク14.2 で足した
 //
 
 import CoreData
@@ -47,6 +48,9 @@ struct SkyAlbumStoreState: Equatable, Sendable {
     /// 本機能が書き込んだ前後の印（10.11）。段階1は残すだけで、段階2の差分で使う
     var pendingSelfWrites: [SkySelfWriteWindow]
     var initialScanCompleted: Bool
+    /// 最後に読んだ全写真の許可の状態（タスク14.2）。起動をまたいで、許可の状態が変わったかを比べる基準。
+    /// nil はまだ読んでいない。ON の保存・ON の間の復帰・許可を求めた後に書く（OFF の間は書かない）
+    var lastSeenAuthorization: SkyLibraryAuthorization?
 
     /// 記録が無いときの状態（全部 OFF・nil・空）
     static let initial = SkyAlbumStoreState(
@@ -161,6 +165,9 @@ protocol SkyAlbumRecordStoring: Sendable {
     func eraseAll() async throws
     /// 置き場のファイルの大きさの合計（12.9）。置き場を開かずに数える。置き場が無ければ 0
     func storageBytes() async -> Int64
+    /// 置き場があるか（タスク14.2）。置き場を開かずに見る（本機能を使ったことのない端末で、起動・復帰のたびに
+    /// 空の置き場を作らないため）。読む・数える・書くと置き場ができ、消去で無くなる。容量の目安を数えても、できない
+    func storeExists() async -> Bool
 }
 
 // MARK: - モデル（コードで定義）
@@ -197,6 +204,7 @@ enum SkyAlbumRecordModel {
         static let albumID = "albumID"
         static let changeToken = "changeToken"
         static let pendingSelfWrites = "pendingSelfWrites"
+        static let lastSeenAuthorization = "lastSeenAuthorization"
     }
 
     /// 本物が使うモデル（1 つだけ作って使い回す）
@@ -243,6 +251,9 @@ enum SkyAlbumRecordModel {
             attribute(StateKey.changeToken, .binaryDataAttributeType, optional: true),
             // 書き込みの窓の一覧を固めたバイト（SkyAlbumRecordCoding.encodeWindows）
             attribute(StateKey.pendingSelfWrites, .binaryDataAttributeType, optional: false),
+            // 最後に読んだ許可の状態（SkyLibraryAuthorization の名前の文字列・タスク14.2）。まだ読んでいなければ無い。
+            // 省ける属性を足すだけなので、前のモデルの置き場は自動で移せる（タスク9.2 の確かめ13 と同じ形）
+            attribute(StateKey.lastSeenAuthorization, .stringAttributeType, optional: true),
         ]
 
         let model = NSManagedObjectModel()
@@ -495,6 +506,13 @@ final class CoreDataSkyAlbumRecordStore: SkyAlbumRecordStoring {
         return await context.perform { SkyAlbumRecordFiles.totalBytes(in: directory) }
     }
 
+    func storeExists() async -> Bool {
+        let directory = directory
+        // 開かずに、フォルダがあるかだけを見る（主のファイルが無く付属のファイルだけ残る形も「ある」＝開いて読めない記録にする）。
+        // 列の中で見るのは、消去の途中を見ないため
+        return await context.perform { FileManager.default.fileExists(atPath: directory.path) }
+    }
+
     /// 置き場を外す（消さない）。次に使うときにまた開く
     func close() async {
         let context = context
@@ -742,6 +760,7 @@ enum SkyAlbumRecordCoding {
         row.setValue(state.albumID?.rawValue, forKey: Key.albumID)
         row.setValue(state.changeToken?.archived, forKey: Key.changeToken)
         try row.setValue(encodeWindows(state.pendingSelfWrites), forKey: Key.pendingSelfWrites)
+        row.setValue(state.lastSeenAuthorization?.rawValue, forKey: Key.lastSeenAuthorization)
     }
 
     static func state(from row: NSManagedObject) throws -> SkyAlbumStoreState {
@@ -754,12 +773,24 @@ enum SkyAlbumRecordCoding {
         else {
             throw SkyAlbumError.storeUnreadable
         }
+        // 最後に読んだ許可の状態：無ければ nil（まだ読んでいない）。知らない文字列は nil にせず読めない記録にする
+        // （nil にすると「基準なし」として書き直され、黙って基準が消えるため）
+        let lastSeenAuthorization: SkyLibraryAuthorization?
+        if let rawAuthorization = row.value(forKey: Key.lastSeenAuthorization) as? String {
+            guard let authorization = SkyLibraryAuthorization(rawValue: rawAuthorization) else {
+                throw SkyAlbumError.storeUnreadable
+            }
+            lastSeenAuthorization = authorization
+        } else {
+            lastSeenAuthorization = nil
+        }
         return try SkyAlbumStoreState(
             settings: SkyAlbumSettings(isEnabled: isEnabled, isAutoAddEnabled: isAutoAddEnabled),
             albumID: (row.value(forKey: Key.albumID) as? String).map(SkyAlbumID.init(rawValue:)),
             changeToken: (row.value(forKey: Key.changeToken) as? Data).map(SkyChangeToken.init(archived:)),
             pendingSelfWrites: decodeWindows(windowsData),
-            initialScanCompleted: initialScanCompleted
+            initialScanCompleted: initialScanCompleted,
+            lastSeenAuthorization: lastSeenAuthorization
         )
     }
 

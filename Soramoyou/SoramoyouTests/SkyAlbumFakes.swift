@@ -203,7 +203,8 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
 /// - 許可は 1 つの状態。全写真（authorized）でなければ、どの口も口のコメントのとおりに止める。
 ///   投げる口は permissionInsufficient(今の状態)、判定用の画像は failed(permissionInsufficient(今の状態))、縮小画像は nil。
 ///   空の集合・nil・空の配列に直さない。止めた口は何も変えない
-/// - 許可を求めると、まだ決めていない（notDetermined）ときだけ requestResult になる（OS と同じく、決めた後は聞き直さない）
+/// - 許可を求めると、まだ決めていない（notDetermined）ときだけ requestResult になる（OS と同じく、決めた後は聞き直さない）。
+///   求めたときに呼ぶ処理（setRequestHook）を置ける。許可の状態を変えた後・答えを返す前に呼び、返るまで答えを返さない（タスク14.2）
 /// - 写真は新しい順の並び。スキャンの対象は、範囲を呼び出しに残すだけで絞らずに今の並びを返す
 ///   （範囲で絞るのは本物の窓口の仕事で、タスク 8.2 で確かめた）
 /// - 判定用の画像は写真ごとに別の画像を作って覚える。FakeSkyClassifier が画像から写真を引き当てる（呼ばれた順に頼らない）
@@ -217,6 +218,9 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
 {
     /// 取り出しの前に呼ぶ処理（何枚目か〔1 から〕と写真を受け取る）。許可を下げる・写真を消すなどを、その 1 枚に効かせる
     typealias ImageFetchHook = @Sendable (_ photo: SkyPhotoID, _ fetchNumber: Int) async -> Void
+    /// 許可を求めたときに呼ぶ処理（タスク14.2）。許可の状態を変えた後・答えを返す前に呼ぶ。
+    /// OS の許可の画面が閉じて復帰が来るのを、答えが返る前に起こすため
+    typealias RequestHook = @Sendable () async -> Void
 
     /// わざと失敗させる設定（使う側のテストが決める）
     struct Failures: Sendable {
@@ -253,6 +257,7 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     private var photoByImage: [ObjectIdentifier: SkyPhotoID] = [:]
     private var imageFetchCount = 0
     private var imageFetchHook: ImageFetchHook?
+    private var requestHook: RequestHook?
     private var log: [FakeSkyLibraryCall] = []
 
     /// - Parameters:
@@ -291,6 +296,11 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// 判定用の画像を取り出す前に呼ぶ処理（nil で外す）
     func setImageFetchHook(_ hook: ImageFetchHook?) {
         lock.withLock { imageFetchHook = hook }
+    }
+
+    /// 許可を求めたときに呼ぶ処理（nil で外す）
+    func setRequestHook(_ hook: RequestHook?) {
+        lock.withLock { requestHook = hook }
     }
 
     /// 新しい写真を撮った（並びの先頭＝いちばん新しい側に、渡した順で足す）。印を進める
@@ -377,13 +387,18 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     }
 
     func requestFullAccess() async -> SkyLibraryAuthorization {
-        lock.withLock {
+        let (answer, hook) = lock.withLock { () -> (SkyLibraryAuthorization, RequestHook?) in
             log.append(.requestFullAccess)
             if state == .notDetermined {
                 state = requestResultValue
             }
-            return state
+            return (state, requestHook)
         }
+        // 許可の状態を変えた後・答えを返す前に呼ぶ（鍵は放してから待つ）
+        if let hook {
+            await hook()
+        }
+        return answer
     }
 
     // MARK: 読み取りの口
@@ -575,6 +590,9 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
 /// - 件数（counts）は、本物と同じ SkyRecordCounts(tallying:) で今の記録から数える（タスク14.1）
 /// - commit の当てる前に呼ぶ処理（setCommitHook）を置ける（タスク14.1）。処理が返るまで、その commit は何も当てない。
 ///   保存を待たせて、係の操作の順を確かめるため。エラーは処理が返った後に見る
+/// - 置き場があるか（storeExists・タスク14.2）：本物は読む・数える・書くと置き場のフォルダを作り（投げたときも、開く段で作る）、
+///   消去でフォルダごと消す。偽物も同じく、状態の行・記録・件数を読む・commit で「ある」に変わり、消去で「無い」に戻る。
+///   容量の目安を数えても変わらない。はじめの値は init で決める（決めなければ、状態の行が初期値でないか記録があれば「ある」）
 /// - 本物と同じ決め事かは、SkyAlbumFakesTests で同じ台本を本物にも流して比べる
 final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
     /// commit の当てる前に呼ぶ処理（渡された中身と、何回目の commit か〔1 から・投げたものも数える〕を受け取る）
@@ -598,15 +616,20 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
     private var attempts = 0
     private var bytes: Int64
     private var commitHook: CommitHook?
+    private var exists: Bool
 
     /// - Parameters:
     ///   - records: はじめの記録（同じ識別子が重なれば後ろのもの）
     ///   - state: はじめの状態
     ///   - storageBytes: 容量の目安として返す値
-    init(records: [SkyPhotoRecord] = [], state: SkyAlbumStoreState = .initial, storageBytes: Int64 = 0) {
+    ///   - storeExists: はじめに置き場があるか（nil なら、状態の行が初期値でないか記録があれば「ある」）
+    init(
+        records: [SkyPhotoRecord] = [], state: SkyAlbumStoreState = .initial, storageBytes: Int64 = 0, storeExists: Bool? = nil
+    ) {
         rows = SkyFixture.index(records)
         stateValue = state
         bytes = storageBytes
+        exists = storeExists ?? (state != .initial || !records.isEmpty)
     }
 
     // MARK: 準備と確かめ（テストが読む・変える）
@@ -642,6 +665,8 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
 
     func loadState() async throws -> SkyAlbumStoreState {
         try lock.withLock {
+            // 本物は開く段で置き場を作る（投げるときも）
+            exists = true
             if let error = errorsValue.loadState {
                 throw error
             }
@@ -651,6 +676,7 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
 
     func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord] {
         try lock.withLock {
+            exists = true
             if let error = errorsValue.records {
                 throw error
             }
@@ -666,6 +692,7 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
 
     func counts() async throws -> SkyRecordCounts {
         try lock.withLock {
+            exists = true
             if let error = errorsValue.counts {
                 throw error
             }
@@ -676,6 +703,8 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
     func commit(_ batch: SkyRecordBatch) async throws {
         let (attemptNumber, hook) = lock.withLock { () -> (Int, CommitHook?) in
             attempts += 1
+            // 本物は当てる前に開く（置き場を作る）
+            exists = true
             return (attempts, commitHook)
         }
         // 当てる前に呼ぶ（返るまで、この commit は何も当てない）
@@ -707,13 +736,18 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
             }
             rows = [:]
             stateValue = .initial
-            // 本物は置き場のフォルダごと消すので、消した後の容量は 0
+            // 本物は置き場のフォルダごと消すので、消した後の容量は 0 で、置き場も無い
             bytes = 0
+            exists = false
         }
     }
 
     func storageBytes() async -> Int64 {
         lock.withLock { bytes }
+    }
+
+    func storeExists() async -> Bool {
+        lock.withLock { exists }
     }
 }
 

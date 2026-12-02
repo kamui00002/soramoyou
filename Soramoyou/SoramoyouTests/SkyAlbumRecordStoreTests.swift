@@ -2,7 +2,7 @@
 //  SkyAlbumRecordStoreTests.swift ⭐️
 //  SoramoyouTests
 //
-//  空写真の自動アルバムの端末の記録のテスト（Kiro sky-photo-auto-album タスク 9.1・9.2）
+//  空写真の自動アルバムの端末の記録のテスト（Kiro sky-photo-auto-album タスク 9.1・9.2。確かめ 20 はタスク14.2）
 //
 //  - 記録は、確かめごとの一時フォルダの SQLite に置き、終わったら置き場を外してからフォルダを消す
 //    （開いたまま消すと、SQLite が「開いたまま消された」と記録する）。写真ライブラリと本物の置き場には触れない
@@ -147,6 +147,7 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         let stateProperties = Set(state.map { Array($0.propertiesByName.keys) } ?? [])
         let expectedState: Set<String> = [
             "isEnabled", "isAutoAddEnabled", "initialScanCompleted", "albumID", "changeToken", "pendingSelfWrites",
+            "lastSeenAuthorization",
         ]
         if stateProperties != expectedState { problems.append("状態: 項目の一覧がちがう") }
         let constraints = (photo?.uniquenessConstraints ?? []).map { $0.compactMap { $0 as? String } }
@@ -638,6 +639,45 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         return problems
     }
 
+    // MARK: - 確かめ 20：最後に読んだ許可の状態（タスク14.2）
+
+    /// 許可の 5 つの状態と「まだ読んでいない」（nil）を 1 つずつ書いて置き場を外し、開き直して読み、書いた状態と同じかを見る。
+    /// 知らない文字列を置き場に直に書くと、読むのが storeUnreadable になるか（nil にしない）を見る
+    private func lastSeenViolations(_ open: @escaping Opener) async -> [String] {
+        await Self.withScratch { scratch in
+            let open = scratch.tracking(open)
+            var problems: [String] = []
+            let values: [SkyLibraryAuthorization?] = [.notDetermined, .restricted, .denied, .limited, .authorized, nil]
+            for value in values {
+                let label = value?.rawValue ?? "nil"
+                let directory = scratch.directory()
+                var written = Self.baseState
+                written.lastSeenAuthorization = value
+                do {
+                    try await Self.writeAndClose(SkyRecordBatch(state: written), with: open, in: directory)
+                    let read = try await open(directory).loadState()
+                    if read != written { problems.append("\(label): 開き直すと違う") }
+                } catch {
+                    problems.append("\(label): 途中で失敗した: \(error)")
+                }
+            }
+            let unknown = scratch.directory()
+            do {
+                try await Self.writeRawRow(in: unknown, entity: SkyAlbumRecordModel.stateEntityName) { row in
+                    try SkyAlbumRecordCoding.write(Self.baseState, to: row)
+                    row.setValue("bogus", forKey: StateKey.lastSeenAuthorization)
+                }
+                let store = try open(unknown)
+                if await !Self.throwsUnreadable({ _ = try await store.loadState() }) {
+                    problems.append("知らない許可の状態で storeUnreadable を投げなかった")
+                }
+            } catch {
+                problems.append("知らない許可の状態の用意で途中で失敗した: \(error)")
+            }
+            return problems
+        }
+    }
+
     // MARK: - 確かめ 19：本物の置き場の形（10.13）
 
     /// 置き場が Library/Application Support/SkyAlbum/ のフォルダか（作らずに、道の形だけを見る）
@@ -750,6 +790,11 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         XCTAssertEqual(Self.directoryViolations(SkyAlbumRecordFiles.defaultDirectory), [])
     }
 
+    func testLastSeenAuthorizationSurvivesReopenAndUnknownIsUnreadable() async {
+        let problems = await lastSeenViolations(Self.openReal)
+        XCTAssertEqual(problems, [])
+    }
+
     // MARK: - 陽性対照（開き直し）
 
     /// 陽性対照 R1：自動で加えた印を落とす写し方
@@ -781,7 +826,8 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         let problems = await reopenViolations(Self.brokenOpener(memoryOnly: true))
         let expected = ["記録の数がちがう"]
             + Self.sampleRecords.map { "\($0.id.rawValue): 記録が無い" }
-            + ["状態: 設定がちがう", "状態: アルバムIDがちがう", "状態: 変更履歴の印がちがう", "状態: 書き込みの窓がちがう", "状態: 初回スキャン済みがちがう"]
+            + ["状態: 設定がちがう", "状態: アルバムIDがちがう", "状態: 変更履歴の印がちがう", "状態: 書き込みの窓がちがう", "状態: 初回スキャン済みがちがう",
+               "状態: 最後に読んだ許可がちがう"]
         expectViolations(problems, expected)
     }
 
@@ -1185,6 +1231,28 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         expectViolations(problems, ["開くときの空き不足が storageFull でない"])
     }
 
+    // MARK: - 陽性対照（最後に読んだ許可の状態・タスク14.2）
+
+    /// 陽性対照 L1：最後に読んだ許可の状態を書かない写し方（保存の前に nil に戻す）では、5 つの状態が全部赤になる
+    func testLastSeenPositiveControlL1DropsOnWrite() async {
+        let open = Self.brokenOpener { store in
+            store.corruptBeforeSave = Self.corruptStateRows { row in
+                row.setValue(nil, forKey: StateKey.lastSeenAuthorization)
+            }
+        }
+        let problems = await lastSeenViolations(open)
+        expectViolations(problems, [
+            "notDetermined: 開き直すと違う", "restricted: 開き直すと違う", "denied: 開き直すと違う",
+            "limited: 開き直すと違う", "authorized: 開き直すと違う",
+        ])
+    }
+
+    /// 陽性対照 L2：知らない許可の状態を、まだ読んでいない（nil）として読む作りでは赤になる
+    func testLastSeenPositiveControlL2UnknownAsNil() async {
+        let problems = await lastSeenViolations(Self.brokenOpener { $0.unknownAuthorizationAsNil = true })
+        expectViolations(problems, ["知らない許可の状態で storeUnreadable を投げなかった"])
+    }
+
     // MARK: - 陽性対照（本物の置き場の形）
 
     /// 陽性対照 H1：Caches に置く作り（消されうる場所）
@@ -1467,6 +1535,7 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         if state.changeToken != expected.changeToken { problems.append("状態: 変更履歴の印がちがう") }
         if state.pendingSelfWrites != expected.pendingSelfWrites { problems.append("状態: 書き込みの窓がちがう") }
         if state.initialScanCompleted != expected.initialScanCompleted { problems.append("状態: 初回スキャン済みがちがう") }
+        if state.lastSeenAuthorization != expected.lastSeenAuthorization { problems.append("状態: 最後に読んだ許可がちがう") }
         return problems
     }
 
@@ -1528,7 +1597,8 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
                 ids: [SkyPhotoID(rawValue: "rec-hold")]
             ),
         ],
-        initialScanCompleted: true
+        initialScanCompleted: true,
+        lastSeenAuthorization: .limited
     )
 
     /// 失敗の確かめの、前もって書いておく中身
@@ -1608,6 +1678,8 @@ private final class BrokenRecordStore: TestRecordStore, @unchecked Sendable {
     var writesInitialStateWhenNil = false
     var skipsUnreadableRows = false
     var emptiesUnreadableWindows = false
+    /// 知らない許可の状態を、まだ読んでいない（nil）として読む（陽性対照 L2）
+    var unknownAuthorizationAsNil = false
     var ignoresFilter = false
     var reversesOrder = false
 
@@ -1632,6 +1704,13 @@ private final class BrokenRecordStore: TestRecordStore, @unchecked Sendable {
             defer { context.reset() }
             let rows = try SkyAlbumRecordQuery.stateRows(in: context)
             guard let row = rows.first else { return stateWhenEmpty }
+            if unknownAuthorizationAsNil,
+               let raw = row.value(forKey: SkyAlbumRecordModel.StateKey.lastSeenAuthorization) as? String,
+               SkyLibraryAuthorization(rawValue: raw) == nil
+            {
+                // 知らない値を、まだ読んでいない（nil）に直してから読む（保存しないので、置き場は変わらない）
+                row.setValue(nil, forKey: SkyAlbumRecordModel.StateKey.lastSeenAuthorization)
+            }
             guard emptiesUnreadableWindows else { return try SkyAlbumRecordQuery.state(in: context) }
             // 戻せない窓を、空の一覧にして読む
             let windows = (row.value(forKey: SkyAlbumRecordModel.StateKey.pendingSelfWrites) as? Data)
@@ -1742,6 +1821,11 @@ private final class BrokenRecordStore: TestRecordStore, @unchecked Sendable {
                 try? coordinator.remove(store)
             }
         }
+    }
+
+    /// 本物と同じ見方（開かずに、フォルダがあるかだけを見る）
+    func storeExists() async -> Bool {
+        await context.perform { [self] in FileManager.default.fileExists(atPath: directory.path) }
     }
 
     /// 本物と同じ消し方（文脈を空にし、置き場を外してからフォルダごと消す）

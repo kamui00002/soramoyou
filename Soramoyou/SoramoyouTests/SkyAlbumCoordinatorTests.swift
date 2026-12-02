@@ -2,14 +2,18 @@
 //  SkyAlbumCoordinatorTests.swift ⭐️
 //  SoramoyouTests
 //
-//  空写真の自動アルバムの係（本機能の状態と ON・OFF）のテスト（Kiro sky-photo-auto-album タスク14.1・要件16.10）
+//  空写真の自動アルバムの係のテスト（Kiro sky-photo-auto-album タスク14.1 の状態と ON・OFF、
+//  タスク14.2 の許可を求める流れと復帰・要件16.10）
 //
 //  - 決め方の表：状態の行の読みの結果と許可の状態から、状態（か「件数を読む」）を決める関数を、表の形で確かめる
 //  - 件数の表：記録の並びから件数を数える決まり（SkyRecordCounts(tallying:)）を、表の形で確かめる
 //  - 係の台本：偽物の写真ライブラリ（許可の口と読み取りの口を兼ねる）・偽物の記録・本物のスキャン（偽物の部品で組む）で場面を組み、
 //    係に流す。場面ごとに見る項目は 5 つ：状態（最後の state）／記録（反映した commit の状態の並び・commit を試みた回数・
-//    場面の後の状態の行と写真の記録）／呼び出し（偽物のライブラリに来た呼び出しの全部）／計測（送ったイベントの並び）／
-//    スキャン（スキャンを走らせた場面だけ・最後の段階）
+//    場面の後の状態の行と写真の記録・場面の後に置き場があるか）／呼び出し（偽物のライブラリに来た呼び出しの全部）／
+//    計測（送ったイベントの並び）／スキャン（スキャンを走らせた場面だけ・最後の段階）
+//  - 場面は 3 組：E1〜E16（タスク14.1）・A1〜A10（復帰・タスク14.2）・Q1〜Q8（説明の「続ける」・タスク14.2）。
+//    復帰の場面は、復帰の処理が返した Task の終わりを待つ（読み直しの口で待つと、表示を合わせたのが読み直しの側になるため）。
+//    起動をまたぐ場面は、同じ記録・写真ライブラリ・計測の記録で係を作り直す
 //  - 破れの文は「場面・項目：期待と違う」。本物では破れが空になることを見る（SkyRuleTable.holdProblems を通す）
 //  - 陽性対照は SkyAlbumCoordinatorPositiveControlTests。壊した係・壊した決め方・壊した数え方は、そちらのファイルの中だけに置く
 //  - 期待は直に書く（係や規則と同じ計算で作らない）。写真とアルバムの識別子は見本（p01・a01）
@@ -34,6 +38,11 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     var state: SkyAlbumFeatureState { get }
     func reloadState() async
     func setEnabled(_ enabled: Bool) async
+    /// 復帰の処理（タスク14.2）。並べた確かめ直しの Task を返す（テストはこれで終わりを待つ）
+    @discardableResult
+    func handleBecameActive() -> Task<Void, Never>
+    /// 説明の「続ける」（タスク14.2）
+    func requestPermissionFromExplanation() async
 }
 
 extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {}
@@ -112,6 +121,20 @@ final class SkyAlbumCoordinatorSignal: @unchecked Sendable {
     }
 }
 
+/// 許可を求めたときの処理の中で並べた、復帰の確かめ直しの Task を覚える（求める操作が返った後に、その終わりを待つため）
+private final class SkyAlbumCoordinatorTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Task<Void, Never>?
+
+    func set(_ task: Task<Void, Never>) {
+        lock.withLock { stored = task }
+    }
+
+    var task: Task<Void, Never>? {
+        lock.withLock { stored }
+    }
+}
+
 /// スキャンの流れの最後の段階を覚える
 private final class SkyAlbumCoordinatorPhaseBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -145,6 +168,17 @@ enum SkyAlbumCoordinatorStep: Equatable {
     case offDuringScan(failsSave: Bool)
     /// ON の保存（1 回目の commit）を待たせている間に OFF を呼び、OFF が終わるか上限がたったら放す
     case offWhileOnSaveHeld
+    /// 復帰の処理を呼び、返った確かめ直しの Task の終わりを待つ（タスク14.2）
+    case becameActive
+    /// 説明の「続ける」を呼ぶ（タスク14.2）
+    case requestPermission
+    /// 「続ける」の求めが返る前に復帰する（タスク14.2）。許可を求めたときの処理（許可の状態を変えた後）の中で復帰の処理を呼び、
+    /// その確かめ直しが終わるか上限がたったら放す。求める操作が返った後に、確かめ直しの終わりも待つ
+    case becameActiveDuringRequest
+    /// 利用者が設定アプリで許可の状態を変えた（偽物の写真ライブラリの許可を変える・タスク14.2）
+    case setAuthorization(SkyLibraryAuthorization)
+    /// 係を作り直す（アプリが終了させられ、起動し直したことを表す。記録・写真ライブラリ・計測の記録はそのまま・タスク14.2）
+    case relaunch
 }
 
 /// 場面の後の記録の様子
@@ -159,18 +193,22 @@ struct SkyAlbumCoordinatorRecordTrace: Equatable {
     let state: SkyAlbumStoreState?
     /// 場面の後の写真の記録（識別子の順。読めなければ nil）
     let records: [SkyPhotoRecord]?
+    /// 場面の後に置き場があるか（タスク14.2。読む・書くと置き場ができるので、係が置き場を開いたかがここで分かる）
+    let storeExists: Bool
 
     /// 偽物の記録から写し取る
     ///
+    /// 置き場があるかは、状態と記録を読む前に写し取る（このテストが読むと置き場ができるため）。
     /// 場面の後の状態と記録は、場面で決めたエラーを外してから読む（場面は終わっているので、外しても結果は変わらない）
     static func of(_ store: FakeSkyRecordStore) async -> SkyAlbumCoordinatorRecordTrace {
         let commits = store.commits
         let attempts = store.commitAttempts
+        let exists = await store.storeExists()
         store.errors = FakeSkyRecordStore.Errors()
         let state = try? await store.loadState()
         let records = try? await store.records(.all)
         return SkyAlbumCoordinatorRecordTrace(
-            writtenStates: commits.map(\.state), commitAttempts: attempts, state: state, records: records
+            writtenStates: commits.map(\.state), commitAttempts: attempts, state: state, records: records, storeExists: exists
         )
     }
 }
@@ -208,6 +246,10 @@ struct SkyAlbumCoordinatorScene {
     let records: [SkyPhotoRecord]
     /// 偽物の記録に決めておくエラー
     let errors: FakeSkyRecordStore.Errors
+    /// はじめに置き場があるか（nil なら、状態の行が初期値でないか記録があれば「ある」・タスク14.2）
+    var storeExists: Bool?
+    /// 許可を求めたときの答え（まだ決めていないときだけ使う・タスク14.2）
+    var requestResult: SkyLibraryAuthorization = .authorized
     /// 係に流す手（順に）
     let steps: [SkyAlbumCoordinatorStep]
     let expected: SkyAlbumCoordinatorExpectation
@@ -261,14 +303,29 @@ enum SkyAlbumCoordinatorScript {
 
     // MARK: 見本の値
 
-    /// 記録が無い端末の状態の行に、ON だけを立てたもの
+    /// 記録が無い端末の状態の行に、ON だけを立てたもの（基準はまだ無い）
     static let enabledInitial = SkyAlbumStoreState(
         settings: SkyAlbumSettings(isEnabled: true, isAutoAddEnabled: false),
         albumID: nil, changeToken: nil, pendingSelfWrites: [], initialScanCompleted: false
     )
 
+    /// 記録が無い端末の状態の行に、ON と基準（最後に読んだ許可の状態）を立てたもの（タスク14.2）
+    static func on(_ lastSeen: SkyLibraryAuthorization?) -> SkyAlbumStoreState {
+        var state = enabledInitial
+        state.lastSeenAuthorization = lastSeen
+        return state
+    }
+
+    /// 記録が無い端末の状態の行（OFF）に、基準だけを立てたもの（タスク14.2。ON の後に OFF にした形）
+    static func off(_ lastSeen: SkyLibraryAuthorization?) -> SkyAlbumStoreState {
+        var state = SkyAlbumStoreState.initial
+        state.lastSeenAuthorization = lastSeen
+        return state
+    }
+
     /// 初回スキャン済みで、アルバムの ID・変更履歴の印・書き込みの窓・自動追加の設定がそろった状態の行
-    static func full(enabled: Bool) -> SkyAlbumStoreState {
+    /// - Parameter lastSeen: 基準（最後に読んだ許可の状態・タスク14.2）。既定は無し
+    static func full(enabled: Bool, lastSeen: SkyLibraryAuthorization? = nil) -> SkyAlbumStoreState {
         SkyAlbumStoreState(
             settings: SkyAlbumSettings(isEnabled: enabled, isAutoAddEnabled: true),
             albumID: SkyFixture.album(1),
@@ -280,7 +337,8 @@ enum SkyAlbumCoordinatorScript {
                     ids: [SkyFixture.photo(5)]
                 ),
             ],
-            initialScanCompleted: true
+            initialScanCompleted: true,
+            lastSeenAuthorization: lastSeen
         )
     }
 
@@ -307,10 +365,14 @@ enum SkyAlbumCoordinatorScript {
     static let fetchP01 = FakeSkyLibraryCall.classificationImage(SkyFixture.photo(1), longSide: 768, acceptsDegraded: false)
 
     /// 記録の様子の期待を作る
+    /// - Parameter exists: 場面の後に置き場があるか（既定はある。読む・書く場面は、どれも置き場ができる）
     static func trace(
-        _ writtenStates: [SkyAlbumStoreState?], attempts: Int, state: SkyAlbumStoreState, records: [SkyPhotoRecord]
+        _ writtenStates: [SkyAlbumStoreState?], attempts: Int, state: SkyAlbumStoreState, records: [SkyPhotoRecord],
+        exists: Bool = true
     ) -> SkyAlbumCoordinatorRecordTrace {
-        SkyAlbumCoordinatorRecordTrace(writtenStates: writtenStates, commitAttempts: attempts, state: state, records: records)
+        SkyAlbumCoordinatorRecordTrace(
+            writtenStates: writtenStates, commitAttempts: attempts, state: state, records: records, storeExists: exists
+        )
     }
 
     /// 偽物の記録のエラーを作る
@@ -340,16 +402,16 @@ enum SkyAlbumCoordinatorScript {
         ),
     ]
 
-    /// OFF から ON にする場面（E2〜E7）
+    /// OFF から ON にする場面（E2〜E7）。ON の保存では、今の許可の状態を基準として一緒に書く（タスク14.2）
     static let enableScenes: [SkyAlbumCoordinatorScene] = [
-        // E2 未決定：ON を書き、計測を送る。許可は求めない（要件3.5・4.4）
+        // E2 未決定：ON と基準（未決定）を書き、計測を送る。許可は求めない（要件3.5・4.4）
         SkyAlbumCoordinatorScene(
             code: "E2", title: "OFF から ON・未決定",
             authorization: .notDetermined, storeState: .initial, records: [], errors: errors(),
             steps: [.setEnabled(true)],
             expected: SkyAlbumCoordinatorExpectation(
                 state: .needsPermission(.notDetermined),
-                record: trace([enabledInitial], attempts: 1, state: enabledInitial, records: []),
+                record: trace([on(.notDetermined)], attempts: 1, state: on(.notDetermined), records: []),
                 calls: [], events: [.enabledChanged(enabled: true)], scanEnd: nil
             )
         ),
@@ -360,18 +422,21 @@ enum SkyAlbumCoordinatorScript {
             steps: [.setEnabled(true)],
             expected: SkyAlbumCoordinatorExpectation(
                 state: .readyForInitialScan,
-                record: trace([enabledInitial], attempts: 1, state: enabledInitial, records: []),
+                record: trace([on(.authorized)], attempts: 1, state: on(.authorized), records: []),
                 calls: [], events: [.enabledChanged(enabled: true)], scanEnd: nil
             )
         ),
-        // E4 全写真・初回スキャン済み：件数を出す。状態の行は isEnabled だけが変わり、ほかはそのまま（要件3.7 の戻り）
+        // E4 全写真・初回スキャン済み：件数を出す。状態の行は isEnabled と基準だけが変わり、ほかはそのまま（要件3.7 の戻り）
         SkyAlbumCoordinatorScene(
             code: "E4", title: "OFF から ON・全写真・初回スキャン済み",
             authorization: .authorized, storeState: full(enabled: false), records: fullRecords, errors: errors(),
             steps: [.setEnabled(true)],
             expected: SkyAlbumCoordinatorExpectation(
                 state: .idle(fullCounts),
-                record: trace([full(enabled: true)], attempts: 1, state: full(enabled: true), records: fullRecords),
+                record: trace(
+                    [full(enabled: true, lastSeen: .authorized)], attempts: 1,
+                    state: full(enabled: true, lastSeen: .authorized), records: fullRecords
+                ),
                 calls: [], events: [.enabledChanged(enabled: true)], scanEnd: nil
             )
         ),
@@ -382,7 +447,7 @@ enum SkyAlbumCoordinatorScript {
             steps: [.setEnabled(true)],
             expected: SkyAlbumCoordinatorExpectation(
                 state: .needsPermission(.limited),
-                record: trace([enabledInitial], attempts: 1, state: enabledInitial, records: []),
+                record: trace([on(.limited)], attempts: 1, state: on(.limited), records: []),
                 calls: [], events: [.enabledChanged(enabled: true)], scanEnd: nil
             )
         ),
@@ -393,7 +458,7 @@ enum SkyAlbumCoordinatorScript {
             steps: [.setEnabled(true)],
             expected: SkyAlbumCoordinatorExpectation(
                 state: .needsPermission(.denied),
-                record: trace([enabledInitial], attempts: 1, state: enabledInitial, records: []),
+                record: trace([on(.denied)], attempts: 1, state: on(.denied), records: []),
                 calls: [], events: [.enabledChanged(enabled: true)], scanEnd: nil
             )
         ),
@@ -404,7 +469,7 @@ enum SkyAlbumCoordinatorScript {
             steps: [.setEnabled(true)],
             expected: SkyAlbumCoordinatorExpectation(
                 state: .needsPermission(.restricted),
-                record: trace([enabledInitial], attempts: 1, state: enabledInitial, records: []),
+                record: trace([on(.restricted)], attempts: 1, state: on(.restricted), records: []),
                 calls: [], events: [.enabledChanged(enabled: true)], scanEnd: nil
             )
         ),
@@ -509,7 +574,10 @@ enum SkyAlbumCoordinatorScript {
             steps: [.setEnabled(true)],
             expected: SkyAlbumCoordinatorExpectation(
                 state: .storeUnavailable(.storeUnreadable),
-                record: trace([full(enabled: true)], attempts: 1, state: full(enabled: true), records: fullRecords),
+                record: trace(
+                    [full(enabled: true, lastSeen: .authorized)], attempts: 1,
+                    state: full(enabled: true, lastSeen: .authorized), records: fullRecords
+                ),
                 calls: [], events: [.enabledChanged(enabled: true)], scanEnd: nil
             )
         ),
@@ -518,28 +586,243 @@ enum SkyAlbumCoordinatorScript {
     /// 操作の順の場面（E15）
     static let orderScenes: [SkyAlbumCoordinatorScene] = [
         // E15 ON の保存を待たせている間に OFF：操作は呼ばれた順に 1 つずつ流れるので、最後は OFF。
-        //   ON と OFF の両方を書き、計測は [ON, OFF] の順
+        //   ON（基準つき）と OFF の両方を書き、計測は [ON, OFF] の順。OFF は基準に触れないので、最後の行に基準が残る
         SkyAlbumCoordinatorScene(
             code: "E15", title: "ON の保存を待たせている間に OFF",
             authorization: .authorized, storeState: .initial, records: [], errors: errors(),
             steps: [.offWhileOnSaveHeld],
             expected: SkyAlbumCoordinatorExpectation(
                 state: .off,
-                record: trace([enabledInitial, .initial], attempts: 2, state: .initial, records: []),
+                record: trace([on(.authorized), off(.authorized)], attempts: 2, state: off(.authorized), records: []),
                 calls: [], events: [.enabledChanged(enabled: true), .enabledChanged(enabled: false)], scanEnd: nil
             )
         ),
     ]
 
-    /// 全部の場面（番号の順）
-    static var allScenes: [SkyAlbumCoordinatorScene] {
+    /// 復帰の場面（A1〜A10・タスク14.2）。復帰の処理が返した Task の終わりを待つ（読み直しの口で待たない）
+    static let becameActiveScenes: [SkyAlbumCoordinatorScene] = [
+        // A1 置き場が無い端末で復帰：置き場を開かず off。何も書かず、送らない（利用者の決定）
+        SkyAlbumCoordinatorScene(
+            code: "A1", title: "置き場が無い端末で復帰",
+            authorization: .authorized, storeState: .initial, records: [], errors: errors(),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .off, record: trace([], attempts: 0, state: .initial, records: [], exists: false),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // A2 ON・基準なし：基準を今の値に書くだけで送らない（Claudeが決めた）
+        SkyAlbumCoordinatorScene(
+            code: "A2", title: "ON・基準なし・全写真で復帰",
+            authorization: .authorized, storeState: on(nil), records: [], errors: errors(),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .readyForInitialScan,
+                record: trace([on(.authorized)], attempts: 1, state: on(.authorized), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // A3 ON・基準は限定・今は全写真（前の起動で限定を読み、設定アプリで全写真に変えて起動し直した形）：
+        //   基準を書き、requested=false で送る。表示は readyForInitialScan に変わる。許可は求めない（要件4.4・4.11）
+        SkyAlbumCoordinatorScene(
+            code: "A3", title: "ON・基準は限定・今は全写真で復帰",
+            authorization: .authorized, storeState: on(.limited), records: [], errors: errors(),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .readyForInitialScan,
+                record: trace([on(.authorized)], attempts: 1, state: on(.authorized), records: []),
+                calls: [], events: [.permissionResult(status: .authorized, requested: false)], scanEnd: nil
+            )
+        ),
+        // A4 ON・基準と今が同じ：書かず、送らない
+        SkyAlbumCoordinatorScene(
+            code: "A4", title: "ON・基準と今が同じ全写真で復帰",
+            authorization: .authorized, storeState: on(.authorized), records: [], errors: errors(),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .readyForInitialScan,
+                record: trace([], attempts: 0, state: on(.authorized), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // A5 ON・基準は全写真・今は拒否：基準を書き、送る。表示は needsPermission(拒否)
+        SkyAlbumCoordinatorScene(
+            code: "A5", title: "ON・基準は全写真・今は拒否で復帰",
+            authorization: .denied, storeState: on(.authorized), records: [], errors: errors(),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .needsPermission(.denied),
+                record: trace([on(.denied)], attempts: 1, state: on(.denied), records: []),
+                calls: [], events: [.permissionResult(status: .denied, requested: false)], scanEnd: nil
+            )
+        ),
+        // A6 OFF・基準は限定・今は全写真：OFF の間は比べず・書かず・送らない（利用者の決定）
+        SkyAlbumCoordinatorScene(
+            code: "A6", title: "OFF・基準は限定・今は全写真で復帰",
+            authorization: .authorized, storeState: off(.limited), records: [], errors: errors(),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .off, record: trace([], attempts: 0, state: off(.limited), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // A7 記録が読めない端末で復帰：比べず・書かず・送らない（P9）。表示は storeUnavailable
+        SkyAlbumCoordinatorScene(
+            code: "A7", title: "記録が読めない端末で復帰",
+            authorization: .authorized, storeState: on(.limited), records: [], errors: errors(loadState: .storeUnreadable),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .storeUnavailable(.storeUnreadable),
+                record: trace([], attempts: 0, state: on(.limited), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // A8 基準の保存に失敗：送らない。表示は今の許可に合わせる（storeUnavailable にしない・Claudeが決めた）。基準は限定のまま
+        SkyAlbumCoordinatorScene(
+            code: "A8", title: "基準の保存に失敗",
+            authorization: .authorized, storeState: on(.limited), records: [], errors: errors(commit: .saveFailed),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .readyForInitialScan,
+                record: trace([], attempts: 1, state: on(.limited), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // A9 ON・未決定で復帰：許可を求めない（要件4.4・タスクの指定）。基準も未決定なので書かず、送らない
+        SkyAlbumCoordinatorScene(
+            code: "A9", title: "ON・未決定で復帰",
+            authorization: .notDetermined, storeState: on(.notDetermined), records: [], errors: errors(),
+            steps: [.becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .needsPermission(.notDetermined),
+                record: trace([], attempts: 0, state: on(.notDetermined), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // A10 主な流れ：限定で ON → 設定アプリで全写真に変える → アプリが終了させられて起動し直す → 復帰。
+        //   ON の保存で書いた基準（限定）と比べて、requested=false で送る（起動をまたいで比べる・利用者の決定）
+        SkyAlbumCoordinatorScene(
+            code: "A10", title: "限定で ON・全写真に変えて起動し直す",
+            authorization: .limited, storeState: .initial, records: [], errors: errors(),
+            steps: [.setEnabled(true), .setAuthorization(.authorized), .relaunch, .becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .readyForInitialScan,
+                record: trace([on(.limited), on(.authorized)], attempts: 2, state: on(.authorized), records: []),
+                calls: [],
+                events: [.enabledChanged(enabled: true), .permissionResult(status: .authorized, requested: false)],
+                scanEnd: nil
+            )
+        ),
+    ]
+
+    /// 「続ける」の場面（Q1〜Q8・タスク14.2）。ON の場面の基準は、ON の保存で書かれる未決定から始める
+    static let requestScenes: [SkyAlbumCoordinatorScene] = [
+        // Q1 ON・未決定で「続ける」→ 全写真：1 回求め、基準を全写真に書き、requested=true で送る（要件4.2・4.3）
+        SkyAlbumCoordinatorScene(
+            code: "Q1", title: "ON・未決定で続ける・全写真",
+            authorization: .notDetermined, storeState: on(.notDetermined), records: [], errors: errors(),
+            steps: [.requestPermission],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .readyForInitialScan,
+                record: trace([on(.authorized)], attempts: 1, state: on(.authorized), records: []),
+                calls: [.requestFullAccess], events: [.permissionResult(status: .authorized, requested: true)], scanEnd: nil
+            )
+        ),
+        // Q2 ON・未決定で「続ける」→ 限定：限定を書き、送る。表示は needsPermission(限定)
+        SkyAlbumCoordinatorScene(
+            code: "Q2", title: "ON・未決定で続ける・限定",
+            authorization: .notDetermined, storeState: on(.notDetermined), records: [], errors: errors(),
+            requestResult: .limited,
+            steps: [.requestPermission],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .needsPermission(.limited),
+                record: trace([on(.limited)], attempts: 1, state: on(.limited), records: []),
+                calls: [.requestFullAccess], events: [.permissionResult(status: .limited, requested: true)], scanEnd: nil
+            )
+        ),
+        // Q3 「続ける」の求めが返る前に復帰：復帰は求める操作の後に流れ、同じ変化を 2 回送らない
+        //   （計測は requested=true の 1 つだけ・Claudeが決めた）
+        SkyAlbumCoordinatorScene(
+            code: "Q3", title: "続けるの求めが返る前に復帰",
+            authorization: .notDetermined, storeState: on(.notDetermined), records: [], errors: errors(),
+            steps: [.becameActiveDuringRequest],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .readyForInitialScan,
+                record: trace([on(.authorized)], attempts: 1, state: on(.authorized), records: []),
+                calls: [.requestFullAccess], events: [.permissionResult(status: .authorized, requested: true)], scanEnd: nil
+            )
+        ),
+        // Q4 OFF で「続ける」：求めない・書かない・送らない
+        SkyAlbumCoordinatorScene(
+            code: "Q4", title: "OFF で続ける",
+            authorization: .notDetermined, storeState: .initial, records: [], errors: errors(),
+            steps: [.requestPermission],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .off, record: trace([], attempts: 0, state: .initial, records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // Q5 ON・限定で「続ける」：決めた後は求めない（要件4.6 は設定アプリへ案内する。画面はタスク15.2）
+        SkyAlbumCoordinatorScene(
+            code: "Q5", title: "ON・限定で続ける",
+            authorization: .limited, storeState: on(.limited), records: [], errors: errors(),
+            steps: [.requestPermission],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .needsPermission(.limited), record: trace([], attempts: 0, state: on(.limited), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // Q6 記録が読めない端末で「続ける」：求めない（P9）。表示は storeUnavailable
+        SkyAlbumCoordinatorScene(
+            code: "Q6", title: "記録が読めない端末で続ける",
+            authorization: .notDetermined, storeState: on(.notDetermined), records: [],
+            errors: errors(loadState: .storeUnreadable),
+            steps: [.requestPermission],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .storeUnavailable(.storeUnreadable),
+                record: trace([], attempts: 0, state: on(.notDetermined), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+        // Q7 Q1 の後に係を作り直して復帰：基準はもう全写真なので、追加で送らない
+        SkyAlbumCoordinatorScene(
+            code: "Q7", title: "続けるの後に起動し直して復帰",
+            authorization: .notDetermined, storeState: on(.notDetermined), records: [], errors: errors(),
+            steps: [.requestPermission, .relaunch, .becameActive],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .readyForInitialScan,
+                record: trace([on(.authorized)], attempts: 1, state: on(.authorized), records: []),
+                calls: [.requestFullAccess], events: [.permissionResult(status: .authorized, requested: true)], scanEnd: nil
+            )
+        ),
+        // Q8 ON・制限で「続ける」：求めない（要件4.10）
+        SkyAlbumCoordinatorScene(
+            code: "Q8", title: "ON・制限で続ける",
+            authorization: .restricted, storeState: on(.restricted), records: [], errors: errors(),
+            steps: [.requestPermission],
+            expected: SkyAlbumCoordinatorExpectation(
+                state: .needsPermission(.restricted), record: trace([], attempts: 0, state: on(.restricted), records: []),
+                calls: [], events: [], scanEnd: nil
+            )
+        ),
+    ]
+
+    /// タスク14.1 の場面（E1〜E16・番号の順）
+    static var taskOneScenes: [SkyAlbumCoordinatorScene] {
         let scenes = reloadScenes + enableScenes + disableScenes + sameValueAndFailureScenes + orderScenes
-        return scenes.sorted { number($0.code) < number($1.code) }
+        return scenes.sorted { order($0.code) < order($1.code) }
     }
 
-    /// 場面の番号の数の部分（E16 → 16）
-    private static func number(_ code: String) -> Int {
-        Int(code.dropFirst()) ?? 0
+    /// 全部の場面（E・A・Q の順に、番号の順）
+    static var allScenes: [SkyAlbumCoordinatorScene] {
+        let scenes = taskOneScenes + becameActiveScenes + requestScenes
+        return scenes.sorted { order($0.code) < order($1.code) }
+    }
+
+    /// 場面の並びの鍵（頭の文字〔E・A・Q の順〕と、番号の数の部分。E16 → (0, 16)）
+    private static func order(_ code: String) -> (Int, Int) {
+        let group = ["E", "A", "Q"].firstIndex(of: String(code.prefix(1))) ?? 3
+        return (group, Int(code.dropFirst()) ?? 0)
     }
 
     // MARK: 流し手
@@ -579,7 +862,8 @@ enum SkyAlbumCoordinatorScript {
     @MainActor
     private static func run(_ scene: SkyAlbumCoordinatorScene, _ make: SkyAlbumCoordinatorFactory) async -> SkyAlbumCoordinatorOutcome {
         let library = FakeSkyLibrary(photos: scanPhotos, authorization: scene.authorization)
-        let store = FakeSkyRecordStore(records: scene.records, state: scene.storeState)
+        library.requestResult = scene.requestResult
+        let store = FakeSkyRecordStore(records: scene.records, state: scene.storeState, storeExists: scene.storeExists)
         store.errors = scene.errors
         let classifier = FakeSkyClassifier(library: library)
         classifier.fallback = SkyClassification(verdict: .sky, isHighConfidence: false)
@@ -590,7 +874,7 @@ enum SkyAlbumCoordinatorScript {
             policy: policy, now: { stoppedClock }
         )
         let log = SkyAlbumCoordinatorEventLog()
-        let coordinator = make(library, store, scanner) { log.append($0) }
+        var coordinator = make(library, store, scanner) { log.append($0) }
         var scanEnd: SkyScanPhase?
         for step in scene.steps {
             switch step {
@@ -602,6 +886,17 @@ enum SkyAlbumCoordinatorScript {
                 scanEnd = await offDuringScan(failsSave: failsSave, coordinator: coordinator, library: library, store: store, scanner: scanner)
             case .offWhileOnSaveHeld:
                 await offWhileOnSaveHeld(coordinator: coordinator, store: store)
+            case .becameActive:
+                await coordinator.handleBecameActive().value
+            case .requestPermission:
+                await coordinator.requestPermissionFromExplanation()
+            case .becameActiveDuringRequest:
+                await becameActiveDuringRequest(coordinator: coordinator, library: library)
+            case let .setAuthorization(authorization):
+                library.authorization = authorization
+            case .relaunch:
+                // 前の係は手放し、同じ記録・写真ライブラリ・計測の記録で作り直す（前の係は何も覚えていない）
+                coordinator = make(library, store, scanner) { log.append($0) }
             }
         }
         return await SkyAlbumCoordinatorOutcome(
@@ -679,6 +974,30 @@ enum SkyAlbumCoordinatorScript {
         await enabling.value
         await disabling.value
         store.setCommitHook(nil)
+    }
+
+    /// 「続ける」を呼び、許可を求めたときの処理（許可の状態を変えた後・答えを返す前）の中で復帰の処理を呼ぶ。
+    /// 復帰の確かめ直しが終わるか上限がたったら放し、求める操作と確かめ直しの両方の終わりを待つ
+    ///
+    /// 本物は確かめ直しが求める操作を列で待つので、毎回上限（1 秒）に当たる。確かめ直しは放すまで何も読まない・書かないので、
+    /// 結果は時間によらない。求める操作を列に通さない作りは、確かめ直しが待たずに終わるので、すぐ放される（E15 と同じ形）
+    @MainActor
+    private static func becameActiveDuringRequest(coordinator: any SkyAlbumCoordinatorUnderTest, library: FakeSkyLibrary) async {
+        let box = SkyAlbumCoordinatorTaskBox()
+        library.setRequestHook {
+            let recheck = await coordinator.handleBecameActive()
+            box.set(recheck)
+            let finished = SkyAlbumCoordinatorSignal()
+            let watcher = Task {
+                await recheck.value
+                finished.fire()
+            }
+            await finished.wait(upTo: waitSeconds)
+            watcher.cancel()
+        }
+        await coordinator.requestPermissionFromExplanation()
+        await box.task?.value
+        library.setRequestHook(nil)
     }
 }
 
@@ -870,6 +1189,20 @@ final class SkyAlbumCoordinatorTests: XCTestCase {
     /// 操作の順の台本（E15）
     func testOrderScriptHolds() async {
         let scenes = SkyAlbumCoordinatorScript.orderScenes
+        let problems = await SkyAlbumCoordinatorScript.problems(scenes, SkyAlbumCoordinatorScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// 復帰の台本（A1〜A10・タスク14.2）
+    func testBecameActiveScriptHolds() async {
+        let scenes = SkyAlbumCoordinatorScript.becameActiveScenes
+        let problems = await SkyAlbumCoordinatorScript.problems(scenes, SkyAlbumCoordinatorScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// 「続ける」の台本（Q1〜Q8・タスク14.2）
+    func testRequestPermissionScriptHolds() async {
+        let scenes = SkyAlbumCoordinatorScript.requestScenes
         let problems = await SkyAlbumCoordinatorScript.problems(scenes, SkyAlbumCoordinatorScript.real)
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
     }
