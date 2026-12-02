@@ -3,7 +3,7 @@
 //  SoramoyouTests
 //
 //  空写真の自動アルバムの出口（専用アルバムの準備・同じ名前のアルバムの扱い・確かめた写真を渡す部分・
-//  消えた後の作り直しと改名）のテスト（Kiro sky-photo-auto-album タスク12.1・タスク12.2・タスク12.3・要件16.10）
+//  消えた後の作り直しと改名・出口に渡す名前）のテスト（Kiro sky-photo-auto-album タスク12.1〜タスク12.4・要件16.10）
 //
 //  - 偽物の写真ライブラリ（FakeSkyLibrary。アルバムの口と読み取りの口を兼ねる）と偽物の記録（FakeSkyRecordStore）で場面を組み、
 //    出口に流す（台本）
@@ -18,6 +18,8 @@
 //  - 変更履歴の印は、偽物のライブラリが変わるたびに t0 から 1 つ進む（アルバムを作る・消す・写真を消す・加える）。
 //    書き込みの窓の期待の印は、場面の組み方の手を数えて直に書く（組み方の行に、その手の後の印を書いておく）
 //  - 期待は直に書く（出口や規則と同じ計算で作らない）
+//  - 出口は場面ごとの名前で組む（既定は決まった名前＝設定の albumTitle）。名前を違えた場面（T1〜T3・タスク12.4）は、
+//    前からの場面の名前だけを差し替えた写しで、出口が渡された名前を使うか（設定の名前を出口の中で直に使わないか）を見る
 //  - 本物と陽性対照のファイルで共有するもの（口・工場の型・場面・流し手・結果の型）だけを internal にし、
 //    名前を SkyAlbumExit で始める（同じテストのモジュールに足すほかのファイルの名前とぶつけないため）
 //
@@ -126,6 +128,8 @@ struct SkyAlbumExitScene {
     let code: String
     /// 破れの文に出す名前（番号と、場面の短い説明）
     let label: String
+    /// 出口に渡す名前（既定は決まった名前。名前を違えた場面だけ別の名前・タスク12.4）
+    let title: String
     /// 偽物の写真ライブラリと記録を組む（場面ごとに新しく作る）
     let arrange: () -> (library: FakeSkyLibrary, store: FakeSkyRecordStore)
     /// 出口に流す手（結果として見るのは最後の 1 手）
@@ -162,22 +166,27 @@ enum SkyAlbumExitScript {
     /// 写真アプリで変えた後の名前（要件8.12）
     static let renamedTitle = "空の写真"
 
-    /// 全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面の順）。
-    /// タスク12.3 の場面は末尾に足した（陽性対照の期待の破れは場面の順に並ぶので、前の場面の並びを変えないため）
+    /// 出口に渡す、決まった名前と違えた名前（名前を違えた場面だけで使う・タスク12.4）。
+    /// 決まった名前・違う名前・変えた後の名前のどれとも違えておく
+    static let passedTitle = "テスト用の空のアルバム"
+
+    /// 全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面 → 名前を違えた場面の順）。
+    /// タスク12.3 とタスク12.4 の場面は末尾に足した（陽性対照の期待の破れは場面の順に並ぶので、前の場面の並びを変えないため）
     static var allScenes: [SkyAlbumExitScene] {
-        preparationScenes + resolutionScenes + deliveryScenes + recreationScenes + renameScenes
+        preparationScenes + resolutionScenes + deliveryScenes + recreationScenes + renameScenes + titleScenes
     }
 
     // MARK: 流し手
 
     /// 場面を順に出口へ流し、期待と違った項目の破れを、場面の順・項目の順（結果・呼び出し・記録）に返す（空なら守れている）
     ///
-    /// 出口には、偽物のライブラリをアルバムの口と読み取りの口の両方として渡し、止まった時計で組む
+    /// 出口には、偽物のライブラリをアルバムの口と読み取りの口の両方として渡し、場面の名前（既定は決まった名前）と
+    /// 止まった時計で組む
     static func problems(_ scenes: [SkyAlbumExitScene], _ make: SkyAlbumExitFactory) async -> [String] {
         var found: [String] = []
         for scene in scenes {
             let (library, store) = scene.arrange()
-            let exit = make(library, library, store, decidedTitle, stoppedClock)
+            let exit = make(library, library, store, scene.title, stoppedClock)
             var outcome: SkyAlbumExitOutcome?
             for step in scene.steps {
                 outcome = await run(step, on: exit)
@@ -243,9 +252,9 @@ enum SkyAlbumExitScript {
         SkyAlbumSnapshot(id: albumID(number), title: title, memberIDs: Set(members.map { photoID($0) }))
     }
 
-    /// 名前で探したアルバムの要約（名前はどれも決まった名前）
-    private static func summary(_ number: Int, photoCount: Int = 0) -> SkyAlbumSummary {
-        SkyAlbumSummary(id: albumID(number), title: decidedTitle, photoCount: photoCount)
+    /// 名前で探したアルバムの要約（名前は既定で決まった名前。名前を違えた場面だけ渡した名前・タスク12.4）
+    private static func summary(_ number: Int, photoCount: Int = 0, title: String = decidedTitle) -> SkyAlbumSummary {
+        SkyAlbumSummary(id: albumID(number), title: title, photoCount: photoCount)
     }
 
     /// 初期値でない状態がもとから持つ書き込みの窓（渡す場面で、窓を足したか＝前の窓を残したかを見分ける）
@@ -375,10 +384,11 @@ enum SkyAlbumExitScript {
         photoRecord(number, at: deliveredSeconds)
     }
 
-    /// 場面を組む。名前は「番号 説明」にする
+    /// 場面を組む。破れの文に出す名前は「番号 説明」にする。出口に渡す名前は、名前を違えた場面だけ渡す（既定は決まった名前）
     private static func scene(
         _ code: String,
         _ summary: String,
+        title: String = decidedTitle,
         arrange: @escaping () -> (library: FakeSkyLibrary, store: FakeSkyRecordStore),
         steps: [SkyAlbumExitStep],
         outcome: SkyAlbumExitOutcome,
@@ -388,6 +398,7 @@ enum SkyAlbumExitScript {
         SkyAlbumExitScene(
             code: code,
             label: "\(code) \(summary)",
+            title: title,
             arrange: arrange,
             steps: steps,
             expectedOutcome: outcome,
@@ -1312,10 +1323,15 @@ enum SkyAlbumExitScript {
         ),
     ]
 
-    // MARK: 改名の場面（要件8.12・タスク12.3）
+    // MARK: 改名の場面（要件8.12・タスク12.3・タスク12.4）
 
-    /// 改名の場面。写真アプリで名前を変えられた記録の ID のアルバムと、決まった名前の別のアルバムがあるときに、
-    /// 渡す口が ID のアルバムに加えることを見る（名前で見直さない・名前を戻さない。出口に名前を変える口は無い）
+    /// 改名の場面。写真アプリで名前を変えられたアルバムを、ID で読んで今の名前のまま使うことを見る
+    /// （名前で見直さない・名前を戻さない。出口に名前を変える口は無い）
+    ///
+    /// - N1（タスク12.3）：名前を変えられた記録の ID のアルバムと、決まった名前の別のアルバムがあるときに、
+    ///   渡す口が ID のアルバムに加える
+    /// - N2・N3（タスク12.4）：選んだ結果の受け方。「使う」で選んだアルバム（N2）と記録の ID のアルバム（N3）の
+    ///   名前が変えられていても、ID で読んだアルバムを今の名前のまま返す（N3 は「新しく作る」を選んでも作らない）
     static let renameScenes: [SkyAlbumExitScene] = [
         scene(
             "N1", "記録の ID のアルバムの名前が変えられ、決まった名前の別のアルバムがあり、渡す",
@@ -1336,13 +1352,98 @@ enum SkyAlbumExitScript {
                 records: [added(1), added(2)]
             )
         ),
+        // 「使う」で選んだアルバムの名前が、同じ名前の一覧を見た後に変えられていても、ID で読んで今の名前と中身のまま返し、
+        // ID を記録する（名前で見直して「無い」にしない・要件8.4・要件8.12）
+        scene(
+            "N2", "同じ名前の一覧の後で、使うアルバムの名前が変えられ、使う",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                let first = library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01
+                library.renameAlbum(first, to: renamedTitle)
+                return (library, FakeSkyRecordStore(state: configured(nil)))
+            },
+            steps: [.resolve(.use(albumID(1)))],
+            outcome: .resolved(snapshot(1, title: renamedTitle, members: [1])),
+            calls: [.album(albumID(1))],
+            record: wrote([configured(albumID(1))], attempts: 1)
+        ),
+        // 記録の ID のアルバムの名前が変えられていても、「新しく作る」を選んでも作らず、今の名前のまま返す（書かない・要件8.12）
+        scene(
+            "N3", "記録の ID のアルバムの名前が変えられ、新しく作るを選ぶ",
+            arrange: {
+                let library = FakeSkyLibrary()
+                let first = library.makeAlbum(titled: decidedTitle) // a01
+                library.renameAlbum(first, to: renamedTitle)
+                return (library, FakeSkyRecordStore(state: configured(albumID(1))))
+            },
+            steps: [.resolve(.createNew)],
+            outcome: .resolved(snapshot(1, title: renamedTitle)),
+            calls: [.album(albumID(1))],
+            record: .untouched
+        ),
+    ]
+
+    // MARK: 名前を違えた場面（要件8.2・要件8.4・タスク12.4）
+
+    /// 名前を違えた場面。出口に決まった名前と違う名前を渡し、出口が名前を使う 3 か所（名前で探す・受け方で作る・
+    /// 作り直しで作る）が、渡された名前を使うかを見る（設定の名前を出口の中で直に使わない。名前を決めるのはタスク17.10 で、
+    /// 出口は渡された名前に従う）
+    ///
+    /// - どれも前からの場面の写しで、出口に渡す名前と、その名前のアルバム・期待の名前だけを差し替えた
+    ///   （T1＝P7・T2＝R1・T3＝C10）。ほかの組み方と期待は写し元のまま
+    /// - 渡す口（deliver）は名前を使わないので、場面を足さない
+    static let titleScenes: [SkyAlbumExitScene] = [
+        // 名前で探す口に渡された名前を渡し、その名前のアルバムを選ばせる一覧を返す（P7 の写し・要件8.4・要件8.6）
+        scene(
+            "T1", "渡した名前で、記録に ID が無く、同じ名前のアルバムが 1 つ",
+            title: passedTitle,
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: passedTitle, members: [SkyFixture.photo(1)]) // a01
+                return (library, FakeSkyRecordStore(state: configured(nil)))
+            },
+            steps: [.prepare],
+            outcome: .prepared(.conflict([summary(1, photoCount: 1, title: passedTitle)])),
+            calls: [.albums(titled: passedTitle)],
+            record: .untouched
+        ),
+        // 渡された名前で作り、その名前のアルバムを返す（R1 の写し・要件8.1）
+        scene(
+            "T2", "渡した名前で、ID も同じ名前も無く、新しく作る",
+            title: passedTitle,
+            arrange: {
+                let library = FakeSkyLibrary()
+                library.makeAlbum(titled: otherTitle) // a01
+                return (library, FakeSkyRecordStore(state: configured(nil)))
+            },
+            steps: [.resolve(.createNew)],
+            outcome: .resolved(snapshot(2, title: passedTitle)),
+            calls: [.createAlbum(titled: passedTitle)],
+            record: wrote([configured(albumID(2))], attempts: 1)
+        ),
+        // 作り直しも、渡された名前で作り、その名前のアルバムを返す（C10 の写し・要件8.10）
+        scene(
+            "T3", "渡した名前で、記録の ID のアルバムが消え、追加済みが無い（除外と関係なしだけ）",
+            title: passedTitle,
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 2))
+                let first = library.makeAlbum(titled: passedTitle) // a01
+                library.deleteAlbum(first)
+                let store = FakeSkyRecordStore(records: [candidate(2), keptExcluded(1)], state: configured(albumID(1)))
+                return (library, store)
+            },
+            steps: [.recreate],
+            outcome: .recreated(snapshot(2, title: passedTitle)),
+            calls: [.album(albumID(1)), .createAlbum(titled: passedTitle)],
+            record: recorded([configured(albumID(2))], changes: 0, attempts: 1, records: [keptExcluded(1), candidate(2)])
+        ),
     ]
 }
 
 // MARK: - 本物のテスト
 
 /// 出口の準備と、選んだ結果の受け方（タスク12.1）と、確かめた写真を渡す部分（タスク12.2）と、
-/// 消えた後の作り直しと改名（タスク12.3）のテスト
+/// 消えた後の作り直しと改名（タスク12.3）と、出口に渡す名前（タスク12.4）のテスト
 ///
 /// 本物の出口を台本に流し、どの場面のどの項目も期待どおりかを見る。
 /// 場面の番号の重なりと空の表も破れにする（番号が重ならなければ、破れの文に出す名前も重ならない）
@@ -1375,9 +1476,20 @@ final class SkyAlbumExitTests: XCTestCase {
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
     }
 
-    /// 改名の台本（N1・タスク12.3）
+    /// 改名の台本（N1・タスク12.3、N2・N3・タスク12.4）
     func testRenameScriptHolds() async {
         let scenes = SkyAlbumExitScript.renameScenes
+        let problems = await SkyAlbumExitScript.problems(scenes, SkyAlbumExitScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// 名前を違えた台本（T1〜T3・タスク12.4）
+    ///
+    /// 渡す名前が決まった名前と同じになると、名前を違えた場面が写し元と同じになり、設定の名前を直に使う作りを見分けられない。
+    /// そのため、先に 2 つの名前が違うことを確かめる
+    func testTitleScriptHolds() async {
+        XCTAssertNotEqual(SkyAlbumExitScript.passedTitle, SkyAlbumExitScript.decidedTitle)
+        let scenes = SkyAlbumExitScript.titleScenes
         let problems = await SkyAlbumExitScript.problems(scenes, SkyAlbumExitScript.real)
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
     }

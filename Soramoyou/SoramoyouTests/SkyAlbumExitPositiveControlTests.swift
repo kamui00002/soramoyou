@@ -3,21 +3,28 @@
 //  SoramoyouTests
 //
 //  空写真の自動アルバムの出口（専用アルバムの準備・同じ名前のアルバムの扱い・確かめた写真を渡す部分・
-//  消えた後の作り直しと改名）の陽性対照（Kiro sky-photo-auto-album タスク12.1・タスク12.2・タスク12.3・要件16.11）
+//  消えた後の作り直しと改名・出口に渡す名前）の陽性対照（Kiro sky-photo-auto-album タスク12.1〜タスク12.4・要件16.11）
 //
 //  - 出口を 1 か所だけ壊した作り（FlawedAlbumExit）を、本物と同じ台本（SkyAlbumExitTests の SkyAlbumExitScript）の
-//    全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面の順）に流す
+//    全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面 → 名前を違えた場面の順）に流す
 //  - 見つけた破れが、壊した所の分とぴったり同じで、本物の確かめ（破れが空）が XCTExpectFailure の中で赤になることを見る
 //    （SkyRuleTable.assertFlawCaught）。期待の破れ（赤のマス）は、流す前に場面から手で決めた
 //  - 壊した作りはこのファイルの中だけに置く（出荷版に切り替えの旗を置かない）
 //  - 準備と受け方を壊した作り（1〜26）は、渡す口と作り直しを本物と同じに動かす（渡す口と作り直しは、準備と受け方の
 //    壊した読み方・書き方を通さない）。渡す口を壊した作り（27〜54・69）は、準備と受け方と作り直しを本物と同じに動かす。
-//    作り直しを壊した作り（55〜77。69 を除く）は、作り直しの中だけを壊す
+//    作り直しを壊した作り（55〜77。69 を除く）は、作り直しの中だけを壊す。出口に渡す名前を壊した作り（78）は、
+//    組むときに渡された名前を捨てるだけで、どの口も本物と同じ決め方をする。受け方で名前を見直す作り（79）は、受け方の中だけを壊す
 //  - タスク12.3 で足した作り直しの続きの場面（C12・C15 は準備、C13 は渡す手で終わる）と改名の場面（N1 は渡す手）は、
 //    準備や渡す口を壊した作り（3・4・5・6・7・12・29・38・39・40・42・43・46）でも赤になるので、その分を期待に足した
-//  - 赤の無いマス（162 マス中 3）：R5・R6 の記録（作れないと書く ID が無いので、当てはまる作りが無い）／
-//    R1 の結果（返すのは窓口が返した ID・決まった名前・空の中身だけで、ここを変える作りは呼び出しと記録の方で赤になる）。
-//    渡す場面（D1〜D15）の 45 マスと、作り直しの場面（C1〜C15）・改名の場面（N1）の 48 マスは、どれも少なくとも 1 つの作りで赤になる
+//  - タスク12.4 で足した名前を違えた場面（T1〜T3）は、写し元（P7・R1・C10）の名前だけを差し替えた場面なので、
+//    写し元で赤になる作り（1・16・24・25・58・59・65・67・68・77）でも同じ項目が赤になる。その分を期待に足した
+//    （壊した出口と偽物は設定の名前を直に読まず、偽物の名前探しは文字列の一致なので、名前を差し替えても決め方は変わらない）
+//  - タスク12.4 で足した受け方の改名の場面（N2・N3）は、受け方を壊した作り（17・22・24・25・26）でも赤になるので、
+//    その分を期待に足した（流す前に、壊した出口の流れを場面ごとにたどって決めた）
+//  - 赤の無いマス（177 マス中 3）：R5・R6 の記録（作れないと書く ID が無いので、当てはまる作りが無い）／
+//    R1 の結果（返すのは窓口が返した ID・決まった名前・空の中身だけで、ここを変える作りは呼び出しと記録の方で赤になる。
+//    名前の部分は、写しの T2 の結果が 78 で赤になる）。渡す場面（D1〜D15）の 45 マスと、作り直しの場面（C1〜C15）・
+//    改名の場面（N1〜N3）の 54 マスと、名前を違えた場面（T1〜T3）の 9 マスは、どれも少なくとも 1 つの作りで赤になる
 //
 
 import Foundation
@@ -56,11 +63,13 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     // MARK: - 準備（prepare）を壊した作り
 
     /// 陽性対照 1（タスク12.4 の指定・要件8.4）：同じ名前が 1 つなら選ばせずに記録して使う作りでは赤になる
+    ///
+    /// タスク12.4 で、名前を違えた T1（P7 の写し）も赤に足した
     func testPositiveControl01SingleSameTitledAdoptedFails() async {
         let problems = await Self.problems(.adoptSingleSameTitled)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("P7", Self.everyItem), ("R8", Self.everyItem)),
+            expected: Self.broken(("P7", Self.everyItem), ("R8", Self.everyItem), ("T1", Self.everyItem)),
             "同じ名前が 1 つなら選ばせずに使う作りでは確かめが失敗するはず"
         )
     }
@@ -236,6 +245,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     // MARK: - 選んだ結果の受け方（resolve）を壊した作り
 
     /// 陽性対照 16（要件8.6）：新しく作るを選んでも、同じ名前があれば使う作りでは赤になる
+    ///
+    /// タスク12.4 で、名前を違えた T2（R1 の写し）の呼び出しも赤に足した
     func testPositiveControl16SameTitledReusedOnCreateNewFails() async {
         let problems = await Self.problems(.reuseSameTitledOnCreateNew)
         SkyRuleTable.assertFlawCaught(
@@ -246,18 +257,26 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("R5", [.calls]),
                 ("R6", [.calls]),
                 ("R7", [.calls]),
-                ("R8", [.calls])
+                ("R8", [.calls]),
+                ("T2", [.calls])
             ),
             "新しく作るを選んでも同じ名前を使う作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 17（要件8.4）：使う ID を読まずに記録する作りでは赤になる
+    ///
+    /// タスク12.4 で、改名の N2 の結果と呼び出しも赤に足した（読まないので、名前と中身が決まった名前・空になる）
     func testPositiveControl17ChosenRecordedWithoutReadingFails() async {
         let problems = await Self.problems(.recordChosenWithoutReading)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("R3", [.outcome, .calls]), ("R4", Self.everyItem), ("R13", Self.everyItem)),
+            expected: Self.broken(
+                ("R3", [.outcome, .calls]),
+                ("R4", Self.everyItem),
+                ("R13", Self.everyItem),
+                ("N2", [.outcome, .calls])
+            ),
             "使う ID を読まずに記録する作りでは確かめが失敗するはず"
         )
     }
@@ -312,11 +331,13 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 22（記録を読む前に作らない）：新しく作るとき、記録を読む前に作る作りでは赤になる
+    ///
+    /// タスク12.4 で、改名の N3 の呼び出しも赤に足した（記録のアルバムを返すが、その前に作る口を呼ぶ）
     func testPositiveControl22CreatedBeforeLoadingFails() async {
         let problems = await Self.problems(.createBeforeLoading)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("R9", [.calls]), ("R11", [.calls])),
+            expected: Self.broken(("R9", [.calls]), ("R11", [.calls]), ("N3", [.calls])),
             "記録を読む前に作る作りでは確かめが失敗するはず"
         )
     }
@@ -334,7 +355,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     /// 陽性対照 24（要件8.1）：作った・選んだ ID を記録に書かない作りでは赤になる
     ///
     /// 案の赤のマスは「R1〜R3・R7・R8 の記録」。書かない（commit を呼ばない）と R7 は storageFull を投げずに
-    /// アルバムを返すので、R7 の結果も赤になる（流す前に場面をたどった読み。案との違いは報告に書いた）
+    /// アルバムを返すので、R7 の結果も赤になる（流す前に場面をたどった読み。案との違いは報告に書いた）。
+    /// タスク12.4 で、名前を違えた T2（R1 の写し）と改名の N2 の記録も赤に足した
     func testPositiveControl24IDNotRecordedFails() async {
         let problems = await Self.problems(.skipRecordingID)
         SkyRuleTable.assertFlawCaught(
@@ -344,28 +366,39 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("R2", [.record]),
                 ("R3", [.record]),
                 ("R7", [.outcome, .record]),
-                ("R8", [.record])
+                ("R8", [.record]),
+                ("N2", [.record]),
+                ("T2", [.record])
             ),
             "作った・選んだ ID を書かない作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 25（要件8.1）：初期値に ID だけを入れて書く作り（設定・印・初回済みを消す）では赤になる
+    ///
+    /// タスク12.4 で、名前を違えた T2（R1 の写し）と改名の N2 の記録も赤に足した
     func testPositiveControl25RecordedOntoInitialStateFails() async {
         let problems = await Self.problems(.recordOntoInitialState)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("R1", [.record]), ("R3", [.record])),
+            expected: Self.broken(("R1", [.record]), ("R3", [.record]), ("N2", [.record]), ("T2", [.record])),
             "初期値に ID だけを入れて書く作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 26（要件8.9・要件8.10）：記録の ID を見ずに選択どおりにする作りでは赤になる
+    ///
+    /// タスク12.4 で、改名の N3 も赤に足した（記録のアルバムを見ずに、選んだ「新しく作る」で作って書く）
     func testPositiveControl26ChoiceFollowedOverRecordedIDFails() async {
         let problems = await Self.problems(.followChoiceOverRecordedID)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("R10", Self.everyItem), ("R11", Self.everyItem), ("R12", Self.everyItem)),
+            expected: Self.broken(
+                ("R10", Self.everyItem),
+                ("R11", Self.everyItem),
+                ("R12", Self.everyItem),
+                ("N3", Self.everyItem)
+            ),
             "記録の ID を見ずに選択どおりにする作りでは確かめが失敗するはず"
         )
     }
@@ -786,6 +819,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 58（要件8.4：名前の一致だけで使わない）：作り直しで名前で探して同じ名前のアルバムを使う作りでは赤になる
+    ///
+    /// タスク12.4 で、名前を違えた T3（C10 の写し）の呼び出しも赤に足した
     func testPositiveControl58SameTitledAdoptedOnRecreateFails() async {
         let problems = await Self.problems(.adoptSameTitledOnRecreate)
         SkyRuleTable.assertFlawCaught(
@@ -800,13 +835,16 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("C12", [.calls]),
                 ("C13", [.calls]),
                 ("C14", [.calls]),
-                ("C15", [.calls])
+                ("C15", [.calls]),
+                ("T3", [.calls])
             ),
             "作り直しで名前で探して使う作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 59（要件8.10：新しい ID で記録を置き換える）：記録の ID を置き換えない作りでは赤になる
+    ///
+    /// タスク12.4 で、名前を違えた T3（C10 の写し）の記録も赤に足した
     func testPositiveControl59RecordedIDNotReplacedFails() async {
         let problems = await Self.problems(.keepOldIDOnRecreate)
         SkyRuleTable.assertFlawCaught(
@@ -817,7 +855,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("C10", [.record]),
                 ("C11", [.record]),
                 ("C12", Self.everyItem),
-                ("C13", Self.everyItem)
+                ("C13", Self.everyItem),
+                ("T3", [.record])
             ),
             "記録の ID を置き換えない作りでは確かめが失敗するはず"
         )
@@ -905,6 +944,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 65（記録を読む前に作らない）：作り直しで記録を読む前に作る作りでは赤になる
+    ///
+    /// タスク12.4 で、名前を違えた T3（C10 の写し）の呼び出しも赤に足した
     func testPositiveControl65CreatedBeforeLoadingOnRecreateFails() async {
         let problems = await Self.problems(.createBeforeLoadingOnRecreate)
         SkyRuleTable.assertFlawCaught(
@@ -924,7 +965,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("C12", [.calls]),
                 ("C13", [.calls]),
                 ("C14", [.calls]),
-                ("C15", [.calls])
+                ("C15", [.calls]),
+                ("T3", [.calls])
             ),
             "作り直しで記録を読む前に作る作りでは確かめが失敗するはず"
         )
@@ -945,21 +987,25 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 67（作ったアルバムを返す）：作り直しで前の ID を返す作りでは赤になる
+    ///
+    /// タスク12.4 で、名前を違えた T3（C10 の写し）の結果も赤に足した
     func testPositiveControl67OldIDReturnedFails() async {
         let problems = await Self.problems(.returnOldIDOnRecreate)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("C1", [.outcome]), ("C10", [.outcome]), ("C11", [.outcome])),
+            expected: Self.broken(("C1", [.outcome]), ("C10", [.outcome]), ("C11", [.outcome]), ("T3", [.outcome])),
             "作り直しで前の ID を返す作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 68（追加済みが無ければ確かめない）：作り直しで追加済みが無くても今もある写真を確かめる作りでは赤になる
+    ///
+    /// タスク12.4 で、名前を違えた T3（C10 の写し）の呼び出しも赤に足した
     func testPositiveControl68ExistenceCheckedWithoutAddedFails() async {
         let problems = await Self.problems(.checkExistenceWithoutAdded)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("C10", [.calls])),
+            expected: Self.broken(("C10", [.calls]), ("T3", [.calls])),
             "追加済みが無くても今もある写真を確かめる作りでは確かめが失敗するはず"
         )
     }
@@ -1067,7 +1113,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
 
     /// 陽性対照 77（要件8.10：読んだ状態の albumID だけを差し替える）：初期値に新しい ID だけを入れて書く作りでは赤になる
     ///
-    /// 作り直しの中の、陽性対照 25（受け方）にあたる作り。書けない C9・C14・C15 は試みた回数も反映も本物と同じなので赤にならない
+    /// 作り直しの中の、陽性対照 25（受け方）にあたる作り。書けない C9・C14・C15 は試みた回数も反映も本物と同じなので赤にならない。
+    /// タスク12.4 で、名前を違えた T3（C10 の写し）の記録も赤に足した
     func testPositiveControl77RecreatedOntoInitialStateFails() async {
         let problems = await Self.problems(.recordOntoInitialStateOnRecreate)
         SkyRuleTable.assertFlawCaught(
@@ -1078,9 +1125,39 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
                 ("C10", [.record]),
                 ("C11", [.record]),
                 ("C12", [.record]),
-                ("C13", [.record])
+                ("C13", [.record]),
+                ("T3", [.record])
             ),
             "作り直しで初期値に ID だけを入れて書く作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 出口に渡す名前を壊した作り（タスク12.4）
+
+    /// 陽性対照 78（タスク12.4 の指定・要件8.2）：渡された名前を捨て、設定の名前を出口の中で直に使う作りでは赤になる
+    ///
+    /// 前からの場面は決まった名前（設定の名前）で組むので赤にならず、名前を違えた T1〜T3 の結果と呼び出しだけが赤になる
+    /// （作るアルバムの ID は本物と同じなので、記録は赤にならない）
+    func testPositiveControl78ConfiguredTitleUsedDirectlyFails() async {
+        let problems = await Self.problems(.useConfiguredTitleDirectly)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("T1", [.outcome, .calls]), ("T2", [.outcome, .calls]), ("T3", [.outcome, .calls])),
+            "渡された名前を捨てて設定の名前を使う作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 79（要件8.12・要件8.4：名前が変えられても同じ ID のアルバムを使い続ける）：
+    /// 受け方で、ID で読んだアルバムの名前が渡された名前と違えば「アルバムが無い」にする作りでは赤になる
+    ///
+    /// 受け方の場面で読むアルバムは、改名の N2・N3 のほかはどれも決まった名前なので、N2・N3 だけが赤になる
+    /// （N2 は書かずに投げるので記録も赤、N3 はもとから書かないので結果だけが赤）
+    func testPositiveControl79RenamedAsMissingOnResolveFails() async {
+        let problems = await Self.problems(.renamedAsMissingOnResolve)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("N2", [.outcome, .record]), ("N3", [.outcome])),
+            "受け方で名前が違えば「アルバムが無い」にする作りでは確かめが失敗するはず"
         )
     }
 }
@@ -1089,7 +1166,8 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
 
 /// 出口を 1 か所だけ壊した作り。旗が指す所のほかは、本物（PhotosAlbumExit）と同じ決め方をする
 ///
-/// 壊した所の番号は Flaw の case のコメントと同じ（55〜77 はタスク12.3 で足した。69 は渡す口、ほかは作り直しの中）
+/// 壊した所の番号は Flaw の case のコメントと同じ（55〜77 はタスク12.3 で足した。69 は渡す口、ほかは作り直しの中。
+/// 78・79 はタスク12.4 で足した。78 は組むときの名前、79 は受け方の中）
 private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
     /// 壊す所（1 つだけ）
     enum Flaw: Sendable {
@@ -1247,6 +1325,10 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
         case commitReturnedBeforeCreating
         /// 77：作り直しで、読んだ状態でなく、初期値に新しい ID だけを入れて書く（設定・印・窓・初回済みを消す）
         case recordOntoInitialStateOnRecreate
+        /// 78：組むときに渡された名前を捨て、設定の名前（SkyAlbumConfiguration.current の albumTitle）を出口の中で直に使う
+        case useConfiguredTitleDirectly
+        /// 79：受け方で、ID で読んだアルバム（記録の ID・使う ID）の名前が渡された名前と違えば albumMissing を投げる
+        case renamedAsMissingOnResolve
     }
 
     private let flaw: Flaw
@@ -1268,7 +1350,8 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
         self.albums = albums
         self.reader = reader
         self.store = store
-        self.title = title
+        // 壊した所 78：渡された名前を捨て、設定の名前を直に使う（ほかの口は、この名前で本物と同じ決め方をする）
+        self.title = flaw == .useConfiguredTitleDirectly ? SkyAlbumConfiguration.current.albumTitle : title
         self.now = now
     }
 
@@ -1442,6 +1525,10 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
             guard let snapshot = try await albums.album(id: recordedID) else {
                 throw SkyAlbumError.albumMissing
             }
+            // 壊した所 79：名前が渡された名前と違えば、無いと扱う
+            if flaw == .renamedAsMissingOnResolve, snapshot.title != title {
+                throw SkyAlbumError.albumMissing
+            }
             return snapshot
         }
         switch choice {
@@ -1470,6 +1557,10 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
             throw error
         }
         guard let snapshot = found else {
+            throw SkyAlbumError.albumMissing
+        }
+        // 壊した所 79：名前が渡された名前と違えば、無いと扱う（記録は書かない）
+        if flaw == .renamedAsMissingOnResolve, snapshot.title != title {
             throw SkyAlbumError.albumMissing
         }
         try await recordAlbumID(chosenID, onto: state)
