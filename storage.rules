@@ -245,14 +245,18 @@ service firebase.storage {
 
       // 作成: メンバー本人が自分の投稿者のパスへ、決まった 2 つのファイル名の JPEG を上限以内で保存するときだけ（要件 11.5）
       // - 投稿者 ID の一致を先に見て、他人のパスでは Firestore を読まずに拒否する
+      // - 置き場にまだファイルが無いときだけ作れる（resource == null）。中身を送る保存は create で評価される
+      //   （update はメタデータの変更だけ）ので、置き場に既にファイルがあるかはここで見る
       allow create: if isSoratomoUser()
                     && request.auth.uid == authorId
+                    && resource == null
                     && isSoratomoMember()
                     && fileName in ['display.jpg', 'thumb.jpg']
                     && request.resource.contentType == 'image/jpeg'
                     && request.resource.size <= maxSoratomoImageSize(fileName);
 
-      // 上書きは拒否する（投稿の再試行は新しい投稿 ID で保存する）
+      // メタデータ（contentType など）の変更も拒否する。update はメタデータの変更だけに使われ、
+      // 中身の保存は上の create で評価する（投稿の再試行は新しい投稿 ID で保存する）
       allow update: if false;
 
       // 削除: 投稿者本人だけ（オーナーを含むほかのメンバーには許さない。要件 11.6・11.15）
