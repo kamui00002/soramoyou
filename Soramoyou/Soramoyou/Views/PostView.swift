@@ -81,6 +81,10 @@ struct PostView: View {
                         viewModel.isShowingImagePicker = false
                         // ライブラリから選び直したら出どころは .library に戻す（計装の取り違え防止）。
                         photoSource = .library
+                    },
+                    onLoadFailure: { failedCount in
+                        // 読み込めなかった写真を黙って捨てず、枚数を伝える（「選んだのに出てこない」を無くす）。
+                        viewModel.errorMessage = "\(failedCount)枚の写真を読み込めませんでした。iCloud にある写真は、通信できる場所でもう一度お試しください。"
                     }
                 )
             }
