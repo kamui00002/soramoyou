@@ -43,17 +43,38 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     func handleBecameActive() -> Task<Void, Never>
     /// 説明の「続ける」（タスク14.2）
     func requestPermissionFromExplanation() async
+    /// 最後に走り終えた回の最後の進み具合（タスク14.3）
+    var lastScan: SkyScanProgress? { get }
+    /// スキャンを始める（タスク14.3）。列の操作を待つだけの Task を返す（テストはこれで終わりを待つ）
+    @discardableResult
+    func startScan(_ kind: SkyScanKind) -> Task<Void, Never>
+    /// 利用者の中断（タスク14.3）
+    func pauseScan() async
+    /// 背面に回った（タスク14.3）。止める知らせを届ける Task を返す
+    @discardableResult
+    func handleEnteredBackground() -> Task<Void, Never>
+    /// スキャンの前に低電力モードの知らせを出すか（タスク14.3）
+    func needsLowPowerNotice(before kind: SkyScanKind) -> Bool
 }
 
 extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {}
 
-/// 係を組む関数の形（許可の口・記録・スキャン・計測を送る口を受け取る）
-typealias SkyAlbumCoordinatorFactory = @MainActor (
-    any SkyLibraryPermissionProviding,
-    any SkyAlbumRecordStoring,
-    SkyPhotoScanner,
-    @escaping (SkyAlbumEvent) -> Void
-) -> any SkyAlbumCoordinatorUnderTest
+/// 係を組む部品の束（タスク14.3 で、部品が増えたので束にした）
+struct SkyAlbumCoordinatorParts {
+    let permission: any SkyLibraryPermissionProviding
+    let store: any SkyAlbumRecordStoring
+    let scanner: SkyPhotoScanner
+    let reader: any SkyPhotoLibraryReading
+    let history: any SkyPhotoChangeHistoryReading
+    let scope: SkyScanScope
+    let conditions: any SkyDeviceConditionsProviding
+    let notificationCenter: NotificationCenter
+    let uptime: () -> TimeInterval
+    let logEvent: (SkyAlbumEvent) -> Void
+}
+
+/// 係を組む関数の形（部品の束を受け取る）
+typealias SkyAlbumCoordinatorFactory = @MainActor (SkyAlbumCoordinatorParts) -> any SkyAlbumCoordinatorUnderTest
 
 // MARK: - 待ち合わせと記録の道具
 
@@ -69,6 +90,22 @@ final class SkyAlbumCoordinatorEventLog: @unchecked Sendable {
     /// 送った計測（来た順）
     var events: [SkyAlbumEvent] {
         lock.withLock { values }
+    }
+}
+
+/// 呼ぶたびに 0.2 秒進む時計（係の経過時間の時計に渡す・タスク14.3）。100 秒から始める
+///
+/// 係は 1 回の走りで、始める前と閉じた後に 1 回ずつ読むので、経過はいつも 0.2 秒（200 ミリ秒）になる
+final class SkyAlbumCoordinatorTicker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    /// 今の値を返し、次の値へ進める
+    func next() -> TimeInterval {
+        lock.withLock { () -> TimeInterval in
+            defer { count += 1 }
+            return 100 + 0.2 * Double(count)
+        }
     }
 }
 
@@ -282,8 +319,35 @@ struct SkyAlbumCoordinatorOutcome {
 /// 係の台本（場面の表と流し手）
 enum SkyAlbumCoordinatorScript {
     /// 本物の係（SkyAlbumCoordinator）を組む
-    static let real: SkyAlbumCoordinatorFactory = { permission, store, scanner, logEvent in
-        SkyAlbumCoordinator(permission: permission, store: store, scanner: scanner, logEvent: logEvent)
+    static let real: SkyAlbumCoordinatorFactory = { parts in
+        SkyAlbumCoordinator(
+            permission: parts.permission, store: parts.store, scanner: parts.scanner, reader: parts.reader,
+            history: parts.history, scope: parts.scope, conditions: parts.conditions,
+            notificationCenter: parts.notificationCenter, uptime: parts.uptime, logEvent: parts.logEvent
+        )
+    }
+
+    /// スキャンの範囲（偽物のライブラリは範囲を呼び出しに残すだけで絞らない。タスク14.3）
+    static let scope = SkyScanScope(
+        includesLivePhotos: true, excludesScreenshots: true, createdOnOrAfter: nil, maximumCount: nil,
+        includesHiddenPhotos: false, includesComputerSyncedPhotos: false, includesNonRepresentativeBurstPhotos: false
+    )
+
+    /// 部品の束を作る（知らせの係は場面ごとに新しく作り、時計は呼ぶたびに 0.2 秒進む・タスク14.3）
+    static func parts(
+        library: FakeSkyLibrary,
+        store: FakeSkyRecordStore,
+        scanner: SkyPhotoScanner,
+        conditions: FakeSkyDeviceConditions,
+        notificationCenter: NotificationCenter,
+        log: SkyAlbumCoordinatorEventLog
+    ) -> SkyAlbumCoordinatorParts {
+        let ticks = SkyAlbumCoordinatorTicker()
+        return SkyAlbumCoordinatorParts(
+            permission: library, store: store, scanner: scanner, reader: library, history: library, scope: scope,
+            conditions: conditions, notificationCenter: notificationCenter,
+            uptime: { ticks.next() }, logEvent: { log.append($0) }
+        )
     }
 
     /// スキャンが記録を書き換える時刻（止まった時計。見本の記録の時刻 0 秒と違える）
@@ -874,7 +938,11 @@ enum SkyAlbumCoordinatorScript {
             policy: policy, now: { stoppedClock }
         )
         let log = SkyAlbumCoordinatorEventLog()
-        var coordinator = make(library, store, scanner) { log.append($0) }
+        let bundle = parts(
+            library: library, store: store, scanner: scanner, conditions: FakeSkyDeviceConditions(),
+            notificationCenter: NotificationCenter(), log: log
+        )
+        var coordinator = make(bundle)
         var scanEnd: SkyScanPhase?
         for step in scene.steps {
             switch step {
@@ -896,7 +964,7 @@ enum SkyAlbumCoordinatorScript {
                 library.authorization = authorization
             case .relaunch:
                 // 前の係は手放し、同じ記録・写真ライブラリ・計測の記録で作り直す（前の係は何も覚えていない）
-                coordinator = make(library, store, scanner) { log.append($0) }
+                coordinator = make(bundle)
             }
         }
         return await SkyAlbumCoordinatorOutcome(

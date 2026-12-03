@@ -34,9 +34,28 @@
 //  - 本番の組み立て（shared）は、組み立てを作るタスク（15.1 か 14.5 の早い方）で足す（利用者の決定）
 //  - ログは出さない（写真やアルバムの識別子を補間しないため・要件14.6）
 //
+//  タスク14.3（スキャンの開始と、画面を離れたとき）で足したこと：
+//  - スキャン全体を係の列の 1 つの操作として流す（startScan）。復帰・ON・OFF・読み直し・許可を求める操作は、
+//    スキャンが終わるまで待つ（出口とスキャンを同じ列に通す・状態の行を古い写しで上書きしない）。
+//    止める知らせ（OFF・中断・背面）だけは、列に並ぶ前に届ける
+//  - 始める前の止める知らせは「世代」の番号で拾う。OFF・中断・背面は最初の await の前に同期で世代を進め、
+//    スキャンの操作は呼ばれたときの世代を写して、列の中の await のたびと、スキャンを始めた直後に見比べる。
+//    世代が変わっていたら始めない（表示は今に合わせる・計測は送らない・最後の回は変えない）
+//  - startScan は同期の関数で、列の操作を待つだけの別の Task を返す（画面が取り消しても止まらない＝要件5.11）。
+//    2 回目は列に並べずに捨てる。再開の口は置かない（再開＝同じ種類で startScan し直す。規則が続きだけを対象にする）
+//  - 初回スキャンで変更履歴の印がまだ無いときだけ、写真の並びを読む前に今の印を状態の行に書く（差分の起点）。
+//    印が読めなければ印なしで始める（設計の Error Handling）
+//  - 背面に回ったら止める（D11）。OS の知らせは、係がスキャンの間だけ自分で受ける（利用者の決定）。
+//    前面に戻っても自動で始めない（利用者の決定。復帰は許可の確かめ直しだけ）
+//  - 計測：始めたら sky_album_scan_started、閉じたら sky_album_scan_finished。本機能のエラーで止まったら
+//    sky_album_error も送る（利用者の決定）。始める前の記録の失敗（読めない・書けない）も sky_album_error を送る。
+//    許可が無い・OFF・種類が合わないは送らない（失敗ではない）
+//  - 低電力モードの知らせを出すかは needsLowPowerNotice で答える（初回と再スキャンの前だけ・要件12.5）。出すのは画面
+//
 
 import Combine
 import Foundation
+import UIKit
 
 // MARK: - 本機能の状態
 
@@ -106,7 +125,8 @@ enum SkyAlbumStateStep: Equatable {
 
 // MARK: - 係
 
-/// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰）
+/// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰、
+/// タスク14.3 のスキャンの開始と画面を離れたとき）
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
     // MARK: - Properties
@@ -114,34 +134,83 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 本機能の今の状態（画面が読む）。作った直後は off（まだ何も読んでいない）
     @Published private(set) var state: SkyAlbumFeatureState = .off
 
+    /// 最後に走り終えた回の、最後の進み具合（タスク14.3）。終わった・中断・止まった理由を画面が出すため。
+    /// 次の回を始めたときと、OFF を保存できたときに消す。記録には残さない（アプリを閉じると消える）
+    @Published private(set) var lastScan: SkyScanProgress?
+
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
     private let permission: any SkyLibraryPermissionProviding
     /// 端末の記録
     private let store: any SkyAlbumRecordStoring
-    /// スキャン（OFF のときに止める。始めるのはタスク14.3）
+    /// スキャン（始める・中断する・止める）
     private let scanner: SkyPhotoScanner
+    /// 写真ライブラリを読む口（スキャンの範囲の写真の並びを読む・タスク14.3）
+    private let reader: any SkyPhotoLibraryReading
+    /// 変更履歴の口（初回スキャンの前に今の印を読む・タスク14.3）
+    private let history: any SkyPhotoChangeHistoryReading
+    /// スキャンの範囲（タスク14.3）
+    private let scope: SkyScanScope
+    /// 端末の状態（低電力モードを読むだけ・タスク14.3。温度とメモリの警告はスキャンが受ける）
+    private let conditions: any SkyDeviceConditionsProviding
+    /// 背面に回った知らせを受ける知らせの係（既定は .default。テストは自分の知らせの係を渡す・タスク14.3）
+    private let notificationCenter: NotificationCenter
+    /// 経過時間の時計（秒。ms_per_photo を出すため。既定は起動からの時間・タスク14.3）
+    private let uptime: () -> TimeInterval
     /// 計測を送る口（既定は SkyAlbumAnalytics.log。テストは記録するだけの口を渡す）
     private let logEvent: (SkyAlbumEvent) -> Void
     /// 最後に並べた操作（次の操作は、これが終わるのを待ってから始める）
     private var lastOperation: Task<Void, Never>?
 
+    /// 止める知らせの番号（世代・タスク14.3）。OFF・中断・背面で、最初の await の前に同期で進める
+    private var stopGeneration = 0
+    /// 最後に来た止める知らせの種類（始めた直後に世代が変わっていたとき、同じ知らせを出し直すため）
+    private var lastStopRequest: StopRequest = .stop
+    /// スキャンを並べてから走り終えるまで立てる印（2 回目の startScan を列に並べずに捨てる）
+    private var scanInFlight = false
+    /// 背面に回った知らせの受け取り（startScan から走り終わりまでだけ付ける）
+    private var backgroundObserver: NSObjectProtocol?
+
+    /// 止める知らせの種類（中断か、止める〔OFF・背面〕か）
+    private enum StopRequest {
+        case pause
+        case stop
+    }
+
     // MARK: - Init
 
-    /// 何も読まずに作る（要件10.16）
+    /// 何も読まずに作る（要件10.16。知らせの受け取りも、スキャンを始めるまで付けない）
     /// - Parameters:
     ///   - permission: 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
     ///   - store: 端末の記録
-    ///   - scanner: スキャン（OFF で止める）
+    ///   - scanner: スキャン（始める・中断する・止める）
+    ///   - reader: 写真ライブラリを読む口（スキャンの範囲の写真の並び）
+    ///   - history: 変更履歴の口（初回スキャンの前の今の印）
+    ///   - scope: スキャンの範囲
+    ///   - conditions: 端末の状態（低電力モードを読むだけ）
+    ///   - notificationCenter: 背面に回った知らせを受ける知らせの係（既定は .default）
+    ///   - uptime: 経過時間の時計（秒。既定は起動からの時間。時刻の時計は進み方が戻ることがあるので使わない）
     ///   - logEvent: 計測を送る口（既定は既存の窓口へ送る SkyAlbumAnalytics.log）
     init(
         permission: any SkyLibraryPermissionProviding,
         store: any SkyAlbumRecordStoring,
         scanner: SkyPhotoScanner,
+        reader: any SkyPhotoLibraryReading,
+        history: any SkyPhotoChangeHistoryReading,
+        scope: SkyScanScope,
+        conditions: any SkyDeviceConditionsProviding,
+        notificationCenter: NotificationCenter = .default,
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         logEvent: @escaping (SkyAlbumEvent) -> Void = { SkyAlbumAnalytics.log($0) }
     ) {
         self.permission = permission
         self.store = store
         self.scanner = scanner
+        self.reader = reader
+        self.history = history
+        self.scope = scope
+        self.conditions = conditions
+        self.notificationCenter = notificationCenter
+        self.uptime = uptime
         self.logEvent = logEvent
     }
 
@@ -160,9 +229,12 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - 状態の行を読み直し、OFF は isEnabled だけを、ON は isEnabled と今の許可の状態（比べる基準）を差し替えて書く。
     ///   読めなければ書かない（P9）
     /// - 同じ値なら書かず、計測も送らない。保存できたときだけ計測を送る
+    /// - OFF は世代も進める（並んでいるスキャンを始めないため・タスク14.3）。OFF を保存できたら最後の回を消す
     /// - Parameter enabled: ON にするなら true
     func setEnabled(_ enabled: Bool) async {
         if !enabled {
+            // 最初の await の前に世代を進める（並んでいるスキャンが、始める前にこれを見る・タスク14.3）
+            requestStop(.stop)
             // 走っていなければ何もしない（スキャンの決め事）
             await scanner.stop()
         }
@@ -196,6 +268,74 @@ final class SkyAlbumCoordinator: ObservableObject {
     func requestPermissionFromExplanation() async {
         await enqueue {
             await self.requestPermissionIfAllowed()
+        }
+    }
+
+    // MARK: - スキャン（タスク14.3）
+
+    /// スキャンを始める（要件5.1・5.2・5.11・5.15・10.2・10.3）。すぐ戻る
+    ///
+    /// - もう始めている（並べてから走り終えるまで）なら、何もせず、すぐ終わる Task を返す（2 回目を列に並べない）
+    /// - 今の世代を写し、背面に回った知らせの受け取りを付け、スキャン全体を列の 1 つの操作として並べる
+    /// - 列の中では、状態の行を読み、OFF・全写真でない・種類が合わない（初回は初回スキャンの前だけ、新しい写真と再スキャンは
+    ///   済んだ後だけ、差分は段階1 では始めない）なら始めずに表示を今に合わせる。初回で変更履歴の印が無いときだけ、
+    ///   写真の並びを読む前に今の印を書く。写真の並びと記録を読み、規則で対象を決めてスキャンを始め、進み具合を表示に写す。
+    ///   初回が回し終えたら、初回スキャン済みを書く
+    /// - 止める知らせ（OFF・中断・背面）が始める前に来ていたら始めない（表示は今に合わせる・計測は送らない）
+    /// - Parameter kind: スキャンの種類（再開は、止まった回と同じ種類で呼び直す）
+    /// - Returns: 列の操作を待つだけの別の Task（本番は待たない。テストはこれで終わりを待つ）。
+    ///   取り消しても、スキャンは止まらない（画面を離れても続ける・要件5.11。中断は pauseScan で）
+    @discardableResult
+    func startScan(_ kind: SkyScanKind) -> Task<Void, Never> {
+        guard !scanInFlight else {
+            return Task {}
+        }
+        scanInFlight = true
+        let generation = stopGeneration
+        observeBackground()
+        let operation = schedule {
+            await self.runScan(kind, generation: generation)
+        }
+        // 列の操作の Task をそのまま返すと、取り消しで進み具合の流れが手放され、スキャンが止まる。待つだけの Task で包む
+        return Task {
+            await operation.value
+        }
+    }
+
+    /// 利用者の中断（要件5.6）。世代を進めてからスキャンに中断を届けて返る（列に並ばない・OFF の止め方と同じ形）
+    ///
+    /// 走っていなければ何もしない（並んでいるスキャンは世代を見て始めない）
+    func pauseScan() async {
+        requestStop(.pause)
+        await scanner.pause()
+    }
+
+    /// 背面に回った（D11）。世代を進め、スキャンに止める知らせを届ける Task を返す（列に並ばない）
+    ///
+    /// OS の「背面に回った」の知らせを受けたときに、係が自分で呼ぶ（受け取りはスキャンの間だけ付ける・利用者の決定）。
+    /// 前面に戻っても、自動で始めない（利用者の決定）
+    /// - Returns: 止める知らせを届ける Task（本番は捨てる。テストはこれで届いたのを待つ）
+    @discardableResult
+    func handleEnteredBackground() -> Task<Void, Never> {
+        requestStop(.stop)
+        let scanner = scanner
+        return Task {
+            await scanner.stop()
+        }
+    }
+
+    /// スキャンの前に低電力モードの知らせを出すか（要件12.5。初回と再スキャンの前だけ。出すのは画面）
+    /// - Parameter kind: これから始めるスキャンの種類
+    /// - Returns: 低電力モードで、初回か再スキャンなら true
+    func needsLowPowerNotice(before kind: SkyScanKind) -> Bool {
+        guard conditions.isLowPowerMode else {
+            return false
+        }
+        switch kind {
+        case .initial, .rescan:
+            return true
+        case .newPhotos, .diff:
+            return false
         }
     }
 
@@ -299,8 +439,291 @@ final class SkyAlbumCoordinator: ObservableObject {
             state = .storeUnavailable(Self.featureError(error, otherwise: .saveFailed))
             return
         }
+        if !enabled {
+            // OFF を保存できたら、最後の回を消す（タスク14.3）
+            lastScan = nil
+        }
         logEvent(.enabledChanged(enabled: enabled))
         await refresh(stored: .success(changed))
+    }
+
+    // MARK: - スキャンの本体（タスク14.3）
+
+    /// スキャンの本体（列の中で呼ぶ）。await のたびと、スキャンを始めた直後に世代を見る
+    /// - Parameters:
+    ///   - kind: スキャンの種類
+    ///   - generation: startScan が呼ばれたときの世代
+    private func runScan(_ kind: SkyScanKind, generation: Int) async {
+        // どの道で終わっても、「始めている」の印を下ろし、背面の知らせの受け取りを外す
+        defer {
+            endScanAttempt()
+        }
+        // 並んで待つ間に止める知らせが来ていたら始めない
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        let loaded = await readState()
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        var stored: SkyAlbumStoreState
+        switch loaded {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録では始めない（P9）
+            fail(error)
+            return
+        }
+        guard stored.settings.isEnabled, permission.currentStatus() == .authorized, Self.canStart(kind, after: stored) else {
+            // OFF・全写真でない・種類が合わない：始めない（失敗ではないので計測は送らない）。表示だけ今に合わせる
+            await refresh(stored: .success(stored))
+            return
+        }
+
+        // 初回で印がまだ無いときだけ、写真の並びを読む前に今の印を書く（差分の起点。並びを読んだ後の変化を取りこぼさない側）
+        if kind == .initial, stored.changeToken == nil {
+            let tokenRead = await Self.attempt { try await self.history.currentToken() }
+            if await abandonIfStopped(since: generation) {
+                return
+            }
+            switch tokenRead {
+            case let .success(token):
+                var changed = stored
+                changed.changeToken = token
+                let saved = await Self.attempt { try await self.store.commit(SkyRecordBatch(state: changed)) }
+                if await abandonIfStopped(since: generation) {
+                    return
+                }
+                if case let .failure(error) = saved {
+                    fail(Self.featureError(error, otherwise: .saveFailed))
+                    return
+                }
+                stored = changed
+            case let .failure(error):
+                if let featureError = error as? SkyAlbumError, case .permissionInsufficient = featureError {
+                    // 許可が下がった：始めない。表示は今の許可に合わせる
+                    await refresh(stored: .success(stored))
+                    return
+                }
+                // 印が読めない：印なしで始める（設計の Error Handling＝差分は全件の突き合わせに切り替える）
+            }
+        }
+
+        // 写真の並びと記録を読み、規則で対象を決める（版はスキャンの判定から読む＝記録に付く版と同じ）
+        let libraryRead = await Self.attempt { try await self.reader.scanTargets(scope: self.scope) }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        guard case let .success(library) = libraryRead else {
+            // 許可が下がった：始めない。表示は今の許可に合わせる
+            await refresh(stored: .success(stored))
+            return
+        }
+        let recordsRead = await Self.attempt { try await self.store.records(.all) }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        let records: [SkyPhotoRecord]
+        switch recordsRead {
+        case let .success(value):
+            records = value
+        case let .failure(error):
+            fail(Self.featureError(error, otherwise: .storeUnreadable))
+            return
+        }
+        let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
+        let version = scanner.classifierVersion
+        let targets: [SkyPhotoID] = if kind == .rescan {
+            SkyAlbumRules.rescanTargets(library: library, records: index, version: version)
+        } else {
+            SkyAlbumRules.scanTargets(library: library, records: index, version: version)
+        }
+
+        let startedAt = uptime()
+        let stream = await scanner.start(kind: kind, targets: targets)
+        // ここから最初の進み具合を待つまで await を挟まない（始めたこと・scanning の表示を、スキャンが流す値より先に出すため）
+        if stopGeneration != generation {
+            // 始める前に出した止める知らせは、走っていないスキャンには空振りしている。同じ知らせを出し直し、閉じるまで読み捨てる
+            // （読み捨てずに次の操作へ進むと、スキャンの最後の保存と次の操作が重なる）
+            await reissueStop()
+            for await _ in stream {}
+            await refresh(stored: readState())
+            return
+        }
+        logEvent(.scanStarted(kind: kind, totalCount: targets.count))
+        lastScan = nil
+        // 最初の窓が終わるまでスキャンは何も流さないので、始めた形を係が自分で出す
+        let first = SkyScanProgress(
+            kind: kind, total: targets.count, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: .running
+        )
+        state = .scanning(first)
+        var last: SkyScanProgress?
+        for await progress in stream {
+            last = progress
+            state = .scanning(progress)
+        }
+        let elapsed = uptime() - startedAt
+        // 何も流さずに閉じた（係の外から始めたスキャンが走っていた）ときは、止まったとして閉じる（始めたと終わったを必ず組にする）
+        var final = last ?? first
+        if last == nil {
+            final.phase = .stopped(nil)
+        }
+        finishScan(final, elapsed: elapsed)
+
+        // 初回を回し終えたら、状態の行を読み直して初回スキャン済みを立てる（ほかの項目は今の行のまま）
+        guard kind == .initial, final.phase == .completed else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        switch await readState() {
+        case let .success(value):
+            var completed = value
+            completed.initialScanCompleted = true
+            do {
+                try await store.commit(SkyRecordBatch(state: completed))
+            } catch {
+                fail(Self.featureError(error, otherwise: .saveFailed))
+                return
+            }
+            await refresh(stored: .success(completed))
+        case let .failure(error):
+            fail(error)
+        }
+    }
+
+    /// 走り終えた回の計測を送り、最後の回に入れる
+    /// - Parameters:
+    ///   - final: 最後の進み具合
+    ///   - elapsed: 始めてから閉じるまでの経過（秒。温度の一時停止の時間も入る）
+    private func finishScan(_ final: SkyScanProgress, elapsed: TimeInterval) {
+        let result: SkyAlbumScanResult = switch final.phase {
+        case .completed:
+            .completed
+        case .pausedByUser:
+            .paused
+        case .stopped, .running, .pausedThermal:
+            // 流れは最後の段階を流してから閉じるので、running と pausedThermal で閉じることは無い（来たら止まったとして送る）
+            .stopped
+        }
+        logEvent(
+            .scanFinished(
+                kind: final.kind,
+                result: result,
+                skyCount: final.sky,
+                holdCount: final.hold,
+                nonSkyCount: final.nonSky,
+                pendingCount: final.pending.values.reduce(0, +),
+                msPerPhoto: Self.milliseconds(elapsed).flatMap {
+                    SkyAlbumMsPerPhoto(elapsedMilliseconds: $0, judgedCount: final.judged)
+                }
+            )
+        )
+        // 本機能のエラーで止まったら sky_album_error も送る（利用者の決定）。中断・背面・OFF（理由なし）は送らない
+        if case let .stopped(error?) = final.phase {
+            sendError(error)
+        }
+        lastScan = final
+    }
+
+    /// 世代が変わっていたら（止める知らせが来ていたら）、状態の行を読み直して表示を今に合わせ、true を返す
+    ///
+    /// 計測は送らず、最後の回も変えない。それまでに書いた印は書いたまま
+    private func abandonIfStopped(since generation: Int) async -> Bool {
+        guard stopGeneration != generation else {
+            return false
+        }
+        await refresh(stored: readState())
+        return true
+    }
+
+    /// 最後に来た止める知らせを、スキャンにもう一度届ける
+    private func reissueStop() async {
+        switch lastStopRequest {
+        case .pause:
+            await scanner.pause()
+        case .stop:
+            await scanner.stop()
+        }
+    }
+
+    /// 世代を進め、止める知らせの種類を覚える（最初の await の前に呼ぶ）
+    private func requestStop(_ request: StopRequest) {
+        stopGeneration += 1
+        lastStopRequest = request
+    }
+
+    /// 記録の失敗で始められなかった・書けなかった：表示を storeUnavailable にし、sky_album_error を送る
+    private func fail(_ error: SkyAlbumError) {
+        state = .storeUnavailable(error)
+        sendError(error)
+    }
+
+    /// 本機能のエラーを sky_album_error として送る（送らない種類〔取り消し〕は送らない）
+    private func sendError(_ error: SkyAlbumError) {
+        if let reason = SkyAlbumErrorReason(error) {
+            logEvent(.error(reason))
+        }
+    }
+
+    /// 背面に回った知らせの受け取りを付ける（付いていれば何もしない）
+    private func observeBackground() {
+        guard backgroundObserver == nil else {
+            return
+        }
+        backgroundObserver = notificationCenter.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard let self else {
+                return
+            }
+            // UIApplication はこの知らせを主スレッドで送る。queue: nil なので、送ったスレッド（主スレッド）のままここに来る。
+            // 世代を同期で進めるため、主スレッドにいることを確かめて係の中で受ける（主スレッドでなければ落ちる）
+            MainActor.assumeIsolated {
+                _ = self.handleEnteredBackground()
+            }
+        }
+    }
+
+    /// 「始めている」の印を下ろし、背面の知らせの受け取りを外す
+    private func endScanAttempt() {
+        scanInFlight = false
+        if let observer = backgroundObserver {
+            notificationCenter.removeObserver(observer)
+            backgroundObserver = nil
+        }
+    }
+
+    /// この種類のスキャンを、今の状態の行で始めてよいか
+    ///
+    /// 初回（とその再開）は初回スキャンの前だけ、新しい写真と再スキャンは初回スキャン済みの後だけ。差分は段階1 では始めない
+    private static func canStart(_ kind: SkyScanKind, after stored: SkyAlbumStoreState) -> Bool {
+        switch kind {
+        case .initial:
+            !stored.initialScanCompleted
+        case .newPhotos, .rescan:
+            stored.initialScanCompleted
+        case .diff:
+            false
+        }
+    }
+
+    /// 投げる処理の結果を Result にする（await の後で世代を見てから、結果を読むため）
+    private static func attempt<T>(_ body: () async throws -> T) async -> Result<T, Error> {
+        do {
+            return try await .success(body())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// 経過の秒をミリ秒の整数にする（無限大・非数・負・大きすぎる値は nil。浮動小数を Int に直すと落ちる値を避ける）
+    private static func milliseconds(_ seconds: TimeInterval) -> Int? {
+        let value = (seconds * 1000).rounded()
+        guard value.isFinite, value >= 0, value < 1e15 else {
+            return nil
+        }
+        return Int(value)
     }
 
     /// 状態の行を読む（本機能のエラーでないものは storeUnreadable にする）

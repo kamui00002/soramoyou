@@ -21,10 +21,17 @@
 //    （陽性対照が無いので、検証済みとは言わない）
 //  - 決め方の表（15 行）と件数の表（12 行）は、どの行にも、赤になる壊した作りが 1 つ以上ある（D1〜D8・T1〜T9）。
 //    ただし件数の表の「記録なし」と「1 件以上の理由だけを入れる」は、表の全部の行を赤にする作り（T8）でしか赤にならない
+//  - タスク14.3 の壊した作り（S1〜S27）は S 場面（SkyAlbumCoordinatorScanTests の S1〜S26）だけに、L1〜L3 は低電力の表だけに流す
+//    （場面をまたいだ赤のたどりはしない。14.1・14.2 の作りは S 場面に流さない）。壊していない所は本物と同じスキャンの流れ
+//  - S 場面の赤の無いマス（132 マス中 18）：S1 の計測／S2 の計測／S3 の状態／S4 の状態・記録・計測・最後の回／
+//    S5 の状態・記録・呼び出し・最後の回／S12 の状態・最後の回／S16 の状態／S21 の計測／S25 の状態／S26 の状態・計測
+//    （どれも、ほかの場面で同じ決め事が赤になるか、表示を変える作りを置いていない所。陽性対照が無いので、検証済みとは言わない）
+//  - 低電力の表（8 行）で赤になる行は 5 つ（L1〜L3）。「新しい写真・低電力でない」「差分・低電力」「差分・低電力でない」は赤にならない
 //
 
 import Foundation
 @testable import Soramoyou
+import UIKit
 import XCTest
 
 final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
@@ -407,6 +414,355 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
+    // MARK: - スキャン（タスク14.3。S 場面だけに流す）
+
+    private typealias ScanItem = SkyAlbumCoordinatorScanItem
+
+    /// タスク14.3 の壊した係（S1〜S27）を、S 場面に流した破れ
+    @MainActor
+    private static func scanProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
+        await SkyAlbumCoordinatorScanScript.problems(SkyAlbumCoordinatorScanScript.allScenes, FlawedCoordinator.maker(flaw))
+    }
+
+    /// S 場面の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    private static func brokenScan(_ marks: (String, [ScanItem])...) -> [String] {
+        let scenes = SkyAlbumCoordinatorScanScript.allScenes
+        var lines: [String] = []
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in ScanItem.allCases where items.contains(item) {
+                lines.append(SkyAlbumCoordinatorScanScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        return lines
+    }
+
+    /// 状態・記録・呼び出し・計測・最後の回の 5 つ（途中を写さない場面で、全部が赤になるとき）
+    private static let allButMidway: [ScanItem] = [.state, .record, .calls, .events, .lastScan]
+
+    /// 陽性対照 S1（要件3.2・5.1）：OFF の間も始める作りでは赤になる
+    func testPositiveControlS01StartsWhileOffFails() async {
+        let problems = await Self.scanProblems(.startsWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S3", [.record, .calls, .events, .lastScan])),
+            "OFF の間も始める作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S2：初回の前に印を書かない作りでは赤になる
+    func testPositiveControlS02SkipsTokenBeforeInitialFails() async {
+        let problems = await Self.scanProblems(.skipsTokenBeforeInitial)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S1", [.record, .calls]), ("S9", [.record, .calls]), ("S10", [.record, .calls]), ("S11", [.record, .calls]),
+                ("S17", [.record, .calls]), ("S19", [.calls]), ("S23", [.record, .calls, .events, .lastScan])
+            ),
+            "初回の前に印を書かない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S3：印を毎回読んで書き直す作りでは赤になる
+    func testPositiveControlS03RewritesTokenEveryScanFails() async {
+        let problems = await Self.scanProblems(.rewritesTokenEveryScan)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S2", [.record, .calls]), ("S7", [.record, .calls]), ("S8", [.record, .calls]), ("S15", [.record, .calls]),
+                ("S16", [.record, .calls]), ("S18", [.state, .calls, .events, .lastScan]), ("S20", [.record, .calls]),
+                ("S21", [.record, .calls]), ("S22", [.record, .calls]), ("S24", [.record, .calls]), ("S26", [.record, .calls])
+            ),
+            "印を毎回書き直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S4：初回の印を写真の並びの後に読む作りでは赤になる
+    func testPositiveControlS04ReadsTokenAfterLibraryFails() async {
+        let problems = await Self.scanProblems(.readsTokenAfterLibrary)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S1", [.calls]), ("S9", [.calls]), ("S10", [.calls]), ("S11", [.calls]), ("S17", [.calls]), ("S19", [.calls]),
+                ("S23", [.calls])
+            ),
+            "印を並びの後に読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S5（設計の Error Handling）：印が読めなければ始めない作りでは赤になる
+    func testPositiveControlS05StopsWhenTokenUnreadableFails() async {
+        let problems = await Self.scanProblems(.stopsWhenTokenUnreadable)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S19", Self.allButMidway)),
+            "印が読めなければ始めない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S6（要件10.14）：回し終えても初回スキャン済みを書かない作りでは赤になる
+    func testPositiveControlS06NeverWritesInitialCompletedFails() async {
+        let problems = await Self.scanProblems(.neverWritesInitialCompleted)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S1", [.state, .record]), ("S2", [.state, .record]), ("S17", [.state, .record]), ("S19", [.state, .record]),
+                ("S20", [.state, .record, .events]), ("S21", [.state, .record]), ("S24", [.state, .record]), ("S26", [.record])
+            ),
+            "初回スキャン済みを書かない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S7（要件5.7）：中断・止まったでも初回スキャン済みを書く作りでは赤になる
+    func testPositiveControlS07WritesInitialCompletedWhenStoppedFails() async {
+        let problems = await Self.scanProblems(.writesInitialCompletedWhenStopped)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S9", [.state, .record]), ("S10", [.state, .record]), ("S11", [.state, .record]), ("S16", [.record]),
+                ("S18", [.state, .record, .events]), ("S22", [.state, .record])
+            ),
+            "止まっても初回スキャン済みを書く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S8（要件5.15・10.2）：新しい写真に再スキャンの規則を使う作りでは赤になる
+    func testPositiveControlS08NewPhotosUseRescanRuleFails() async {
+        let problems = await Self.scanProblems(.newPhotosUseRescanRule)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S7", Self.allButMidway)),
+            "新しい写真に再スキャンの規則を使う作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S9（D11）：背面に回っても止めない作りでは赤になる
+    func testPositiveControlS09IgnoresBackgroundFails() async {
+        let problems = await Self.scanProblems(.ignoresBackground)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(("S10", Self.allButMidway), ("S11", Self.allButMidway), ("S13", Self.allButMidway)),
+            "背面で止めない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S10（利用者の決定）：背面で止めたスキャンを復帰で始め直す作りでは赤になる
+    func testPositiveControlS10RestartsAfterBackgroundFails() async {
+        let problems = await Self.scanProblems(.restartsAfterBackground)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S11", Self.allButMidway)),
+            "復帰で自動で始め直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S11：始める前の止める知らせを見ない（世代なし）作りでは赤になる
+    func testPositiveControlS11IgnoresGenerationFails() async {
+        let problems = await Self.scanProblems(.ignoresGeneration)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S12", [.record, .calls, .events]), ("S13", Self.allButMidway), ("S14", Self.allButMidway),
+                ("S23", Self.allButMidway)
+            ),
+            "世代を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S12：2 回目の startScan も並べる作りでは赤になる
+    func testPositiveControlS12QueuesSecondStartFails() async {
+        let problems = await Self.scanProblems(.queuesSecondStart)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S15", [.calls, .events, .lastScan])),
+            "2 回目も並べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S13：始めたときに scanning を出さない作りでは赤になる
+    func testPositiveControlS13SkipsInitialScanningFails() async {
+        let problems = await Self.scanProblems(.skipsInitialScanning)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S1", [.midway])),
+            "始めたときに scanning を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S14（要件5.3）：流れの値を表示に写さない作りでは赤になる
+    func testPositiveControlS14IgnoresStreamValuesFails() async {
+        let problems = await Self.scanProblems(.ignoresStreamValues)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S21", [.midway])),
+            "流れの値を写さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S15：スキャンを列に通さない作りでは赤になる（復帰の確かめ直しがスキャンの途中に割り込む）
+    func testPositiveControlS15BypassesQueueFails() async {
+        let problems = await Self.scanProblems(.bypassesQueue)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S17", [.record, .events])),
+            "スキャンを列に通さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S16（要件15）：ms_per_photo を判定と未処理の合計で割る作りでは赤になる
+    func testPositiveControlS16DividesByAllPhotosFails() async {
+        let problems = await Self.scanProblems(.dividesByAllPhotos)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S7", [.events]), ("S9", [.events]), ("S10", [.events]), ("S11", [.events]), ("S16", [.events])
+            ),
+            "未処理も入れて割る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S17（要件15）：止まったのに completed で送る作りでは赤になる
+    func testPositiveControlS17ReportsStopAsCompletedFails() async {
+        let problems = await Self.scanProblems(.reportsStopAsCompleted)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S9", [.events]), ("S10", [.events]), ("S11", [.events]), ("S16", [.events]), ("S18", [.events]),
+                ("S22", [.events])
+            ),
+            "止まっても completed で送る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S18（利用者の決定・要件15）：本機能のエラーで止まっても sky_album_error を送らない作りでは赤になる
+    func testPositiveControlS18NeverSendsScanErrorFails() async {
+        let problems = await Self.scanProblems(.neverSendsScanError)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S16", [.events]), ("S18", [.events])),
+            "止まったエラーを送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S19（要件10.14・10.2・10.3）：種類を見ない作りでは赤になる
+    func testPositiveControlS19IgnoresKindFails() async {
+        let problems = await Self.scanProblems(.ignoresKind)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(("S6", Self.allButMidway), ("S25", [.record, .calls, .events, .lastScan])),
+            "種類を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S20：走り終えた回を最後の回に残さない作りでは赤になる
+    func testPositiveControlS20ClearsLastScanFails() async {
+        let problems = await Self.scanProblems(.clearsLastScan)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenScan(
+                ("S1", [.lastScan]), ("S2", [.lastScan]), ("S7", [.lastScan]), ("S8", [.lastScan]), ("S9", [.lastScan]),
+                ("S10", [.lastScan]), ("S11", [.lastScan]), ("S15", [.lastScan]), ("S16", [.lastScan]), ("S17", [.lastScan]),
+                ("S18", [.lastScan]), ("S19", [.lastScan]), ("S20", [.lastScan]), ("S21", [.lastScan]), ("S22", [.lastScan]),
+                ("S24", [.lastScan])
+            ),
+            "最後の回を残さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S21（要件10.6）：再スキャンに初回の規則を使う作りでは赤になる
+    func testPositiveControlS21RescanUsesInitialRuleFails() async {
+        let problems = await Self.scanProblems(.rescanUsesInitialRule)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S8", Self.allButMidway), ("S15", Self.allButMidway)),
+            "再スキャンに初回の規則を使う作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S22：世代を列の頭でしか見ない作りでは赤になる（準備の途中の止める知らせを拾わない）
+    func testPositiveControlS22ChecksGenerationOnlyAtHeadFails() async {
+        let problems = await Self.scanProblems(.checksGenerationOnlyAtHead)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S23", Self.allButMidway)),
+            "世代を頭でしか見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S23（要件5.11）：列の操作の Task をそのまま返す作りでは赤になる（取り消しでスキャンが止まる）
+    func testPositiveControlS23ReturnsQueueTaskFails() async {
+        let problems = await Self.scanProblems(.returnsQueueTask)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S24", Self.allButMidway)),
+            "列の操作の Task を返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S24（要件15）：何も流さずに閉じたら終わったを送らない作りでは赤になる
+    func testPositiveControlS24SkipsFinishedOnEmptyStreamFails() async {
+        let problems = await Self.scanProblems(.skipsFinishedOnEmptyStream)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S22", [.events])),
+            "空の流れで終わったを送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S25（要件4.5〜4.10）：全写真の許可かを見ずに始める作りでは赤になる
+    func testPositiveControlS25IgnoresPermissionFails() async {
+        let problems = await Self.scanProblems(.ignoresPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S4", [.calls])),
+            "許可を見ずに始める作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S26（要件15）：記録の失敗で sky_album_error を送らない作りでは赤になる
+    func testPositiveControlS26SkipsStoreFailureErrorFails() async {
+        let problems = await Self.scanProblems(.skipsStoreFailureError)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S5", [.events]), ("S20", [.events])),
+            "記録の失敗を送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 S27：OFF を保存しても最後の回を消さない作りでは赤になる
+    func testPositiveControlS27KeepsLastScanOnOffFails() async {
+        let problems = await Self.scanProblems(.keepsLastScanOnOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenScan(("S26", [.lastScan])),
+            "OFF で最後の回を消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 低電力の表（タスク14.3・要件12.5）
+
+    /// 低電力の表に壊した係を流した破れ
+    @MainActor
+    private static func lowPowerProblems(_ flaw: FlawedCoordinator.Flaw) -> [String] {
+        SkyAlbumCoordinatorLowPowerTable.problems(FlawedCoordinator.maker(flaw))
+    }
+
+    /// 陽性対照 L1：新しい写真の前にも知らせを出す作りでは赤になる
+    @MainActor
+    func testPositiveControlL1LowPowerNoticeForNewPhotosFails() async {
+        SkyRuleTable.assertFlawCaught(
+            Self.lowPowerProblems(.lowPowerNoticeForNewPhotos), expected: ["新しい写真・低電力：期待と違う"],
+            "新しい写真にも知らせを出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 L2：低電力モードかを見ない作りでは赤になる
+    @MainActor
+    func testPositiveControlL2IgnoresLowPowerModeFails() async {
+        SkyRuleTable.assertFlawCaught(
+            Self.lowPowerProblems(.ignoresLowPowerMode),
+            expected: ["初回・低電力でない：期待と違う", "再スキャン・低電力でない：期待と違う"],
+            "低電力モードを見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 L3：知らせを出さない作りでは赤になる
+    @MainActor
+    func testPositiveControlL3NeverNoticesLowPowerFails() async {
+        SkyRuleTable.assertFlawCaught(
+            Self.lowPowerProblems(.neverNoticesLowPower),
+            expected: ["初回・低電力：期待と違う", "再スキャン・低電力：期待と違う"],
+            "知らせを出さない作りでは確かめが失敗するはず"
+        )
+    }
+
     // MARK: - 決め方の表
 
     /// 陽性対照 D1（要件4.10）：ON・制限を off にする決め方では赤になる
@@ -770,37 +1126,116 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case skipsBaselineOnBecameActive
         /// G17：「続ける」で求めず、今の許可の状態を答えとして扱う（書くか・送るかは本物と同じ決め方）
         case neverRequests
+        // ここからタスク14.3（S 場面と低電力の表だけに流す）
+        /// S1：OFF の間も始める（ON かを見ない）
+        case startsWhileOff
+        /// S2：初回の前に変更履歴の印を書かない
+        case skipsTokenBeforeInitial
+        /// S3：どの種類でも、印があっても、毎回印を読んで書き直す
+        case rewritesTokenEveryScan
+        /// S4：初回の印を、写真の並びを読んだ後に読んで書く
+        case readsTokenAfterLibrary
+        /// S5：印が読めなければ始めない（表示は今に合わせる）
+        case stopsWhenTokenUnreadable
+        /// S6：初回を回し終えても、初回スキャン済みを書かない
+        case neverWritesInitialCompleted
+        /// S7：初回が中断・止まったで閉じても、初回スキャン済みを書く
+        case writesInitialCompletedWhenStopped
+        /// S8：新しい写真に再スキャンの規則を使う
+        case newPhotosUseRescanRule
+        /// S9：背面に回っても何もしない（世代も進めず、止めない）
+        case ignoresBackground
+        /// S10：背面で止めたスキャンを、復帰で同じ種類で始め直す（復帰が返す Task の中で、始め直した回の終わりも待つ）
+        case restartsAfterBackground
+        /// S11：世代を見ない（始める前の止める知らせを拾わない・始めた直後の出し直しもしない）
+        case ignoresGeneration
+        /// S12：2 回目の startScan も列に並べる
+        case queuesSecondStart
+        /// S13：始めたときに scanning を出さない（流れの値だけを写す）
+        case skipsInitialScanning
+        /// S14：流れの値を表示に写さない（始めたときの scanning のまま）
+        case ignoresStreamValues
+        /// S15：スキャンを列に通さない（ほかの操作を待たずに、すぐ流す）
+        case bypassesQueue
+        /// S16：ms_per_photo を、判定した数と未処理の合計で割る
+        case dividesByAllPhotos
+        /// S17：中断・止まったで閉じても、completed で送る
+        case reportsStopAsCompleted
+        /// S18：本機能のエラーで止まっても、sky_album_error を送らない
+        case neverSendsScanError
+        /// S19：種類を見ない（初回済みでも初回を、初回の前でも新しい写真・再スキャン・差分を始める）
+        case ignoresKind
+        /// S20：走り終えた回を最後の回に残さない（閉じたら消す）
+        case clearsLastScan
+        /// S21：再スキャンに初回の規則（scanTargets）を使う
+        case rescanUsesInitialRule
+        /// S22：世代を列の頭でしか見ない（await の後と、始めた直後には見ない）
+        case checksGenerationOnlyAtHead
+        /// S23：列の操作の Task をそのまま返す（取り消しが進み具合の流れの手放しになる）
+        case returnsQueueTask
+        /// S24：スキャンが何も流さずに閉じたら、終わったの計測を送らない
+        case skipsFinishedOnEmptyStream
+        /// S25：全写真の許可かを見ずに始める（窓口が止めるところまで進む）
+        case ignoresPermission
+        /// S26：記録の失敗（スキャンの外）で sky_album_error を送らない
+        case skipsStoreFailureError
+        /// S27：OFF を保存しても最後の回を消さない
+        case keepsLastScanOnOff
+        /// L1：新しい写真の前にも低電力の知らせを出す
+        case lowPowerNoticeForNewPhotos
+        /// L2：低電力モードかを見ずに、初回と再スキャンの前は知らせを出す
+        case ignoresLowPowerMode
+        /// L3：低電力の知らせを出さない
+        case neverNoticesLowPower
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
+    private(set) var lastScan: SkyScanProgress?
 
     private let flaw: Flaw
     private let permission: any SkyLibraryPermissionProviding
     private let store: any SkyAlbumRecordStoring
     private let scanner: SkyPhotoScanner
+    private let reader: any SkyPhotoLibraryReading
+    private let history: any SkyPhotoChangeHistoryReading
+    private let scope: SkyScanScope
+    private let conditions: any SkyDeviceConditionsProviding
+    private let notificationCenter: NotificationCenter
+    private let uptime: () -> TimeInterval
     private let logEvent: (SkyAlbumEvent) -> Void
     private var lastOperation: Task<Void, Never>?
     /// 係が覚えた許可の状態（G2 だけが比べるのに使う。ON・復帰・求めた後に書く）
     private var memoryBaseline: SkyLibraryAuthorization?
+    /// 止める知らせの番号（本物と同じ）
+    private var stopGeneration = 0
+    /// 最後に来た止める知らせが中断か（本物と同じく、始めた直後の出し直しに使う）
+    private var lastStopIsPause = false
+    /// 並べてから走り終えるまで立てる印と、その種類
+    private var scanInFlight = false
+    private var scanKindInFlight: SkyScanKind?
+    /// 背面の知らせの受け取り（本物と同じく、startScan から走り終わりまで）
+    private var backgroundObserver: NSObjectProtocol?
+    /// 背面で止めたスキャンの種類（S10 だけが使う）
+    private var stoppedByBackground: SkyScanKind?
 
-    init(
-        flaw: Flaw,
-        permission: any SkyLibraryPermissionProviding,
-        store: any SkyAlbumRecordStoring,
-        scanner: SkyPhotoScanner,
-        logEvent: @escaping (SkyAlbumEvent) -> Void
-    ) {
+    init(flaw: Flaw, parts: SkyAlbumCoordinatorParts) {
         self.flaw = flaw
-        self.permission = permission
-        self.store = store
-        self.scanner = scanner
-        self.logEvent = logEvent
+        permission = parts.permission
+        store = parts.store
+        scanner = parts.scanner
+        reader = parts.reader
+        history = parts.history
+        scope = parts.scope
+        conditions = parts.conditions
+        notificationCenter = parts.notificationCenter
+        uptime = parts.uptime
+        logEvent = parts.logEvent
     }
 
     /// 壊した係を組む関数
     static func maker(_ flaw: Flaw) -> SkyAlbumCoordinatorFactory {
-        { permission, store, scanner, logEvent in
-            FlawedCoordinator(flaw: flaw, permission: permission, store: store, scanner: scanner, logEvent: logEvent)
+        { parts in
+            FlawedCoordinator(flaw: flaw, parts: parts)
         }
     }
 
@@ -817,6 +1252,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
     }
 
     func setEnabled(_ enabled: Bool) async {
+        if !enabled {
+            // 本物と同じく、最初の await の前に世代を進める
+            requestStop(isPause: false)
+        }
         if !enabled, flaw != .keepsScanningOnOff, flaw != .stopsScanOnlyAfterSave {
             await scanner.stop()
         }
@@ -827,8 +1266,346 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
 
     @discardableResult
     func handleBecameActive() -> Task<Void, Never> {
-        schedule {
+        let recheck = schedule {
             await self.recheckAfterBecomingActive()
+        }
+        // S10：背面で止めたスキャンを始め直し、確かめ直しと始め直した回の両方を待つ Task を返す
+        guard flaw == .restartsAfterBackground, let kind = stoppedByBackground else {
+            return recheck
+        }
+        stoppedByBackground = nil
+        let restart = startScan(kind)
+        return Task {
+            await recheck.value
+            await restart.value
+        }
+    }
+
+    // MARK: スキャン（タスク14.3。壊していない所は本物と同じ流れ）
+
+    @discardableResult
+    func startScan(_ kind: SkyScanKind) -> Task<Void, Never> {
+        if flaw != .queuesSecondStart {
+            guard !scanInFlight else {
+                return Task {}
+            }
+        }
+        scanInFlight = true
+        scanKindInFlight = kind
+        let generation = stopGeneration
+        observeBackground()
+        if flaw == .bypassesQueue {
+            let operation = Task { @MainActor in
+                await self.runScan(kind, generation: generation)
+            }
+            return Task {
+                await operation.value
+            }
+        }
+        let operation = schedule {
+            await self.runScan(kind, generation: generation)
+        }
+        if flaw == .returnsQueueTask {
+            return operation
+        }
+        return Task {
+            await operation.value
+        }
+    }
+
+    func pauseScan() async {
+        requestStop(isPause: true)
+        await scanner.pause()
+    }
+
+    @discardableResult
+    func handleEnteredBackground() -> Task<Void, Never> {
+        if flaw == .ignoresBackground {
+            return Task {}
+        }
+        if flaw == .restartsAfterBackground, scanInFlight {
+            stoppedByBackground = scanKindInFlight
+        }
+        requestStop(isPause: false)
+        let scanner = scanner
+        return Task {
+            await scanner.stop()
+        }
+    }
+
+    func needsLowPowerNotice(before kind: SkyScanKind) -> Bool {
+        let lowPower = flaw == .ignoresLowPowerMode || conditions.isLowPowerMode
+        guard lowPower, flaw != .neverNoticesLowPower else {
+            return false
+        }
+        switch kind {
+        case .initial, .rescan:
+            return true
+        case .newPhotos:
+            return flaw == .lowPowerNoticeForNewPhotos
+        case .diff:
+            return false
+        }
+    }
+
+    private func runScan(_ kind: SkyScanKind, generation: Int) async {
+        defer {
+            endScanAttempt()
+        }
+        if await abandonIfStopped(since: generation, atHead: true) {
+            return
+        }
+        let loaded = await readState()
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        var stored: SkyAlbumStoreState
+        switch loaded {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            fail(error)
+            return
+        }
+        let enabledAllowed = stored.settings.isEnabled || flaw == .startsWhileOff
+        let kindAllowed = flaw == .ignoresKind || Self.canStart(kind, after: stored)
+        let permissionAllowed = permission.currentStatus() == .authorized || flaw == .ignoresPermission
+        guard enabledAllowed, permissionAllowed, kindAllowed else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        let writesTokenBeforeLibrary: Bool = switch flaw {
+        case .skipsTokenBeforeInitial, .readsTokenAfterLibrary:
+            false
+        case .rewritesTokenEveryScan:
+            true
+        default:
+            kind == .initial && stored.changeToken == nil
+        }
+        if writesTokenBeforeLibrary {
+            guard await writeToken(&stored, generation: generation) else {
+                return
+            }
+        }
+        let libraryRead = await Self.attempt { try await self.reader.scanTargets(scope: self.scope) }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        guard case let .success(library) = libraryRead else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        if flaw == .readsTokenAfterLibrary, kind == .initial, stored.changeToken == nil {
+            guard await writeToken(&stored, generation: generation) else {
+                return
+            }
+        }
+        let recordsRead = await Self.attempt { try await self.store.records(.all) }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        let records: [SkyPhotoRecord]
+        switch recordsRead {
+        case let .success(value):
+            records = value
+        case let .failure(error):
+            fail((error as? SkyAlbumError) ?? .storeUnreadable)
+            return
+        }
+        let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
+        let version = scanner.classifierVersion
+        let usesRescanRule = (kind == .rescan && flaw != .rescanUsesInitialRule)
+            || (kind == .newPhotos && flaw == .newPhotosUseRescanRule)
+        let targets: [SkyPhotoID] = if usesRescanRule {
+            SkyAlbumRules.rescanTargets(library: library, records: index, version: version)
+        } else {
+            SkyAlbumRules.scanTargets(library: library, records: index, version: version)
+        }
+
+        let startedAt = uptime()
+        let stream = await scanner.start(kind: kind, targets: targets)
+        if flaw != .ignoresGeneration, flaw != .checksGenerationOnlyAtHead, stopGeneration != generation {
+            if lastStopIsPause {
+                await scanner.pause()
+            } else {
+                await scanner.stop()
+            }
+            for await _ in stream {}
+            await refresh(stored: readState())
+            return
+        }
+        sendEvent(.scanStarted(kind: kind, totalCount: targets.count))
+        lastScan = nil
+        let first = SkyScanProgress(
+            kind: kind, total: targets.count, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: .running
+        )
+        if flaw != .skipsInitialScanning {
+            state = .scanning(first)
+        }
+        var last: SkyScanProgress?
+        for await progress in stream {
+            last = progress
+            if flaw != .ignoresStreamValues {
+                state = .scanning(progress)
+            }
+        }
+        let elapsed = uptime() - startedAt
+        var final = last ?? first
+        if last == nil {
+            final.phase = .stopped(nil)
+        }
+        if last == nil, flaw == .skipsFinishedOnEmptyStream {
+            lastScan = final
+        } else {
+            finishScan(final, elapsed: elapsed)
+        }
+
+        let writesCompleted = kind == .initial && flaw != .neverWritesInitialCompleted
+            && (final.phase == .completed || flaw == .writesInitialCompletedWhenStopped)
+        guard writesCompleted else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        switch await readState() {
+        case let .success(value):
+            var completed = value
+            completed.initialScanCompleted = true
+            do {
+                try await store.commit(SkyRecordBatch(state: completed))
+            } catch {
+                fail((error as? SkyAlbumError) ?? .saveFailed)
+                return
+            }
+            await refresh(stored: .success(completed))
+        case let .failure(error):
+            fail(error)
+        }
+    }
+
+    /// 印を読んで書く。続けてよければ true（止める知らせ・許可の不足・保存の失敗のときは、表示を決めて false）
+    private func writeToken(_ stored: inout SkyAlbumStoreState, generation: Int) async -> Bool {
+        let tokenRead = await Self.attempt { try await self.history.currentToken() }
+        if await abandonIfStopped(since: generation) {
+            return false
+        }
+        switch tokenRead {
+        case let .success(token):
+            var changed = stored
+            changed.changeToken = token
+            let saved = await Self.attempt { try await self.store.commit(SkyRecordBatch(state: changed)) }
+            if await abandonIfStopped(since: generation) {
+                return false
+            }
+            if case let .failure(error) = saved {
+                fail((error as? SkyAlbumError) ?? .saveFailed)
+                return false
+            }
+            stored = changed
+            return true
+        case let .failure(error):
+            let lostPermission = if let featureError = error as? SkyAlbumError, case .permissionInsufficient = featureError {
+                true
+            } else {
+                false
+            }
+            if lostPermission || flaw == .stopsWhenTokenUnreadable {
+                await refresh(stored: .success(stored))
+                return false
+            }
+            return true
+        }
+    }
+
+    private func finishScan(_ final: SkyScanProgress, elapsed: TimeInterval) {
+        let result: SkyAlbumScanResult = switch final.phase {
+        case .completed:
+            .completed
+        case .pausedByUser:
+            flaw == .reportsStopAsCompleted ? .completed : .paused
+        case .stopped, .running, .pausedThermal:
+            flaw == .reportsStopAsCompleted ? .completed : .stopped
+        }
+        let pendingCount = final.pending.values.reduce(0, +)
+        let divisor = flaw == .dividesByAllPhotos ? final.judged + pendingCount : final.judged
+        let milliseconds = Int((elapsed * 1000).rounded())
+        sendEvent(
+            .scanFinished(
+                kind: final.kind, result: result, skyCount: final.sky, holdCount: final.hold, nonSkyCount: final.nonSky,
+                pendingCount: pendingCount,
+                msPerPhoto: SkyAlbumMsPerPhoto(elapsedMilliseconds: milliseconds, judgedCount: divisor)
+            )
+        )
+        if case let .stopped(error?) = final.phase, flaw != .neverSendsScanError, let reason = SkyAlbumErrorReason(error) {
+            sendEvent(.error(reason))
+        }
+        lastScan = flaw == .clearsLastScan ? nil : final
+    }
+
+    /// 世代が変わっていたら表示を今に合わせて true（S11 は見ない・S22 は列の頭だけ見る）
+    private func abandonIfStopped(since generation: Int, atHead: Bool = false) async -> Bool {
+        if flaw == .ignoresGeneration || (flaw == .checksGenerationOnlyAtHead && !atHead) {
+            return false
+        }
+        guard stopGeneration != generation else {
+            return false
+        }
+        await refresh(stored: readState())
+        return true
+    }
+
+    private func requestStop(isPause: Bool) {
+        stopGeneration += 1
+        lastStopIsPause = isPause
+    }
+
+    private func fail(_ error: SkyAlbumError) {
+        state = .storeUnavailable(error)
+        if flaw != .skipsStoreFailureError, let reason = SkyAlbumErrorReason(error) {
+            sendEvent(.error(reason))
+        }
+    }
+
+    private func observeBackground() {
+        guard backgroundObserver == nil else {
+            return
+        }
+        backgroundObserver = notificationCenter.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard let self else {
+                return
+            }
+            MainActor.assumeIsolated {
+                _ = self.handleEnteredBackground()
+            }
+        }
+    }
+
+    private func endScanAttempt() {
+        scanInFlight = false
+        scanKindInFlight = nil
+        if let observer = backgroundObserver {
+            notificationCenter.removeObserver(observer)
+            backgroundObserver = nil
+        }
+    }
+
+    private static func canStart(_ kind: SkyScanKind, after stored: SkyAlbumStoreState) -> Bool {
+        switch kind {
+        case .initial:
+            !stored.initialScanCompleted
+        case .newPhotos, .rescan:
+            stored.initialScanCompleted
+        case .diff:
+            false
+        }
+    }
+
+    private static func attempt<T>(_ body: () async throws -> T) async -> Result<T, Error> {
+        do {
+            return try await .success(body())
+        } catch {
+            return .failure(error)
         }
     }
 
@@ -987,6 +1764,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         }
         if flaw == .requestsPermissionOnEnable, enabled, permission.currentStatus() != .authorized {
             _ = await permission.requestFullAccess()
+        }
+        if !enabled, flaw != .keepsLastScanOnOff {
+            // 本物と同じく、OFF を保存できたら最後の回を消す（タスク14.3。S27 は消さない）
+            lastScan = nil
         }
         sendEvent(.enabledChanged(enabled: enabled))
         if flaw == .keepsStateAfterSave {

@@ -98,6 +98,10 @@ struct SkyScanProgress: Equatable, Sendable {
 actor SkyPhotoScanner {
     // MARK: - Properties
 
+    /// 判定の版（作るときに判定から写す・タスク14.3）。係が規則で対象を決めるときに使う。
+    /// 対象を決める版と、記録に付く版を、同じ判定から取るため（判定は外から読めないので、ここで写して見せる）
+    nonisolated let classifierVersion: SkyClassifierVersion
+
     /// 写真ライブラリを読む口（画像を取り出すだけに使う。アルバムの口は持たない・要件5.10）
     private let reader: any SkyPhotoLibraryReading
     /// 判定（版つきの結果を返す）
@@ -134,6 +138,7 @@ actor SkyPhotoScanner {
     ) {
         self.reader = reader
         self.classifier = classifier
+        classifierVersion = classifier.version
         self.store = store
         self.conditions = conditions
         self.policy = policy
