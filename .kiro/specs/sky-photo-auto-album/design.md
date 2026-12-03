@@ -549,11 +549,14 @@ enum SkyAlbumFeatureState: Equatable {
 final class SkyAlbumCoordinator: ObservableObject {
     static let shared: SkyAlbumCoordinator
     @Published private(set) var state: SkyAlbumFeatureState
+    @Published private(set) var lastScan: SkyScanProgress?             // 最後に走り終えた回の最後の進み具合（記録に残さない・タスク14.3）
     @Published private(set) var albumTitle: String?                     // 写真アプリでの今の名前（8.13）
     // init は各ポート・スキャン・出口・設定の値を受け取る（テストで偽物に替える）
     func reloadState() async                                            // 記録と許可を読み直す（書かない・送らない。タスク14.1で足した）
     func setEnabled(_ enabled: Bool) async; func requestPermissionFromExplanation() async
-    func startScan(_ kind: SkyScanKind) async; func pauseScan() async; func resumeScan() async
+    @discardableResult func startScan(_ kind: SkyScanKind) -> Task<Void, Never>   // すぐ戻る。列の操作を待つだけのTaskを返す（取り消しても止まらない・5.11）
+    func pauseScan() async; @discardableResult func handleEnteredBackground() -> Task<Void, Never>   // 背面＝D11
+    func needsLowPowerNotice(before kind: SkyScanKind) -> Bool          // 12.5（初回と再スキャンの前だけ）
     @discardableResult func handleBecameActive() -> Task<Void, Never>   // すぐ戻る。並べた確かめ直しを返す（テストが待つ）。4.11、段階2で差分（10.1）
     func refreshOnOpen() async                                          // 9.6
     func apply(_ choices: [SkyPhotoID: SkyReviewChoice]) async -> SkyDeliveryResult
@@ -570,11 +573,13 @@ protocol SkyDeviceConditionsProviding: Sendable {
 
 - `handleBecameActive`はすぐに戻り、許可の確かめ直し（段階2では差分も）を係の列に並べて裏で行う（10.16）。列に並べるまでを同期で済ませ、並べた`Task`を返す（本番は待たない。テストはこれで待つ）。
 - OFFのときはスキャンを止め、自動追加もしない（3.6）。アルバムと記録は消さない（3.7）。
-- スキャンは係が持つので、画面を離れても記録は失われない（5.11）。アプリが前面の間は続け、背面に回ったら止める（D11）。
+- スキャンは係が持つので、画面を離れても記録は失われない（5.11）。アプリが前面の間は続け、背面に回ったら止める（D11）。背面に回ったことは、スキャンの間だけ、係が自分でOSの知らせを受けて知る。前面に戻っても、自動で続けない（どちらも利用者の決定・タスク14.3）。
 - タスク14.1で作ったのは、`SkyAlbumFeatureState`（7つの場合分けを全部置き、出すのは`off`・`needsPermission`・`readyForInitialScan`・`idle`・`storeUnavailable`の5つ）・`state`・`reloadState`・`setEnabled`まで。`init`は許可の口・記録・スキャン・計測を送る口を受け取り、何も読まない（10.16）。出口・設定の値・端末の状態は、使うタスクで足す。`shared`は、本番の組み立てを作るタスク（15.1か14.5の早い方）で足す（案で利用者が承認した）。
 - 状態は、状態の行の読みの結果と許可の状態から、入出力の無い`SkyAlbumStateStep.decide`で決める（初回スキャン済みなら件数を読んで`idle`）。ON・OFFは状態の行を読み直し、OFFは`isEnabled`だけを、ONは`isEnabled`と今の許可の状態（基準・タスク14.2）を差し替えて書く。読めなければ書かない（P9）。同じ値なら書かない。計測は値が変わって保存できたときだけ送る（案で利用者が承認した）。係の操作は呼ばれた順に1つずつ流す。OFFはスキャンを止めてから列に並び（前の操作を待たない）、保存が失敗しても止める。
 - タスク14.2で、`handleBecameActive`と`requestPermissionFromExplanation`を作った。許可を求めるのは説明の「続ける」からだけ。列の中で状態の行を読み、ONかつ未決定のときだけ求める（4.1〜4.3・4.10）。求めた後は答えを基準に書き、保存できたら`sky_album_permission_result`（`requested=true`）を送る。記録が読めなければ求めない。
 - 復帰の確かめ直し（タスク14.2）：置き場が無ければ開かずに`off`。読めなければ比べず・書かず・送らない（P9）。ONの間だけ、基準と今の許可を比べる（起動をまたいで比べる・OFFの間は比べない。ここまでの3つは利用者の決定）。変わっていれば基準を書き、保存できて前の基準があれば送る（`requested=false`）。基準が無ければ書くだけ。基準の保存に失敗しても送らず、表示は今の許可に合わせる。求める操作と復帰は同じ列に通す（同じ変化を2回送らないため）。この4つはClaudeが決めた。
+- タスク14.3で、`startScan`・`pauseScan`・`handleEnteredBackground`・`lastScan`・`needsLowPowerNotice`を作った。`init`には、写真を読む口・変更履歴の口・スキャンの範囲・端末の状態・知らせの係・経過時間の時計を足した（作るときは何も読まない）。スキャン全体を係の列の1つの操作にする。列の中で状態の行を読み、OFF・全写真でない・種類が合わないなら始めない（初回は初回スキャンの前だけ、新しい写真と再スキャンは済んだ後だけ、差分は段階1では始めない）。初回で変更履歴の印が無いときだけ、写真の並びを読む前に今の印を書く（読めなければ印なしで始める）。対象は規則で決める（再スキャンは`rescanTargets`、ほかは`scanTargets`。版はスキャンの`classifierVersion`）。閉じたら`sky_album_scan_finished`を送り、本機能のエラーで止まったら`sky_album_error`も送る（利用者の決定）。初回を回し終えたら、状態の行を読み直して初回スキャン済みを書く。`resumeScan`は置かない（再開は同じ種類で`startScan`し直す）。
+- 止める知らせ（タスク14.3）：OFF・中断・背面は列に並ばず、最初のawaitの前に同期で世代を進めてから、スキャンに届ける。並んでいるスキャンは、awaitのたびとスキャンを始めた直後に世代を見比べ、変わっていれば始めない（表示だけ今に合わせ、計測は送らない）。`lastScan`は、次の回を始めたときと、OFFを保存できたときに消す。スキャン中は、復帰の確かめ直し・ON・OFFの保存・読み直しがスキャンの終わりを待つ（画面は読み直しを待って表示を止めないこと）。背面とエラーのほかは、Claudeが決めた。
 - 端末の状態の本物は`SystemDeviceConditions`。作るときに、知らせの係と、温度・低電力を聞く口を受け取る（既定は既定の係と`ProcessInfo`。テストで差し替える）。温度はserious以上を「高い」にし、OSが知らない段もseriousとの大小で振り分ける（12.4）。
 - 温度と低電力は「高い／ふつう」「オン／オフ」が前と変わったときだけ流し、メモリの警告は来るたびに流す（12.3〜12.6）。知らせを受けたら中身は読まず、その場でOSへ聞き直す。
 - `events()`は呼ぶたびに別の流れを返す。登録の前に温度を読み（SDKのヘッダーの決まり）、登録の後で温度と低電力を読み直して前の値にする。読むのをやめる（読む`Task`を止める・流れを手放す）と、受け取りを外す。
@@ -819,7 +824,7 @@ enum SkyAlbumCopy {
 | ★D8 | 端末の記録の置き場 | Core Data | 依存が増えず、小分けの保存と強制終了への強さを自作しない（`research.md`の§7） | 追記型のJSON・SQLiteを直接・GRDB | 決定（11/23）: 既定の案 |
 | ★D9 | 段階1の新しい写真 | 段階1に「まだ判定していない写真だけを判定する」手の操作を足す（要件の追加） | 足さないと、段階1では再スキャン（全件）でしか判定されない | 足さない・段階1と2を同時に出す | 決定（11/23）: 既定の案（5.14・5.15・`newPhotos`） |
 | ★D10 | 確認中の選択を端末に残すか（7.8と14.2） | 残す（14.2の項目に足す要件の直し） | アプリを閉じても続きから確かめられる | 閉じるまでのメモリだけ（7.8を直す） | 決定（11/23）: 既定の案（7.8・14.2） |
-| D11 | スキャン中に画面を離れたとき | アプリが前面の間は続け、背面に回ったら止める | 5.11を満たし、背面で電池を使わない | 画面を離れたら止める | 決定（11/23）: 既定の案 |
+| D11 | スキャン中に画面を離れたとき | アプリが前面の間は続け、背面に回ったら止める | 5.11を満たし、背面で電池を使わない | 画面を離れたら止める | 決定（11/23）: 既定の案。補足（12/03・タスク14.3）: 背面は、スキャンの間だけ係がOSの知らせで知る。前面に戻っても自動で続けない（どちらも利用者の決定） |
 | D12 | `BGTaskScheduler`を使うか | 使わない | 10.15で約束せず、前例も無い | 段階2で処理のタスクを足す | 決定（11/23）: 既定の案 |
 | D13 | 判定の版のrevision | 版に含める。固定するかは、PoCで両方を測った後 | iOS 16はRevision1だけ | 端末の最新に任せる | 決定（11/25）: iOS 17以上はRevision2に固定し、iOS 16の端末だけRevision1にする。revisionは判定の版に含める（要件16の8はそのまま）。iOS 16の端末では測っていない |
 | D14 | 縮小版で判定してよいか | 1.19の結果で決める | 最適化の端末で未処理が大半になりうる | — | 決定（11/25）: 縮小版でも判定する。取り方は、まず長辺768を高画質で頼み（通信なし）、端末に無いときだけ縮小版を使う。PoCは縮小版を許すと速い形式で頼み、原本がある写真でも長辺約120pxで届いた。この順の取り方は測っていない |
