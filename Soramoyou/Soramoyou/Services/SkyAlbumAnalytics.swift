@@ -88,6 +88,7 @@ enum SkyAlbumErrorReason: Sendable, CaseIterable {
     /// - 専用アルバムを作れなかった・追加できなかったは add_failed。写真の空き容量で追加できないときも add_failed
     ///   （storage_full は端末の記録の空き不足だけ）
     /// - 画像を取り出せない・外せない・記録に書けない・変更履歴が使えないは unknown
+    /// - 判定を組めなかった（タスク15.1）も unknown（2026-12-04 の利用者の決定）
     /// - 利用者が止めた（cancelled）は失敗でないので nil＝送らない
     init?(_ error: SkyAlbumError) {
         switch error {
@@ -96,7 +97,7 @@ enum SkyAlbumErrorReason: Sendable, CaseIterable {
         case .storageFull: self = .storageFull
         case .storeUnreadable: self = .storeUnreadable
         case .addFailed, .createFailed: self = .addFailed
-        case .loadFailed, .removeFailed, .saveFailed, .historyUnavailable: self = .unknown
+        case .loadFailed, .removeFailed, .saveFailed, .historyUnavailable, .classifierUnavailable: self = .unknown
         case .cancelled: return nil
         }
     }
@@ -297,6 +298,7 @@ extension SkyAlbumError {
         case let .createFailed(failure): "create_failed(\(failure.logName))"
         case let .removeFailed(failure): "remove_failed(\(failure.logName))"
         case .saveFailed: "save_failed"
+        case .classifierUnavailable: "classifier_unavailable"
         }
     }
 }

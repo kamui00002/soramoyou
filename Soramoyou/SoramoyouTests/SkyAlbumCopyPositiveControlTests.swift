@@ -1011,7 +1011,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照：エラーを見ずにいつも文を出さない（nil）作りでは、cancelled を除く 30 行が赤になる
+    /// 陽性対照：エラーを見ずにいつも文を出さない（nil）作りでは、cancelled を除く 31 行が赤になる（タスク15.1 で 30→31）
     func testErrorPositiveControlAlwaysNoTextFails() {
         var render = SkyAlbumCopyRender.real
         render.errorKey = { _ in nil }
@@ -1031,7 +1031,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照：写しの表を空にした表では、「表が空」と、エラーの 11 種類の「表に無い」が赤になる
+    /// 陽性対照：写しの表を空にした表では、「表が空」と、エラーの 12 種類の「表に無い」が赤になる（タスク15.1 で 11→12）
     func testErrorPositiveControlEmptyTableFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.errorProblems(.real, rows: []),

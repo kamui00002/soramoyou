@@ -405,10 +405,10 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
         }
     }
 
-    /// 本機能のエラーの全種類（関連値のあるものは、関連値も全部）＝31 個
+    /// 本機能のエラーの全種類（関連値のあるものは、関連値も全部）＝32 個（タスク15.1 で classifierUnavailable を足した）
     private static let allErrors: [SkyAlbumError] =
         authorizations.map { .permissionInsufficient($0) }
-            + [.albumMissing, .storageFull, .storeUnreadable, .historyUnavailable, .cancelled, .saveFailed]
+            + [.albumMissing, .storageFull, .storeUnreadable, .historyUnavailable, .cancelled, .saveFailed, .classifierUnavailable]
             + failures.map { .addFailed($0) }
             + failures.map { .loadFailed($0) }
             + failures.map { .createFailed($0) }
@@ -428,12 +428,13 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
         case let .createFailed(failure): "createFailed(\(failure))"
         case let .removeFailed(failure): "removeFailed(\(failure))"
         case .saveFailed: "saveFailed"
+        case .classifierUnavailable: "classifierUnavailable"
         }
     }
 
     private static let allErrorCaseNames = [
         "permissionInsufficient", "albumMissing", "storageFull", "storeUnreadable", "historyUnavailable", "addFailed",
-        "cancelled", "loadFailed", "createFailed", "removeFailed", "saveFailed",
+        "cancelled", "loadFailed", "createFailed", "removeFailed", "saveFailed", "classifierUnavailable",
     ]
 
     /// 期待する理由（nil は送らない）
@@ -446,6 +447,8 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
         // 写真の空き容量で追加できないときも add_failed（storage_full は端末の記録の空き不足だけ）
         case .addFailed, .createFailed: .addFailed
         case .loadFailed, .removeFailed, .saveFailed, .historyUnavailable: .unknown
+        // 判定を組めなかった（タスク15.1）も unknown（2026-12-04 の利用者の決定）
+        case .classifierUnavailable: .unknown
         // 利用者が止めたのは失敗でない
         case .cancelled: nil
         }
@@ -473,8 +476,8 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
 
     func testErrorReasonMapping() {
         XCTAssertEqual(Set(Self.failures).count, 5)
-        XCTAssertEqual(Self.allErrors.count, 31)
-        XCTAssertEqual(Self.allErrorCaseNames.count, 11)
+        XCTAssertEqual(Self.allErrors.count, 32)
+        XCTAssertEqual(Self.allErrorCaseNames.count, 12)
         XCTAssertEqual(Self.reasonProblems(Self.allErrors) { SkyAlbumErrorReason($0) }, [])
     }
 
@@ -664,6 +667,7 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
         case let .createFailed(value): "create_failed(\(failure(value)))"
         case let .removeFailed(value): "remove_failed(\(failure(value)))"
         case .saveFailed: "save_failed"
+        case .classifierUnavailable: "classifier_unavailable"
         }
     }
 
@@ -683,7 +687,7 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
         XCTAssertEqual(Self.messageProblems { SkyAlbumAnalytics.errorLogMessage($0, count: $1) }, [])
     }
 
-    /// 陽性対照：エラーをそのまま文字列にする作り（"\(error)"）では、名前の違う 30 個が赤になる
+    /// 陽性対照：エラーをそのまま文字列にする作り（"\(error)"）では、名前の違う 31 個が赤になる（タスク15.1 で 30→31）
     /// （cancelled だけは、そのまま文字列にしても同じ "cancelled" になるので赤にならない）
     func testErrorLogMessagePositiveControlDescribingFails() {
         assertFlawCaught(

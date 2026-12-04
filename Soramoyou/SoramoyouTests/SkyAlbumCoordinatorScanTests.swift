@@ -1028,13 +1028,15 @@ final class SkyAlbumCoordinatorScanTests: XCTestCase {
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: rows.map(\.label), problems: problems), [])
     }
 
-    /// スキャンの版は、判定から写した版（既定と違う古い版の判定で組んで見る）
-    func testScannerVersionComesFromClassifier() {
+    /// スキャンの版は、判定から写した版（既定と違う古い版の判定で組んで見る）。
+    /// タスク15.1 で、版は actor の中で聞く形（classifierVersion()）になった
+    func testScannerVersionComesFromClassifier() async throws {
         let library = FakeSkyLibrary()
         let scanner = SkyPhotoScanner(
             reader: library, classifier: FakeSkyClassifier(library: library, version: SkyFixture.olderVersion),
             store: FakeSkyRecordStore(), conditions: FakeSkyDeviceConditions(), policy: SkyAlbumCoordinatorScript.policy
         )
-        XCTAssertEqual(scanner.classifierVersion, SkyFixture.olderVersion)
+        let version = try await scanner.classifierVersion()
+        XCTAssertEqual(version, SkyFixture.olderVersion)
     }
 }

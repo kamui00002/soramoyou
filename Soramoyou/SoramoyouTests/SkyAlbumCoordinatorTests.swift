@@ -46,7 +46,7 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     func handleBecameActive() -> Task<Void, Never>
     /// 説明の「続ける」（タスク14.2）
     func requestPermissionFromExplanation() async
-    /// 最後に走り終えた回の最後の進み具合（タスク14.3）
+    /// 最後に走り終えた回の最後の進み具合（タスク14.3）。判定を組めずに始められなかった回も入る（タスク15.1）
     var lastScan: SkyScanProgress? { get }
     /// スキャンを始める（タスク14.3）。列の操作を待つだけの Task を返す（テストはこれで終わりを待つ）
     @discardableResult

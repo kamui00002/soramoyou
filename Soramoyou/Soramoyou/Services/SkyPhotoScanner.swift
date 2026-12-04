@@ -51,6 +51,14 @@
 //    残りが無くても running と completed を流さずに最後の段階を流す（最後の窓を保存し終えた直後の pause() は pausedByUser になる。
 //    Claudeが決めた）。温度は、残りがあるときだけ一時停止にする（回し終えたなら completed）
 //  - ログは出さない（写真の識別子を補間しないため・要件14.6）
+//  - 判定は初めて要るときに組む（タスク15.1・要件10.16）。判定の部品は作るときに Vision のラベルの一覧を読んで投げうるので、
+//    作るときは組まず、組む口だけを持つ。版を聞かれたとき（classifierVersion）か、まだ組んでいないのに始めたときに、
+//    この actor の上（メインの外）で組む。組めたら覚えて 2 回目からは組まず、組めなかったら覚えない（次に聞かれたら組み直す。
+//    2026-12-04 の利用者の決定）。部品のエラーは classifierUnavailable に直す（直すのはここ 1 か所）。
+//    対象を決める版と記録に付く版は、覚えた 1 つの判定から取る（今までの「同じ判定から取る」の決まりのまま）
+//  - 始めるときに組めなければ、走っている印も端末の状態の流れも取らずに、stopped(classifierUnavailable) を 1 つ流して閉じる
+//    （印を立ててから失敗すると、印が残って次の start が空振りし続けるため。係はいつも先に版を聞くので、係の道では起きない。
+//    スキャンを直接呼ぶ口のための守り・Claudeが決めた）。判定を渡して作る口（init(reader:classifier:...)）も残す
 //
 
 import Foundation
@@ -98,14 +106,12 @@ struct SkyScanProgress: Equatable, Sendable {
 actor SkyPhotoScanner {
     // MARK: - Properties
 
-    /// 判定の版（作るときに判定から写す・タスク14.3）。係が規則で対象を決めるときに使う。
-    /// 対象を決める版と、記録に付く版を、同じ判定から取るため（判定は外から読めないので、ここで写して見せる）
-    nonisolated let classifierVersion: SkyClassifierVersion
-
     /// 写真ライブラリを読む口（画像を取り出すだけに使う。アルバムの口は持たない・要件5.10）
     private let reader: any SkyPhotoLibraryReading
-    /// 判定（版つきの結果を返す）
-    private let classifier: any SkyPhotoClassifying
+    /// 判定を組む口（初めて要るときに、この actor の上で呼ぶ・タスク15.1）
+    private let makeClassifier: @Sendable () throws -> any SkyPhotoClassifying
+    /// 組めた判定（版つきの結果を返す）。まだ組んでいない・組めなかったときは nil（タスク15.1）
+    private var classifier: (any SkyPhotoClassifying)?
     /// 端末の記録
     private let store: any SkyAlbumRecordStoring
     /// 端末の状態（温度・低電力・メモリの警告。タスク11.1 の部品・テストでは偽物）
@@ -120,14 +126,39 @@ actor SkyPhotoScanner {
 
     // MARK: - Init
 
+    /// 判定を組む口を受け取って作る（本番の組み立てが使う・タスク15.1）。作るときは組まない（何も読まない・要件10.16）
+    /// - Parameters:
+    ///   - reader: 写真ライブラリを読む口
+    ///   - makeClassifier: 判定を組む口（初めて要るときに 1 回だけ呼ぶ。組めなかったときは、次に要るときにまた呼ぶ）
+    ///   - store: 端末の記録
+    ///   - conditions: 端末の状態（温度・低電力・メモリの警告の知らせと、今の温度）
+    ///   - policy: スキャンの進め方
+    ///   - now: 記録を書き換える時刻を読む時計（mergeJudgement の at に渡す）。
+    ///     既定はクロージャで包む（`Date.init` をそのまま渡すと @Sendable への変換の警告が出るため）
+    init(
+        reader: any SkyPhotoLibraryReading,
+        makeClassifier: @escaping @Sendable () throws -> any SkyPhotoClassifying,
+        store: any SkyAlbumRecordStoring,
+        conditions: any SkyDeviceConditionsProviding,
+        policy: SkyScanPolicy,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.reader = reader
+        self.makeClassifier = makeClassifier
+        self.store = store
+        self.conditions = conditions
+        self.policy = policy
+        self.now = now
+    }
+
+    /// 組んだ判定を渡して作る（テストと、判定をもう持っている呼び出し側の口）。渡した判定を返す組む口に包む
     /// - Parameters:
     ///   - reader: 写真ライブラリを読む口
     ///   - classifier: 判定
     ///   - store: 端末の記録
     ///   - conditions: 端末の状態（温度・低電力・メモリの警告の知らせと、今の温度）
     ///   - policy: スキャンの進め方
-    ///   - now: 記録を書き換える時刻を読む時計（mergeJudgement の at に渡す）。
-    ///     既定はクロージャで包む（`Date.init` をそのまま渡すと @Sendable への変換の警告が出るため）
+    ///   - now: 記録を書き換える時刻を読む時計
     init(
         reader: any SkyPhotoLibraryReading,
         classifier: any SkyPhotoClassifying,
@@ -136,13 +167,35 @@ actor SkyPhotoScanner {
         policy: SkyScanPolicy,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
-        self.reader = reader
-        self.classifier = classifier
-        classifierVersion = classifier.version
-        self.store = store
-        self.conditions = conditions
-        self.policy = policy
-        self.now = now
+        self.init(
+            reader: reader, makeClassifier: { classifier }, store: store, conditions: conditions, policy: policy, now: now
+        )
+    }
+
+    // MARK: - 判定の版（タスク15.1）
+
+    /// 判定の版。係が規則で対象を決めるときに使う（対象を決める版と記録に付く版を、同じ判定から取るため）。
+    /// まだ組んでいなければ、ここで組む（この actor の上・メインの外）
+    /// - Throws: 組めなければ classifierUnavailable（覚えないので、次に呼ばれたら組み直す）
+    func classifierVersion() throws -> SkyClassifierVersion {
+        try preparedClassifier().version
+    }
+
+    /// 覚えた判定を返す。まだ組んでいなければ組み、組めたら覚える。
+    /// 組む間に await を挟まない（actor の中で同期に組むので、同時に 2 回組むことはない）
+    /// - Throws: 組めなければ classifierUnavailable（部品のエラーは持たない。覚えない）
+    private func preparedClassifier() throws -> any SkyPhotoClassifying {
+        if let classifier {
+            return classifier
+        }
+        let made: any SkyPhotoClassifying
+        do {
+            made = try makeClassifier()
+        } catch {
+            throw SkyAlbumError.classifierUnavailable
+        }
+        classifier = made
+        return made
     }
 
     // MARK: - スキャンを始める・止める
@@ -167,6 +220,18 @@ actor SkyPhotoScanner {
                 continuation.finish()
             }
         }
+        // まだ組んでいなければ、ここで判定を組む（タスク15.1）。組めなければ、印も端末の状態の流れも取らずに、
+        // 止まったを 1 つ流して閉じる（印を立ててから失敗すると、次の start が空振りし続けるため・Claudeが決めた）
+        let classifier: any SkyPhotoClassifying
+        do {
+            classifier = try preparedClassifier()
+        } catch {
+            let stopped = Tally(kind: kind, total: targets.count).progress(.stopped(.classifierUnavailable))
+            return AsyncStream { continuation in
+                continuation.yield(stopped)
+                continuation.finish()
+            }
+        }
         // 先に端末の状態の流れを取り、その後で今の温度を読む（逆の順だと、読んでから流れを取るまでの間の変化を落とす・タスク11.1）
         let events = conditions.events()
         let control = SkyScanControl(thermalHigh: conditions.thermal == .high)
@@ -179,7 +244,10 @@ actor SkyPhotoScanner {
                 }
             }
             Task {
-                await self.run(kind: kind, targets: targets, events: events, control: control, continuation: continuation)
+                await self.run(
+                    kind: kind, targets: targets, classifier: classifier, events: events, control: control,
+                    continuation: continuation
+                )
             }
         }
     }
@@ -249,6 +317,7 @@ actor SkyPhotoScanner {
     private func run(
         kind: SkyScanKind,
         targets: [SkyPhotoID],
+        classifier: any SkyPhotoClassifying,
         events: AsyncStream<SkyDeviceConditionEvent>,
         control: SkyScanControl,
         continuation: AsyncStream<SkyScanProgress>.Continuation
@@ -260,7 +329,7 @@ actor SkyPhotoScanner {
                 control.handle(event)
             }
         }
-        await scan(kind: kind, targets: targets, control: control, continuation: continuation)
+        await scan(kind: kind, targets: targets, classifier: classifier, control: control, continuation: continuation)
         // どの道で終わっても、知らせを読むのをやめ、読む処理が終わるまで待つ（ここで OS の知らせの受け取りが外れる・利用者が承認した案）
         listener.cancel()
         await listener.value
@@ -274,6 +343,7 @@ actor SkyPhotoScanner {
     private func scan(
         kind: SkyScanKind,
         targets: [SkyPhotoID],
+        classifier: any SkyPhotoClassifying,
         control: SkyScanControl,
         continuation: AsyncStream<SkyScanProgress>.Continuation
     ) async {
@@ -302,7 +372,7 @@ actor SkyPhotoScanner {
 
             let window = Array(targets[position ..< min(position + step, targets.count)])
             // 始めた写真（窓の頭から started 枚）だけに結果（判定済みか未処理）が付く。窓の並びのまま
-            let judged = await judge(window, startingAt: position, control: control)
+            let judged = await judge(window, startingAt: position, classifier: classifier, control: control)
             position += judged.started
             // 1 枚も始めなかった窓（窓を作った直後に知らせが来た）は、読まずに頭から見直す
             guard !judged.photos.isEmpty else {
@@ -381,16 +451,17 @@ actor SkyPhotoScanner {
     /// - Parameters:
     ///   - window: 窓の写真（並びのまま始める）
     ///   - base: 窓の先頭の、対象の中での位置（印の中で写真を見分ける鍵にする）
+    ///   - classifier: この走りの判定（start で覚えた判定から取ったもの・タスク15.1）
     ///   - control: この走りの印
     /// - Returns: 始めた写真（窓の頭から started 枚）の結果を窓の並びにしたものと、始めた枚数
     private func judge(
         _ window: [SkyPhotoID],
         startingAt base: Int,
+        classifier: any SkyPhotoClassifying,
         control: SkyScanControl
     ) async -> (photos: [PhotoOutcome], started: Int) {
         // 子の処理に渡す値を手元に写す（actor の中の値を子の処理から読まないため）
         let reader = self.reader
-        let classifier = self.classifier
         let longSide = classifier.inputLongSide
         let acceptsDegraded = policy.acceptsDegraded
         // 0 以下の値で止まらないよう、少なくとも 1 枚ずつは進める

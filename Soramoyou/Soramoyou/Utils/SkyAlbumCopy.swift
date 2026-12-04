@@ -10,7 +10,7 @@
 //    （CaseIterable のキー＋default の無い switch）。手書きの一覧だと入れ忘れても緑になり、
 //    キーにしておけば、テストの表がキーの全種類を覆うかを確かめられるため
 //  - アルバムの名前を含む文は、名前を引数（albumName:）で受ける。名前は SkyAlbumConfiguration の
-//    albumTitle だけに置く（仮の名前・タスク17.10 で決める）。ここに名前を直書きしない
+//    albumTitle だけに置く（名前はタスク17.10 で「そらもよう｜空」に決まった）。ここに名前を直書きしない
 //  - 言葉の決まり（要件13.1〜13.5）
 //    - 名前・説明・追加先の文には「写真アプリ」（または「「写真」アプリ」）と「アルバム」の両方を入れる（要件13.1）
 //    - 「フォルダ」・お気に入り🔖の言葉（「あなたの空のアルバム」「あなただけのアルバム」）・🔖を使わない（要件13.2・13.3）。
@@ -567,6 +567,8 @@ enum SkyAlbumCopy {
         // 段階1 でも、アルバムへ書き込む門で印が読めないときに返る（design.md の書き込みの決め事 ⑥）
         case .historyUnavailable: .errorTryAgain
         case .saveFailed: .errorTryAgain
+        // 判定を組めなかった（タスク15.1）。次に押したら組み直すので、もう一度を促す（2026-12-04 の利用者の決定）
+        case .classifierUnavailable: .errorTryAgain
         case .cancelled: nil
         case let .addFailed(failure), let .loadFailed(failure), let .createFailed(failure), let .removeFailed(failure):
             failureKey(failure)

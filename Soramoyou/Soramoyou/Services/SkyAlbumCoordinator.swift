@@ -32,8 +32,8 @@
 //    許可を求める操作も同じ列に通す（OS の許可の画面が閉じると復帰が来るので、同じ変化を 2 回送らないため）
 //  - 作るときは何も読まない・開かない（要件10.16。記録の係も置き場を開かずに作れる）。作った直後の state は off
 //    （読む前のちらつきの扱いは、画面のタスク15.1 で決める）
-//  - 本番の組み立て（shared）はタスク15.1 で足す（判定の部品が作るときに Vision のラベル一覧を読むため。
-//    14.5 の案の問1 で利用者が決めた）
+//  - 本番の組み立て（shared）は SkyAlbumAssembly.swift（タスク15.1）。判定の部品は作るときに Vision のラベル一覧を読むので、
+//    判定はスキャンが初めて要るときに組む（14.5 の案の問1 で利用者が決めた）
 //  - ログの行は、sky_album_error を送るときだけ、エラーの種類と件数だけを書く（写真やアルバムの識別子を補間しない・要件14.6・タスク14.5）
 //
 //  タスク14.3（スキャンの開始と、画面を離れたとき）で足したこと：
@@ -83,6 +83,13 @@
 //    まだ送っていない作った ID）を全部消し、読まずに off にする（消去の後は OFF に戻す・利用者の決定）。
 //    読めない記録を消したときは sky_album_error（store_unreadable）を 1 回送る（利用者の決定）
 //  - ログの行の件数：係が最初に読む状態の行の失敗は 0（確定と同じ）。外す・取り消しのその後の失敗は 1（その写真）。消去は 0
+//
+//  タスク15.1（前半＝本番の組み立てと、判定を遅らせる作り）で足したこと：
+//  - スキャンの開始で、判定の版を読むのを、初回の印を書く前へ動かした（初めてのときは、ここでスキャンが判定を組む）。
+//    組めなかった回は記録に何も書かず、始めない（2026-12-04 の利用者の決定）。表示は今に合わせ（storeUnavailable にしない）、
+//    止まった理由（classifierUnavailable）を最後の回に残し、sky_album_error（unknown）とログの行を送る。
+//    始めていないので scan_started・scan_finished は送らない。次に始めたら、スキャンが組み直す（失敗を覚えない）
+//  - 版を読む await の後も、ほかの await と同じく止める知らせを見比べる（止める側が勝つ＝送らない・最後の回を変えない）
 //
 
 import Combine
@@ -194,6 +201,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     @Published private(set) var state: SkyAlbumFeatureState = .off
 
     /// 最後に走り終えた回の、最後の進み具合（タスク14.3）。終わった・中断・止まった理由を画面が出すため。
+    /// 判定を組めずに始められなかった回も、止まった理由（classifierUnavailable）を件数 0 で入れる（タスク15.1）。
     /// 次の回を始めたときと、OFF を保存できたとき・記録を消せたとき（タスク14.5）に消す。記録には残さない（アプリを閉じると消える）
     @Published private(set) var lastScan: SkyScanProgress?
 
@@ -736,7 +744,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             case .cancelled:
                 await refresh(stored: .success(stored))
             default:
-                // 記録の読み・書きの失敗など
+                // 記録の読み・書きの失敗など（判定を組めなかった〔タスク15.1〕は、作り直しでは判定を使わないので来ない）
                 fail(failure)
             }
             return failure
@@ -980,7 +988,9 @@ final class SkyAlbumCoordinator: ObservableObject {
             }
             await refresh(stored: readState())
             sendError(failure, count: count)
-        case .permissionInsufficient, .historyUnavailable, .addFailed, .loadFailed, .createFailed, .removeFailed:
+        case .permissionInsufficient, .historyUnavailable, .addFailed, .loadFailed, .createFailed, .removeFailed,
+             // 判定を組めなかった（タスク15.1）は、確定・外すでは起きない（判定を使わない）。来たら記録は無事として扱う
+             .classifierUnavailable:
             await refresh(stored: readState())
             sendError(failure, count: count)
         case .cancelled:
@@ -1254,6 +1264,21 @@ final class SkyAlbumCoordinator: ObservableObject {
             return
         }
 
+        // 判定の版を、初回の印を書く前に読む（初めてのときは、ここでスキャンが判定を組む・タスク15.1）。
+        // 印を書いた後で読むと、組めなかった回に印の書き込みだけが残るため。組めなかった回は記録に何も書かない（利用者が決めた）
+        let versionRead = await Self.attempt { try await self.scanner.classifierVersion() }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        let version: SkyClassifierVersion
+        switch versionRead {
+        case let .success(value):
+            version = value
+        case let .failure(error):
+            await reportClassifierUnavailable(kind, error: Self.featureError(error, otherwise: .classifierUnavailable), stored: stored)
+            return
+        }
+
         // 初回で印がまだ無いときだけ、写真の並びを読む前に今の印を書く（差分の起点。並びを読んだ後の変化を取りこぼさない側）
         if kind == .initial, stored.changeToken == nil {
             let tokenRead = await Self.attempt { try await self.history.currentToken() }
@@ -1283,7 +1308,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             }
         }
 
-        // 写真の並びと記録を読み、規則で対象を決める（版はスキャンの判定から読む＝記録に付く版と同じ）
+        // 写真の並びと記録を読み、規則で対象を決める（版は先に読んだスキャンの判定の版＝記録に付く版と同じ）
         let libraryRead = await Self.attempt { try await self.reader.scanTargets(scope: self.scope) }
         if await abandonIfStopped(since: generation) {
             return
@@ -1306,7 +1331,6 @@ final class SkyAlbumCoordinator: ObservableObject {
             return
         }
         let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
-        let version = scanner.classifierVersion
         let targets: [SkyPhotoID] = if kind == .rescan {
             SkyAlbumRules.rescanTargets(library: library, records: index, version: version)
         } else {
@@ -1397,6 +1421,23 @@ final class SkyAlbumCoordinator: ObservableObject {
             sendError(error)
         }
         lastScan = final
+    }
+
+    /// 判定を組めずに始めなかった（タスク15.1）
+    ///
+    /// - 記録に何も書かない。表示は今に合わせる（記録は無事なので storeUnavailable にしない＝fail を通さない）
+    /// - 止まった理由は最後の回に残す（種類・件数 0・stopped(そのエラー)。文を出すのは画面・タスク15.4）
+    /// - sky_album_error（unknown）とログの行（件数 0）を送る。始めていないので、scan_started・scan_finished は送らない
+    /// - Parameters:
+    ///   - kind: 始めようとしたスキャンの種類
+    ///   - error: 本機能のエラー（classifierUnavailable）
+    ///   - stored: 始める前に読んだ状態の行（表示を合わせるのに使う。読み直さない）
+    private func reportClassifierUnavailable(_ kind: SkyScanKind, error: SkyAlbumError, stored: SkyAlbumStoreState) async {
+        lastScan = SkyScanProgress(
+            kind: kind, total: 0, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: .stopped(error)
+        )
+        sendError(error)
+        await refresh(stored: .success(stored))
     }
 
     /// 世代が変わっていたら（止める知らせが来ていたら）、状態の行を読み直して表示を今に合わせ、true を返す

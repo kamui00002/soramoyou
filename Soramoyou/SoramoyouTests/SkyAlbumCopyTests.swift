@@ -693,16 +693,17 @@ enum SkyAlbumCopyTable {
         }
     }
 
-    /// 本機能のエラーの種類の名前（11 個。種類が増えたら errorLabel が組めなくなるので、ここにも書き足す）
+    /// 本機能のエラーの種類の名前（12 個。種類が増えたら errorLabel が組めなくなるので、ここにも書き足す）
     static let errorCaseNames = [
         "permissionInsufficient", "albumMissing", "storageFull", "storeUnreadable", "historyUnavailable", "addFailed",
-        "cancelled", "loadFailed", "createFailed", "removeFailed", "saveFailed",
+        "cancelled", "loadFailed", "createFailed", "removeFailed", "saveFailed", "classifierUnavailable",
     ]
 
-    /// エラーの全種類（関連値のあるものは関連値も全部）＝31 行。期待は案の §2-7 から手で書いた expectedErrorKey
+    /// エラーの全種類（関連値のあるものは関連値も全部）＝32 行（タスク15.1 で classifierUnavailable を足した）。
+    /// 期待は案の §2-7 から手で書いた expectedErrorKey
     static let errorRows: [SkyRuleRow<SkyAlbumError, SkyAlbumCopy.Key?>] = {
         var errors: [SkyAlbumError] = authorizations.map { .permissionInsufficient($0) }
-        errors += [.albumMissing, .storageFull, .storeUnreadable, .historyUnavailable, .cancelled, .saveFailed]
+        errors += [.albumMissing, .storageFull, .storeUnreadable, .historyUnavailable, .cancelled, .saveFailed, .classifierUnavailable]
         errors += failures.map { .addFailed($0) }
         errors += failures.map { .loadFailed($0) }
         errors += failures.map { .createFailed($0) }
@@ -724,6 +725,7 @@ enum SkyAlbumCopyTable {
         case let .createFailed(failure): "createFailed(\(failure))"
         case let .removeFailed(failure): "removeFailed(\(failure))"
         case .saveFailed: "saveFailed"
+        case .classifierUnavailable: "classifierUnavailable"
         }
     }
 
@@ -738,6 +740,8 @@ enum SkyAlbumCopyTable {
         case .storeUnreadable: .errorStoreUnreadable
         case .historyUnavailable: .errorTryAgain
         case .saveFailed: .errorTryAgain
+        // 判定を組めなかった（タスク15.1）。もう一度を促す（2026-12-04 の利用者の決定）
+        case .classifierUnavailable: .errorTryAgain
         // 利用者が止めたのは失敗でない
         case .cancelled: nil
         case let .addFailed(failure): expectedFailureKey(failure)
@@ -819,12 +823,12 @@ final class SkyAlbumCopyTests: XCTestCase {
         XCTAssertEqual(SkyAlbumCopyTable.pendingProblems(.real), [])
     }
 
-    /// エラーの 31 個が、案の §2-7 どおりの理由の文のキーへ写る（要件13.8）
+    /// エラーの 32 個が、案の §2-7 どおりの理由の文のキーへ写る（要件13.8。タスク15.1 で 31→32）
     func testErrorMapping() {
         XCTAssertEqual(Set(SkyAlbumCopyTable.authorizations).count, 5)
         XCTAssertEqual(Set(SkyAlbumCopyTable.failures).count, 5)
-        XCTAssertEqual(SkyAlbumCopyTable.errorCaseNames.count, 11)
-        XCTAssertEqual(SkyAlbumCopyTable.errorRows.count, 31)
+        XCTAssertEqual(SkyAlbumCopyTable.errorCaseNames.count, 12)
+        XCTAssertEqual(SkyAlbumCopyTable.errorRows.count, 32)
         XCTAssertEqual(SkyAlbumCopyTable.errorProblems(.real), [])
     }
 }

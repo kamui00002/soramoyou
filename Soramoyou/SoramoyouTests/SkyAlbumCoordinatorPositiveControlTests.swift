@@ -67,6 +67,10 @@
 //    赤になる所。X4（置き場が無い）は、偽物の記録が消去で置き場を消すので、置き場を開く作りでも終わりの様子が変わらない（作りを置いていない）。
 //    「消えた覚え」と「まだ送っていない作った ID」を消去で消すことは、今の 8 項目では見えない（場面を置いていない＝陽性対照なし）。
 //    ほかの赤の無いマスも「書かない・呼ばない・送らない」か名前・最後の回で、ここを変える作りを置いていない（陽性対照が無いので、検証済みとは言わない）
+//  - タスク15.1 の壊した作り（Z1〜Z3・Z12・Z13）は J 場面（SkyAlbumAssemblyTests の J1〜J2）だけに流す。壊した係のスキャンの開始も、
+//    本物と同じく判定の版を初回の印の前で読む形にした（Z1 だけが印の後で読む）。Z4〜Z11 は SkyAlbumAssemblyPositiveControlTests
+//  - J 場面の赤の無いマス（14 マス中 6）：J1 の一覧を読んだ回数／
+//    J2 の状態・記録・呼び出し・最後の回・一覧を読んだ回数（ここを変える作りを置いていない。陽性対照が無いので、検証済みとは言わない）
 //
 
 import Foundation
@@ -1812,6 +1816,77 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
             "除外を区分に数えない数え方では確かめが失敗するはず"
         )
     }
+
+    // MARK: - タスク15.1 の壊した作り（Z1〜Z3）を J 場面（SkyAlbumAssemblyTests の係の段）に流す
+
+    private typealias ClassifierFailureItem = SkyClassifierFailureItem
+
+    /// 壊した係を J 場面に流した破れ
+    private static func classifierFailureProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
+        await SkyClassifierFailureScript.problems(SkyClassifierFailureScript.allScenes, FlawedCoordinator.maker(flaw))
+    }
+
+    /// J 場面の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    private static func brokenClassifierFailure(_ marks: (String, [ClassifierFailureItem])...) -> [String] {
+        let scenes = SkyClassifierFailureScript.allScenes
+        var lines: [String] = []
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in ClassifierFailureItem.allCases where items.contains(item) {
+                lines.append(SkyClassifierFailureScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 Z1（A3）：判定の版を初回の印を書いた後で読む作りでは赤になる（組めなかった回に印の読みと書き込みが残る）
+    func testPositiveControlZ1ReadsVersionAfterTokenFails() async {
+        let problems = await Self.classifierFailureProblems(.readsVersionAfterToken)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenClassifierFailure(("J1", [.record, .calls])),
+            "版を印の後で読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z2（A3）：判定を組めなかったときに、表示を storeUnavailable にする作りでは赤になる
+    func testPositiveControlZ2ClassifierFailureAsStoreUnavailableFails() async {
+        let problems = await Self.classifierFailureProblems(.classifierFailureAsStoreUnavailable)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenClassifierFailure(("J1", [.state])),
+            "組めなかったのを記録の失敗と同じ表示にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z3（A3）：判定を組めなかった回も、scan_started と scan_finished を送る作りでは赤になる
+    func testPositiveControlZ3SendsScanEventsOnClassifierFailureFails() async {
+        let problems = await Self.classifierFailureProblems(.sendsScanEventsOnClassifierFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenClassifierFailure(("J1", [.events]), ("J2", [.events])),
+            "始めていないのに始めた・終わったを送る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z12（A3・タスク15.4 へ渡す止まった理由）：判定を組めなかったときに、最後の回に止まった理由を残さない作りでは赤になる
+    /// （J2 は 2 回目に始めたときに最後の回を消してから回し終えるので、本物と同じ）
+    func testPositiveControlZ12SkipsClassifierFailureLastScanFails() async {
+        let problems = await Self.classifierFailureProblems(.skipsClassifierFailureLastScan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenClassifierFailure(("J1", [.lastScan])),
+            "止まった理由を残さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z13（A3）：判定を組めなかったときに、sky_album_error とログの行を送らない作りでは赤になる
+    func testPositiveControlZ13SkipsClassifierFailureErrorFails() async {
+        let problems = await Self.classifierFailureProblems(.skipsClassifierFailureError)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenClassifierFailure(("J1", [.events, .lines]), ("J2", [.events, .lines])),
+            "組めなかったのを送らない作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - わざと壊した決め方と数え方（陽性対照用・このファイルの中だけ）
@@ -2240,6 +2315,16 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case manageSkipsError
         /// M23：消せなかったときも、覚えを消す（表示と計測は本物と同じ）
         case eraseFailureForgetsMemory
+        /// Z1（タスク15.1）：判定の版を、初回の印を書いた後で読む（組めなかった回に印の書き込みが残る）
+        case readsVersionAfterToken
+        /// Z2（タスク15.1）：判定を組めなかったときに、記録の失敗と同じく storeUnavailable にする（最後の回と送るものは本物と同じ）
+        case classifierFailureAsStoreUnavailable
+        /// Z3（タスク15.1）：判定を組めなかった回も、scan_started と scan_finished（stopped）を送る（表示・最後の回は本物と同じ）
+        case sendsScanEventsOnClassifierFailure
+        /// Z12（タスク15.1）：判定を組めなかったときに、最後の回に止まった理由を残さない（表示と送るものは本物と同じ）
+        case skipsClassifierFailureLastScan
+        /// Z13（タスク15.1）：判定を組めなかったときに、sky_album_error とログの行を送らない（表示と最後の回は本物と同じ）
+        case skipsClassifierFailureError
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
@@ -2449,6 +2534,14 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             await refresh(stored: .success(stored))
             return
         }
+        // タスク15.1：判定の版を、初回の印を書く前に読む（本物と同じ。Z1 だけは印を書いた後で読む）
+        var classifierVersion: SkyClassifierVersion?
+        if flaw != .readsVersionAfterToken {
+            classifierVersion = await readClassifierVersion(kind, stored: stored, generation: generation)
+            if classifierVersion == nil {
+                return
+            }
+        }
         let writesTokenBeforeLibrary: Bool = switch flaw {
         case .skipsTokenBeforeInitial, .readsTokenAfterLibrary:
             false
@@ -2459,6 +2552,13 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         }
         if writesTokenBeforeLibrary {
             guard await writeToken(&stored, generation: generation) else {
+                return
+            }
+        }
+        if flaw == .readsVersionAfterToken {
+            // Z1：印を書いた後で読む
+            classifierVersion = await readClassifierVersion(kind, stored: stored, generation: generation)
+            if classifierVersion == nil {
                 return
             }
         }
@@ -2488,7 +2588,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             return
         }
         let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
-        let version = scanner.classifierVersion
+        // 上のどちらかで読めている（読めなければ、そこで戻っている）
+        guard let version = classifierVersion else {
+            return
+        }
         let usesRescanRule = (kind == .rescan && flaw != .rescanUsesInitialRule)
             || (kind == .newPhotos && flaw == .newPhotosUseRescanRule)
         let targets: [SkyPhotoID] = if usesRescanRule {
@@ -2558,6 +2661,48 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             await refresh(stored: .success(completed))
         case let .failure(error):
             fail(error)
+        }
+    }
+
+    /// 判定の版を読む（タスク15.1・本物と同じ流れ）。止める知らせが来ていた・組めなかったときは、表示を決めて nil
+    ///
+    /// 組めなかったとき：本物は、最後の回に止まった理由を残し、sky_album_error とログの行を送り、表示を今に合わせる。
+    /// Z2 は表示を storeUnavailable にし（fail が送る）、Z3 は scan_started・scan_finished（stopped）も送る。
+    /// Z12 は最後の回を残さず、Z13 は sky_album_error とログの行を送らない
+    private func readClassifierVersion(
+        _ kind: SkyScanKind, stored: SkyAlbumStoreState, generation: Int
+    ) async -> SkyClassifierVersion? {
+        let versionRead = await Self.attempt { try await self.scanner.classifierVersion() }
+        if await abandonIfStopped(since: generation) {
+            return nil
+        }
+        switch versionRead {
+        case let .success(value):
+            return value
+        case let .failure(error):
+            let failure = (error as? SkyAlbumError) ?? .classifierUnavailable
+            if flaw != .skipsClassifierFailureLastScan {
+                lastScan = SkyScanProgress(
+                    kind: kind, total: 0, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: .stopped(failure)
+                )
+            }
+            if flaw == .sendsScanEventsOnClassifierFailure {
+                sendEvent(.scanStarted(kind: kind, totalCount: 0))
+                sendEvent(
+                    .scanFinished(
+                        kind: kind, result: .stopped, skyCount: 0, holdCount: 0, nonSkyCount: 0, pendingCount: 0, msPerPhoto: nil
+                    )
+                )
+            }
+            if flaw == .classifierFailureAsStoreUnavailable {
+                fail(failure)
+                return nil
+            }
+            if flaw != .skipsClassifierFailureError {
+                sendError(failure)
+            }
+            await refresh(stored: .success(stored))
+            return nil
         }
     }
 
@@ -3387,7 +3532,8 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             }
             await refresh(stored: readState())
             sendError(failure, count: count)
-        case .permissionInsufficient, .historyUnavailable, .addFailed, .loadFailed, .createFailed, .removeFailed:
+        case .permissionInsufficient, .historyUnavailable, .addFailed, .loadFailed, .createFailed, .removeFailed,
+             .classifierUnavailable:
             if flaw == .libraryFailureAsStoreFailure {
                 fail(failure, count: count)
                 return
@@ -3479,7 +3625,8 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             // M3：写真ライブラリの側の失敗も、記録の失敗と同じく storeUnavailable にする
             if flaw == .removeLibraryFailureAsStoreFailure {
                 switch failure {
-                case .permissionInsufficient, .historyUnavailable, .addFailed, .loadFailed, .createFailed, .removeFailed:
+                case .permissionInsufficient, .historyUnavailable, .addFailed, .loadFailed, .createFailed, .removeFailed,
+                     .classifierUnavailable:
                     fail(failure, count: count)
                     return failure
                 case .albumMissing, .storeUnreadable, .saveFailed, .storageFull, .cancelled:
