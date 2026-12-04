@@ -25,14 +25,16 @@
 //  - 状態の行が読めなければ書かない（読めない記録を初期値として上書きしない・P9）。表示は storeUnavailable
 //  - ON で記録が無い（初回スキャン済みの印が無い）ときは、初回スキャンの前として扱う（要件10.14・利用者の決定）
 //  - 計測（sky_album_enabled_changed）は、値が変わって保存できたときだけ送る（利用者の決定）。
-//    同じ値のとき・読めないとき・保存できないときは送らない
+//    同じ値のとき・読めないとき・保存できないときは送らない。読めないとき・保存できないときは、
+//    代わりに sky_album_error を送る（タスク14.5 で足した・14.1 の申し送り）
 //  - 係の操作（読み直し・ON・OFF・復帰の確かめ直し・許可を求める）は、呼ばれた順に 1 つずつ流す
 //    （前の操作が終わるまで次を始めない）。ON→OFF を続けて呼ぶと、最後に呼んだ値が残る。
 //    許可を求める操作も同じ列に通す（OS の許可の画面が閉じると復帰が来るので、同じ変化を 2 回送らないため）
 //  - 作るときは何も読まない・開かない（要件10.16。記録の係も置き場を開かずに作れる）。作った直後の state は off
 //    （読む前のちらつきの扱いは、画面のタスク15.1 で決める）
-//  - 本番の組み立て（shared）は、組み立てを作るタスク（15.1 か 14.5 の早い方）で足す（利用者の決定）
-//  - ログは出さない（写真やアルバムの識別子を補間しないため・要件14.6）
+//  - 本番の組み立て（shared）はタスク15.1 で足す（判定の部品が作るときに Vision のラベル一覧を読むため。
+//    14.5 の案の問1 で利用者が決めた）
+//  - ログの行は、sky_album_error を送るときだけ、エラーの種類と件数だけを書く（写真やアルバムの識別子を補間しない・要件14.6・タスク14.5）
 //
 //  タスク14.3（スキャンの開始と、画面を離れたとき）で足したこと：
 //  - スキャン全体を係の列の 1 つの操作として流す（startScan）。復帰・ON・OFF・読み直し・許可を求める操作は、
@@ -62,7 +64,16 @@
 //  - 作り直し（recreateAlbum）は、利用者が確定したときだけ呼ぶ操作として 14.4 に入れた（利用者の決定・要件8.9・8.10・8.22）。
 //    作り直しの後は比べない（戻した写真は確認待ちに出る。消えた追加済みの取り除きは次に開いたとき）
 //  - albumTitle は写真アプリでの今の名前（要件8.13）。比べてアルバムを読めたとき・作り直したときに入れ、消えたと分かったときに nil にする
-//  - ログの行は書かない（ログの行の口はタスク14.5）
+//
+//  タスク14.5（前半＝追加の確定と、ログの行・ON・OFF の送り）で足したこと：
+//  - ログの行の口（recordError）を init で受け取る。sky_album_error を送るときに、いつもログの行も書く
+//    （件数は写真の数。写真に関係しない失敗は 0。取り消しは、どちらもしない）
+//  - ON・OFF で状態の行が読めない・保存できないときも sky_album_error を送る（利用者の操作の失敗は送る・
+//    受け身の読み〔読み直し・復帰・開いたとき〕は送らない、の決まり）
+//  - 追加の確定（apply）。スキャン中は列に並べずにすぐ返す。選択を先に記録へ書き、計画で渡す。同じ名前のアルバムがあれば
+//    1 回目は一覧を返し、選んだ結果を付けた 2 回目で決める。失敗の無い回だけ sky_album_applied を送る
+//  - 作ったが、まだ sky_album_applied で「作った」と送っていないアルバムの ID をメモリに覚える（初めての確定で作ったとき・
+//    作り直しで記録と違う ID が返ったとき）。その ID のアルバムへの確定を送れたら外す。アプリを閉じると忘れる
 //
 
 import Combine
@@ -144,10 +155,28 @@ enum SkyAlbumStateStep: Equatable {
     }
 }
 
+// MARK: - 追加の確定の結果
+
+/// 追加の確定の結果（タスク14.5。画面はこの値で次に出すものを決める）
+///
+/// - applied：渡した。中の failure が nil でなければ途中で止まった（止まった理由は failure、表示は係の state）
+/// - needsAlbumChoice：記録にアルバムの ID が無く、同じ名前のアルバムがある。一覧から選ばせ、albumChoice を付けて呼び直す（要件8.6）。
+///   一覧は、準備が名前で探した順のまま全部（要件8.7）
+/// - notApplied：渡さなかった。nil は何もしなかった（スキャン中・OFF・確定する写真が無い・記録と違う ID のアルバム）、
+///   エラーは止まった理由（画面が出す）
+/// - notApplied(.albumMissing) は 2 通りある。記録のアルバムが消えた（state が albumMissing）と、選んだアルバムが消えた
+///   （state は albumMissing でない＝準備を読み直す合図）。画面は state で見分ける（タスク15.7 への申し送り）
+enum SkyApplyOutcome: Equatable, Sendable {
+    case applied(SkyDeliveryResult)
+    case needsAlbumChoice([SkyAlbumSummary])
+    case notApplied(SkyAlbumError?)
+}
+
 // MARK: - 係
 
 /// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰、
-/// タスク14.3 のスキャンの開始と画面を離れたとき、タスク14.4 の画面を開いたときの比較とアルバムが消えたとき）
+/// タスク14.3 のスキャンの開始と画面を離れたとき、タスク14.4 の画面を開いたときの比較とアルバムが消えたとき、
+/// タスク14.5 の追加の確定とログの行）
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
     // MARK: - Properties
@@ -187,10 +216,16 @@ final class SkyAlbumCoordinator: ObservableObject {
     private let now: @Sendable () -> Date
     /// 計測を送る口（既定は SkyAlbumAnalytics.log。テストは記録するだけの口を渡す）
     private let logEvent: (SkyAlbumEvent) -> Void
+    /// ログの行を書く口（エラーと件数。既定は SkyAlbumAnalytics.record。テストは記録するだけの口を渡す・タスク14.5）
+    private let recordError: (SkyAlbumError, Int) -> Void
     /// 最後に並べた操作（次の操作は、これが終わるのを待ってから始める）
     private var lastOperation: Task<Void, Never>?
     /// 消えたと分かったアルバムの ID（タスク14.4・メモリだけ。アプリを閉じると忘れ、次に開いたときにまた確かめる）
     private var missingAlbumID: SkyAlbumID?
+    /// 作ったが、まだ sky_album_applied で「作った」と送っていないアルバムの ID（タスク14.5・メモリだけ）。
+    /// 確定で作ったとき・作り直しで記録と違う ID が返ったときに入れ、その ID のアルバムへの確定を送れたら外す。
+    /// アプリを閉じると忘れる（次の確定は「使い回した」になる＝限り）
+    private var unannouncedCreatedAlbumID: SkyAlbumID?
 
     /// 止める知らせの番号（世代・タスク14.3）。OFF・中断・背面で、最初の await の前に同期で進める
     private var stopGeneration = 0
@@ -223,6 +258,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   - uptime: 経過時間の時計（秒。既定は起動からの時間。時刻の時計は進み方が戻ることがあるので使わない）
     ///   - now: 時刻の時計（記録を書き換える時刻。既定はクロージャで包む＝出口と同じ形）
     ///   - logEvent: 計測を送る口（既定は既存の窓口へ送る SkyAlbumAnalytics.log）
+    ///   - recordError: ログの行を書く口（既定は端末のログと Crashlytics の記録の行へ渡す SkyAlbumAnalytics.record・タスク14.5）
     init(
         permission: any SkyLibraryPermissionProviding,
         store: any SkyAlbumRecordStoring,
@@ -235,7 +271,8 @@ final class SkyAlbumCoordinator: ObservableObject {
         notificationCenter: NotificationCenter = .default,
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         now: @escaping @Sendable () -> Date = { Date() },
-        logEvent: @escaping (SkyAlbumEvent) -> Void = { SkyAlbumAnalytics.log($0) }
+        logEvent: @escaping (SkyAlbumEvent) -> Void = { SkyAlbumAnalytics.log($0) },
+        recordError: @escaping (SkyAlbumError, Int) -> Void = { SkyAlbumAnalytics.record($0, count: $1) }
     ) {
         self.permission = permission
         self.store = store
@@ -249,6 +286,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         self.uptime = uptime
         self.now = now
         self.logEvent = logEvent
+        self.recordError = recordError
     }
 
     // MARK: - 操作
@@ -265,7 +303,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - OFF は、列に並ぶ前にスキャンを止める（前の操作を待たない・保存に失敗しても止める）
     /// - 状態の行を読み直し、OFF は isEnabled だけを、ON は isEnabled と今の許可の状態（比べる基準）を差し替えて書く。
     ///   読めなければ書かない（P9）
-    /// - 同じ値なら書かず、計測も送らない。保存できたときだけ計測を送る
+    /// - 同じ値なら書かず、計測も送らない。保存できたときだけ sky_album_enabled_changed を送る。
+    ///   読めない・保存できないときは storeUnavailable にし、sky_album_error とログの行を送る（タスク14.5）
     /// - OFF は世代も進める（並んでいるスキャンを始めないため・タスク14.3）。OFF を保存できたら最後の回を消す
     /// - Parameter enabled: ON にするなら true
     func setEnabled(_ enabled: Bool) async {
@@ -406,7 +445,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   （始める前から無い許可なので計測は送らない。スキャンと同じ分け方）
     /// - 出口の作り直し（recreate）を呼ぶ。作れた・もうあった：名前を写し、表示を今に合わせる（戻した写真は確認待ちに出る。
     ///   比べるのは次に開いたとき）。覚えた ID のアルバムが返ったときだけ、消えた覚えを外す（新しい ID は決め方が状態の行の ID と比べて外す）。
-    ///   sky_album_applied の「作った」はタスク14.5
+    ///   記録と違う ID が返った（作った）ときは、まだ送っていない作った ID として覚え、次に送れた確定の
+    ///   sky_album_applied を「作った」にする（タスク14.5）
     /// - 失敗の写し：記録に ID が無い（準備を読み直す合図）→ 表示を今に合わせ、送らない／途中の許可の不足・作る口の失敗 →
     ///   表示を今に合わせ、sky_album_error を送る／取り消し → 表示を今に合わせ、送らない／ほか（記録の失敗など） →
     ///   storeUnavailable にし、sky_album_error を送る
@@ -414,6 +454,38 @@ final class SkyAlbumCoordinator: ObservableObject {
     func recreateAlbum() async -> SkyAlbumError? {
         await enqueueReturning {
             await self.recreateInQueue()
+        }
+    }
+
+    // MARK: - 追加の確定（タスク14.5）
+
+    /// 確認の画面で追加を確定した（要件7.5・7.9・8.1・8.6・8.16〜8.19・15）。列に並べて、終わるまで待つ
+    ///
+    /// - スキャン中（並べてから走り終えるまで）は、列に並べずにすぐ notApplied(nil) を返す（何も読まない・書かない・送らない。
+    ///   温度の一時停止で終わらないスキャンの後ろで待たせないため。画面はスキャン中に確定のボタンを出さない前提）
+    /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして送る。OFF・全写真でないなら渡さない
+    ///   （始める前から無い許可なので送らない。作り直しと同じ分け方）
+    /// - 記録を全部読み（写真の ID の順）、引数の選択を確認の候補（関係なし・判定が空か保留）の記録に重ね、
+    ///   変わった記録だけを先に 1 回で書く（渡せなかった写真の選択を残し、やり直せるようにする・要件8.18）。
+    ///   候補でない写真の選択は捨てる
+    /// - 重ねた記録の並びで計画（applyPlan）を作る。加える写真も除外も無ければ何もしない。
+    ///   加える写真が無ければ（外した空だけ）、アルバムを読まず作らず、除外だけを書く（sky_album_applied は送らない・問5）
+    /// - 加える写真があれば、出口の準備の結果で専用アルバムを決め（使う・作る・同じ名前なら選ばせる・消えていたら止める）、渡す
+    /// - 失敗の無い回だけ sky_album_applied を送る（問6。added_count は今回加わった写真で、もう入っていた写真は数えない）。
+    ///   album は、作ったがまだ送っていないアルバムなら「作った」、ほかは「使い回した」
+    /// - 失敗した回は sky_album_error とログの行を送る。記録の失敗だけを storeUnavailable にする
+    ///   （写真ライブラリの側の失敗は記録が無事なので、表示を今に合わせる）
+    /// - Parameters:
+    ///   - choices: 確認の画面の選択（写真ごと）。候補でない写真の選択は捨てる
+    ///   - albumChoice: 同じ名前のアルバムから選んだ結果（needsAlbumChoice を受けて呼び直すときだけ渡す。
+    ///     記録にアルバムの ID があるときは見ない）
+    /// - Returns: 確定の結果
+    func apply(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice? = nil) async -> SkyApplyOutcome {
+        guard !scanInFlight else {
+            return .notApplied(nil)
+        }
+        return await enqueueReturning {
+            await self.applyInQueue(choices, albumChoice: albumChoice)
         }
     }
 
@@ -570,6 +642,10 @@ final class SkyAlbumCoordinator: ObservableObject {
             if snapshot.id == missingAlbumID {
                 missingAlbumID = nil
             }
+            // 記録と違う ID が返った＝作った。次に送れた確定の sky_album_applied を「作った」にするため覚える（タスク14.5）
+            if snapshot.id != stored.albumID {
+                unannouncedCreatedAlbumID = snapshot.id
+            }
             albumTitle = snapshot.title
             // 新しい ID を書いた状態の行で表示を合わせる（戻した写真は確認待ちに出る）
             await refresh(stored: readState())
@@ -591,6 +667,251 @@ final class SkyAlbumCoordinator: ObservableObject {
                 fail(failure)
             }
             return failure
+        }
+    }
+
+    /// 確定で渡す専用アルバムの決め方の結果（applyInQueue の中だけで使う）
+    private enum AlbumDecision {
+        /// 渡すアルバムが決まった
+        case ready(SkyAlbumSnapshot)
+        /// 決まらなかった。確定はこの結果で終える
+        case stop(SkyApplyOutcome)
+    }
+
+    /// 追加の確定の本体（列の中で呼ぶ）
+    /// - Returns: 確定の結果
+    private func applyInQueue(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice?) async -> SkyApplyOutcome {
+        // 1. 状態の行を読む（読めなければ渡さない・P9。利用者の操作の失敗なので送る。写真に関係しないので件数は 0）
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            fail(error)
+            return .notApplied(error)
+        }
+        // 2. OFF・全写真でない：渡さない（始める前から無い許可なので送らない）
+        guard stored.settings.isEnabled else {
+            await refresh(stored: .success(stored))
+            return .notApplied(nil)
+        }
+        let authorization = permission.currentStatus()
+        guard authorization == .authorized else {
+            await refresh(stored: .success(stored))
+            return .notApplied(.permissionInsufficient(authorization))
+        }
+        // 3. 記録を全部読む（写真の ID の順。加える並びはこの並び＝画面の並びに合わせるかはタスク15.6）
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            let failure = Self.featureError(error, otherwise: .storeUnreadable)
+            fail(failure)
+            return .notApplied(failure)
+        }
+        // 4. 引数の選択を候補の記録に重ね、変わった記録だけを先に書く（書けなければ渡さない）
+        let merged: [SkyPhotoRecord]
+        switch await saveChoices(choices, onto: records) {
+        case let .success(value):
+            merged = value
+        case let .failure(failure):
+            fail(failure)
+            return .notApplied(failure)
+        }
+        // 5. 計画と、計測の数（重ねた記録から数える）
+        let plan = SkyAlbumRules.applyPlan(merged)
+        let holds = SkyAlbumRules.reviewList(merged).hold
+        let adoptedHoldCount = holds.filter { $0.reviewChoice == .adopted }.count
+        // excluded_count は、外した空（除外になる写真）と、採らなかった保留の合計（要件15 の補足）
+        let excludedCount = plan.toExclude.count + (holds.count - adoptedHoldCount)
+        // 6. 加える写真も除外も無い：何もしない（選択を書いた回も、表示だけ今に合わせる）
+        guard !plan.toAdd.isEmpty || !plan.toExclude.isEmpty else {
+            await refresh(stored: .success(stored))
+            return .notApplied(nil)
+        }
+        // 7. 外した空だけ：アルバムを読まず作らず、除外だけを書く。sky_album_applied は送らない（album の値が決まらない・問5）
+        guard !plan.toAdd.isEmpty else {
+            let result = await exit.deliver(plan)
+            if let failure = result.failure {
+                // 加える写真が無いので、ログの行の件数は 0
+                await reportApplyFailure(failure, count: 0, deliveringTo: nil)
+            } else {
+                await refresh(stored: readState())
+            }
+            return .applied(result)
+        }
+        // 8. 渡す専用アルバムを決める（決まらなければ、その結果で終える）
+        let snapshot: SkyAlbumSnapshot
+        switch await decideAlbum(stored: stored, choice: albumChoice, count: plan.toAdd.count) {
+        case let .ready(value):
+            snapshot = value
+        case let .stop(outcome):
+            return outcome
+        }
+        let action: SkyAlbumAction = snapshot.id == unannouncedCreatedAlbumID ? .created : .reused
+        // 9. 渡す（もう入っている写真は飛ばす・結果と除外は出口が 1 回で書く）
+        let result = await exit.deliver(plan)
+        guard let failure = result.failure else {
+            logEvent(
+                .applied(
+                    addedCount: result.delivered.count, excludedCount: excludedCount, adoptedHoldCount: adoptedHoldCount,
+                    album: action
+                )
+            )
+            if action == .created {
+                // 作ったアルバムを「作った」と送れたので、覚えを外す（次の確定は使い回した）
+                unannouncedCreatedAlbumID = nil
+            }
+            await refresh(stored: readState())
+            return .applied(result)
+        }
+        // 途中で止まった：sky_album_applied は送らない（やり直しで二重に数えない・問6）。
+        // ログの行の件数は、加える写真のうち、加わらず・もう入ってもいなかった写真の数
+        let notAdded = plan.toAdd.filter { !result.delivered.contains($0) && !result.alreadyPresent.contains($0) }.count
+        await reportApplyFailure(failure, count: notAdded, deliveringTo: snapshot.id)
+        return .applied(result)
+    }
+
+    /// 引数の選択を確認の候補の記録に重ね、変わった記録だけを 1 回で書く（列の中で呼ぶ・要件8.18）
+    ///
+    /// 候補（関係なし・判定が空か保留）でない写真・記録の無い写真の選択は捨てる。変わった記録は時刻も今にする
+    /// - Parameters:
+    ///   - choices: 確認の画面の選択
+    ///   - records: 記録の全部（写真の ID の順）
+    /// - Returns: 重ねた記録（records の並びのまま）。書けなければ、そのエラー
+    private func saveChoices(
+        _ choices: [SkyPhotoID: SkyReviewChoice], onto records: [SkyPhotoRecord]
+    ) async -> Result<[SkyPhotoRecord], SkyAlbumError> {
+        let review = SkyAlbumRules.reviewList(records)
+        let candidates = Set((review.sky + review.hold).map(\.id))
+        let date = now()
+        var changed: [SkyPhotoRecord] = []
+        let merged = records.map { record -> SkyPhotoRecord in
+            guard candidates.contains(record.id), let choice = choices[record.id], choice != record.reviewChoice else {
+                return record
+            }
+            var updated = record
+            updated.reviewChoice = choice
+            updated.updatedAt = date
+            changed.append(updated)
+            return updated
+        }
+        guard !changed.isEmpty else {
+            return .success(merged)
+        }
+        do {
+            try await store.commit(SkyRecordBatch(upserts: changed))
+            return .success(merged)
+        } catch {
+            return .failure(Self.featureError(error, otherwise: .saveFailed))
+        }
+    }
+
+    /// 確定で渡す専用アルバムを、出口の準備の結果で決める（列の中で呼ぶ・要件8.1・8.3・8.6〜8.8・4.14）
+    /// - Parameters:
+    ///   - stored: 列の中で読んだ状態の行
+    ///   - choice: 同じ名前のアルバムから選んだ結果
+    ///   - count: ログの行の件数（加えるはずだった写真の数）
+    private func decideAlbum(stored: SkyAlbumStoreState, choice: SkyAlbumChoice?, count: Int) async -> AlbumDecision {
+        switch await exit.prepare() {
+        case let .ready(found):
+            guard found.id == stored.albumID else {
+                // 記録と違う ID のアルバム（列の中なので来ない見込み）：渡さない
+                await refresh(stored: .success(stored))
+                return .stop(.notApplied(nil))
+            }
+            // 記録の ID のアルバムがある。選択が付いていても見ない（記録の ID を使い続ける・要件8.4）
+            missingAlbumID = nil
+            albumTitle = found.title
+            return .ready(found)
+        case .needsCreation:
+            // 同じ名前のアルバムも無い：作る（初めての確定・要件8.1。選択が付いていても作る）
+            return await resolveAlbum(.createNew, stored: stored, count: count)
+        case let .conflict(summaries):
+            switch choice {
+            case nil:
+                // 同じ名前のアルバムがある：作らず、一覧を返して選ばせる（要件8.6。送らない）
+                await refresh(stored: .success(stored))
+                return .stop(.needsAlbumChoice(summaries))
+            case let .use(id):
+                guard summaries.contains(where: { $0.id == id }) else {
+                    // 選んだ ID が今の一覧に無い：読み直した一覧を返して選び直させる（タスク12.1 の申し送り）
+                    await refresh(stored: .success(stored))
+                    return .stop(.needsAlbumChoice(summaries))
+                }
+                return await resolveAlbum(.use(id), stored: stored, count: count)
+            case .createNew:
+                return await resolveAlbum(.createNew, stored: stored, count: count)
+            }
+        case .missing:
+            // 記録のアルバムが消えた（要件8.8）：作らず、ID を覚えて albumMissing にする。
+            // 消えたことは追加の失敗として数える（sky_album_error を送る・12/04 の利用者の決定）
+            missingAlbumID = stored.albumID
+            albumTitle = nil
+            await refresh(stored: .success(stored))
+            sendError(.albumMissing, count: count)
+            return .stop(.notApplied(.albumMissing))
+        case let .unavailable(error):
+            await reportApplyFailure(error, count: count, deliveringTo: nil)
+            return .stop(.notApplied(error))
+        }
+    }
+
+    /// 出口で、選んだ結果の専用アルバムを決める（列の中で呼ぶ）
+    /// - Parameters:
+    ///   - choice: 使う・新しく作る
+    ///   - stored: 列の中で読んだ状態の行
+    ///   - count: ログの行の件数（加えるはずだった写真の数）
+    private func resolveAlbum(_ choice: SkyAlbumChoice, stored: SkyAlbumStoreState, count: Int) async -> AlbumDecision {
+        do {
+            let snapshot = try await exit.resolve(choice)
+            if choice == .createNew {
+                // 作った：送れた確定で「作った」にするまで覚える（渡すのが失敗したやり直しも「作った」にするため）
+                unannouncedCreatedAlbumID = snapshot.id
+            }
+            missingAlbumID = nil
+            albumTitle = snapshot.title
+            return .ready(snapshot)
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .cancelled
+            if failure == .albumMissing {
+                // 選んだアルバムが消えた（準備を読み直す合図）：送らず、消えた覚えも立てない（記録のアルバムではない）
+                await refresh(stored: .success(stored))
+            } else {
+                // 作れたが ID を書けなかったときも、書けなかったエラーとして写す（見分けない・13.3 の限り）
+                await reportApplyFailure(failure, count: count, deliveringTo: nil)
+            }
+            return .stop(.notApplied(failure))
+        }
+    }
+
+    /// 確定の途中の失敗を写す（列の中で呼ぶ・タスク14.5）
+    ///
+    /// - 記録の失敗（読めない・書けない・空き容量の不足）：storeUnavailable にして送る
+    /// - アルバムが消えた：渡そうとしたアルバムがあれば、その ID を覚えて名前を消す。表示を今に合わせて送る
+    /// - 写真ライブラリの側の失敗（許可の不足・変更履歴・取り出し・作る・加える・外す）：記録は無事なので、表示を今に合わせて送る
+    /// - 取り消し：表示を今に合わせ、送らない
+    /// - Parameters:
+    ///   - failure: 止まった理由
+    ///   - count: ログの行の件数
+    ///   - albumID: 渡そうとした専用アルバムの ID（渡す段の失敗だけ。消えたときに覚える）
+    private func reportApplyFailure(_ failure: SkyAlbumError, count: Int, deliveringTo albumID: SkyAlbumID?) async {
+        switch failure {
+        case .storeUnreadable, .saveFailed, .storageFull:
+            fail(failure, count: count)
+        case .albumMissing:
+            if let albumID {
+                // 準備と渡すの間に消えた：開いたときと同じく ID を覚えて albumMissing にする
+                missingAlbumID = albumID
+                albumTitle = nil
+            }
+            await refresh(stored: readState())
+            sendError(failure, count: count)
+        case .permissionInsufficient, .historyUnavailable, .addFailed, .loadFailed, .createFailed, .removeFailed:
+            await refresh(stored: readState())
+            sendError(failure, count: count)
+        case .cancelled:
+            await refresh(stored: readState())
         }
     }
 
@@ -669,8 +990,8 @@ final class SkyAlbumCoordinator: ObservableObject {
         case let .success(value):
             stored = value
         case let .failure(error):
-            // 読めない記録は上書きしない（P9）
-            state = .storeUnavailable(error)
+            // 読めない記録は上書きしない（P9）。利用者の操作の失敗なので sky_album_error を送る（タスク14.5）
+            fail(error)
             return
         }
         guard stored.settings.isEnabled != enabled else {
@@ -688,8 +1009,8 @@ final class SkyAlbumCoordinator: ObservableObject {
         do {
             try await store.commit(SkyRecordBatch(state: changed))
         } catch {
-            // 保存できなければ記録は前のまま。計測は送らない
-            state = .storeUnavailable(Self.featureError(error, otherwise: .saveFailed))
+            // 保存できなければ記録は前のまま。sky_album_enabled_changed は送らず、sky_album_error を送る（タスク14.5）
+            fail(Self.featureError(error, otherwise: .saveFailed))
             return
         }
         if !enabled {
@@ -906,17 +1227,25 @@ final class SkyAlbumCoordinator: ObservableObject {
         lastStopRequest = request
     }
 
-    /// 記録の失敗で始められなかった・書けなかった：表示を storeUnavailable にし、sky_album_error を送る
-    private func fail(_ error: SkyAlbumError) {
+    /// 記録の失敗で始められなかった・書けなかった：表示を storeUnavailable にし、sky_album_error とログの行を送る
+    /// - Parameters:
+    ///   - error: 本機能のエラー
+    ///   - count: ログの行の件数（写真の数。写真に関係しない失敗は 0・タスク14.5）
+    private func fail(_ error: SkyAlbumError, count: Int = 0) {
         state = .storeUnavailable(error)
-        sendError(error)
+        sendError(error, count: count)
     }
 
-    /// 本機能のエラーを sky_album_error として送る（送らない種類〔取り消し〕は送らない）
-    private func sendError(_ error: SkyAlbumError) {
-        if let reason = SkyAlbumErrorReason(error) {
-            logEvent(.error(reason))
+    /// 本機能のエラーを sky_album_error として送り、ログの行も書く（タスク14.5）。送らない種類（取り消し）は、どちらもしない
+    /// - Parameters:
+    ///   - error: 本機能のエラー
+    ///   - count: ログの行の件数（写真の数。写真に関係しない失敗〔スキャンの停止・作り直し・状態の行など〕は 0）
+    private func sendError(_ error: SkyAlbumError, count: Int = 0) {
+        guard let reason = SkyAlbumErrorReason(error) else {
+            return
         }
+        logEvent(.error(reason))
+        recordError(error, count)
     }
 
     /// 背面に回った知らせの受け取りを付ける（付いていれば何もしない）

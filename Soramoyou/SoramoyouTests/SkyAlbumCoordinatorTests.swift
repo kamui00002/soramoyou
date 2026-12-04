@@ -12,6 +12,8 @@
 //    係に流す。場面ごとに見る項目は 5 つ：状態（最後の state）／記録（反映した commit の状態の並び・commit を試みた回数・
 //    場面の後の状態の行と写真の記録・場面の後に置き場があるか）／呼び出し（偽物のライブラリに来た呼び出しの全部）／
 //    計測（送ったイベントの並び）／スキャン（スキャンを走らせた場面だけ・最後の段階）
+//  - タスク14.5 で、E11・E12・E13・E16 の計測に sky_album_error を足した（ON・OFF の読めない・保存できないも送る）。
+//    ログの行は、これらの場面では見ない（ログの行を見るのは 14.5 の P 場面だけ。SkyAlbumCoordinatorApplyTests）
 //  - 場面は 3 組：E1〜E16（タスク14.1）・A1〜A10（復帰・タスク14.2）・Q1〜Q8（説明の「続ける」・タスク14.2）。
 //    復帰の場面は、復帰の処理が返した Task の終わりを待つ（読み直しの口で待つと、表示を合わせたのが読み直しの側になるため）。
 //    起動をまたぐ場面は、同じ記録・写真ライブラリ・計測の記録で係を作り直す
@@ -63,11 +65,13 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     func refreshOnOpen() -> Task<Void, Never>
     /// 消えた専用アルバムの作り直し（タスク14.4）。画面が失敗を出すためのエラーを返す
     func recreateAlbum() async -> SkyAlbumError?
+    /// 追加の確定（タスク14.5）
+    func apply(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice?) async -> SkyApplyOutcome
 }
 
 extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {}
 
-/// 係を組む部品の束（タスク14.3 で、部品が増えたので束にした。タスク14.4 で出口と時刻の時計を足した）
+/// 係を組む部品の束（タスク14.3 で、部品が増えたので束にした。タスク14.4 で出口と時刻の時計を、タスク14.5 でログの行の口を足した）
 struct SkyAlbumCoordinatorParts {
     let permission: any SkyLibraryPermissionProviding
     let store: any SkyAlbumRecordStoring
@@ -83,6 +87,8 @@ struct SkyAlbumCoordinatorParts {
     /// 時刻の時計（止まった時計・タスク14.4）
     let now: @Sendable () -> Date
     let logEvent: (SkyAlbumEvent) -> Void
+    /// ログの行を書く口（記録するだけ・タスク14.5）
+    let recordError: (SkyAlbumError, Int) -> Void
 }
 
 /// 係を組む関数の形（部品の束を受け取る）
@@ -90,18 +96,35 @@ typealias SkyAlbumCoordinatorFactory = @MainActor (SkyAlbumCoordinatorParts) -> 
 
 // MARK: - 待ち合わせと記録の道具
 
-/// 送った計測を来た順に覚える（係の計測を送る口に渡す）
+/// ログの行の 1 行（エラーの種類と件数・タスク14.5）
+struct SkyAlbumCoordinatorLogLine: Equatable {
+    let error: SkyAlbumError
+    let count: Int
+}
+
+/// 送った計測と書いたログの行を、来た順に覚える（係の計測を送る口と、ログの行を書く口に渡す）
 final class SkyAlbumCoordinatorEventLog: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [SkyAlbumEvent] = []
+    private var lineValues: [SkyAlbumCoordinatorLogLine] = []
 
     func append(_ event: SkyAlbumEvent) {
         lock.withLock { values.append(event) }
     }
 
+    /// ログの行を覚える（タスク14.5）
+    func appendLine(_ error: SkyAlbumError, count: Int) {
+        lock.withLock { lineValues.append(SkyAlbumCoordinatorLogLine(error: error, count: count)) }
+    }
+
     /// 送った計測（来た順）
     var events: [SkyAlbumEvent] {
         lock.withLock { values }
+    }
+
+    /// 書いたログの行（来た順・タスク14.5）
+    var lines: [SkyAlbumCoordinatorLogLine] {
+        lock.withLock { lineValues }
     }
 }
 
@@ -335,7 +358,8 @@ enum SkyAlbumCoordinatorScript {
         SkyAlbumCoordinator(
             permission: parts.permission, store: parts.store, scanner: parts.scanner, reader: parts.reader,
             history: parts.history, scope: parts.scope, conditions: parts.conditions, exit: parts.exit,
-            notificationCenter: parts.notificationCenter, uptime: parts.uptime, now: parts.now, logEvent: parts.logEvent
+            notificationCenter: parts.notificationCenter, uptime: parts.uptime, now: parts.now, logEvent: parts.logEvent,
+            recordError: parts.recordError
         )
     }
 
@@ -362,7 +386,8 @@ enum SkyAlbumCoordinatorScript {
         return SkyAlbumCoordinatorParts(
             permission: library, store: store, scanner: scanner, reader: library, history: library, scope: scope,
             conditions: conditions, exit: exit, notificationCenter: notificationCenter,
-            uptime: { ticks.next() }, now: { stoppedNow }, logEvent: { log.append($0) }
+            uptime: { ticks.next() }, now: { stoppedNow }, logEvent: { log.append($0) },
+            recordError: { log.appendLine($0, count: $1) }
         )
     }
 
@@ -591,7 +616,9 @@ enum SkyAlbumCoordinatorScript {
             )
         ),
         // E16 記録が読めない・スキャンが走っている：OFF は書かずに storeUnavailable。スキャンは止める
-        //   （止めるのは列に並ぶ前・読めなくても止める）。計測は送らない
+        //   （止めるのは列に並ぶ前・読めなくても止める）。sky_album_enabled_changed は送らず、
+        //   OFF の読めないで sky_album_error（store_unreadable）を 1 回だけ送る（タスク14.5）。
+        //   1 回なのは、スキャンを係の外から始めているので係がスキャンの計測を送らず、先の読み直しは受け身の読みで送らないため
         SkyAlbumCoordinatorScene(
             code: "E16", title: "OFF・記録が読めない・スキャンが走っている",
             authorization: .authorized, storeState: full(enabled: true), records: fullRecords,
@@ -600,7 +627,7 @@ enum SkyAlbumCoordinatorScript {
             expected: SkyAlbumCoordinatorExpectation(
                 state: .storeUnavailable(.storeUnreadable),
                 record: trace([nil], attempts: 1, state: full(enabled: true), records: [interruptedP01] + fullRecords),
-                calls: [fetchP01], events: [], scanEnd: .stopped(nil)
+                calls: [fetchP01], events: [.error(.storeUnreadable)], scanEnd: .stopped(nil)
             )
         ),
     ]
@@ -618,7 +645,8 @@ enum SkyAlbumCoordinatorScript {
                 calls: [], events: [], scanEnd: nil
             )
         ),
-        // E11 ON の保存に失敗：記録は OFF のまま。表示は storeUnavailable(保存の失敗)。計測は送らない
+        // E11 ON の保存に失敗：記録は OFF のまま。表示は storeUnavailable(保存の失敗)。
+        //   sky_album_enabled_changed は送らず、sky_album_error（保存の失敗＝unknown）を送る（タスク14.5）
         SkyAlbumCoordinatorScene(
             code: "E11", title: "ON の保存に失敗",
             authorization: .authorized, storeState: .initial, records: [], errors: errors(commit: .saveFailed),
@@ -626,11 +654,11 @@ enum SkyAlbumCoordinatorScript {
             expected: SkyAlbumCoordinatorExpectation(
                 state: .storeUnavailable(.saveFailed),
                 record: trace([], attempts: 1, state: .initial, records: []),
-                calls: [], events: [], scanEnd: nil
+                calls: [], events: [.error(.unknown)], scanEnd: nil
             )
         ),
         // E12 OFF の保存に失敗・スキャンが走っている：スキャンは止める（保存の成否によらない）。記録は ON のまま。
-        //   OFF の保存だけが失敗し、スキャンが止めるときの保存は通る。計測は送らない
+        //   OFF の保存だけが失敗し、スキャンが止めるときの保存は通る。sky_album_error（unknown）を 1 回送る（タスク14.5）
         SkyAlbumCoordinatorScene(
             code: "E12", title: "OFF の保存に失敗・スキャンが走っている",
             authorization: .authorized, storeState: full(enabled: true), records: fullRecords, errors: errors(),
@@ -638,10 +666,11 @@ enum SkyAlbumCoordinatorScript {
             expected: SkyAlbumCoordinatorExpectation(
                 state: .storeUnavailable(.saveFailed),
                 record: trace([nil], attempts: 2, state: full(enabled: true), records: [interruptedP01] + fullRecords),
-                calls: [fetchP01], events: [], scanEnd: .stopped(nil)
+                calls: [fetchP01], events: [.error(.unknown)], scanEnd: .stopped(nil)
             )
         ),
-        // E13 記録が読めない端末で ON：読めない記録を初期値として上書きしない（P9）。書かず、計測も送らない
+        // E13 記録が読めない端末で ON：読めない記録を初期値として上書きしない（P9）。書かず、
+        //   sky_album_enabled_changed は送らず、sky_album_error（store_unreadable）を送る（タスク14.5）
         SkyAlbumCoordinatorScene(
             code: "E13", title: "記録が読めない端末で ON",
             authorization: .authorized, storeState: .initial, records: [], errors: errors(loadState: .storeUnreadable),
@@ -649,7 +678,7 @@ enum SkyAlbumCoordinatorScript {
             expected: SkyAlbumCoordinatorExpectation(
                 state: .storeUnavailable(.storeUnreadable),
                 record: trace([], attempts: 0, state: .initial, records: []),
-                calls: [], events: [], scanEnd: nil
+                calls: [], events: [.error(.storeUnreadable)], scanEnd: nil
             )
         ),
         // E14 初回スキャン済みで件数が読めない：ON は書けたので計測を送り、表示は storeUnavailable
