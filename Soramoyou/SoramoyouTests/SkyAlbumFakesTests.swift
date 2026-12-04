@@ -1373,6 +1373,93 @@ final class SkyAlbumFakesTests: XCTestCase {
             problems, expected: ["処理が 1 回だけ呼ばれない"], "処理を呼ばない作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 19. 偽物の写真ライブラリ：門のある口の呼び出しの前に呼ぶ処理（タスク14.4）
+
+    /// 本物の偽物の写真ライブラリで確かめる形
+    private static let realCallHook: (FakeSkyLibrary) -> CallHookUnderTest = { base in
+        CallHookUnderTest(ports: base, installHook: { base.setCallHook($0) })
+    }
+
+    /// 壊した写真ライブラリで確かめる形
+    private static func flawedCallHook(_ flaw: FlawedCallHookLibrary.Flaw) -> (FakeSkyLibrary) -> CallHookUnderTest {
+        { base in
+            let flawed = FlawedCallHookLibrary(flaw: flaw, base: base)
+            return CallHookUnderTest(ports: flawed, installHook: { flawed.installHook($0) })
+        }
+    }
+
+    /// 門のある 8 つの口のどれでも、処理が呼び出しを受け取り、処理の中で消した写真・下げた許可が、その呼び出しから効く
+    ///
+    /// 今もある写真の読みの前に p02 を消し、アルバムを ID で読む前に許可を限定に下げる。ほかの 6 つの口は、下げた後に呼ぶ
+    /// （門で止まっても、処理は呼ばれる）
+    private func callHookProblems(_ make: (FakeSkyLibrary) -> CallHookUnderTest) async -> [String] {
+        let p1 = SkyFixture.photo(1)
+        let p2 = SkyFixture.photo(2)
+        let base = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 3))
+        let album = base.makeAlbum(titled: "見本", members: [p1])
+        let target = make(base)
+        let seen = LockedList<FakeSkyLibraryCall>()
+        target.installHook { call in
+            seen.append(call)
+            switch call {
+            case .existingIDs:
+                base.deletePhotos([p2])
+            case .album:
+                base.authorization = .limited
+            default:
+                break
+            }
+        }
+        var problems: [String] = []
+        let existing = try? await target.ports.existingIDs(among: [p1, p2])
+        if existing != [p1] {
+            problems.append("消した写真がその呼び出しから効かない")
+        }
+        if await !Self.throwsError(.permissionInsufficient(.limited), { _ = try await target.ports.album(id: album) }) {
+            problems.append("下げた許可がその呼び出しから効かない")
+        }
+        // 残りの 6 つの口（どれも門で止まる。処理が呼ばれるかだけを見る）
+        _ = try? await target.ports.scanTargets(scope: Self.scope)
+        _ = try? await target.ports.currentToken()
+        _ = try? await target.ports.albums(titled: "見本")
+        _ = try? await target.ports.createAlbum(titled: "新しい")
+        _ = try? await target.ports.add([p1], to: album)
+        _ = try? await target.ports.remove([p1], from: album)
+        let expectedCalls: [FakeSkyLibraryCall] = [
+            .existingIDs([p1, p2]), .album(album), .scanTargets(Self.scope), .currentToken, .albums(titled: "見本"),
+            .createAlbum(titled: "新しい"), .add([p1], to: album), .remove([p1], from: album),
+        ]
+        if seen.values != expectedCalls {
+            problems.append("8 つの口の呼び出しが順に届かない")
+        }
+        return problems
+    }
+
+    func testFakeLibraryCallHookRunsBeforeGate() async {
+        let problems = await callHookProblems(Self.realCallHook)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：処理を呼ばない作りでは赤になる
+    func testFakeLibraryCallHookPositiveControlSkipsHookFails() async {
+        let problems = await callHookProblems(Self.flawedCallHook(.skipsHook))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["消した写真がその呼び出しから効かない", "下げた許可がその呼び出しから効かない", "8 つの口の呼び出しが順に届かない"],
+            "処理を呼ばない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：呼び出しの後で処理を呼ぶ作りでは赤になる（処理が呼ばれる順は同じ）
+    func testFakeLibraryCallHookPositiveControlAfterCallFails() async {
+        let problems = await callHookProblems(Self.flawedCallHook(.hookAfterCall))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["消した写真がその呼び出しから効かない", "下げた許可がその呼び出しから効かない"],
+            "呼び出しの後で処理を呼ぶ作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 確かめの道具（このファイルの中だけ）
@@ -1412,6 +1499,93 @@ private final class LockedList<Element: Sendable>: @unchecked Sendable {
 private struct PermissionUnderTest {
     let port: any SkyLibraryPermissionProviding
     let installHook: (FakeSkyLibrary.RequestHook?) -> Void
+}
+
+/// 確かめる写真ライブラリ（口と、門のある口の呼び出しの前に呼ぶ処理の付け方・タスク14.4）
+private struct CallHookUnderTest {
+    let ports: any LibraryPorts
+    let installHook: (FakeSkyLibrary.CallHook?) -> Void
+}
+
+/// 呼び出しの前に呼ぶ処理を 1 か所だけ壊した写真ライブラリ（タスク14.4）。処理のほかは偽物の写真ライブラリ（base）へそのまま渡す
+private final class FlawedCallHookLibrary: SkyAlbumAccessing, SkyPhotoChangeHistoryReading, SkyPhotoLibraryReading,
+    @unchecked Sendable
+{
+    enum Flaw {
+        /// 処理を呼ばない
+        case skipsHook
+        /// 呼び出しの後で処理を呼ぶ（門で止まった呼び出しでも呼ぶ）
+        case hookAfterCall
+    }
+
+    private let flaw: Flaw
+    private let base: FakeSkyLibrary
+    private let lock = NSLock()
+    private var hook: FakeSkyLibrary.CallHook?
+
+    init(flaw: Flaw, base: FakeSkyLibrary) {
+        self.flaw = flaw
+        self.base = base
+    }
+
+    /// 処理を自分で持つ（base には付けない）
+    func installHook(_ hook: FakeSkyLibrary.CallHook?) {
+        lock.withLock { self.hook = hook }
+    }
+
+    /// base の口を呼び、壊し方に合わせて処理を呼ぶ（後で呼ぶ作りは、投げた呼び出しでも呼んでから投げ直す）
+    private func passThrough<T>(_ call: FakeSkyLibraryCall, _ body: () async throws -> T) async throws -> T {
+        let result: Result<T, Error>
+        do {
+            result = try await .success(body())
+        } catch {
+            result = .failure(error)
+        }
+        if flaw == .hookAfterCall, let hook = lock.withLock({ self.hook }) {
+            await hook(call)
+        }
+        return try result.get()
+    }
+
+    func scanTargets(scope: SkyScanScope) async throws -> [SkyPhotoID] {
+        try await passThrough(.scanTargets(scope)) { try await base.scanTargets(scope: scope) }
+    }
+
+    func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
+        try await passThrough(.existingIDs(ids)) { try await base.existingIDs(among: ids) }
+    }
+
+    func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
+        await base.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
+    }
+
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        await base.thumbnail(for: id, pixelSize: pixelSize)
+    }
+
+    func currentToken() async throws -> SkyChangeToken {
+        try await passThrough(.currentToken) { try await base.currentToken() }
+    }
+
+    func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
+        try await passThrough(.album(id)) { try await base.album(id: id) }
+    }
+
+    func albums(titled title: String) async throws -> [SkyAlbumSummary] {
+        try await passThrough(.albums(titled: title)) { try await base.albums(titled: title) }
+    }
+
+    func createAlbum(titled title: String) async throws -> SkyAlbumID {
+        try await passThrough(.createAlbum(titled: title)) { try await base.createAlbum(titled: title) }
+    }
+
+    func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await passThrough(.add(ids, to: album)) { try await base.add(ids, to: album) }
+    }
+
+    func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
+        try await passThrough(.remove(ids, from: album)) { try await base.remove(ids, from: album) }
+    }
 }
 
 /// commit の当てる前に呼ぶ処理に来た 1 回分（何回目か・渡された中身・処理の中で読んだ全部の記録〔読めなければ nil〕）

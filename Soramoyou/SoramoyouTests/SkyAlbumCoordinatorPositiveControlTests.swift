@@ -11,7 +11,7 @@
 //  - 見つけた破れが、壊した所の分とぴったり同じで、本物の確かめ（破れが空）が XCTExpectFailure の中で赤になることを見る
 //    （SkyRuleTable.assertFlawCaught）。期待の破れ（赤のマス）は、流す前に、壊した係の流れを場面ごとにたどって手で決めた
 //  - 壊した作りはこのファイルの中だけに置く（出荷版に切り替えの旗を置かない）。壊していない所は本物の係と同じ流れで、
-//    決め方は本物の SkyAlbumStateStep.decide を使う（壊した作り 5・12 だけが、決める前に入力を変える）
+//    決め方は本物の SkyAlbumStateStep.decide を使う（壊した作り 5・12・K10 だけが、決める前に入力を変える）
 //  - 赤の無いマス（E の 67 マス中 16）：E1 の記録・呼び出し・計測／E3 の呼び出し／E4 の呼び出し／E8 の呼び出し／
 //    E10 の状態・呼び出し／E11 の状態・記録・呼び出し／E12 の状態／E13 の呼び出し／E14 の呼び出し／E15 の呼び出し／E16 の計測
 //  - 赤の無いマス（A・Q の 72 マス中 23）：A1 の状態・呼び出し・計測／A2〜A3 の呼び出し／A4 の記録・呼び出し／A5 の呼び出し／
@@ -19,14 +19,24 @@
 //    Q6 の状態・記録・計測／Q8 の状態・記録
 //  - 赤の無いマスは、どれも「書かない・呼ばない・送らない」か表示の確かめで、ここを変える作りを置いていない
 //    （陽性対照が無いので、検証済みとは言わない）
-//  - 決め方の表（15 行）と件数の表（12 行）は、どの行にも、赤になる壊した作りが 1 つ以上ある（D1〜D8・T1〜T9）。
-//    ただし件数の表の「記録なし」と「1 件以上の理由だけを入れる」は、表の全部の行を赤にする作り（T8）でしか赤にならない
+//  - 決め方の表（19 行。タスク14.4 で消えた ID の 4 行を足した）と件数の表（12 行）は、どの行にも、赤になる壊した作りが
+//    1 つ以上ある（D1〜D10・T1〜T9）。ただし件数の表の「記録なし」と「1 件以上の理由だけを入れる」は、
+//    表の全部の行を赤にする作り（T8）でしか赤にならない。足した 4 行は、D3・D4・D8 の赤の行も 1 つずつ増やした
 //  - タスク14.3 の壊した作り（S1〜S27）は S 場面（SkyAlbumCoordinatorScanTests の S1〜S26）だけに、L1〜L3 は低電力の表だけに流す
 //    （場面をまたいだ赤のたどりはしない。14.1・14.2 の作りは S 場面に流さない）。壊していない所は本物と同じスキャンの流れ
 //  - S 場面の赤の無いマス（132 マス中 18）：S1 の計測／S2 の計測／S3 の状態／S4 の状態・記録・計測・最後の回／
 //    S5 の状態・記録・呼び出し・最後の回／S12 の状態・最後の回／S16 の状態／S21 の計測／S25 の状態／S26 の状態・計測
 //    （どれも、ほかの場面で同じ決め事が赤になるか、表示を変える作りを置いていない所。陽性対照が無いので、検証済みとは言わない）
 //  - 低電力の表（8 行）で赤になる行は 5 つ（L1〜L3）。「新しい写真・低電力でない」「差分・低電力」「差分・低電力でない」は赤にならない
+//  - タスク14.4 の壊した作り（K1〜K26・K12b）は V・W 場面（SkyAlbumCoordinatorOpenTests の V1〜V22・W1〜W9）だけに流す。
+//    壊していない所は本物と同じ、開いたときの比較と作り直しの流れ（出口は本物）
+//  - V 場面の赤の無いマス（110 マス中 42）：V1 の計測／V6 の計測／V9 の記録・呼び出し・計測・名前／V10 の状態・計測／V11 の状態／
+//    V12 の状態・記録・計測・名前／V13 の状態・記録・計測／V14 の状態・記録・計測・名前／V15 の全部／
+//    V16 の状態・記録・呼び出し・計測／V17 の状態・記録／V19 の状態・記録・呼び出し・計測／V20〜V21 の状態・記録・計測／V22 の状態
+//  - W 場面の赤の無いマス（54 マス中 27）：W1 の返り値／W2 の状態・記録・呼び出し・計測・返り値／W3 の状態・記録・呼び出し・名前／
+//    W4 の状態・記録・名前／W5 の状態・計測・返り値／W6 の名前／W7 の状態・名前／W8〜W9 の状態・記録・呼び出し・名前
+//  - 赤の無いマスは、どれも「書かない・呼ばない・送らない」か、表示・名前・返り値の確かめで、ここを変える作りを置いていない
+//    （陽性対照が無いので、検証済みとは言わない）
 //
 
 import Foundation
@@ -763,6 +773,296 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
+    // MARK: - 画面を開いたときと作り直し（タスク14.4。V・W 場面だけに流す）
+
+    private typealias OpenItem = SkyAlbumCoordinatorOpenItem
+
+    /// タスク14.4 の壊した係（K1〜K26・K12b）を、V・W 場面に流した破れ
+    @MainActor
+    private static func openProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
+        await SkyAlbumCoordinatorOpenScript.problems(SkyAlbumCoordinatorOpenScript.allScenes, FlawedCoordinator.maker(flaw))
+    }
+
+    /// V・W 場面の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    private static func brokenOpen(_ marks: (String, [OpenItem])...) -> [String] {
+        let scenes = SkyAlbumCoordinatorOpenScript.allScenes
+        var lines: [String] = []
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in OpenItem.allCases where items.contains(item) {
+                lines.append(SkyAlbumCoordinatorOpenScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 K1（要件4.14・9.13）：準備の許可の不足を「消えた」に写す作りでは、許可を戻して読み直したときに赤になる
+    func testPositiveControlK01PermissionAsMissingFails() async {
+        let problems = await Self.openProblems(.permissionAsMissing)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V9", [.state])), "許可の不足を消えたに写す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K2：記録にアルバムの ID が無くても準備を呼ぶ（名前で探す）作りでは赤になる
+    func testPositiveControlK02PreparesWithoutAlbumIDFails() async {
+        let problems = await Self.openProblems(.preparesWithoutAlbumID)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V14", [.calls])), "ID が無くても準備を呼ぶ作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K3（要件9.14・R2）：消えたとき空の中身として比べる作りでは赤になる
+    func testPositiveControlK03ComparesWhenMissingFails() async {
+        let problems = await Self.openProblems(.comparesWhenMissing)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenOpen(
+                ("V7", [.state, .record, .calls, .events]), ("V8", [.state, .record, .calls, .events]),
+                ("V22", [.record, .calls, .events]),
+                ("W1", [.state, .record, .calls, .events]), ("W6", [.state, .record, .calls, .events]),
+                ("W7", [.record, .calls, .events])
+            ),
+            "消えたときに比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K4（要件9.9）：消えた除外を取り除かない作りでは赤になる
+    func testPositiveControlK04KeepsVanishedExclusionsFails() async {
+        let problems = await Self.openProblems(.keepsVanishedExclusions)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V4", [.state, .record]), ("V5", [.state, .record])),
+            "消えた除外を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K5（タスク10.8 の申し送り②）：今もある写真の読みが投げたら空を渡して比べる作りでは赤になる
+    func testPositiveControlK05ComparesWithEmptyOnReadFailureFails() async {
+        let problems = await Self.openProblems(.comparesWithEmptyOnReadFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V10", [.record])), "読みの失敗を空として比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K6（要件9.9 の 1 回の保存）：書き換えと取り除きを 2 回に分けて保存する作りでは赤になる
+    func testPositiveControlK06SavesInTwoCommitsFails() async {
+        let problems = await Self.openProblems(.savesInTwoCommits)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V4", [.record])), "2 回に分けて保存する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K7（要件15）：取り除いた写真も sky_album_removed に数える作りでは赤になる
+    func testPositiveControlK07CountsRemovalsAsRemovedFails() async {
+        let problems = await Self.openProblems(.countsRemovalsAsRemoved)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V3", [.events]), ("V4", [.events]), ("V5", [.events])),
+            "取り除いた写真も数える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K8（要件15）：保存に失敗しても sky_album_removed を送る作りでは赤になる
+    func testPositiveControlK08LogsRemovedOnSaveFailureFails() async {
+        let problems = await Self.openProblems(.logsRemovedOnSaveFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V17", [.events])), "保存の失敗でも送る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K9（要件8.8）：消えたことを覚えない作りでは、ほかの読み直しの後に赤になる
+    func testPositiveControlK09ForgetsMissingFails() async {
+        let problems = await Self.openProblems(.forgetsMissing)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V8", [.state]), ("W6", [.state])), "消えたことを覚えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K10：消えた覚えを旗で持つ作りでは、作り直した後も albumMissing のままで赤になる
+    func testPositiveControlK10MissingAsFlagFails() async {
+        let problems = await Self.openProblems(.missingAsFlag)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("W1", [.state])), "消えた覚えを旗で持つ作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K11（R4 と同じ考え）：アルバムにある除外も取り除く作りでは赤になる
+    func testPositiveControlK11RemovesExclusionsInAlbumFails() async {
+        let problems = await Self.openProblems(.removesExclusionsInAlbum)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V6", [.state, .record])), "アルバムにある除外も取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K12（要件9.8）：今もある写真を追加済みだけで読む作りでは、生きている除外が取り除かれて赤になる
+    func testPositiveControlK12ReadsExistingForAddedOnlyFails() async {
+        let problems = await Self.openProblems(.readsExistingForAddedOnly)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenOpen(
+                ("V1", [.state, .record, .calls]), ("V4", [.state, .record, .calls]), ("V5", [.calls]), ("V6", [.calls])
+            ),
+            "追加済みだけで読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K12b（タスク10.8 の申し送り①）：今もある写真を除外だけで読む作りでは、外した写真が取り除かれて赤になる
+    func testPositiveControlK12bReadsExistingForExcludedOnlyFails() async {
+        let problems = await Self.openProblems(.readsExistingForExcludedOnly)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenOpen(
+                ("V1", [.calls]), ("V2", [.state, .record, .calls, .events]), ("V3", [.calls]),
+                ("V4", [.state, .record, .calls, .events]), ("V6", [.calls]), ("V10", [.calls]), ("V17", [.calls]),
+                ("V18", [.state, .record, .calls, .events]), ("V20", [.calls]), ("V21", [.calls])
+            ),
+            "除外だけで読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K13（問2 の裏）：中身が空のアルバムを「消えた」として扱う作りでは赤になる
+    func testPositiveControlK13EmptyAlbumAsMissingFails() async {
+        let problems = await Self.openProblems(.emptyAlbumAsMissing)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V18", [.state, .record, .calls, .events, .title])),
+            "空のアルバムを消えたにする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K14（要件8.13）：名前を写さない作りでは赤になる
+    func testPositiveControlK14SkipsAlbumTitleFails() async {
+        let problems = await Self.openProblems(.skipsAlbumTitle)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenOpen(
+                ("V1", [.title]), ("V2", [.title]), ("V3", [.title]), ("V4", [.title]), ("V5", [.title]), ("V6", [.title]),
+                ("V10", [.title]), ("V16", [.title]), ("V17", [.title]), ("V18", [.title]), ("V19", [.title]),
+                ("V20", [.title]), ("V21", [.title]), ("W1", [.title]), ("W2", [.title])
+            ),
+            "名前を写さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K15（要件3.6）：OFF の間も開いたときに比べる作りでは赤になる
+    func testPositiveControlK15OpensWhileOffFails() async {
+        let problems = await Self.openProblems(.opensWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V11", [.record, .calls, .events, .title])),
+            "OFF でも比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K16：作り直しの合図（記録に ID が無い）でも sky_album_error を送る作りでは赤になる
+    func testPositiveControlK16SendsErrorOnRecreateSignalFails() async {
+        let problems = await Self.openProblems(.sendsErrorOnRecreateSignal)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("W3", [.events])), "合図でエラーを送る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K17（要件15）：作り直しの、作る口の失敗と記録の失敗で sky_album_error を送らない作りでは赤になる
+    func testPositiveControlK17SkipsRecreateFailureErrorFails() async {
+        let problems = await Self.openProblems(.skipsRecreateFailureError)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("W6", [.events]), ("W7", [.events]), ("W8", [.events])),
+            "作り直しの失敗を送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K18（要件4.14）：許可を見ずに作り直しの出口を呼ぶ作りでは赤になる
+    func testPositiveControlK18RecreatesWithoutPermissionFails() async {
+        let problems = await Self.openProblems(.recreatesWithoutPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("W4", [.calls, .events])), "許可を見ずに作り直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K19（タスク14.3 の申し送り）：比べる操作を列に通さない作りでは、スキャン中に比べて赤になる
+    func testPositiveControlK19OpenBypassesQueueFails() async {
+        let problems = await Self.openProblems(.openBypassesQueue)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V21", [.calls])), "列に通さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K20（要件8.9・タスクの文の名指し）：消えたと分かったら、その場で作り直す作りでは赤になる
+    func testPositiveControlK20RecreatesOnMissingFails() async {
+        let problems = await Self.openProblems(.recreatesOnMissing)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenOpen(
+                ("V7", [.state, .record, .calls, .title]), ("V8", [.state, .record, .calls, .title]),
+                ("V22", [.record, .calls, .title]), ("W1", [.calls]), ("W6", [.calls]), ("W7", [.record, .calls])
+            ),
+            "利用者の操作なしに作り直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K21（要件15）：作り直しの途中の許可の不足で sky_album_error を送らない作りでは赤になる
+    func testPositiveControlK21SkipsRecreatePermissionErrorFails() async {
+        let problems = await Self.openProblems(.skipsRecreatePermissionError)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("W9", [.events])), "途中の許可の不足を送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K22（要件9.9）：ライブラリから消えた追加済みを取り除かない作りでは赤になる
+    func testPositiveControlK22KeepsVanishedAddedFails() async {
+        let problems = await Self.openProblems(.keepsVanishedAdded)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V3", [.state, .record]), ("V4", [.state, .record])),
+            "消えた追加済みを残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K23：作り直しで失敗しても nil を返す作りでは赤になる（画面が失敗を出せない）
+    func testPositiveControlK23ReturnsNilOnRecreateFailureFails() async {
+        let problems = await Self.openProblems(.returnsNilOnRecreateFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenOpen(
+                ("W3", [.returned]), ("W4", [.returned]), ("W6", [.returned]), ("W7", [.returned]), ("W8", [.returned]),
+                ("W9", [.returned])
+            ),
+            "失敗しても nil を返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K24：開いたときに全写真の許可かを見ずに準備を呼ぶ作りでは、限定のときに写真ライブラリを呼んで赤になる
+    ///
+    /// 偽物の写真ライブラリは、許可の門で止めても呼び出しを残す。準備は許可の不足を返すので、壊した作りでも比べず、
+    /// 表示（needsPermission）・記録・名前は本物と同じになる。赤になるのは V12 の呼び出しだけ（比べないことの確かめにはならない）
+    func testPositiveControlK24OpensWithoutPermissionFails() async {
+        let problems = await Self.openProblems(.opensWithoutPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V12", [.calls])), "許可を見ずに準備を呼ぶ作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K25：開いたときに初回スキャン済みかを見ない作りでは、初回の前でもアルバムを読んで赤になる
+    ///
+    /// 初回の前の状態の行にもアルバムの ID があるので、準備がアルバムを読めて名前を写す。記録が空なので比べず、
+    /// 表示は本物と同じ readyForInitialScan。赤になるのは V13 の呼び出しと名前
+    func testPositiveControlK25OpensBeforeInitialScanFails() async {
+        let problems = await Self.openProblems(.opensBeforeInitialScan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V13", [.calls, .title])), "初回の前に準備を呼ぶ作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K26：OFF の間も作り直しの出口を呼ぶ作りでは赤になる
+    ///
+    /// 許可は本物と同じく見る。出口が作り直して新しい ID と確認待ちへ戻した記録を書き、名前を写す。
+    /// 表示は off のまま・返り値は nil・計測は送らない。赤になるのは W5 の記録・呼び出し・名前
+    func testPositiveControlK26RecreatesWhileOffFails() async {
+        let problems = await Self.openProblems(.recreatesWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("W5", [.record, .calls, .title])), "OFF でも作り直す作りでは確かめが失敗するはず"
+        )
+    }
+
     // MARK: - 決め方の表
 
     /// 陽性対照 D1（要件4.10）：ON・制限を off にする決め方では赤になる
@@ -790,6 +1090,7 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
             expected: [
                 "OFF・未決定：期待と違う", "OFF・全写真・初回スキャンの前：期待と違う", "OFF・全写真・初回スキャン済み：期待と違う",
                 "OFF・限定：期待と違う", "OFF・拒否：期待と違う", "OFF・制限：期待と違う",
+                "OFF・全写真・初回スキャン済み・消えた ID が同じ：期待と違う",
             ],
             "OFF の旗を見ない決め方では確かめが失敗するはず"
         )
@@ -799,7 +1100,10 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
     func testPositiveControlD4ConstantPermissionFails() {
         SkyRuleTable.assertFlawCaught(
             SkyRuleTable.problems(SkyAlbumCoordinatorTables.stateRows) { FlawedRules.decide($0, constantPermission: true) },
-            expected: ["ON・限定・初回スキャン済み：期待と違う", "ON・拒否：期待と違う", "ON・制限：期待と違う"],
+            expected: [
+                "ON・限定・初回スキャン済み：期待と違う", "ON・拒否：期待と違う", "ON・制限：期待と違う",
+                "ON・限定・初回スキャン済み・消えた ID が同じ：期待と違う",
+            ],
             "許可の状態を載せない決め方では確かめが失敗するはず"
         )
     }
@@ -835,8 +1139,27 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
     func testPositiveControlD8IdleWithoutCountsFails() {
         SkyRuleTable.assertFlawCaught(
             SkyRuleTable.problems(SkyAlbumCoordinatorTables.stateRows) { FlawedRules.decide($0, idleWithoutCounts: true) },
-            expected: ["ON・全写真・初回スキャン済み：期待と違う"],
+            expected: ["ON・全写真・初回スキャン済み：期待と違う", "ON・全写真・初回スキャン済み・消えた ID が違う：期待と違う"],
             "件数を読まない決め方では確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 D9（要件8.8・タスク14.4）：消えたと分かったアルバムの ID を見ない決め方では赤になる
+    func testPositiveControlD9IgnoresMissingIDFails() {
+        SkyRuleTable.assertFlawCaught(
+            SkyRuleTable.problems(SkyAlbumCoordinatorTables.stateRows) { FlawedRules.decide($0, ignoresMissingID: true) },
+            expected: ["ON・全写真・初回スキャン済み・消えた ID が同じ：期待と違う"],
+            "消えた ID を見ない決め方では確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 D10（タスク14.4）：状態の行の ID と比べず、消えた ID の覚えがあれば albumMissing にする決め方では赤になる
+    /// （作り直しで ID が変わっても消えた表示が外れない）
+    func testPositiveControlD10MissingWithoutComparingIDFails() {
+        SkyRuleTable.assertFlawCaught(
+            SkyRuleTable.problems(SkyAlbumCoordinatorTables.stateRows) { FlawedRules.decide($0, missingWithoutComparingID: true) },
+            expected: ["ON・全写真・初回スキャン済み・消えた ID が違う：期待と違う"],
+            "ID を比べない決め方では確かめが失敗するはず"
         )
     }
 
@@ -941,7 +1264,9 @@ private enum FlawedRules {
     /// - notDeterminedAsAuthorized：未決定を全写真として扱う（D5）
     /// - ignoresInitialScan：初回スキャン済みの印を見ずに件数を読む（D6）
     /// - albumIDAsScanned：アルバムの ID があれば初回スキャン済みとして扱う（D7）
-    /// - idleWithoutCounts：初回スキャン済みでも件数を読まず、0 件で idle にする（D8）
+    /// - idleWithoutCounts：初回スキャン済みでも件数を読まず、0 件で idle にする（D8。消えた ID の枝は本物と同じ）
+    /// - ignoresMissingID：消えたと分かったアルバムの ID を見ない（D9・タスク14.4）
+    /// - missingWithoutComparingID：状態の行の ID と比べず、消えた ID の覚えがあれば albumMissing にする（D10・タスク14.4）
     static func decide(
         _ input: SkyAlbumStateInput,
         restrictedAsOff: Bool = false,
@@ -951,7 +1276,9 @@ private enum FlawedRules {
         notDeterminedAsAuthorized: Bool = false,
         ignoresInitialScan: Bool = false,
         albumIDAsScanned: Bool = false,
-        idleWithoutCounts: Bool = false
+        idleWithoutCounts: Bool = false,
+        ignoresMissingID: Bool = false,
+        missingWithoutComparingID: Bool = false
     ) -> SkyAlbumStateStep {
         let state: SkyAlbumStoreState
         switch input.stored {
@@ -974,6 +1301,14 @@ private enum FlawedRules {
         let scanned = state.initialScanCompleted || (albumIDAsScanned && state.albumID != nil)
         guard scanned || ignoresInitialScan else {
             return .decided(.readyForInitialScan)
+        }
+        let missing = if missingWithoutComparingID {
+            input.missingAlbumID != nil
+        } else {
+            state.albumID != nil && state.albumID == input.missingAlbumID
+        }
+        if missing, !ignoresMissingID {
+            return .readCountsAlbumMissing
         }
         return idleWithoutCounts ? .decided(.idle(.zero)) : .readCounts
     }
@@ -1187,10 +1522,67 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case ignoresLowPowerMode
         /// L3：低電力の知らせを出さない
         case neverNoticesLowPower
+        // ここからタスク14.4（V・W 場面だけに流す）
+        /// K1：準備の許可の不足を「消えた」に写す（覚えて名前を消す。表示は本物と同じく今の許可に合わせる）
+        case permissionAsMissing
+        /// K2：記録にアルバムの ID が無くても準備を呼ぶ
+        case preparesWithoutAlbumID
+        /// K3：消えたとき、覚えず名前も変えずに、空の中身のアルバムとして比べる
+        case comparesWhenMissing
+        /// K4：消えた除外を取り除かない
+        case keepsVanishedExclusions
+        /// K5：今もある写真の読みが投げたら、空の集まりを渡して比べる
+        case comparesWithEmptyOnReadFailure
+        /// K6：書き換えと取り除きを、2 回に分けて保存する（書き換えが先）
+        case savesInTwoCommits
+        /// K7：取り除いた写真も sky_album_removed の数に入れる（合わせて 1 枚以上なら送る）
+        case countsRemovalsAsRemoved
+        /// K8：保存に失敗しても sky_album_removed を送る（その後に sky_album_error）
+        case logsRemovedOnSaveFailure
+        /// K9：消えたことを覚えない（開いたその場だけ albumMissing を出し、ほかの読み直しで外れる）
+        case forgetsMissing
+        /// K10：消えた覚えを ID でなく旗で持つ（作り直しでは外れず、開いてアルバムが読めたときだけ外れる）
+        case missingAsFlag
+        /// K11：アルバムにある除外も、今もある写真に無ければ取り除く
+        case removesExclusionsInAlbum
+        /// K12：今もある写真を追加済みだけで読む（除外を入れない）
+        case readsExistingForAddedOnly
+        /// K12b：今もある写真を除外だけで読む（追加済みを入れない）
+        case readsExistingForExcludedOnly
+        /// K13：中身が空のアルバムを「消えた」として扱う
+        case emptyAlbumAsMissing
+        /// K14：名前を写さない（開いたときも作り直しの後も）
+        case skipsAlbumTitle
+        /// K15：OFF の間も、開いたときに比べる
+        case opensWhileOff
+        /// K16：作り直しで記録に ID が無い（準備を読み直す合図）ときも sky_album_error を送る
+        case sendsErrorOnRecreateSignal
+        /// K17：作り直しの、作る口の失敗と記録の失敗で sky_album_error を送らない（途中の許可の不足は本物と同じく送る）
+        case skipsRecreateFailureError
+        /// K18：作り直しで、全写真の許可かを見ずに出口を呼ぶ（OFF かは本物と同じく見る）
+        case recreatesWithoutPermission
+        /// K19：比べる操作を列に通さない（呼ばれたらすぐ流す）
+        case openBypassesQueue
+        /// K20：消えたと分かったら、その場で出口の作り直しを呼ぶ（失敗は捨てる）
+        case recreatesOnMissing
+        /// K21：作り直しの途中の許可の不足で sky_album_error を送らない
+        case skipsRecreatePermissionError
+        /// K22：ライブラリから消えた追加済みを取り除かない（規則が返した消えた写真を捨てる）
+        case keepsVanishedAdded
+        /// K23：作り直しで失敗しても nil を返す（画面が失敗を出せない。表示と計測は本物と同じ）
+        case returnsNilOnRecreateFailure
+        /// K24：開いたときの門で、全写真の許可かを見ない（ON・初回スキャン済み・記録の ID は本物と同じく見る）
+        case opensWithoutPermission
+        /// K25：開いたときの門で、初回スキャン済みかを見ない（ON・許可・記録の ID は本物と同じく見る）
+        case opensBeforeInitialScan
+        /// K26：作り直しで、OFF かを見ない（許可は本物と同じく見る）
+        case recreatesWhileOff
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
     private(set) var lastScan: SkyScanProgress?
+    /// 写真アプリでの今の名前（タスク14.4。本物と同じく、読めたとき・作り直したときに入れ、消えたときに nil）
+    private(set) var albumTitle: String?
 
     private let flaw: Flaw
     private let permission: any SkyLibraryPermissionProviding
@@ -1217,6 +1609,13 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
     private var backgroundObserver: NSObjectProtocol?
     /// 背面で止めたスキャンの種類（S10 だけが使う）
     private var stoppedByBackground: SkyScanKind?
+    /// 専用アルバムの出口と時刻の時計（タスク14.4）
+    private let exit: PhotosAlbumExit
+    private let now: @Sendable () -> Date
+    /// 消えたと分かったアルバムの ID（本物と同じ）
+    private var missingAlbumID: SkyAlbumID?
+    /// 消えた旗（K10 だけが決め方に使う。消えたと分かったら立て、開いてアルバムが読めたときだけ下ろす）
+    private var missingFlag = false
 
     init(flaw: Flaw, parts: SkyAlbumCoordinatorParts) {
         self.flaw = flaw
@@ -1230,6 +1629,8 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         notificationCenter = parts.notificationCenter
         uptime = parts.uptime
         logEvent = parts.logEvent
+        exit = parts.exit
+        now = parts.now
     }
 
     /// 壊した係を組む関数
@@ -1776,6 +2177,282 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         await refresh(stored: .success(changed))
     }
 
+    // MARK: 画面を開いたときと作り直し（タスク14.4。壊していない所は本物と同じ流れ）
+
+    @discardableResult
+    func refreshOnOpen() -> Task<Void, Never> {
+        if flaw == .openBypassesQueue {
+            return Task { @MainActor in
+                await self.compareOnOpen()
+            }
+        }
+        return schedule {
+            await self.compareOnOpen()
+        }
+    }
+
+    func recreateAlbum() async -> SkyAlbumError? {
+        let failure = await enqueueReturning {
+            await self.recreateInQueue()
+        }
+        return flaw == .returnsNilOnRecreateFailure ? nil : failure
+    }
+
+    private func compareOnOpen() async {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            state = .storeUnavailable(error)
+            return
+        }
+        let enabled = stored.settings.isEnabled || flaw == .opensWhileOff
+        let authorized = permission.currentStatus() == .authorized || flaw == .opensWithoutPermission
+        let scanned = stored.initialScanCompleted || flaw == .opensBeforeInitialScan
+        guard enabled, authorized, scanned,
+              stored.albumID != nil || flaw == .preparesWithoutAlbumID
+        else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        let recordedID = stored.albumID
+        let snapshot: SkyAlbumSnapshot
+        switch await exit.prepare() {
+        case let .ready(found) where found.id == recordedID:
+            if flaw == .emptyAlbumAsMissing, found.memberIDs.isEmpty {
+                await markMissing(recordedID, stored: stored)
+                return
+            }
+            snapshot = found
+        case .missing:
+            if flaw == .comparesWhenMissing, let recordedID {
+                // 覚えず、名前も変えずに、空の中身のアルバムとして比べる
+                await compare(SkyAlbumSnapshot(id: recordedID, title: "", memberIDs: []), stored: stored)
+                return
+            }
+            await markMissing(recordedID, stored: stored)
+            return
+        case let .unavailable(error):
+            if case .permissionInsufficient = error {
+                if flaw == .permissionAsMissing {
+                    missingAlbumID = recordedID
+                    missingFlag = true
+                    albumTitle = nil
+                }
+                await refresh(stored: .success(stored))
+            } else {
+                state = .storeUnavailable(error)
+            }
+            return
+        case .ready, .needsCreation, .conflict:
+            await refresh(stored: .success(stored))
+            return
+        }
+        missingAlbumID = nil
+        missingFlag = false
+        if flaw != .skipsAlbumTitle {
+            albumTitle = snapshot.title
+        }
+        await compare(snapshot, stored: stored)
+    }
+
+    /// 消えたと分かったとき（本物：覚えて名前を消し、表示を今に合わせる。K9・K20 だけが変える）
+    private func markMissing(_ recordedID: SkyAlbumID?, stored: SkyAlbumStoreState) async {
+        albumTitle = nil
+        if flaw == .forgetsMissing {
+            // 覚えずに、この場だけ albumMissing を出す
+            do {
+                state = try await .albumMissing(store.counts())
+            } catch {
+                state = .storeUnavailable((error as? SkyAlbumError) ?? .storeUnreadable)
+            }
+            return
+        }
+        missingAlbumID = recordedID
+        missingFlag = true
+        if flaw == .recreatesOnMissing {
+            // 利用者の操作なしに作り直す（失敗は捨てる）
+            if let snapshot = try? await exit.recreate() {
+                if snapshot.id == missingAlbumID {
+                    missingAlbumID = nil
+                }
+                albumTitle = snapshot.title
+            }
+            await refresh(stored: readState())
+            return
+        }
+        await refresh(stored: .success(stored))
+    }
+
+    private func compare(_ snapshot: SkyAlbumSnapshot, stored: SkyAlbumStoreState) async {
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            state = .storeUnavailable((error as? SkyAlbumError) ?? .storeUnreadable)
+            return
+        }
+        var added: Set<SkyPhotoID> = []
+        var excluded: Set<SkyPhotoID> = []
+        for record in records {
+            switch record.membership {
+            case .added:
+                added.insert(record.id)
+            case .excluded:
+                excluded.insert(record.id)
+            case .none:
+                break
+            }
+        }
+        guard !added.union(excluded).isEmpty else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        let watched: Set<SkyPhotoID> = switch flaw {
+        case .readsExistingForAddedOnly:
+            added
+        case .readsExistingForExcludedOnly:
+            excluded
+        default:
+            added.union(excluded)
+        }
+        let existing: Set<SkyPhotoID>
+        do {
+            existing = try await reader.existingIDs(among: watched)
+        } catch {
+            guard flaw == .comparesWithEmptyOnReadFailure else {
+                await refresh(stored: .success(stored))
+                return
+            }
+            existing = []
+        }
+        let result = SkyAlbumRules.reconcile(added: added, album: .present(snapshot), existing: existing)
+        var vanishedExclusions = excluded.subtracting(existing)
+        if flaw != .removesExclusionsInAlbum {
+            vanishedExclusions.subtract(snapshot.memberIDs)
+        }
+        if flaw == .keepsVanishedExclusions {
+            vanishedExclusions = []
+        }
+        let vanishedAdded: Set<SkyPhotoID> = flaw == .keepsVanishedAdded ? [] : result.vanished
+        let removals = vanishedAdded.union(vanishedExclusions)
+        let date = now()
+        let upserts: [SkyPhotoRecord] = records.compactMap { record in
+            guard result.newlyExcluded.contains(record.id) else {
+                return nil
+            }
+            var changed = record
+            changed.membership = .excluded
+            changed.updatedAt = date
+            return changed
+        }
+        if !upserts.isEmpty || !removals.isEmpty {
+            do {
+                if flaw == .savesInTwoCommits {
+                    if !upserts.isEmpty {
+                        try await store.commit(SkyRecordBatch(upserts: upserts))
+                    }
+                    if !removals.isEmpty {
+                        try await store.commit(SkyRecordBatch(removals: removals))
+                    }
+                } else {
+                    try await store.commit(SkyRecordBatch(upserts: upserts, removals: removals))
+                }
+            } catch {
+                if flaw == .logsRemovedOnSaveFailure, !result.newlyExcluded.isEmpty {
+                    sendEvent(.removed(count: result.newlyExcluded.count, source: .photosApp))
+                }
+                fail((error as? SkyAlbumError) ?? .saveFailed)
+                return
+            }
+            let count = flaw == .countsRemovalsAsRemoved
+                ? result.newlyExcluded.count + removals.count
+                : result.newlyExcluded.count
+            if count > 0 {
+                sendEvent(.removed(count: count, source: .photosApp))
+            }
+        }
+        await refresh(stored: .success(stored))
+    }
+
+    private func recreateInQueue() async -> SkyAlbumError? {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            recreateFail(error)
+            return error
+        }
+        guard stored.settings.isEnabled || flaw == .recreatesWhileOff else {
+            await refresh(stored: .success(stored))
+            return nil
+        }
+        let authorization = permission.currentStatus()
+        if flaw != .recreatesWithoutPermission, authorization != .authorized {
+            await refresh(stored: .success(stored))
+            return .permissionInsufficient(authorization)
+        }
+        do {
+            let snapshot = try await exit.recreate()
+            // 本物と同じく、覚えた ID のアルバムが返ったときだけ ID の覚えを外す（K10 の旗は作り直しでは下ろさない）
+            if snapshot.id == missingAlbumID {
+                missingAlbumID = nil
+            }
+            if flaw != .skipsAlbumTitle {
+                albumTitle = snapshot.title
+            }
+            await refresh(stored: readState())
+            return nil
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .cancelled
+            switch failure {
+            case .albumMissing:
+                await refresh(stored: .success(stored))
+                if flaw == .sendsErrorOnRecreateSignal {
+                    sendEvent(.error(.albumMissing))
+                }
+            case .permissionInsufficient:
+                await refresh(stored: .success(stored))
+                if flaw != .skipsRecreatePermissionError {
+                    sendEvent(.error(.permissionChanged))
+                }
+            case .createFailed:
+                await refresh(stored: .success(stored))
+                if flaw != .skipsRecreateFailureError {
+                    sendEvent(.error(.addFailed))
+                }
+            case .cancelled:
+                await refresh(stored: .success(stored))
+            default:
+                recreateFail(failure)
+            }
+            return failure
+        }
+    }
+
+    /// 作り直しの記録の失敗（本物：storeUnavailable にして sky_album_error を送る。K17 は送らない）
+    private func recreateFail(_ error: SkyAlbumError) {
+        state = .storeUnavailable(error)
+        if flaw != .skipsRecreateFailureError, let reason = SkyAlbumErrorReason(error) {
+            sendEvent(.error(reason))
+        }
+    }
+
+    /// 本物と同じ並べ方で、結果を返す
+    private func enqueueReturning<Value: Sendable>(_ operation: @escaping @MainActor () async -> Value) async -> Value {
+        let previous = lastOperation
+        let task = Task<Value, Never> { @MainActor in
+            await previous?.value
+            return await operation()
+        }
+        lastOperation = Task { @MainActor in
+            _ = await task.value
+        }
+        return await task.value
+    }
+
     private func readState() async -> Result<SkyAlbumStoreState, SkyAlbumError> {
         do {
             return try await .success(store.loadState())
@@ -1789,7 +2466,13 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
 
     private func refresh(stored: Result<SkyAlbumStoreState, SkyAlbumError>) async {
         let authorization = permission.currentStatus()
-        var step = SkyAlbumStateStep.decide(stored: stored, authorization: authorization)
+        // K10 は旗で持つ：旗が立っていれば、状態の行の ID を消えた ID として渡す（ID を比べないのと同じ）
+        let missing: SkyAlbumID? = if flaw == .missingAsFlag {
+            missingFlag ? (try? stored.get())?.albumID : nil
+        } else {
+            missingAlbumID
+        }
+        var step = SkyAlbumStateStep.decide(stored: stored, authorization: authorization, missingAlbumID: missing)
         if flaw == .ignoresInitialScan, case let .success(value) = stored, value.settings.isEnabled, authorization == .authorized {
             step = .readCounts
         }
@@ -1799,6 +2482,12 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case .readCounts:
             do {
                 state = try await .idle(store.counts())
+            } catch {
+                state = .storeUnavailable((error as? SkyAlbumError) ?? .storeUnreadable)
+            }
+        case .readCountsAlbumMissing:
+            do {
+                state = try await .albumMissing(store.counts())
             } catch {
                 state = .storeUnavailable((error as? SkyAlbumError) ?? .storeUnreadable)
             }

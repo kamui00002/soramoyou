@@ -52,6 +52,18 @@
 //    許可が無い・OFF・種類が合わないは送らない（失敗ではない）
 //  - 低電力モードの知らせを出すかは needsLowPowerNotice で答える（初回と再スキャンの前だけ・要件12.5）。出すのは画面
 //
+//  タスク14.4（画面を開いたときの比較と、アルバムが消えたとき）で足したこと：
+//  - 出口（PhotosAlbumExit）と時刻の時計を init で受け取る。出口は組み立てる側が設定の名前で作って渡す（係は名前を知らない）
+//  - 画面を開いたときの比較（refreshOnOpen）は同期の関数で、列に並べた Task を返す（走っているスキャンの後ろに並ぶ）。
+//    比べるのは ON・全写真・初回スキャン済み・記録にアルバムの ID があるときだけ（ID が無いときに名前で探さない）
+//  - アルバムが消えたと分かったら、比べず、その ID をメモリに覚えて albumMissing にする（アプリを閉じると忘れ、次に開いたときにまた確かめる）。
+//    状態の決め方は、状態の行の ID と覚えた ID が同じときだけ albumMissing にする（旗でなく ID で持つので、作り直しで ID が変わると外れる）。
+//    消えたことでは sky_album_error を送らない（利用者の決定）
+//  - 作り直し（recreateAlbum）は、利用者が確定したときだけ呼ぶ操作として 14.4 に入れた（利用者の決定・要件8.9・8.10・8.22）。
+//    作り直しの後は比べない（戻した写真は確認待ちに出る。消えた追加済みの取り除きは次に開いたとき）
+//  - albumTitle は写真アプリでの今の名前（要件8.13）。比べてアルバムを読めたとき・作り直したときに入れ、消えたと分かったときに nil にする
+//  - ログの行は書かない（ログの行の口はタスク14.5）
+//
 
 import Combine
 import Foundation
@@ -71,7 +83,7 @@ enum SkyAlbumFeatureState: Equatable {
     case scanning(SkyScanProgress)
     /// ON・全写真の許可あり・初回スキャン済み（件数と操作を出す・要件4.5）
     case idle(SkyRecordCounts)
-    /// 専用アルバムが見つからない（タスク14.4 で使う）
+    /// 専用アルバムが見つからない（全写真の許可があって、記録の ID のアルバムが無い・要件8.8。タスク14.4）
     case albumMissing(SkyRecordCounts)
     /// 記録が読めない・書けない（読めない記録を空として扱わない・P9）
     case storeUnavailable(SkyAlbumError)
@@ -88,20 +100,26 @@ enum SkyAlbumStateStep: Equatable {
     case decided(SkyAlbumFeatureState)
     /// 件数を読んで idle にする（読めなければ storeUnavailable）
     case readCounts
+    /// 件数を読んで albumMissing にする（読めなければ storeUnavailable・タスク14.4）
+    case readCountsAlbumMissing
 
-    /// 状態の行の読みの結果と、許可の状態から決める（設計の「許可の状態と本機能の表示」の表）
+    /// 状態の行の読みの結果と、許可の状態と、消えたと分かったアルバムの ID から決める（設計の「許可の状態と本機能の表示」の表）
     ///
     /// - 状態の行が読めない → storeUnavailable（OFF にしない・P9。空き容量の不足もそのエラーのまま）
     /// - OFF → off（許可によらない・要件3.2）
     /// - ON・全写真でない → needsPermission(その状態)（未決定・限定・拒否・制限。要件4.5〜4.10）
     /// - ON・全写真・初回スキャンの前 → readyForInitialScan（記録が無いときも・要件10.14）
-    /// - ON・全写真・初回スキャン済み → 件数を読む
+    /// - ON・全写真・初回スキャン済みで、状態の行のアルバムの ID が、消えたと分かった ID と同じ → 件数を読んで albumMissing（タスク14.4）
+    /// - ON・全写真・初回スキャン済み（ほか） → 件数を読む
     /// - Parameters:
     ///   - stored: 状態の行の読みの結果
     ///   - authorization: 全写真（読み書き）の許可の今の状態
+    ///   - missingAlbumID: 係が覚えた、消えたと分かったアルバムの ID（覚えが無ければ nil。旗でなく ID で比べるので、
+    ///     作り直しで状態の行の ID が変われば albumMissing にならない）
     static func decide(
         stored: Result<SkyAlbumStoreState, SkyAlbumError>,
-        authorization: SkyLibraryAuthorization
+        authorization: SkyLibraryAuthorization,
+        missingAlbumID: SkyAlbumID?
     ) -> SkyAlbumStateStep {
         let state: SkyAlbumStoreState
         switch stored {
@@ -119,6 +137,9 @@ enum SkyAlbumStateStep: Equatable {
         guard state.initialScanCompleted else {
             return .decided(.readyForInitialScan)
         }
+        if let albumID = state.albumID, albumID == missingAlbumID {
+            return .readCountsAlbumMissing
+        }
         return .readCounts
     }
 }
@@ -126,7 +147,7 @@ enum SkyAlbumStateStep: Equatable {
 // MARK: - 係
 
 /// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰、
-/// タスク14.3 のスキャンの開始と画面を離れたとき）
+/// タスク14.3 のスキャンの開始と画面を離れたとき、タスク14.4 の画面を開いたときの比較とアルバムが消えたとき）
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
     // MARK: - Properties
@@ -137,6 +158,10 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 最後に走り終えた回の、最後の進み具合（タスク14.3）。終わった・中断・止まった理由を画面が出すため。
     /// 次の回を始めたときと、OFF を保存できたときに消す。記録には残さない（アプリを閉じると消える）
     @Published private(set) var lastScan: SkyScanProgress?
+
+    /// 写真アプリでの専用アルバムの今の名前（要件8.13・タスク14.4）。作った直後は nil（まだ読んでいない）。
+    /// 比べてアルバムを読めたとき・作り直したときに入れ、消えたと分かったときに nil にする。ほかでは変えない
+    @Published private(set) var albumTitle: String?
 
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
     private let permission: any SkyLibraryPermissionProviding
@@ -152,14 +177,20 @@ final class SkyAlbumCoordinator: ObservableObject {
     private let scope: SkyScanScope
     /// 端末の状態（低電力モードを読むだけ・タスク14.3。温度とメモリの警告はスキャンが受ける）
     private let conditions: any SkyDeviceConditionsProviding
+    /// 専用アルバムの出口（準備と作り直し・タスク14.4。組み立てる側が設定の名前で作って渡す）
+    private let exit: PhotosAlbumExit
     /// 背面に回った知らせを受ける知らせの係（既定は .default。テストは自分の知らせの係を渡す・タスク14.3）
     private let notificationCenter: NotificationCenter
     /// 経過時間の時計（秒。ms_per_photo を出すため。既定は起動からの時間・タスク14.3）
     private let uptime: () -> TimeInterval
+    /// 時刻の時計（比べて除外にした記録の updatedAt・タスク14.4。テストでは止まった時計に替える）
+    private let now: @Sendable () -> Date
     /// 計測を送る口（既定は SkyAlbumAnalytics.log。テストは記録するだけの口を渡す）
     private let logEvent: (SkyAlbumEvent) -> Void
     /// 最後に並べた操作（次の操作は、これが終わるのを待ってから始める）
     private var lastOperation: Task<Void, Never>?
+    /// 消えたと分かったアルバムの ID（タスク14.4・メモリだけ。アプリを閉じると忘れ、次に開いたときにまた確かめる）
+    private var missingAlbumID: SkyAlbumID?
 
     /// 止める知らせの番号（世代・タスク14.3）。OFF・中断・背面で、最初の await の前に同期で進める
     private var stopGeneration = 0
@@ -187,8 +218,10 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   - history: 変更履歴の口（初回スキャンの前の今の印）
     ///   - scope: スキャンの範囲
     ///   - conditions: 端末の状態（低電力モードを読むだけ）
+    ///   - exit: 専用アルバムの出口（組み立てる側が設定の名前で作って渡す。作るときは何も読まない）
     ///   - notificationCenter: 背面に回った知らせを受ける知らせの係（既定は .default）
     ///   - uptime: 経過時間の時計（秒。既定は起動からの時間。時刻の時計は進み方が戻ることがあるので使わない）
+    ///   - now: 時刻の時計（記録を書き換える時刻。既定はクロージャで包む＝出口と同じ形）
     ///   - logEvent: 計測を送る口（既定は既存の窓口へ送る SkyAlbumAnalytics.log）
     init(
         permission: any SkyLibraryPermissionProviding,
@@ -198,8 +231,10 @@ final class SkyAlbumCoordinator: ObservableObject {
         history: any SkyPhotoChangeHistoryReading,
         scope: SkyScanScope,
         conditions: any SkyDeviceConditionsProviding,
+        exit: PhotosAlbumExit,
         notificationCenter: NotificationCenter = .default,
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        now: @escaping @Sendable () -> Date = { Date() },
         logEvent: @escaping (SkyAlbumEvent) -> Void = { SkyAlbumAnalytics.log($0) }
     ) {
         self.permission = permission
@@ -209,8 +244,10 @@ final class SkyAlbumCoordinator: ObservableObject {
         self.history = history
         self.scope = scope
         self.conditions = conditions
+        self.exit = exit
         self.notificationCenter = notificationCenter
         self.uptime = uptime
+        self.now = now
         self.logEvent = logEvent
     }
 
@@ -339,7 +376,223 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
     }
 
+    // MARK: - 画面を開いたときと、アルバムが消えたとき（タスク14.4）
+
+    /// 本機能の画面を開いたときに 1 回呼ぶ（要件9.6・9.7・9.9・9.13・9.14・8.8・8.13）。すぐ戻る
+    ///
+    /// - 比べる操作を列に並べ、並べた Task を返す（走っているスキャンの後ろに並ぶ。画面は待って表示を止めない）
+    /// - 列の中では状態の行を読み、ON・全写真・初回スキャン済み・記録にアルバムの ID がある、のどれかが欠けたら比べず、
+    ///   表示を今に合わせる（出口の準備も呼ばない＝ID が無いときに名前で探さない）。読めなければ storeUnavailable（計測は送らない）
+    /// - 出口の準備（prepare）の結果を写す：記録と同じ ID のアルバムが読めた → 比べる／見つからない → 比べず、その ID を覚えて
+    ///   albumMissing（新しいアルバムは作らない・8.9。sky_album_error は送らない）／許可の不足 → 比べず、消えたにしない（4.14）／
+    ///   ほかのエラー → storeUnavailable（計測は送らない）
+    /// - 読めたら、消えた覚えを外して名前を写し、記録を全部読む。追加済みと除外を合わせて 1 回で今もある写真を読み、
+    ///   読めなければ比べず書かない（空を渡さない）
+    /// - 規則（reconcile）で新しい除外と消えた追加済みを出し、消えた除外（今もある写真にも、読んだアルバムにも無い除外）を足して、
+    ///   1 回の保存で書く。保存できて新しい除外が 1 枚以上なら sky_album_removed（source=photos_app）を送る。
+    ///   保存に失敗したら storeUnavailable にし、sky_album_error を送る
+    /// - Returns: 並べた比べる操作の Task（本番は待たない。テストはこれで終わりを待つ）
+    @discardableResult
+    func refreshOnOpen() -> Task<Void, Never> {
+        schedule {
+            await self.compareOnOpen()
+        }
+    }
+
+    /// 消えた専用アルバムを作り直す（利用者が作り直しを確定したとき・要件8.9・8.10・8.11・8.22）。列に並べて、終わるまで待つ
+    ///
+    /// - 状態の行を読み、読めなければ作らず、storeUnavailable にして sky_album_error を送る
+    /// - OFF なら作らず、表示を今に合わせる。全写真の許可でなければ作らず、表示を今に合わせる
+    ///   （始める前から無い許可なので計測は送らない。スキャンと同じ分け方）
+    /// - 出口の作り直し（recreate）を呼ぶ。作れた・もうあった：名前を写し、表示を今に合わせる（戻した写真は確認待ちに出る。
+    ///   比べるのは次に開いたとき）。覚えた ID のアルバムが返ったときだけ、消えた覚えを外す（新しい ID は決め方が状態の行の ID と比べて外す）。
+    ///   sky_album_applied の「作った」はタスク14.5
+    /// - 失敗の写し：記録に ID が無い（準備を読み直す合図）→ 表示を今に合わせ、送らない／途中の許可の不足・作る口の失敗 →
+    ///   表示を今に合わせ、sky_album_error を送る／取り消し → 表示を今に合わせ、送らない／ほか（記録の失敗など） →
+    ///   storeUnavailable にし、sky_album_error を送る
+    /// - Returns: 画面が失敗を出すためのエラー（nil＝作れた・もうあった・OFF で何もしなかった。OFF のときは作り直しのボタンが無い前提）
+    func recreateAlbum() async -> SkyAlbumError? {
+        await enqueueReturning {
+            await self.recreateInQueue()
+        }
+    }
+
     // MARK: - Private Methods
+
+    /// 画面を開いたときの本体（列の中で呼ぶ）
+    private func compareOnOpen() async {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録では比べない（P9）。読み直しと同じく計測は送らない
+            state = .storeUnavailable(error)
+            return
+        }
+        // ON・全写真・初回スキャン済み・記録に ID があるときだけ比べる（ID が無いときに準備を呼ぶと、開くたびに名前で探すため）
+        guard stored.settings.isEnabled, permission.currentStatus() == .authorized, stored.initialScanCompleted,
+              let recordedID = stored.albumID
+        else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        let snapshot: SkyAlbumSnapshot
+        switch await exit.prepare() {
+        case let .ready(found) where found.id == recordedID:
+            snapshot = found
+        case .missing:
+            // 消えた（8.8・9.14）：比べず、ID を覚えて albumMissing にする。作るのは利用者が作り直しを確定したときだけ（8.9）。
+            // sky_album_error は送らない（消えたことは、追加の失敗で数える・利用者の決定）
+            missingAlbumID = recordedID
+            albumTitle = nil
+            await refresh(stored: .success(stored))
+            return
+        case let .unavailable(error):
+            if case .permissionInsufficient = error {
+                // 許可が足りずに読めないのは「消えた」ではない（4.14・9.13）。比べず、表示を今の許可に合わせる
+                await refresh(stored: .success(stored))
+            } else {
+                // 出口の中の記録の読みの失敗など。読み直しと同じく計測は送らない
+                state = .storeUnavailable(error)
+            }
+            return
+        case .ready, .needsCreation, .conflict:
+            // 記録と違う ID のアルバム・ID が無いときの結果：比べない（記録に ID があるときだけ準備を呼ぶので、来ない見込み）
+            await refresh(stored: .success(stored))
+            return
+        }
+        // 読めた時点で覚えを外し、名前を写す（後の読みや保存が失敗しても、アルバムがあるのに「消えた」へ戻さないため）
+        missingAlbumID = nil
+        albumTitle = snapshot.title
+        await compare(snapshot, stored: stored)
+    }
+
+    /// 読めたアルバムと記録を比べ、書き換えと取り除きを 1 回の保存で書く（列の中で呼ぶ）
+    /// - Parameters:
+    ///   - snapshot: 記録と同じ ID で読めた専用アルバム
+    ///   - stored: 列の中で読んだ状態の行（表示を合わせるのに使う）
+    private func compare(_ snapshot: SkyAlbumSnapshot, stored: SkyAlbumStoreState) async {
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            // 読めない記録では比べず、書かない（P9）。計測は送らない
+            state = .storeUnavailable(Self.featureError(error, otherwise: .storeUnreadable))
+            return
+        }
+        var added: Set<SkyPhotoID> = []
+        var excluded: Set<SkyPhotoID> = []
+        for record in records {
+            switch record.membership {
+            case .added:
+                added.insert(record.id)
+            case .excluded:
+                excluded.insert(record.id)
+            case .none:
+                break
+            }
+        }
+        // 追加済みも除外も無ければ、比べる写真が無いので今もある写真を読まない
+        let watched = added.union(excluded)
+        guard !watched.isEmpty else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        let existing: Set<SkyPhotoID>
+        do {
+            // 追加済みと除外を合わせて 1 回で読む（追加済みを入れ忘れると外した写真が消えた写真に、
+            // 除外を入れ忘れると生きている除外が消えた除外に見えるため）
+            existing = try await reader.existingIDs(among: watched)
+        } catch {
+            // 投げたら比べず、書かない（空の集合を渡すと全部消えたに見える）。表示は今の許可に合わせる
+            await refresh(stored: .success(stored))
+            return
+        }
+        // 新しい除外（写真アプリで外した・9.7）と、消えた追加済み（9.9）は規則で出す
+        let result = SkyAlbumRules.reconcile(added: added, album: .present(snapshot), existing: existing)
+        // 消えた除外（9.9）：今もある写真にも、読んだアルバムにも無い除外（アルバムにある写真は取り除かない。規則の R4 と同じ考え）
+        let vanishedExclusions = excluded.subtracting(existing).subtracting(snapshot.memberIDs)
+        let removals = result.vanished.union(vanishedExclusions)
+        // 新しい除外は、関係と時刻だけを書き換える（選択・判定・版・印は残す。追加を確定したときの除外と同じ）
+        let date = now()
+        let upserts: [SkyPhotoRecord] = records.compactMap { record in
+            guard result.newlyExcluded.contains(record.id) else {
+                return nil
+            }
+            var changed = record
+            changed.membership = .excluded
+            changed.updatedAt = date
+            return changed
+        }
+        if !upserts.isEmpty || !removals.isEmpty {
+            do {
+                // 書き換えと取り除きを 1 回で書く（全部か無しか・要件5.7）。状態の行には触れない
+                try await store.commit(SkyRecordBatch(upserts: upserts, removals: removals))
+            } catch {
+                fail(Self.featureError(error, otherwise: .saveFailed))
+                return
+            }
+            if !result.newlyExcluded.isEmpty {
+                // 写真アプリで外した写真の数だけを送る（ライブラリから消えて取り除いた写真は数えない）
+                logEvent(.removed(count: result.newlyExcluded.count, source: .photosApp))
+            }
+        }
+        await refresh(stored: .success(stored))
+    }
+
+    /// 作り直しの本体（列の中で呼ぶ）
+    /// - Returns: 画面が失敗を出すためのエラー（nil なら出さない）
+    private func recreateInQueue() async -> SkyAlbumError? {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録では作らない（P9）。利用者の操作の失敗なので sky_album_error を送る
+            fail(error)
+            return error
+        }
+        guard stored.settings.isEnabled else {
+            // OFF の間は作らない（画面に作り直しのボタンが無い前提。失敗の表示は要らない）
+            await refresh(stored: .success(stored))
+            return nil
+        }
+        let authorization = permission.currentStatus()
+        guard authorization == .authorized else {
+            // 始める前から許可が無い：作らず、送らない（許可の案内へ）
+            await refresh(stored: .success(stored))
+            return .permissionInsufficient(authorization)
+        }
+        do {
+            let snapshot = try await exit.recreate()
+            // 覚えた ID のアルバムが返った（もうあった）ときだけ覚えを外す。新しい ID は、決め方が状態の行の ID と比べて外す
+            if snapshot.id == missingAlbumID {
+                missingAlbumID = nil
+            }
+            albumTitle = snapshot.title
+            // 新しい ID を書いた状態の行で表示を合わせる（戻した写真は確認待ちに出る）
+            await refresh(stored: readState())
+            return nil
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .cancelled
+            switch failure {
+            case .albumMissing:
+                // 記録に ID が無い（準備を読み直す合図）：失敗ではないので送らない
+                await refresh(stored: .success(stored))
+            case .permissionInsufficient, .createFailed:
+                // 操作の途中で許可が下がった・作る口が断った：表示を今に合わせて送る（消えた表示は覚えのまま）
+                await refresh(stored: .success(stored))
+                sendError(failure)
+            case .cancelled:
+                await refresh(stored: .success(stored))
+            default:
+                // 記録の読み・書きの失敗など
+                fail(failure)
+            }
+            return failure
+        }
+    }
 
     /// 復帰の確かめ直しの本体（列の中で呼ぶ）
     private func recheckAfterBecomingActive() async {
@@ -735,14 +988,20 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
     }
 
-    /// 状態の行の読みの結果と今の許可から、状態を決める（要れば件数を読む）
+    /// 状態の行の読みの結果と今の許可と消えた覚えから、状態を決める（要れば件数を読む）
     private func refresh(stored: Result<SkyAlbumStoreState, SkyAlbumError>) async {
-        switch SkyAlbumStateStep.decide(stored: stored, authorization: permission.currentStatus()) {
+        switch SkyAlbumStateStep.decide(stored: stored, authorization: permission.currentStatus(), missingAlbumID: missingAlbumID) {
         case let .decided(decided):
             state = decided
         case .readCounts:
             do {
                 state = try await .idle(store.counts())
+            } catch {
+                state = .storeUnavailable(Self.featureError(error, otherwise: .storeUnreadable))
+            }
+        case .readCountsAlbumMissing:
+            do {
+                state = try await .albumMissing(store.counts())
             } catch {
                 state = .storeUnavailable(Self.featureError(error, otherwise: .storeUnreadable))
             }
@@ -752,6 +1011,21 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 操作を列に並べ、前の操作が終わってから流す（呼ばれた順に 1 つずつ）。終わるまで待つ
     private func enqueue(_ operation: @escaping @MainActor () async -> Void) async {
         await schedule(operation).value
+    }
+
+    /// 操作を列に並べ、終わるまで待って、その結果を返す（作り直しのように、画面へ結果を返す操作に使う・タスク14.4）
+    ///
+    /// 並べ方は schedule と同じ（前の操作を待ってから流す）。次の操作が待つのは、この操作の終わり
+    private func enqueueReturning<Value: Sendable>(_ operation: @escaping @MainActor () async -> Value) async -> Value {
+        let previous = lastOperation
+        let task = Task<Value, Never> { @MainActor in
+            await previous?.value
+            return await operation()
+        }
+        lastOperation = Task { @MainActor in
+            _ = await task.value
+        }
+        return await task.value
     }
 
     /// 操作を列に並べ、並べた Task を返す（待たない）。並べるまでを同期で済ませるので、呼んだ順が列の順になる

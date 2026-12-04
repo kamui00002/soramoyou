@@ -205,6 +205,9 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
 ///   空の集合・nil・空の配列に直さない。止めた口は何も変えない
 /// - 許可を求めると、まだ決めていない（notDetermined）ときだけ requestResult になる（OS と同じく、決めた後は聞き直さない）。
 ///   求めたときに呼ぶ処理（setRequestHook）を置ける。許可の状態を変えた後・答えを返す前に呼び、返るまで答えを返さない（タスク14.2）
+/// - 門のある口（スキャンの対象・今もある写真・印と、アルバムの 5 つの口）は、呼び出しの前に呼ぶ処理（setCallHook）を置ける（タスク14.4）。
+///   呼び出しを受け取り、鍵の外で、許可を確かめる前に呼ぶ。返るまでその口は何もしない。ここで下げた許可・消した写真は、その呼び出しから効く
+///   （「準備の直前に許可が下がる」「2 つの読みの間に写真が消える」を作るため）。判定用の画像・縮小画像・許可を求める口では呼ばない
 /// - 写真は新しい順の並び。スキャンの対象は、範囲を呼び出しに残すだけで絞らずに今の並びを返す
 ///   （範囲で絞るのは本物の窓口の仕事で、タスク 8.2 で確かめた）
 /// - 判定用の画像は写真ごとに別の画像を作って覚える。FakeSkyClassifier が画像から写真を引き当てる（呼ばれた順に頼らない）
@@ -221,6 +224,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// 許可を求めたときに呼ぶ処理（タスク14.2）。許可の状態を変えた後・答えを返す前に呼ぶ。
     /// OS の許可の画面が閉じて復帰が来るのを、答えが返る前に起こすため
     typealias RequestHook = @Sendable () async -> Void
+    /// 門のある口の呼び出しの前に呼ぶ処理（タスク14.4）。来た呼び出しを受け取る。鍵の外で、許可を確かめる前に呼ぶ
+    typealias CallHook = @Sendable (_ call: FakeSkyLibraryCall) async -> Void
 
     /// わざと失敗させる設定（使う側のテストが決める）
     struct Failures: Sendable {
@@ -258,6 +263,7 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     private var imageFetchCount = 0
     private var imageFetchHook: ImageFetchHook?
     private var requestHook: RequestHook?
+    private var callHook: CallHook?
     private var log: [FakeSkyLibraryCall] = []
 
     /// - Parameters:
@@ -301,6 +307,11 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// 許可を求めたときに呼ぶ処理（nil で外す）
     func setRequestHook(_ hook: RequestHook?) {
         lock.withLock { requestHook = hook }
+    }
+
+    /// 門のある口の呼び出しの前に呼ぶ処理（nil で外す・タスク14.4）
+    func setCallHook(_ hook: CallHook?) {
+        lock.withLock { callHook = hook }
     }
 
     /// 新しい写真を撮った（並びの先頭＝いちばん新しい側に、渡した順で足す）。印を進める
@@ -404,11 +415,13 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     // MARK: 読み取りの口
 
     func scanTargets(scope: SkyScanScope) async throws -> [SkyPhotoID] {
-        try gated(.scanTargets(scope)) { photoOrder }
+        await beforeCall(.scanTargets(scope))
+        return try gated(.scanTargets(scope)) { photoOrder }
     }
 
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
-        try gated(.existingIDs(ids)) { ids.intersection(photoOrder) }
+        await beforeCall(.existingIDs(ids))
+        return try gated(.existingIDs(ids)) { ids.intersection(photoOrder) }
     }
 
     func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
@@ -455,7 +468,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     // MARK: 変更履歴の口
 
     func currentToken() async throws -> SkyChangeToken {
-        try gated(.currentToken) {
+        await beforeCall(.currentToken)
+        return try gated(.currentToken) {
             guard !failuresValue.historyUnavailable else { throw SkyAlbumError.historyUnavailable }
             return Self.token(tokenNumber)
         }
@@ -464,13 +478,15 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     // MARK: アルバムの口
 
     func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
-        try gated(.album(id)) {
+        await beforeCall(.album(id))
+        return try gated(.album(id)) {
             albumsByID[id].map { SkyAlbumSnapshot(id: id, title: $0.title, memberIDs: $0.members) }
         }
     }
 
     func albums(titled title: String) async throws -> [SkyAlbumSummary] {
-        try gated(.albums(titled: title)) {
+        await beforeCall(.albums(titled: title))
+        return try gated(.albums(titled: title)) {
             albumOrder.compactMap { id in
                 guard let album = albumsByID[id], album.title == title else { return nil }
                 return SkyAlbumSummary(id: id, title: album.title, photoCount: album.members.count)
@@ -479,7 +495,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     }
 
     func createAlbum(titled title: String) async throws -> SkyAlbumID {
-        try gated(.createAlbum(titled: title)) {
+        await beforeCall(.createAlbum(titled: title))
+        return try gated(.createAlbum(titled: title)) {
             if let failure = failuresValue.createAlbum {
                 throw SkyAlbumError.createFailed(failure)
             }
@@ -488,7 +505,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     }
 
     func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
-        try gated(.add(ids, to: album)) {
+        await beforeCall(.add(ids, to: album))
+        return try gated(.add(ids, to: album)) {
             try write(ids, album: album, failure: failuresValue.add.map(SkyAlbumError.addFailed)) { requested, existing in
                 // 1 枚でも無ければ書かない（一部だけ加えない）
                 guard requested.isSubset(of: existing) else { throw SkyAlbumError.addFailed(.other) }
@@ -500,7 +518,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     }
 
     func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
-        try gated(.remove(ids, from: album)) {
+        await beforeCall(.remove(ids, from: album))
+        return try gated(.remove(ids, from: album)) {
             try write(ids, album: album, failure: failuresValue.remove.map(SkyAlbumError.removeFailed)) { requested, existing in
                 // 無い写真は、もう外れているものとする
                 requested.intersection(existing)
@@ -511,6 +530,14 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     }
 
     // MARK: 中身（鍵を持って呼ぶ）
+
+    /// 呼び出しの前に呼ぶ処理があれば、鍵の外で呼んで返るのを待つ（タスク14.4。鍵は持たずに呼ぶ）
+    private func beforeCall(_ call: FakeSkyLibraryCall) async {
+        let hook = lock.withLock { callHook }
+        if let hook {
+            await hook(call)
+        }
+    }
 
     /// 呼び出しを残し、全写真の許可のときだけ body を呼ぶ（鍵を持ったまま）
     private func gated<T>(_ call: FakeSkyLibraryCall, _ body: () throws -> T) throws -> T {

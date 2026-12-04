@@ -5,7 +5,8 @@
 //  空写真の自動アルバムの係のテスト（Kiro sky-photo-auto-album タスク14.1 の状態と ON・OFF、
 //  タスク14.2 の許可を求める流れと復帰・要件16.10）
 //
-//  - 決め方の表：状態の行の読みの結果と許可の状態から、状態（か「件数を読む」）を決める関数を、表の形で確かめる
+//  - 決め方の表：状態の行の読みの結果と許可の状態（タスク14.4 から、消えたと分かったアルバムの ID も）から、
+//    状態（か「件数を読む」）を決める関数を、表の形で確かめる
 //  - 件数の表：記録の並びから件数を数える決まり（SkyRecordCounts(tallying:)）を、表の形で確かめる
 //  - 係の台本：偽物の写真ライブラリ（許可の口と読み取りの口を兼ねる）・偽物の記録・本物のスキャン（偽物の部品で組む）で場面を組み、
 //    係に流す。場面ごとに見る項目は 5 つ：状態（最後の state）／記録（反映した commit の状態の並び・commit を試みた回数・
@@ -55,11 +56,18 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     func handleEnteredBackground() -> Task<Void, Never>
     /// スキャンの前に低電力モードの知らせを出すか（タスク14.3）
     func needsLowPowerNotice(before kind: SkyScanKind) -> Bool
+    /// 写真アプリでの専用アルバムの今の名前（タスク14.4）
+    var albumTitle: String? { get }
+    /// 画面を開いたときの比較（タスク14.4）。並べた比べる操作の Task を返す（テストはこれで終わりを待つ）
+    @discardableResult
+    func refreshOnOpen() -> Task<Void, Never>
+    /// 消えた専用アルバムの作り直し（タスク14.4）。画面が失敗を出すためのエラーを返す
+    func recreateAlbum() async -> SkyAlbumError?
 }
 
 extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {}
 
-/// 係を組む部品の束（タスク14.3 で、部品が増えたので束にした）
+/// 係を組む部品の束（タスク14.3 で、部品が増えたので束にした。タスク14.4 で出口と時刻の時計を足した）
 struct SkyAlbumCoordinatorParts {
     let permission: any SkyLibraryPermissionProviding
     let store: any SkyAlbumRecordStoring
@@ -68,8 +76,12 @@ struct SkyAlbumCoordinatorParts {
     let history: any SkyPhotoChangeHistoryReading
     let scope: SkyScanScope
     let conditions: any SkyDeviceConditionsProviding
+    /// 専用アルバムの出口（偽物の写真ライブラリと記録で組んだ本物の出口・タスク14.4）
+    let exit: PhotosAlbumExit
     let notificationCenter: NotificationCenter
     let uptime: () -> TimeInterval
+    /// 時刻の時計（止まった時計・タスク14.4）
+    let now: @Sendable () -> Date
     let logEvent: (SkyAlbumEvent) -> Void
 }
 
@@ -322,8 +334,8 @@ enum SkyAlbumCoordinatorScript {
     static let real: SkyAlbumCoordinatorFactory = { parts in
         SkyAlbumCoordinator(
             permission: parts.permission, store: parts.store, scanner: parts.scanner, reader: parts.reader,
-            history: parts.history, scope: parts.scope, conditions: parts.conditions,
-            notificationCenter: parts.notificationCenter, uptime: parts.uptime, logEvent: parts.logEvent
+            history: parts.history, scope: parts.scope, conditions: parts.conditions, exit: parts.exit,
+            notificationCenter: parts.notificationCenter, uptime: parts.uptime, now: parts.now, logEvent: parts.logEvent
         )
     }
 
@@ -333,7 +345,8 @@ enum SkyAlbumCoordinatorScript {
         includesHiddenPhotos: false, includesComputerSyncedPhotos: false, includesNonRepresentativeBurstPhotos: false
     )
 
-    /// 部品の束を作る（知らせの係は場面ごとに新しく作り、時計は呼ぶたびに 0.2 秒進む・タスク14.3）
+    /// 部品の束を作る（知らせの係は場面ごとに新しく作り、時計は呼ぶたびに 0.2 秒進む・タスク14.3）。
+    /// 出口は、同じ偽物の写真ライブラリと記録・決まった名前・止まった時刻の時計で組む（タスク14.4）
     static func parts(
         library: FakeSkyLibrary,
         store: FakeSkyRecordStore,
@@ -343,15 +356,24 @@ enum SkyAlbumCoordinatorScript {
         log: SkyAlbumCoordinatorEventLog
     ) -> SkyAlbumCoordinatorParts {
         let ticks = SkyAlbumCoordinatorTicker()
+        // 止まった時刻の時計。@Sendable の中では値を写して使う
+        let stoppedNow = openClock
+        let exit = PhotosAlbumExit(albums: library, reader: library, store: store, title: albumTitle, now: { stoppedNow })
         return SkyAlbumCoordinatorParts(
             permission: library, store: store, scanner: scanner, reader: library, history: library, scope: scope,
-            conditions: conditions, notificationCenter: notificationCenter,
-            uptime: { ticks.next() }, logEvent: { log.append($0) }
+            conditions: conditions, exit: exit, notificationCenter: notificationCenter,
+            uptime: { ticks.next() }, now: { stoppedNow }, logEvent: { log.append($0) }
         )
     }
 
     /// スキャンが記録を書き換える時刻（止まった時計。見本の記録の時刻 0 秒と違える）
     static let clock = SkyFixture.date(1000)
+
+    /// 係と出口が記録を書き換える時刻（止まった時計・タスク14.4。スキャンの時刻 1000 秒・見本の時刻 0 秒と違える）
+    static let openClock = SkyFixture.date(2000)
+
+    /// 専用アルバムの決まった名前（設定の albumTitle・要件8.2。出口をこの名前で組む・タスク14.4）
+    static let albumTitle = SkyAlbumConfiguration.decided(runsIOS17OrLater: true).albumTitle
 
     /// スキャンの対象（偽物のライブラリにあるのはこの 2 枚だけ。新しい順）
     static let scanPhotos = [SkyFixture.photo(1), SkyFixture.photo(2)]
@@ -1071,10 +1093,11 @@ enum SkyAlbumCoordinatorScript {
 
 // MARK: - 表
 
-/// 決め方の表の入力（状態の行の読みの結果と、許可の状態）
+/// 決め方の表の入力（状態の行の読みの結果と、許可の状態と、消えたと分かったアルバムの ID〔タスク14.4〕）
 struct SkyAlbumStateInput {
     let stored: Result<SkyAlbumStoreState, SkyAlbumError>
     let authorization: SkyLibraryAuthorization
+    let missingAlbumID: SkyAlbumID?
 }
 
 /// 決め方の表と件数の表（本物と陽性対照で同じ表を流す）
@@ -1087,11 +1110,16 @@ enum SkyAlbumCoordinatorTables {
         albumID: SkyFixture.album(1), changeToken: nil, pendingSelfWrites: [], initialScanCompleted: false
     )
 
+    /// 表の 1 行（消えた ID は既定で無し。タスク14.4 の 4 行だけが渡す）
     private static func row(
         _ label: String, _ stored: Result<SkyAlbumStoreState, SkyAlbumError>, _ authorization: SkyLibraryAuthorization,
-        _ expected: SkyAlbumStateStep
+        missing: SkyAlbumID? = nil, _ expected: SkyAlbumStateStep
     ) -> SkyRuleRow<SkyAlbumStateInput, SkyAlbumStateStep> {
-        SkyRuleRow(label: label, input: SkyAlbumStateInput(stored: stored, authorization: authorization), expected: expected)
+        SkyRuleRow(
+            label: label,
+            input: SkyAlbumStateInput(stored: stored, authorization: authorization, missingAlbumID: missing),
+            expected: expected
+        )
     }
 
     /// 決め方の表（設計の「許可の状態と本機能の表示」の表）
@@ -1111,11 +1139,20 @@ enum SkyAlbumCoordinatorTables {
         row("ON・全写真・初回スキャンの前", .success(Script.enabledInitial), .authorized, .decided(.readyForInitialScan)),
         row("ON・全写真・初回スキャンの前でアルバムの ID あり", .success(enabledWithAlbumBeforeInitialScan), .authorized, .decided(.readyForInitialScan)),
         row("ON・全写真・初回スキャン済み", .success(Script.full(enabled: true)), .authorized, .readCounts),
+        // タスク14.4：消えたと分かったアルバムの ID（状態の行の ID は a01）
+        row("ON・全写真・初回スキャン済み・消えた ID が同じ", .success(Script.full(enabled: true)), .authorized,
+            missing: SkyFixture.album(1), .readCountsAlbumMissing),
+        row("ON・全写真・初回スキャン済み・消えた ID が違う", .success(Script.full(enabled: true)), .authorized,
+            missing: SkyFixture.album(2), .readCounts),
+        row("OFF・全写真・初回スキャン済み・消えた ID が同じ", .success(Script.full(enabled: false)), .authorized,
+            missing: SkyFixture.album(1), .decided(.off)),
+        row("ON・限定・初回スキャン済み・消えた ID が同じ", .success(Script.full(enabled: true)), .limited,
+            missing: SkyFixture.album(1), .decided(.needsPermission(.limited))),
     ]
 
     /// 本物の決め方（表に流す形）
     static let realDecide: (SkyAlbumStateInput) -> SkyAlbumStateStep = { input in
-        SkyAlbumStateStep.decide(stored: input.stored, authorization: input.authorization)
+        SkyAlbumStateStep.decide(stored: input.stored, authorization: input.authorization, missingAlbumID: input.missingAlbumID)
     }
 
     /// 件数の期待を作る（書かない数は 0・未処理の鍵なし）
