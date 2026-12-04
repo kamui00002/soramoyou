@@ -5,11 +5,11 @@
 //  Created on 2025-12-06.
 //
 
-import SwiftUI
-import PhotosUI
-import Photos
-import UniformTypeIdentifiers
 import os
+import Photos
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
 
 private let logger = Logger(
     subsystem: Bundle.main.bundleIdentifier ?? "com.soramoyou.photo-editor",
@@ -148,7 +148,7 @@ struct ImagePicker: UIViewControllerRepresentable {
                 let failures = failedCount
                 await MainActor.run {
                     self.parent.selectedImages = images
-                    self.parent.pickedMetadata  = metadata
+                    self.parent.pickedMetadata = metadata
                     self.parent.onSelectionComplete?()
                     if failures > 0 {
                         self.parent.onLoadFailure?(failures)
@@ -158,9 +158,9 @@ struct ImagePicker: UIViewControllerRepresentable {
         }
 
         private func loadImage(from provider: NSItemProvider) async throws -> UIImage {
-            return try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { continuation in
                 provider.loadObject(ofClass: UIImage.self) { object, error in
-                    if let error = error {
+                    if let error {
                         continuation.resume(throwing: error)
                         return
                     }
@@ -246,16 +246,15 @@ struct ImagePicker: UIViewControllerRepresentable {
             // PHAsset を解決できない 3 経路（識別子なし / 権限なし / fetch 空）の共通フォールバック
             let exifOnly = exifCapturedAt.map { ExternalEditInfo(hasAdjustments: false, exifCapturedAt: $0) }
 
-            guard let identifier = identifier, !identifier.isEmpty else {
+            guard let identifier, !identifier.isEmpty else {
                 return exifOnly
             }
 
             // 権限ステータス確認（読み取り権限がなければ PHAsset.fetchAssets はからの結果になる）
-            let status: PHAuthorizationStatus
-            if #available(iOS 14, *) {
-                status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            let status: PHAuthorizationStatus = if #available(iOS 14, *) {
+                PHPhotoLibrary.authorizationStatus(for: .readWrite)
             } else {
-                status = PHPhotoLibrary.authorizationStatus()
+                PHPhotoLibrary.authorizationStatus()
             }
             switch status {
             case .authorized, .limited:
@@ -278,14 +277,14 @@ struct ImagePicker: UIViewControllerRepresentable {
             // 非公開プロパティを参照していたが、App Store Review Guidelines 2.5.1
             // (private API 利用禁止) のリスクがあったため削除した。
             let subtypes = asset.mediaSubtypes
-            let isHDR        = subtypes.contains(.photoHDR)
-            let isLivePhoto  = subtypes.contains(.photoLive)
-            let isPanorama   = subtypes.contains(.photoPanorama)
+            let isHDR = subtypes.contains(.photoHDR)
+            let isLivePhoto = subtypes.contains(.photoLive)
+            let isPanorama = subtypes.contains(.photoPanorama)
 
             // hasAdjustments は「公開メタで編集の痕跡が確認できるか」の弱い判定として残す。
             // 厳密には formatIdentifier が分かるまで「編集済み」ラベルは出さない方針
             // （ExternalEditInfo.badgeLabel の仕様参照）。
-            let hasAdjustments = false  // 公開 API では確定できないため false で固定
+            let hasAdjustments = false // 公開 API では確定できないため false で固定
 
             // formatIdentifier は PHAdjustmentData が必要で、その取得には
             // requestContentEditingInput(with:completionHandler:) という非同期 API が必須。
@@ -315,7 +314,7 @@ class PhotoSelectionViewModel: ObservableObject {
     @Published var isShowingImagePicker = false
     @Published var errorMessage: String?
     @Published var isLoading = false
-    
+
     var maxSelectionCount: Int {
         didSet {
             // 最大選択数を超えている場合は、超過分を削除
@@ -324,9 +323,9 @@ class PhotoSelectionViewModel: ObservableObject {
             }
         }
     }
-    
+
     private let imageService: ImageServiceProtocol
-    
+
     init(
         maxSelectionCount: Int = 10,
         imageService: ImageServiceProtocol = ImageService()
@@ -334,28 +333,28 @@ class PhotoSelectionViewModel: ObservableObject {
         self.maxSelectionCount = maxSelectionCount
         self.imageService = imageService
     }
-    
+
     /// 最大選択数を更新
     func updateMaxSelectionCount(_ count: Int) {
         maxSelectionCount = count
     }
-    
+
     /// 写真選択を開始
     func startPhotoSelection() {
         errorMessage = nil
         isShowingImagePicker = true
     }
-    
+
     /// 選択された画像を検証
     func validateSelectedImages() async throws {
         guard !selectedImages.isEmpty else {
             throw PhotoSelectionError.noImagesSelected
         }
-        
+
         guard selectedImages.count <= maxSelectionCount else {
             throw PhotoSelectionError.tooManyImages(maxCount: maxSelectionCount)
         }
-        
+
         // 各画像のサイズとファイルサイズを検証
         for (index, image) in selectedImages.enumerated() {
             // 解像度の検証（最大2048x2048）
@@ -368,10 +367,11 @@ class PhotoSelectionViewModel: ObservableObject {
                 )
                 selectedImages[index] = resizedImage
             }
-            
+
             // ファイルサイズの検証（最大5MB）
             if let imageData = image.jpegData(compressionQuality: 1.0),
-               imageData.count > 5 * 1024 * 1024 {
+               imageData.count > 5 * 1024 * 1024
+            {
                 // 圧縮が必要
                 let compressedData = try await imageService.compressImage(image, quality: 0.85)
                 if let compressedImage = UIImage(data: compressedData) {
@@ -382,11 +382,11 @@ class PhotoSelectionViewModel: ObservableObject {
             }
         }
     }
-    
+
     /// 選択された画像をクリア
     func clearSelection() {
         selectedImages.removeAll()
-        pickedMetadata.removeAll()  // ⭐️ Issue #4: メタも同期してクリア
+        pickedMetadata.removeAll() // ⭐️ Issue #4: メタも同期してクリア
         errorMessage = nil
     }
 
@@ -408,17 +408,17 @@ enum PhotoSelectionError: LocalizedError {
     case tooManyImages(maxCount: Int)
     case imageTooLarge(index: Int)
     case validationFailed
-    
+
     var errorDescription: String? {
         switch self {
         case .noImagesSelected:
-            return "画像が選択されていません"
-        case .tooManyImages(let maxCount):
-            return "選択できる画像は最大\(maxCount)枚までです"
-        case .imageTooLarge(let index):
-            return "\(index)枚目の画像のサイズが大きすぎます"
+            "画像が選択されていません"
+        case let .tooManyImages(maxCount):
+            "選択できる画像は最大\(maxCount)枚までです"
+        case let .imageTooLarge(index):
+            "\(index)枚目の画像のサイズが大きすぎます"
         case .validationFailed:
-            return "画像の検証に失敗しました"
+            "画像の検証に失敗しました"
         }
     }
 }
