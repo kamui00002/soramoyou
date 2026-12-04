@@ -80,7 +80,7 @@
 | 8.6, 8.8, 8.9, 8.10, 8.11, 8.22 | 同じ名前・消えたとき・作り直し | PhotosAlbumExit.prepare・recreate（D7）・SkyAlbumRules.afterRecreate・SkyAlbumCoordinator.refreshOnOpen・recreateAlbum・SkyAlbumConflictSheet | 1 |
 | 8.12, 8.13, 8.14, 8.15, 8.16 | 改名・加えるだけ・重ねない | SkyAlbumAccessing.album・add・PhotosAlbumExit | 1 |
 | 8.17, 8.18, 8.19, 8.20 | 失敗・断られた・終わりの表示 | SkyDeliveryResult・SkyAlbumRules.applyResult・SkyAlbumReviewView | 1 |
-| 9.1, 9.2, 9.3, 9.4, 9.5 | アルバムから外す・削除の操作なし | SkyAlbumManageViewModel・SkyAlbumAccessing.remove | 1 |
+| 9.1, 9.2, 9.3, 9.4, 9.5 | アルバムから外す・削除の操作なし | SkyAlbumManageViewModel・SkyAlbumCoordinator.removeFromAlbum・PhotosAlbumExit.removeFromAlbum（SkyAlbumAccessing.remove を通す） | 1 |
 | 9.6, 9.7, 9.10, 9.13, 9.14 | 中身を比べる・比べない条件 | SkyAlbumRules.reconcile・SkyAlbumCoordinator.refreshOnOpen | 1・2 |
 | 9.8, 9.9, 9.11, 9.12 | 入れ直さない・消えた写真・取り消し | SkyAlbumRules.reviewList・autoAddPlan・reconcile（D16）・restore・SkyAlbumCoordinator.refreshOnOpen | 1・2 |
 | 10.1, 10.2, 10.3, 10.4, 10.16 | 差分スキャン・確認待ち・起動を待たせない | SkyAlbumCoordinator・SkyAlbumRules.diffPlan | 2 |
@@ -167,7 +167,7 @@ graph TB
 | 制限 | 説明だけ | 端末の設定で制限されていると示す。求めない（4.10） |
 
 - 起動・復帰・ほかの画面では、`authorizationStatus(for: .readWrite)`を読むだけで求めない（4.4）。
-- 「ON・記録なし」（入れ直し・記録の消去・バックアップから戻した端末）は、初回スキャンの前として扱う。「ON・未決定」（プライバシーのリセットの後など）は、起動時は何もせず、画面を開いたときに説明を出す。
+- 「ON・記録なし」（入れ直し・バックアップから戻した端末）は、初回スキャンの前として扱う。記録の消去の後は、状態の行も消えてOFFに戻る（14.5の案の問2で利用者が決めた）。「ON・未決定」（プライバシーのリセットの後など）は、起動時は何もせず、画面を開いたときに説明を出す。
 - スキャン中・追加中に全写真から下がったら、処理を止めて記録を保つ（4.12）。中身の比較は行わない（4.13・4.14・9.13）。
 
 ### スキャンの状態
@@ -522,6 +522,7 @@ final class PhotosAlbumExit: SkyCandidateExit {
     func resolve(_ choice: SkyAlbumChoice) async throws -> SkyAlbumSnapshot
     func deliver(_ plan: SkyApplyPlan) async -> SkyDeliveryResult        // 入っている写真を飛ばして1回で加え、記録と状態を1回で保存（8.16・タスク12.2）
     func recreate() async throws -> SkyAlbumSnapshot                     // 消えた後の作り直し（記録にIDがあって消えたときだけ）。前の追加済みは afterRecreate で確認待ちへ戻し、新しいIDと1回で保存（D7・タスク12.3）
+    func removeFromAlbum(_ id: SkyPhotoID) async throws -> Bool          // 追加済みの写真を外し、除外の記録と窓を1回で保存。追加済みでなければ false（9.2・9.3・タスク14.5）
 }
 ```
 
@@ -533,6 +534,7 @@ final class PhotosAlbumExit: SkyCandidateExit {
 - 最後に、計画の写真の記録を`records(.ids)`で読み、`applyResult`に`delivered`と`alreadyPresent`を合わせて渡す（R7。途中で止まった回も除外を残す・タスク10.6の利用者の決定）。書き込みの窓があれば、状態を読み直して`pendingSelfWrites`の後ろに足し、書き換えた記録と状態を1回の`commit`で書く（書くものが無ければ書かない）。記録や状態を読めない・保存できないときは保存せず、それを失敗にする。`failure`は最初の1つ（加える段の失敗が、記録の段の失敗より先）。保存できなかった回は、アルバムには加わっているが記録は変わらない（次の確定で、その写真は`alreadyPresent`になる）。
 - `recreate`は、記録にIDがあってそのアルバムが消えたときだけの口（タスク12.3）。係は`prepare`の`missing`を受け、利用者が作り直しを確定したときだけ呼ぶ（8.9）。①記録の状態を読む（読めなければ何も呼ばずに投げる）。②記録にIDが無ければ、作らずに`albumMissing`を投げる（準備を読み直す合図）。③`album(id:)`で読み、あれば作らず書かずに、そのアルバムを返す（二度押しで2つ目を作らない。名前が変えられていても、そのまま返す・8.12）。許可が足りなければ、消えたと扱わずに投げる（4.14）。④消えていたら、作る前に`records(.all)`を読み、追加済みの写真だけを`existingIDs`で確かめる（追加済みが無ければ呼ばない）。読めない・確かめられないときは、作らずに投げる。⑤決まった名前で`createAlbum`を1回だけ呼ぶ（名前で探さない・8.4。頼み直さない）。⑥`afterRecreate`（R11）で戻した記録と、①で読んだ状態の`albumID`だけを差し替えた状態を、1回の`commit`で書く（8.10・8.22）。作った後に状態を読み直さない（作った後の失敗の口を増やさないため。Claudeが決め、案で利用者が承認した）。⑦作ったアルバム（新しいID・決まった名前・空の中身）を返す。新しいアルバムに写真は入れない（8.11）。エラーの写し方は`resolve`と同じ。流れは案で利用者が承認した（タスク12.3）。
 - 作れたが書けなかったときは、作ったアルバムが残り（アルバムを消す口が無い）、記録は前のIDのままになる。次の`prepare`も`missing`になり、もう一度作り直すと、同じ名前の空のアルバムが増える。これは限りとして残す（2026-12-01の利用者の決定・タスク12.3）。①で読んでから保存するまでの間に別の書き手が状態を書くと、その分は消える（同時に書かせないのは係の仕事。`resolve`と同じ）。
+- `removeFromAlbum`（タスク14.5）は、本機能の画面で利用者が外したときの口（`SkyCandidateExit`には入れない。受け取る口でなく、出口の持ち主の操作のため）。①状態とその写真の記録を読み、追加済みでなければ（記録が無いときも）アルバムを呼ばずに`false`。②記録にIDが無い・`album(id:)`が`nil`なら`albumMissing`（作らず、名前でも探さない）。許可が足りなければ投げたまま（4.14）。③`remove`を1回だけ呼ぶ（頼み直さない）。`historyUnavailable`なら中身を読み直し、外れていれば外せたとする（窓は無い）。まだ入っている・読み直せない（投げた・アルバムが無い）ときは`historyUnavailable`を投げる（`deliver`と同じ考え方）。④記録を除外（関係と時刻だけ）にし、窓があれば状態を読み直して後ろに足し、1回の`commit`で書く。ライブラリにもう無い写真は、窓口が書かずに前後が同じ印の窓を返すので、その窓もそのまま足す（段階2では何も覆わない）。書けなかったときはアルバムから外れたままになり、次に開いたときの比較が「写真アプリで外した」として数える（限り）。名前は見ない（8.12）。③④の端の2つ（窓口が返した窓をそのまま足す・読み直してアルバムが無いときもhistoryUnavailable）はClaudeが決めた。
 - 改名（8.12）は型で守る。出口とアルバムの口に名前を変える口は無い。`prepare`・`resolve`・`deliver`・`recreate`は、IDで読んだアルバムを名前で見直さない（案で利用者が承認した・タスク12.3）。
 - 名前は、組むときに受けた`title`だけを使い、設定の`albumTitle`を出口の中で読まない（名前はタスク17.10で決めた・D22）。渡された名前を使うことは、名前を違えた場面と陽性対照で確かめる。受け方で名前を見直さないことも、受け方の改名の場面と陽性対照で確かめる（どちらもタスク12.4）。渡された名前のアルバムが無く、2つの名前が違うときだけ設定の名前でも探す作りを赤にする場面は、まだ無い（読んで確かめた。前の名前を探すかと合わせて、タスク17.10で決める）。
 - 確認なしで渡す形（11.3・11.7）は、タスク21.3で足す。そのとき、アルバムが`ready`でなければ何も作らずに失敗を返す（11.7。今の`deliver`も、記録にIDが無い・消えたときは作らない）。
@@ -547,11 +549,11 @@ enum SkyAlbumFeatureState: Equatable {
 }
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
-    static let shared: SkyAlbumCoordinator
+    static let shared: SkyAlbumCoordinator                              // 本番の組み立て。タスク15.1で足す（14.5の案の問1で利用者が決めた）
     @Published private(set) var state: SkyAlbumFeatureState
-    @Published private(set) var lastScan: SkyScanProgress?             // 最後に走り終えた回の最後の進み具合（記録に残さない・タスク14.3）
-    @Published private(set) var albumTitle: String?                     // 写真アプリでの今の名前（8.13）。読めたとき・作り直したときに入れ、消えたと分かったときにnil（タスク14.4）
-    // init は各ポート・スキャン・出口（組み立てる側が設定の名前で作って渡す・タスク14.4）・時計・設定の値を受け取る（テストで偽物に替える）
+    @Published private(set) var lastScan: SkyScanProgress?             // 最後に走り終えた回の最後の進み具合（記録に残さない・タスク14.3。記録を消せたときも消す・タスク14.5）
+    @Published private(set) var albumTitle: String?                     // 写真アプリでの今の名前（8.13）。読めたとき・作り直したとき・確定で決めたときに入れ、消えたと分かったとき・記録を消せたときにnil（タスク14.4・14.5）
+    // init は各ポート・スキャン・出口（組み立てる側が設定の名前で作って渡す・タスク14.4）・時計・計測を送る口・ログの行の口（タスク14.5）を受け取る（テストで偽物に替える）
     func reloadState() async                                            // 記録と許可を読み直す（書かない・送らない。タスク14.1で足した）
     func setEnabled(_ enabled: Bool) async; func requestPermissionFromExplanation() async
     @discardableResult func startScan(_ kind: SkyScanKind) -> Task<Void, Never>   // すぐ戻る。列の操作を待つだけのTaskを返す（取り消しても止まらない・5.11）
@@ -560,8 +562,15 @@ final class SkyAlbumCoordinator: ObservableObject {
     @discardableResult func handleBecameActive() -> Task<Void, Never>   // すぐ戻る。並べた確かめ直しを返す（テストが待つ）。4.11、段階2で差分（10.1）
     @discardableResult func refreshOnOpen() -> Task<Void, Never>      // すぐ戻る。並べた比べる操作を返す（テストが待つ）。9.6・9.9・8.8（タスク14.4）
     func recreateAlbum() async -> SkyAlbumError?                       // 作り直しを確定したとき。画面が出す失敗を返す。8.9・8.10・8.22（タスク14.4）
-    func apply(_ choices: [SkyPhotoID: SkyReviewChoice]) async -> SkyDeliveryResult
-    func removeFromAlbum(_ id: SkyPhotoID) async; func restoreExclusion(_ id: SkyPhotoID) async; func eraseRecords() async
+    func apply(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice? = nil) async -> SkyApplyOutcome   // 追加の確定（タスク14.5）
+    func removeFromAlbum(_ id: SkyPhotoID) async -> SkyAlbumError?      // アルバムから外す（9.2・9.3）。画面が出す失敗を返す（タスク14.5）
+    func restoreExclusion(_ id: SkyPhotoID) async -> SkyAlbumError?     // 除外の取り消し（9.12）。判定によらず戻す（タスク14.5）
+    func eraseRecords() async -> SkyAlbumError?                         // 記録の消去（3.9）。スキャンを止めてから消し、OFFに戻る（タスク14.5）
+}
+enum SkyApplyOutcome: Equatable, Sendable {                              // 追加の確定の結果（タスク14.5）
+    case applied(SkyDeliveryResult)            // 渡した（failure が nil でなければ途中で止まった）
+    case needsAlbumChoice([SkyAlbumSummary])   // 記録にIDが無く同じ名前がある。選ばせて albumChoice を付けて呼び直す（8.6）
+    case notApplied(SkyAlbumError?)            // 渡さなかった（nil＝何もしなかった。エラー＝止まった理由）
 }
 enum SkyThermalLevel: Equatable, Sendable { case normal, high }
 enum SkyDeviceConditionEvent: Equatable, Sendable { case thermalChanged(SkyThermalLevel), lowPowerChanged(Bool), memoryWarning }
@@ -575,7 +584,7 @@ protocol SkyDeviceConditionsProviding: Sendable {
 - `handleBecameActive`はすぐに戻り、許可の確かめ直し（段階2では差分も）を係の列に並べて裏で行う（10.16）。列に並べるまでを同期で済ませ、並べた`Task`を返す（本番は待たない。テストはこれで待つ）。
 - OFFのときはスキャンを止め、自動追加もしない（3.6）。アルバムと記録は消さない（3.7）。
 - スキャンは係が持つので、画面を離れても記録は失われない（5.11）。アプリが前面の間は続け、背面に回ったら止める（D11）。背面に回ったことは、スキャンの間だけ、係が自分でOSの知らせを受けて知る。前面に戻っても、自動で続けない（どちらも利用者の決定・タスク14.3）。
-- タスク14.1で作ったのは、`SkyAlbumFeatureState`（7つの場合分けを全部置き、出すのは`off`・`needsPermission`・`readyForInitialScan`・`idle`・`storeUnavailable`の5つ）・`state`・`reloadState`・`setEnabled`まで。`init`は許可の口・記録・スキャン・計測を送る口を受け取り、何も読まない（10.16）。出口・設定の値・端末の状態は、使うタスクで足す。`shared`は、本番の組み立てを作るタスク（15.1か14.5の早い方）で足す（案で利用者が承認した）。
+- タスク14.1で作ったのは、`SkyAlbumFeatureState`（7つの場合分けを全部置き、出すのは`off`・`needsPermission`・`readyForInitialScan`・`idle`・`storeUnavailable`の5つ）・`state`・`reloadState`・`setEnabled`まで。`init`は許可の口・記録・スキャン・計測を送る口を受け取り、何も読まない（10.16）。出口・設定の値・端末の状態は、使うタスクで足す。`shared`は、本番の組み立てを作るタスク15.1で足す（14.5の案の問1で利用者が決めた。判定の部品は作るときにVisionのラベル一覧を読んで投げうるので、判定を初めてのスキャンまで遅らせる作りと、設定の名前で出口を作る確かめも15.1でまとめて作る）。
 - 状態は、状態の行の読みの結果と許可の状態から、入出力の無い`SkyAlbumStateStep.decide`で決める（初回スキャン済みなら件数を読んで`idle`）。ON・OFFは状態の行を読み直し、OFFは`isEnabled`だけを、ONは`isEnabled`と今の許可の状態（基準・タスク14.2）を差し替えて書く。読めなければ書かない（P9）。同じ値なら書かない。計測は値が変わって保存できたときだけ送る（案で利用者が承認した）。係の操作は呼ばれた順に1つずつ流す。OFFはスキャンを止めてから列に並び（前の操作を待たない）、保存が失敗しても止める。
 - タスク14.2で、`handleBecameActive`と`requestPermissionFromExplanation`を作った。許可を求めるのは説明の「続ける」からだけ。列の中で状態の行を読み、ONかつ未決定のときだけ求める（4.1〜4.3・4.10）。求めた後は答えを基準に書き、保存できたら`sky_album_permission_result`（`requested=true`）を送る。記録が読めなければ求めない。
 - 復帰の確かめ直し（タスク14.2）：置き場が無ければ開かずに`off`。読めなければ比べず・書かず・送らない（P9）。ONの間だけ、基準と今の許可を比べる（起動をまたいで比べる・OFFの間は比べない。ここまでの3つは利用者の決定）。変わっていれば基準を書き、保存できて前の基準があれば送る（`requested=false`）。基準が無ければ書くだけ。基準の保存に失敗しても送らず、表示は今の許可に合わせる。求める操作と復帰は同じ列に通す（同じ変化を2回送らないため）。この4つはClaudeが決めた。
@@ -583,6 +592,8 @@ protocol SkyDeviceConditionsProviding: Sendable {
 - 止める知らせ（タスク14.3）：OFF・中断・背面は列に並ばず、最初のawaitの前に同期で世代を進めてから、スキャンに届ける。並んでいるスキャンは、awaitのたびとスキャンを始めた直後に世代を見比べ、変わっていれば始めない（表示だけ今に合わせ、計測は送らない）。`lastScan`は、次の回を始めたときと、OFFを保存できたときに消す。スキャン中は、復帰の確かめ直し・ON・OFFの保存・読み直しがスキャンの終わりを待つ（画面は読み直しを待って表示を止めないこと）。背面とエラーのほかは、Claudeが決めた。
 - タスク14.4で、`refreshOnOpen`・`recreateAlbum`・`albumTitle`を作った。`init`には、出口（組み立てる側が設定の名前で作って渡す。係は名前を知らない）と時刻の時計を足した（作るときは何も読まない）。比べるのは、ON・全写真・初回スキャン済み・記録にアルバムのIDがあるときだけ（IDが無いときに準備を呼ばない＝名前で探さない）。準備の結果のうち、記録と同じIDで読めたときだけ比べ、見つからなければ消えたことを示し、許可の不足では消えたにしない（4.14）。比べるときは、追加済みと除外を合わせて1回で今もある写真を読む（投げたら比べず書かない）。`reconcile`の新しい除外と消えた追加済みに、消えた除外（今もある写真にも、読んだアルバムにも無い除外）を足して、1回の保存で書く。保存できて新しい除外があれば`sky_album_removed`（`photos_app`）を送る。消えたことでは`sky_album_error`を送らない（利用者の決定）。作り直しは、利用者が確定したときだけ出口の`recreate`を呼び（係の操作を14.4に入れたのは利用者の決定）、作り直しの後は比べない。ほかはClaudeが決めた。
 - 消えた表示（タスク14.4）：係は消えたと分かったアルバムのIDをメモリに覚え、`SkyAlbumStateStep.decide`に渡す。決め方は、ON・全写真・初回スキャン済みで状態の行のIDと同じときだけ、件数を読んで`albumMissing`にする。旗でなくIDで持つので、作り直し・記録の消去でIDが変わると外れる。アプリを閉じると忘れ、次に開いたときにまた確かめる。比べてアルバムを読めたときに覚えを外す。Claudeが決めた。
+- タスク14.5で、`apply`・`SkyApplyOutcome`・`removeFromAlbum`・`restoreExclusion`・`eraseRecords`と、ログの行の口（`init`の`recordError`）を作った。決め事のうち、利用者が決めたのは次の（2026-12-04の案の問1〜問7）：`shared`は15.1へ回す／記録の消去の後はOFFに戻す／除外の取り消しは判定によらず戻す（非該当や未処理に判定し直された除外は、戻すとどの一覧にも出なくなる。取り消しの前に一言出すかはタスク15.8）／読めない記録を消したときに`sky_album_error`（`store_unreadable`）を1回送る／外した空だけの確定（加える写真が無い）と、途中で失敗した確定では`sky_album_applied`を送らない／書くときに前半（確定・ログの行・ON・OFFの送り）と後半（外す・取り消し・消去）に区切る。次は案で利用者が承認した（問8）：スキャン中の確定・外す・取り消しは列に並べずにすぐ返す（消去だけはOFFと同じくスキャンを止めてから消す。画面はスキャン中にこれらのボタンを出さない前提）／同じ名前のときは2段（1回目は一覧を返し、選択付きの2回目は列の中で準備を読み直し、選んだIDが一覧にあるかを見る）／アルバムから外す口は出口に足す／ON・OFFの読めない・保存できないでも`sky_album_error`を送る（利用者の操作の失敗は送り、読み直し・復帰・開いたときの受け身の読みは送らない）／引数の選択は渡す前に記録へ書き、候補でない写真の選択は捨てる／加える並びは記録の並び（写真のIDの順）／`added_count`は今回加わった写真だけ／作ったアルバムへの送れた最初の確定を「作った」にする（まだ送っていない作ったIDをメモリに覚える。アプリを閉じると忘れる）／作れたが記録に書けなかったことを係は見分けない／`sky_album_error`を送るときにいつもログの行も書く／消去で名前・最後の回・消えた覚え・作り直しの覚えを消す／外す・取り消し・消去の返り値は`SkyAlbumError?`。
+- 失敗の写し（タスク14.5）：記録の失敗（読めない・書けない・空き容量の不足）だけを`storeUnavailable`にして送る。写真ライブラリの側の失敗（許可の不足・変更履歴・取り出し・作る・加える・外す）は記録が無事なので、表示を今に合わせて送る。記録のアルバムが消えたときは、そのIDを覚えて`albumMissing`にして送る（12/04の利用者の決定＝消えたことは追加の失敗で数える）。選んだアルバムが使う前に消えたときは、準備を読み直す合図として送らない。取り消しは送らない。ログの行の件数は写真の数（加えるはずだった写真・外そうとした1枚）で、係が最初に読む状態の行と、写真に関係しない失敗は0（Claudeが決めた）。外すのは追加済みの写真だけで、ON・全写真のときだけ。取り消しは記録だけの操作なので、ONなら許可を見ない（Claudeが決めた）。消去は、置き場が無ければ開かずに覚えを消してoffにする。置き場があれば状態の行と件数を読み（読めない記録かを知るためだけ。状態の行は読めるが1行だけ戻せない記録を見分けるため件数も読む・相談役の指摘）、消せたら読まずにoffにする（読むと置き場ができる）。`sky_album_enabled_changed`は送らない。ON・OFFも許可も見ない（退会のときも呼ぶ）。
 - 端末の状態の本物は`SystemDeviceConditions`。作るときに、知らせの係と、温度・低電力を聞く口を受け取る（既定は既定の係と`ProcessInfo`。テストで差し替える）。温度はserious以上を「高い」にし、OSが知らない段もseriousとの大小で振り分ける（12.4）。
 - 温度と低電力は「高い／ふつう」「オン／オフ」が前と変わったときだけ流し、メモリの警告は来るたびに流す（12.3〜12.6）。知らせを受けたら中身は読まず、その場でOSへ聞き直す。
 - `events()`は呼ぶたびに別の流れを返す。登録の前に温度を読み（SDKのヘッダーの決まり）、登録の後で温度と低電力を読み直して前の値にする。読むのをやめる（読む`Task`を止める・流れを手放す）と、受け取りを外す。
