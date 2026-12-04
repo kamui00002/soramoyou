@@ -29,6 +29,9 @@
 //    S5 の状態・記録・呼び出し・最後の回／S12 の状態・最後の回／S16 の状態／S21 の計測／S25 の状態／S26 の状態・計測
 //    （どれも、ほかの場面で同じ決め事が赤になるか、表示を変える作りを置いていない所。陽性対照が無いので、検証済みとは言わない）
 //  - 低電力の表（8 行）で赤になる行は 5 つ（L1〜L3）。「新しい写真・低電力でない」「差分・低電力」「差分・低電力でない」は赤にならない
+//  - タスク14.3 のテストの揺れの直しで足した copiesStreamValuesLate は、壊した作りではない（流れの値を 0.1 秒遅れて写すだけ）。
+//    「途中」を読む S1・S21 だけに流し、破れが無い（緑）ことを確かめる。待たずに読む形では S21 の「途中」が赤になった
+//    （S1 の「途中」は待たずに読む形でも緑だったので、S1 の待ち合わせには陽性対照が無い）
 //  - タスク14.4 の壊した作り（K1〜K26・K12b）は V・W 場面（SkyAlbumCoordinatorOpenTests の V1〜V22・W1〜W9）だけに流す。
 //    壊していない所は本物と同じ、開いたときの比較と作り直しの流れ（出口は本物）
 //  - V 場面の赤の無いマス（110 マス中 42）：V1 の計測／V6 の計測／V9 の記録・呼び出し・計測・名前／V10 の状態・計測／V11 の状態／
@@ -633,6 +636,17 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
             problems, expected: Self.brokenScan(("S21", [.midway])),
             "流れの値を写さない作りでは確かめが失敗するはず"
         )
+    }
+
+    /// 「途中」の待ち合わせの陽性対照（タスク14.3 のテストの揺れの直し・利用者が決めた）：
+    /// 係が流れの値を遅れて写しても、「途中」を読む場面（S1・S21）は緑のまま。
+    /// 遅れて写す作りは壊した作りではないので、赤を求める assertFlawCaught でなく、破れが無いことを確かめる
+    func testLateStreamCopyKeepsMidwayGreen() async {
+        let scenes = SkyAlbumCoordinatorScanScript.allScenes.filter { $0.captureAt != nil }
+        // 「途中」を読む場面が 0 になって空のまま緑にならないよう、流す場面を先に確かめる
+        XCTAssertEqual(scenes.map(\.code), ["S1", "S21"], "「途中」を読む場面が変わったら、この確かめも見直す")
+        let problems = await SkyAlbumCoordinatorScanScript.problems(scenes, FlawedCoordinator.maker(.copiesStreamValuesLate))
+        XCTAssertEqual(problems, [], "係が遅れて写しても、「途中」は待ち合わせで緑のままのはず")
     }
 
     /// 陽性対照 S15：スキャンを列に通さない作りでは赤になる（復帰の確かめ直しがスキャンの途中に割り込む）
@@ -2070,6 +2084,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case ignoresLowPowerMode
         /// L3：低電力の知らせを出さない
         case neverNoticesLowPower
+        // ここからタスク14.3 のテストの揺れの直し（「途中」を読む S1・S21 の場面だけに流す）
+        /// 壊した作りではない（写す値は本物と同じ）。流れの値を、写す前に lateCopyNanoseconds だけ待ってから表示に写す。
+        /// 「途中」を読む前の待ち合わせの陽性対照に使う（係の写しが、テストの「途中」の読みより後になる形を必ず作る）
+        case copiesStreamValuesLate
         // ここからタスク14.4（V・W 場面だけに流す）
         /// K1：準備の許可の不足を「消えた」に写す（覚えて名前を消す。表示は本物と同じく今の許可に合わせる）
         case permissionAsMissing
@@ -2285,6 +2303,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         recordError = parts.recordError
     }
 
+    /// copiesStreamValuesLate が、流れの値を写す前に待つ長さ（0.1 秒）。
+    /// 「途中」の待ち合わせの上限（Script.waitSeconds＝1 秒）よりずっと短くする（待ち合わせのうちに写し終える）
+    static let lateCopyNanoseconds: UInt64 = 100_000_000
+
     /// 壊した係を組む関数
     static func maker(_ flaw: Flaw) -> SkyAlbumCoordinatorFactory {
         { parts in
@@ -2498,6 +2520,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         var last: SkyScanProgress?
         for await progress in stream {
             last = progress
+            if flaw == .copiesStreamValuesLate {
+                // 写す前に待つ（スキャンが次の取り出しへ進んでから写す形を、順番の運に任せず必ず作る）
+                try? await Task.sleep(nanoseconds: Self.lateCopyNanoseconds)
+            }
             if flaw != .ignoresStreamValues {
                 state = .scanning(progress)
             }

@@ -799,13 +799,14 @@ enum SkyAlbumCoordinatorScanScript {
         recheck: SkyAlbumCoordinatorScanTaskBox
     ) {
         let captureAt = scene.captureAt
+        let expectedMidway = scene.expected.midway
         let action = scene.fetchAction
         guard captureAt != nil || action != nil else {
             return
         }
         library.setImageFetchHook { _, fetchNumber in
             if fetchNumber == captureAt {
-                let state = await coordinator.state
+                let state = await midwayState(of: coordinator, toBe: expectedMidway, upTo: Script.waitSeconds)
                 midway.set(state)
             }
             guard fetchNumber == 1, let action else {
@@ -827,6 +828,31 @@ enum SkyAlbumCoordinatorScanScript {
                     await wait(task, upTo: Script.waitSeconds)
                 }
             }
+        }
+    }
+
+    /// 「途中」の state を読む（タスク14.3 のテストの揺れの直し・利用者が決めた）。
+    ///
+    /// スキャンはこの取り出しの前の処理の中で止まっているので、待つ間に新しい値は流れない。待つ間に表示を変えうるのは、
+    /// もう流れた値を係が写すことだけ。係の写しとこの読みのどちらが先に主スレッドに乗るかは決まっていないので、
+    /// 場面の期待の「途中」になるまで、上限つきで読み直してから返す。期待に届かなければ、上限のときの state を返す
+    /// （間違った作りは、上限まで待ってから赤になる）。
+    /// この理屈は、「途中」を読む場面（S1・S21）の手が `.start` だけのときに成り立つ。並行する手のある場面に
+    /// captureAt を付けると、待つ間に手が表示を変えうるので崩れる
+    @MainActor
+    private static func midwayState(
+        of coordinator: any SkyAlbumCoordinatorUnderTest,
+        toBe expected: SkyAlbumFeatureState?,
+        upTo seconds: TimeInterval
+    ) async -> SkyAlbumFeatureState {
+        let deadline = Date().addingTimeInterval(seconds)
+        while true {
+            let state = coordinator.state
+            if state == expected || Date() >= deadline {
+                return state
+            }
+            // 待つ間は主スレッドを手放す（係が流れの値を写せるように）
+            try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }
 
