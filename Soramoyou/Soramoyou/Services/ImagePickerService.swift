@@ -5,11 +5,11 @@
 //  Created on 2025-12-06.
 //
 
-import SwiftUI
-import PhotosUI
-import Photos
-import UniformTypeIdentifiers
 import os
+import Photos
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
 
 private let logger = Logger(
     subsystem: Bundle.main.bundleIdentifier ?? "com.soramoyou.photo-editor",
@@ -27,6 +27,10 @@ struct ImagePicker: UIViewControllerRepresentable {
     @Binding var pickedMetadata: [ExternalEditInfo?]
     let maxSelectionCount: Int
     let onSelectionComplete: (() -> Void)?
+    /// 読み込めなかった写真があったときに、その枚数を渡して呼ぶ（無ければ呼ばない）。
+    /// 以前は読み込めない写真を黙って捨てていたため、利用者には「選んだのに出てこない」としか
+    /// 見えなかった。画面側でメッセージを出せるように枚数を伝える。
+    let onLoadFailure: ((Int) -> Void)?
     /// 元ファイルの EXIF（撮影日時）読み取りに使うサービス。テストで差し替えられるよう注入する。
     let imageService: ImageServiceProtocol
 
@@ -39,12 +43,14 @@ struct ImagePicker: UIViewControllerRepresentable {
         pickedMetadata: Binding<[ExternalEditInfo?]> = .constant([]),
         maxSelectionCount: Int,
         onSelectionComplete: (() -> Void)? = nil,
+        onLoadFailure: ((Int) -> Void)? = nil,
         imageService: ImageServiceProtocol = ImageService()
     ) {
         self._selectedImages = selectedImages
         self._pickedMetadata = pickedMetadata
         self.maxSelectionCount = maxSelectionCount
         self.onSelectionComplete = onSelectionComplete
+        self.onLoadFailure = onLoadFailure
         self.imageService = imageService
     }
 
@@ -52,7 +58,11 @@ struct ImagePicker: UIViewControllerRepresentable {
         // PHPhotoLibrary.shared() を渡すことで `result.assetIdentifier` が取得できる。
         // これがないと PHAsset を解決できず、写真Appで編集済みバッジが表示できない。
         var configuration = PHPickerConfiguration(photoLibrary: .shared())
-        configuration.filter = .images
+        // 写真に加えてパノラマも一覧に並べる。`.images` だけだと、写真アプリで「パノラマ」に
+        // 分類された写真が一覧に出てこなかった（2026-12-04 利用者の iPhone で確認。
+        // メモアプリの写真選択には並ぶのに、そらもようの一覧には無かった）。
+        // `.images` が本当はパノラマを含んでいても、足すだけなので何も減らない。
+        configuration.filter = .any(of: [.images, .panoramas])
         configuration.selectionLimit = maxSelectionCount
         configuration.preferredAssetRepresentationMode = .current
 
@@ -87,43 +97,74 @@ struct ImagePicker: UIViewControllerRepresentable {
             Task {
                 var loadedImages: [UIImage] = []
                 var loadedMetadata: [ExternalEditInfo?] = []
+                // 読み込めなかった写真の枚数（最後に画面へ伝える）
+                var failedCount = 0
 
                 for result in results {
-                    guard result.itemProvider.canLoadObject(ofClass: UIImage.self) else {
+                    let provider = result.itemProvider
+                    guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                        || provider.canLoadObject(ofClass: UIImage.self)
+                    else {
+                        logger.error("画像として読めない項目が選ばれました")
+                        failedCount += 1
                         continue
                     }
-                    do {
-                        let image = try await self.loadImage(from: result.itemProvider)
-                        loadedImages.append(image)
 
-                        // 元ファイルの EXIF から撮影日時を読む。UIImage は EXIF を保持しないため、
-                        // 元バイト列にまだ触れる「ここ」で読み切って ExternalEditInfo に載せる。
-                        // 読めなければ nil（下で PHAsset.creationDate に補完される）。
-                        let exifCapturedAt = await self.loadEXIFCapturedAt(from: result.itemProvider)
+                    // ① 元ファイルを開き、EXIF の撮影日時を読む。あわせて、パノラマのような
+                    //    巨大な写真（長辺が上限超え）だけは、ここで縮小した画像を作る。
+                    //    UIImage は EXIF を保持しないため、撮影日時は元バイト列に触れるここで読み切る。
+                    //    読めなければ nil（下で PHAsset.creationDate に補完される）。
+                    let readout = await self.readSourceFile(from: provider, mode: .onlyIfOversized)
+                    var image = readout.image
 
-                        // PHAsset から外部編集情報を抽出（権限なし or 解決失敗でも EXIF 日時だけは運ぶ）
-                        let meta = self.resolveExternalEditInfo(
-                            from: result.assetIdentifier,
-                            exifCapturedAt: exifCapturedAt
-                        )
-                        loadedMetadata.append(meta)
-                    } catch {
-                        logger.error("画像の読み込みに失敗しました: \(error.localizedDescription)")
+                    // ② 通常の大きさの写真は、これまでどおり UIImage として読む。
+                    if image == nil {
+                        do {
+                            image = try await self.loadImage(from: provider)
+                        } catch {
+                            logger.error("画像の読み込みに失敗しました: \(error.localizedDescription)")
+                        }
                     }
+
+                    // ③ ②が失敗したら、元ファイルから作り直す（縮小つきなので巨大な写真でも読める）。
+                    if image == nil {
+                        image = await self.readSourceFile(from: provider, mode: .always).image
+                    }
+
+                    guard let image else {
+                        logger.error("元ファイルからも画像を作れませんでした")
+                        failedCount += 1
+                        continue
+                    }
+                    loadedImages.append(image)
+
+                    // PHAsset から外部編集情報を抽出（権限なし or 解決失敗でも EXIF 日時だけは運ぶ）
+                    let meta = self.resolveExternalEditInfo(
+                        from: result.assetIdentifier,
+                        exifCapturedAt: readout.capturedAt
+                    )
+                    loadedMetadata.append(meta)
                 }
 
+                // Task の中で書き換えた var を MainActor.run へ渡すため、定数に写す
+                let images = loadedImages
+                let metadata = loadedMetadata
+                let failures = failedCount
                 await MainActor.run {
-                    self.parent.selectedImages = loadedImages
-                    self.parent.pickedMetadata  = loadedMetadata
+                    self.parent.selectedImages = images
+                    self.parent.pickedMetadata = metadata
                     self.parent.onSelectionComplete?()
+                    if failures > 0 {
+                        self.parent.onLoadFailure?(failures)
+                    }
                 }
             }
         }
 
         private func loadImage(from provider: NSItemProvider) async throws -> UIImage {
-            return try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { continuation in
                 provider.loadObject(ofClass: UIImage.self) { object, error in
-                    if let error = error {
+                    if let error {
                         continuation.resume(throwing: error)
                         return
                     }
@@ -136,21 +177,36 @@ struct ImagePicker: UIViewControllerRepresentable {
             }
         }
 
-        /// 元ファイルの EXIF `DateTimeOriginal` から撮影日時を読む。読めなければ nil（投稿は続行）。
+        /// 元ファイルを 1 回開いて読めたもの
+        private struct SourceFileReadout {
+            /// EXIF `DateTimeOriginal` 由来の撮影日時（無い・読めないときは nil）
+            let capturedAt: Date?
+            /// 元ファイルから作った画像（`mode` の方針で作らなかった・作れなかったときは nil）
+            let image: UIImage?
+        }
+
+        /// 元ファイルを開き、EXIF の撮影日時と（方針に応じて）画像を読む。失敗しても throw しない。
         ///
         /// - `loadFileRepresentation` が渡す一時 URL は completion を抜けた時点で無効になる
         ///   （システムがファイルを消す）。そのため URL を外へ持ち出さず、completion の**中で同期に**
-        ///   `extractEXIFData(fileURL:)` を呼び、結果の `Date` だけを持ち帰る。async 化しないのは意図的。
-        /// - 直前の `loadImage` と同じ provider から元ファイルを取り出す。`loadFileRepresentation` は
-        ///   一時領域への書き出しを伴うため、iCloud にしか無い写真や大きなファイルでは追加の待ちが
-        ///   出る可能性がある（未計測）。
+        ///   読み切り、結果（`Date` と `UIImage`）だけを持ち帰る。async 化しないのは意図的。
+        /// - 画像は `PickedImageLoader` が ImageIO で作る。パノラマのような巨大な写真でも、
+        ///   全体を展開せずに縮小した絵だけを作るので、少ないメモリで読める。
+        /// - `loadFileRepresentation` は一時領域への書き出しを伴うため、iCloud にしか無い写真や
+        ///   大きなファイルでは追加の待ちが出る可能性がある（未計測）。
         /// - 写真ライブラリ権限に依存しない（「選択した写真のみ」許可でも item provider から読める）。
-        /// - EXIF を持たない（スクリーンショット等）・読み取り失敗は nil。呼び出し側が
-        ///   `PHAsset.creationDate` に補完するので、ここでは throw しない。
-        private func loadEXIFCapturedAt(from provider: NSItemProvider) async -> Date? {
+        /// - EXIF を持たない（スクリーンショット等）・読み取り失敗は `capturedAt` が nil。呼び出し側が
+        ///   `PHAsset.creationDate` に補完する。
+        /// - Parameters:
+        ///   - provider: 選ばれた写真の item provider
+        ///   - mode: 画像を作る方針（巨大な写真だけ / 必ず）
+        private func readSourceFile(
+            from provider: NSItemProvider,
+            mode: PickedImageLoader.DecodeMode
+        ) async -> SourceFileReadout {
             let typeIdentifier = UTType.image.identifier
             guard provider.hasItemConformingToTypeIdentifier(typeIdentifier) else {
-                return nil
+                return SourceFileReadout(capturedAt: nil, image: nil)
             }
             // `loadFileRepresentation` の completion は `@Sendable` で、`any ImageServiceProtocol` は
             // Sendable でないためそのままキャプチャすると警告になる。ImageService は `let` の
@@ -160,22 +216,27 @@ struct ImagePicker: UIViewControllerRepresentable {
             return await withCheckedContinuation { continuation in
                 provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
                     if let error {
-                        logger.debug("EXIF 読み取り用の元ファイル取得に失敗しました: \(error.localizedDescription)")
-                        continuation.resume(returning: nil)
+                        logger.error("元ファイルの取得に失敗しました: \(error.localizedDescription)")
+                        continuation.resume(returning: SourceFileReadout(capturedAt: nil, image: nil))
                         return
                     }
                     guard let url else {
-                        continuation.resume(returning: nil)
+                        continuation.resume(returning: SourceFileReadout(capturedAt: nil, image: nil))
                         return
                     }
                     // ⚠️ この closure を抜けると url は無効になる。ここで同期に読み切る。
+                    var capturedAt: Date?
                     do {
-                        let exif = try imageService.extractEXIFData(fileURL: url)
-                        continuation.resume(returning: exif.capturedAt)
+                        capturedAt = try imageService.extractEXIFData(fileURL: url).capturedAt
                     } catch {
                         logger.debug("EXIF の読み取りに失敗しました: \(error.localizedDescription)")
-                        continuation.resume(returning: nil)
                     }
+                    let image = PickedImageLoader.loadImage(fileURL: url, mode: mode)
+                    if image != nil, let size = PickedImageLoader.pixelSize(fileURL: url) {
+                        // どの大きさの写真を元ファイルから作ったかを残す（パノラマの読み込み確認用）
+                        logger.info("元ファイルから画像を作りました: \(size.width)x\(size.height)")
+                    }
+                    continuation.resume(returning: SourceFileReadout(capturedAt: capturedAt, image: image))
                 }
             }
         }
@@ -189,16 +250,15 @@ struct ImagePicker: UIViewControllerRepresentable {
             // PHAsset を解決できない 3 経路（識別子なし / 権限なし / fetch 空）の共通フォールバック
             let exifOnly = exifCapturedAt.map { ExternalEditInfo(hasAdjustments: false, exifCapturedAt: $0) }
 
-            guard let identifier = identifier, !identifier.isEmpty else {
+            guard let identifier, !identifier.isEmpty else {
                 return exifOnly
             }
 
             // 権限ステータス確認（読み取り権限がなければ PHAsset.fetchAssets はからの結果になる）
-            let status: PHAuthorizationStatus
-            if #available(iOS 14, *) {
-                status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            let status: PHAuthorizationStatus = if #available(iOS 14, *) {
+                PHPhotoLibrary.authorizationStatus(for: .readWrite)
             } else {
-                status = PHPhotoLibrary.authorizationStatus()
+                PHPhotoLibrary.authorizationStatus()
             }
             switch status {
             case .authorized, .limited:
@@ -221,14 +281,14 @@ struct ImagePicker: UIViewControllerRepresentable {
             // 非公開プロパティを参照していたが、App Store Review Guidelines 2.5.1
             // (private API 利用禁止) のリスクがあったため削除した。
             let subtypes = asset.mediaSubtypes
-            let isHDR        = subtypes.contains(.photoHDR)
-            let isLivePhoto  = subtypes.contains(.photoLive)
-            let isPanorama   = subtypes.contains(.photoPanorama)
+            let isHDR = subtypes.contains(.photoHDR)
+            let isLivePhoto = subtypes.contains(.photoLive)
+            let isPanorama = subtypes.contains(.photoPanorama)
 
             // hasAdjustments は「公開メタで編集の痕跡が確認できるか」の弱い判定として残す。
             // 厳密には formatIdentifier が分かるまで「編集済み」ラベルは出さない方針
             // （ExternalEditInfo.badgeLabel の仕様参照）。
-            let hasAdjustments = false  // 公開 API では確定できないため false で固定
+            let hasAdjustments = false // 公開 API では確定できないため false で固定
 
             // formatIdentifier は PHAdjustmentData が必要で、その取得には
             // requestContentEditingInput(with:completionHandler:) という非同期 API が必須。
@@ -258,7 +318,7 @@ class PhotoSelectionViewModel: ObservableObject {
     @Published var isShowingImagePicker = false
     @Published var errorMessage: String?
     @Published var isLoading = false
-    
+
     var maxSelectionCount: Int {
         didSet {
             // 最大選択数を超えている場合は、超過分を削除
@@ -267,9 +327,9 @@ class PhotoSelectionViewModel: ObservableObject {
             }
         }
     }
-    
+
     private let imageService: ImageServiceProtocol
-    
+
     init(
         maxSelectionCount: Int = 10,
         imageService: ImageServiceProtocol = ImageService()
@@ -277,28 +337,28 @@ class PhotoSelectionViewModel: ObservableObject {
         self.maxSelectionCount = maxSelectionCount
         self.imageService = imageService
     }
-    
+
     /// 最大選択数を更新
     func updateMaxSelectionCount(_ count: Int) {
         maxSelectionCount = count
     }
-    
+
     /// 写真選択を開始
     func startPhotoSelection() {
         errorMessage = nil
         isShowingImagePicker = true
     }
-    
+
     /// 選択された画像を検証
     func validateSelectedImages() async throws {
         guard !selectedImages.isEmpty else {
             throw PhotoSelectionError.noImagesSelected
         }
-        
+
         guard selectedImages.count <= maxSelectionCount else {
             throw PhotoSelectionError.tooManyImages(maxCount: maxSelectionCount)
         }
-        
+
         // 各画像のサイズとファイルサイズを検証
         for (index, image) in selectedImages.enumerated() {
             // 解像度の検証（最大2048x2048）
@@ -311,10 +371,11 @@ class PhotoSelectionViewModel: ObservableObject {
                 )
                 selectedImages[index] = resizedImage
             }
-            
+
             // ファイルサイズの検証（最大5MB）
             if let imageData = image.jpegData(compressionQuality: 1.0),
-               imageData.count > 5 * 1024 * 1024 {
+               imageData.count > 5 * 1024 * 1024
+            {
                 // 圧縮が必要
                 let compressedData = try await imageService.compressImage(image, quality: 0.85)
                 if let compressedImage = UIImage(data: compressedData) {
@@ -325,11 +386,11 @@ class PhotoSelectionViewModel: ObservableObject {
             }
         }
     }
-    
+
     /// 選択された画像をクリア
     func clearSelection() {
         selectedImages.removeAll()
-        pickedMetadata.removeAll()  // ⭐️ Issue #4: メタも同期してクリア
+        pickedMetadata.removeAll() // ⭐️ Issue #4: メタも同期してクリア
         errorMessage = nil
     }
 
@@ -351,17 +412,17 @@ enum PhotoSelectionError: LocalizedError {
     case tooManyImages(maxCount: Int)
     case imageTooLarge(index: Int)
     case validationFailed
-    
+
     var errorDescription: String? {
         switch self {
         case .noImagesSelected:
-            return "画像が選択されていません"
-        case .tooManyImages(let maxCount):
-            return "選択できる画像は最大\(maxCount)枚までです"
-        case .imageTooLarge(let index):
-            return "\(index)枚目の画像のサイズが大きすぎます"
+            "画像が選択されていません"
+        case let .tooManyImages(maxCount):
+            "選択できる画像は最大\(maxCount)枚までです"
+        case let .imageTooLarge(index):
+            "\(index)枚目の画像のサイズが大きすぎます"
         case .validationFailed:
-            return "画像の検証に失敗しました"
+            "画像の検証に失敗しました"
         }
     }
 }
