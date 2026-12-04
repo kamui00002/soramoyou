@@ -32,11 +32,13 @@
 //  - タスク14.3 のテストの揺れの直しで足した copiesStreamValuesLate は、壊した作りではない（流れの値を 0.1 秒遅れて写すだけ）。
 //    「途中」を読む S1・S21 だけに流し、破れが無い（緑）ことを確かめる。待たずに読む形では S21 の「途中」が赤になった
 //    （S1 の「途中」は待たずに読む形でも緑だったので、S1 の待ち合わせには陽性対照が無い）
-//  - タスク14.4 の壊した作り（K1〜K26・K12b）は V・W 場面（SkyAlbumCoordinatorOpenTests の V1〜V22・W1〜W9）だけに流す。
-//    壊していない所は本物と同じ、開いたときの比較と作り直しの流れ（出口は本物）
-//  - V 場面の赤の無いマス（110 マス中 42）：V1 の計測／V6 の計測／V9 の記録・呼び出し・計測・名前／V10 の状態・計測／V11 の状態／
+//  - タスク14.4 の壊した作り（K1〜K26・K12b）は V・W 場面（SkyAlbumCoordinatorOpenTests の V1〜V23・W1〜W9）だけに流す。
+//    壊していない所は本物と同じ、開いたときの比較と作り直しの流れ（出口は本物）。タスク15.1 の問7 の壊した作り（Z23）も V・W 場面に流す。
+//    壊した係の開いたときも、本物と同じく置き場が無ければ開かずに off にする（Z23 だけが開く）
+//  - V 場面の赤の無いマス（115 マス中 46）：V1 の計測／V6 の計測／V9 の記録・呼び出し・計測・名前／V10 の状態・計測／V11 の状態／
 //    V12 の状態・記録・計測・名前／V13 の状態・記録・計測／V14 の状態・記録・計測・名前／V15 の全部／
-//    V16 の状態・記録・呼び出し・計測／V17 の状態・記録／V19 の状態・記録・呼び出し・計測／V20〜V21 の状態・記録・計測／V22 の状態
+//    V16 の状態・記録・呼び出し・計測／V17 の状態・記録／V19 の状態・記録・呼び出し・計測／V20〜V21 の状態・記録・計測／V22 の状態／
+//    V23 の状態・呼び出し・計測・名前（V23 で赤になるのは Z23 の記録だけ）
 //  - W 場面の赤の無いマス（54 マス中 27）：W1 の返り値／W2 の状態・記録・呼び出し・計測・返り値／W3 の状態・記録・呼び出し・名前／
 //    W4 の状態・記録・名前／W5 の状態・計測・返り値／W6 の名前／W7 の状態・名前／W8〜W9 の状態・記録・呼び出し・名前
 //  - 赤の無いマスは、どれも「書かない・呼ばない・送らない」か、表示・名前・返り値の確かめで、ここを変える作りを置いていない
@@ -1108,6 +1110,17 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         let problems = await Self.openProblems(.recreatesWhileOff)
         SkyRuleTable.assertFlawCaught(
             problems, expected: Self.brokenOpen(("W5", [.record, .calls, .title])), "OFF でも作り直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z23（タスク15.1 の問7・利用者の決定：置き場が無ければ開かない）：画面を開いたときに、置き場が無くても開く作りでは赤になる
+    ///
+    /// 読んだ状態の行は初期値（OFF）なので、壊した作りでも比べず off になり、呼ばず・送らず・名前は nil のまま。
+    /// 赤になるのは V23 の記録（場面の後に置き場ができる）だけ。ほかの場面は置き場があるので本物と同じ
+    func testPositiveControlZ23OpensStoreOnOpenFails() async {
+        let problems = await Self.openProblems(.opensStoreOnOpen)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V23", [.record])), "置き場が無くても開く作りでは確かめが失敗するはず"
         )
     }
 
@@ -2325,6 +2338,8 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case skipsClassifierFailureLastScan
         /// Z13（タスク15.1）：判定を組めなかったときに、sky_album_error とログの行を送らない（表示と最後の回は本物と同じ）
         case skipsClassifierFailureError
+        /// Z23（タスク15.1 の問7）：画面を開いたときに、置き場が無くても開く（読む。読んだ後は本物と同じ流れ）
+        case opensStoreOnOpen
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
@@ -3045,6 +3060,13 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
     }
 
     private func compareOnOpen() async {
+        // 本物と同じく、置き場が無ければ開かずに off（タスク15.1 の問7。Z23 だけが置き場が無くても開く）
+        if flaw != .opensStoreOnOpen {
+            guard await store.storeExists() else {
+                state = .off
+                return
+            }
+        }
         let stored: SkyAlbumStoreState
         switch await readState() {
         case let .success(value):

@@ -91,6 +91,10 @@
 //    始めていないので scan_started・scan_finished は送らない。次に始めたら、スキャンが組み直す（失敗を覚えない）
 //  - 版を読む await の後も、ほかの await と同じく止める知らせを見比べる（止める側が勝つ＝送らない・最後の回を変えない）
 //
+//  タスク15.1（後半の後の直し＝問7）で足したこと：
+//  - 画面を開いたときの比較（refreshOnOpen）も、置き場が無ければ置き場を開かず off にする（説明を見ただけの端末に
+//    置き場を作らない・2026-12-04 の利用者の決定。復帰の確かめ直しと同じ決め方）
+//
 
 import Combine
 import Foundation
@@ -438,6 +442,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 本機能の画面を開いたときに 1 回呼ぶ（要件9.6・9.7・9.9・9.13・9.14・8.8・8.13）。すぐ戻る
     ///
     /// - 比べる操作を列に並べ、並べた Task を返す（走っているスキャンの後ろに並ぶ。画面は待って表示を止めない）
+    /// - 置き場が無い（本機能を使ったことのない端末）なら、置き場を開かず off にする（何も読まず、何も送らない・
+    ///   タスク15.1 の問7 で利用者が決めた。復帰と同じ決め方）
     /// - 列の中では状態の行を読み、ON・全写真・初回スキャン済み・記録にアルバムの ID がある、のどれかが欠けたら比べず、
     ///   表示を今に合わせる（出口の準備も呼ばない＝ID が無いときに名前で探さない）。読めなければ storeUnavailable（計測は送らない）
     /// - 出口の準備（prepare）の結果を写す：記録と同じ ID のアルバムが読めた → 比べる／見つからない → 比べず、その ID を覚えて
@@ -574,6 +580,12 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// 画面を開いたときの本体（列の中で呼ぶ）
     private func compareOnOpen() async {
+        // 使ったことのない端末では開かない（読むだけでも置き場ができるため。説明を見ただけの端末に置き場を作らない・
+        // タスク15.1 の問7 で利用者が決めた。復帰の確かめ直しと同じ決め方）
+        guard await store.storeExists() else {
+            state = .off
+            return
+        }
         let stored: SkyAlbumStoreState
         switch await readState() {
         case let .success(value):
