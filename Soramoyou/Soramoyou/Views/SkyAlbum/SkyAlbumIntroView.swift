@@ -10,7 +10,8 @@
 //  - 区別の文（AlbumNameKey.distinction・要件13.4）は、説明の後に別に並べる。名前は呼び手が渡す
 //    （係の今の名前、無ければ設定の決まった名前＝SkyAlbumHomeViewModel.albumName）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
-//  - 「オンにする」は許可を求めない。押したら呼び手が係の setEnabled(true) を呼ぶ（許可の理由の画面はタスク15.2）
+//  - 「オンにする」は許可を求めない。押したら呼び手が係の setEnabled(true) を呼ぶ（未決定なら、係が needsPermission になり、
+//    最初の画面が許可の理由の画面〔SkyAlbumPermissionView・タスク15.2〕を出す）
 //
 
 import SwiftUI

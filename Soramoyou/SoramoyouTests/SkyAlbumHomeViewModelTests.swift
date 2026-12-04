@@ -3,11 +3,14 @@
 //  SoramoyouTests
 //
 //  空写真の自動アルバムの最初の画面の状態（SkyAlbumHomeViewModel）のテスト（Kiro sky-photo-auto-album タスク15.1 の後半・
-//  要件3.2・3.3・3.5・3.6・2026-12-04 の問2・問3）
+//  タスク15.2・要件3.2・3.3・3.5・3.6・4.1・4.2・4.4・4.6・4.7・4.9・4.10・2026-12-04 の問2・問3・2026-12-05 の問1）
 //
-//  - 台本は N 場面（N1〜N6）。偽物の写真ライブラリと記録で組んだ本物の係に、ViewModel を載せて流し、場面ごとに決めた
-//    項目を見て、期待と違った項目の破れを「場面・項目：期待と違う」で返す。本物では破れが空になることを見る
-//    （SkyRuleTable.holdProblems を通す）。期待は直に書く（本物と同じ計算で作らない）
+//  - 台本は N 場面（N1〜N14。N7〜N14 はタスク15.2 で足し、N2 の期待を理由の画面に直した）。偽物の写真ライブラリと記録で
+//    組んだ本物の係に、ViewModel を載せて流し、場面ごとに決めた項目を見て、期待と違った項目の破れを「場面・項目：期待と違う」で
+//    返す。本物では破れが空になることを見る（SkyRuleTable.holdProblems を通す）。期待は直に書く（本物と同じ計算で作らない）
+//  - 許可の表（タスク15.2）：P 行（P1〜P5）は、係の needsPermission(許可の状態) をどの画面にするか。C 行（C1〜C4）は、
+//    許可の画面の種類ごとの中身（題・文・操作）。N 場面は表示の種類だけを見るので、画面の中身（どの理由を出すか・
+//    設定アプリの操作や「続ける」を出すか）はこの表でだけ確かめる。期待は直に書く
 //  - 見るのは、表示（開いた直後・読みの途中・読み終えた後・操作の後）と名前・アルバムを読んだ回数・許可を求めた回数。
 //    表示は ViewModel の持ち物（@Published）を読む。係の変化が購読で届かないと、操作の後の表示が変わらずに赤になる
 //  - 「開いた直後」は open を呼んだ直後（主スレッドを手放す前）の表示。「読みの途中」は、開いたときの読みが終わっていないことを
@@ -16,9 +19,11 @@
 //  - 前提（N4）：スキャンを止めた後、係がスキャン中を写すまで待ってから ViewModel を作る（係の写しは流れの値より遅れて
 //    主スレッドに乗るため。タスク14.3 のテストの揺れの直しと同じ考え）。写せなければ「前提」の項目が赤になる
 //  - 陽性対照は SkyAlbumHomeViewModelPositiveControlTests（壊した ViewModel の写し）
-//  - 限り：画面（SwiftUI の body）・説明の並び・設定画面の区画は、このテストでは流れない（シミュレーターで見る）。
-//    off 以外の状態のうち、場面で通すのは idle・needsPermission(未決定)・scanning だけ（albumMissing・storeUnavailable・
-//    readyForInitialScan は、決め方の関数が off かどうかしか見ないので同じ道だが、流していない）
+//  - 限り：画面（SwiftUI の body）・説明の並び・設定画面の区画・「設定アプリを開く」で設定アプリが開くか・OS の許可の画面は、
+//    このテストでは流れない（シミュレーターで見る）。
+//    off 以外の状態のうち、場面で通すのは idle・needsPermission（未決定・限定・拒否・制限）・readyForInitialScan・scanning だけ
+//    （albumMissing・storeUnavailable は、決め方の関数で readyForInitialScan などと同じ枝〔仮の表示〕だが、流していない）。
+//    needsPermission(全写真) は係が出さないので、P5 の表だけで見る（場面では流れない）
 //
 
 import Foundation
@@ -39,6 +44,8 @@ protocol SkyAlbumHomeModelUnderTest: AnyObject {
     func open() -> Task<Void, Never>
     /// 「オンにする」
     func enable() async
+    /// 「続ける」（タスク15.2）
+    func continueToPermission() async
     /// 「オフにする」
     func disable() async
 }
@@ -64,6 +71,8 @@ enum SkyAlbumHomePreparation: Equatable {
 enum SkyAlbumHomeAction: Equatable {
     /// 「オンにする」
     case enable
+    /// 「続ける」（タスク15.2）
+    case continuePermission
     /// 「オフにする」
     case disable
 }
@@ -118,6 +127,8 @@ struct SkyAlbumHomeScene {
     let opens: Int
     /// 読み終えた後に流す操作
     let actions: [SkyAlbumHomeAction]
+    /// 全写真の許可を求めたときの答え（未決定のときだけ使う。既定は偽物と同じ全写真・タスク15.2）
+    var requestResult: SkyLibraryAuthorization = .authorized
     let expected: SkyAlbumHomeOutcome
 
     /// 破れの文に出す名前
@@ -155,12 +166,13 @@ enum SkyAlbumHomeScript {
                 albumReads: 0, permissionRequests: 0
             )
         ),
-        // N2（問2・要件3.5）説明で「オンにする」：仮の表示になる。許可は求めない（許可の理由の画面はタスク15.2）
+        // N2（要件3.5・4.1・タスク15.2 で期待を直した）未決定の端末で、説明で「オンにする」：許可の理由の画面になる。
+        // 許可はまだ求めない（求めるのは「続ける」だけ）
         SkyAlbumHomeScene(
             code: "N2", title: "説明でオンにする", authorization: .notDetermined, storeState: .initial, albumTitle: nil,
             preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.enable],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro, afterActions: [.provisional],
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro, afterActions: [.permission(.rationale)],
                 albumName: decidedTitle, albumReads: 0, permissionRequests: 0
             )
         ),
@@ -201,6 +213,88 @@ enum SkyAlbumHomeScript {
                 albumName: renamedTitle, albumReads: 1, permissionRequests: 0
             )
         ),
+        // N7〜N14 はタスク15.2（許可の画面）。N13 のほかは記録の無い端末で始めるので、開いたときは置き場が無く、
+        // off のまま説明になる（タスク15.1 の問7 の直しのまま）
+        // N7（要件4.1・4.2）オン→理由の画面で「続ける」→全写真を許可：仮の表示（初回スキャンの前）。求めたのは 1 回
+        SkyAlbumHomeScene(
+            code: "N7", title: "続けるで全写真を許可", authorization: .notDetermined, storeState: .initial,
+            albumTitle: nil, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.enable, .continuePermission],
+            requestResult: .authorized,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro,
+                afterActions: [.permission(.rationale), .provisional], albumName: decidedTitle, albumReads: 0,
+                permissionRequests: 1
+            )
+        ),
+        // N8（要件4.6・4.7）オン→「続ける」→限定を選ぶ：限定の画面。求めたのは 1 回
+        SkyAlbumHomeScene(
+            code: "N8", title: "続けるで限定を選ぶ", authorization: .notDetermined, storeState: .initial,
+            albumTitle: nil, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.enable, .continuePermission],
+            requestResult: .limited,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro,
+                afterActions: [.permission(.rationale), .permission(.limited)], albumName: decidedTitle, albumReads: 0,
+                permissionRequests: 1
+            )
+        ),
+        // N9（要件4.9）オン→「続ける」→許可しない：拒否の画面。求めたのは 1 回
+        SkyAlbumHomeScene(
+            code: "N9", title: "続けるで許可しない", authorization: .notDetermined, storeState: .initial,
+            albumTitle: nil, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.enable, .continuePermission],
+            requestResult: .denied,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro,
+                afterActions: [.permission(.rationale), .permission(.denied)], albumName: decidedTitle, albumReads: 0,
+                permissionRequests: 1
+            )
+        ),
+        // N10（要件4.6・4.7）限定の端末でオン：理由の画面を出さず限定の画面。求めない
+        SkyAlbumHomeScene(
+            code: "N10", title: "限定の端末でオンにする", authorization: .limited, storeState: .initial, albumTitle: nil,
+            preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.enable],
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro, afterActions: [.permission(.limited)],
+                albumName: decidedTitle, albumReads: 0, permissionRequests: 0
+            )
+        ),
+        // N11（要件4.9）拒否の端末でオン：拒否の画面。求めない
+        SkyAlbumHomeScene(
+            code: "N11", title: "拒否の端末でオンにする", authorization: .denied, storeState: .initial, albumTitle: nil,
+            preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.enable],
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro, afterActions: [.permission(.denied)],
+                albumName: decidedTitle, albumReads: 0, permissionRequests: 0
+            )
+        ),
+        // N12（要件4.10）制限の端末でオン：制限の画面。求めない
+        SkyAlbumHomeScene(
+            code: "N12", title: "制限の端末でオンにする", authorization: .restricted, storeState: .initial, albumTitle: nil,
+            preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.enable],
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro, afterActions: [.permission(.restricted)],
+                albumName: decidedTitle, albumReads: 0, permissionRequests: 0
+            )
+        ),
+        // N13（要件4.4・設計の「ON・未決定」）ON・未決定の端末で開く（プライバシーのリセットの後など）：読み終えたら理由の画面。
+        // 開いただけでは求めない。全写真でないので、開いたときにアルバムを読まない（名前は設定の決まった名前）
+        SkyAlbumHomeScene(
+            code: "N13", title: "ON・未決定の端末で開く", authorization: .notDetermined, storeState: OpenScript.onState,
+            albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [],
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .permission(.rationale), afterActions: [],
+                albumName: decidedTitle, albumReads: 0, permissionRequests: 0
+            )
+        ),
+        // N14（要件3.6・2026-12-05 の問1）理由の画面で「オフにする」：説明に戻る。求めない
+        SkyAlbumHomeScene(
+            code: "N14", title: "理由の画面でオフにする", authorization: .notDetermined, storeState: .initial,
+            albumTitle: nil, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.enable, .disable],
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro,
+                afterActions: [.permission(.rationale), .intro], albumName: decidedTitle, albumReads: 0,
+                permissionRequests: 0
+            )
+        ),
     ]
 
     /// 場面を順に流し、期待と違った項目の破れを、場面の順・項目の順に返す（空なら守れている）
@@ -238,6 +332,7 @@ enum SkyAlbumHomeScript {
     @MainActor
     private static func run(_ scene: SkyAlbumHomeScene, _ make: SkyAlbumHomeModelFactory) async -> SkyAlbumHomeOutcome {
         let library = FakeSkyLibrary(photos: Script.scanPhotos, authorization: scene.authorization)
+        library.requestResult = scene.requestResult
         if let title = scene.albumTitle {
             // 最初に作るアルバムは a01（見本の状態の行のアルバムの ID と同じ）
             library.makeAlbum(titled: title)
@@ -329,6 +424,8 @@ enum SkyAlbumHomeScript {
             switch action {
             case .enable:
                 await model.enable()
+            case .continuePermission:
+                await model.continueToPermission()
             case .disable:
                 await model.disable()
             }
@@ -373,15 +470,197 @@ enum SkyAlbumHomeScript {
     }
 }
 
+// MARK: - 許可の表（タスク15.2）
+
+/// 表示の決め方の形（係の状態と、開いたときの読みが終わったかを受け取る）
+typealias SkyAlbumHomeDisplayDecider = @MainActor (_ state: SkyAlbumFeatureState, _ hasLoaded: Bool)
+    -> SkyAlbumHomeViewModel.Display
+
+/// 許可の画面の中身の決め方の形
+typealias SkyAlbumHomeContentDecider = @MainActor (_ kind: SkyAlbumHomeViewModel.PermissionDisplay)
+    -> SkyAlbumHomeViewModel.PermissionContent
+
+/// P 行：係の needsPermission(許可の状態) を、どの画面にするか
+struct SkyAlbumHomePermissionDisplayRow {
+    let code: String
+    let title: String
+    let authorization: SkyLibraryAuthorization
+    let expected: SkyAlbumHomeViewModel.Display
+
+    /// 破れの文に出す名前
+    var label: String {
+        "\(code) \(title)"
+    }
+}
+
+/// C 行：許可の画面の種類ごとの中身
+struct SkyAlbumHomePermissionContentRow {
+    let code: String
+    let title: String
+    let kind: SkyAlbumHomeViewModel.PermissionDisplay
+    let expected: SkyAlbumHomeViewModel.PermissionContent
+
+    /// 破れの文に出す名前
+    var label: String {
+        "\(code) \(title)"
+    }
+}
+
+/// C 行で見る項目（破れの文に出す名前）
+enum SkyAlbumHomeContentItem: String, CaseIterable {
+    case title = "題"
+    case lines = "文"
+    case actions = "操作"
+}
+
+/// 許可の表（P 行・C 行と流し手・タスク15.2）
+enum SkyAlbumHomePermissionTable {
+    /// 本物の表示の決め方
+    static let realDisplay: SkyAlbumHomeDisplayDecider = { state, hasLoaded in
+        SkyAlbumHomeViewModel.decideDisplay(state: state, hasLoaded: hasLoaded)
+    }
+
+    /// 本物の中身の決め方
+    static let realContent: SkyAlbumHomeContentDecider = { kind in
+        SkyAlbumHomeViewModel.permissionContent(kind)
+    }
+
+    /// P 行（P1〜P5）。全写真（P5）は、係が needsPermission にしないので場面では流れない（来たら仮の表示）
+    static let displayRows: [SkyAlbumHomePermissionDisplayRow] = [
+        // P1（要件4.1）未決定 → 理由の画面
+        SkyAlbumHomePermissionDisplayRow(
+            code: "P1", title: "未決定", authorization: .notDetermined, expected: .permission(.rationale)
+        ),
+        // P2（要件4.6）限定 → 限定の画面
+        SkyAlbumHomePermissionDisplayRow(
+            code: "P2", title: "限定", authorization: .limited, expected: .permission(.limited)
+        ),
+        // P3（要件4.9）拒否 → 拒否の画面
+        SkyAlbumHomePermissionDisplayRow(
+            code: "P3", title: "拒否", authorization: .denied, expected: .permission(.denied)
+        ),
+        // P4（要件4.10）制限 → 制限の画面
+        SkyAlbumHomePermissionDisplayRow(
+            code: "P4", title: "制限", authorization: .restricted, expected: .permission(.restricted)
+        ),
+        // P5（安全側）全写真 → 仮の表示（許可の画面を出さない）
+        SkyAlbumHomePermissionDisplayRow(
+            code: "P5", title: "全写真", authorization: .authorized, expected: .provisional
+        ),
+    ]
+
+    /// C 行（C1〜C4）。4 つとも、最後に「オフにする」（2026-12-05 の問1）
+    static let contentRows: [SkyAlbumHomePermissionContentRow] = [
+        // C1（要件4.1・4.2・4.15）理由の画面：全写真が要る理由・「続ける」で許可の画面が出ること・ほかの機能は使えること。「続ける」
+        SkyAlbumHomePermissionContentRow(
+            code: "C1", title: "理由の画面", kind: .rationale,
+            expected: SkyAlbumHomeViewModel.PermissionContent(
+                title: .permissionRationaleTitle,
+                lines: [.explanation(.explainFullAccess), .text(.permissionNextHint), .text(.permissionOptionalNote)],
+                actions: [.continueToPermission, .disable]
+            )
+        ),
+        // C2（要件4.6・4.7）限定：使えない理由・設定アプリでの変え方。「設定アプリを開く」
+        SkyAlbumHomePermissionContentRow(
+            code: "C2", title: "限定の画面", kind: .limited,
+            expected: SkyAlbumHomeViewModel.PermissionContent(
+                title: .unavailableTitle,
+                lines: [.text(.limitedReason), .text(.settingsHowTo)],
+                actions: [.openSettings, .disable]
+            )
+        ),
+        // C3（要件4.9）拒否：使えない理由・設定アプリでの変え方。「設定アプリを開く」
+        SkyAlbumHomePermissionContentRow(
+            code: "C3", title: "拒否の画面", kind: .denied,
+            expected: SkyAlbumHomeViewModel.PermissionContent(
+                title: .unavailableTitle,
+                lines: [.text(.deniedReason), .text(.settingsHowTo)],
+                actions: [.openSettings, .disable]
+            )
+        ),
+        // C4（要件4.10）制限：制限されていることだけ。設定アプリの操作も「続ける」も出さない
+        SkyAlbumHomePermissionContentRow(
+            code: "C4", title: "制限の画面", kind: .restricted,
+            expected: SkyAlbumHomeViewModel.PermissionContent(
+                title: .unavailableTitle,
+                lines: [.text(.restrictedReason)],
+                actions: [.disable]
+            )
+        ),
+    ]
+
+    /// 表の行の名前（holdProblems に渡す）
+    static var labels: [String] {
+        displayRows.map(\.code) + contentRows.map(\.code)
+    }
+
+    /// C 行が許可の画面の種類を全部覆わないときの破れの文
+    static let uncoveredLine = "C 行が許可の画面の種類を全部覆わない"
+
+    /// 表を流し、期待と違った行・項目の破れを、P 行・C 行の順・項目の順に返す（空なら守れている）
+    /// - Parameters:
+    ///   - display: 表示の決め方（needsPermission を、読み終えた後として渡す。off 以外は読み終わりに左右されない）
+    ///   - content: 中身の決め方
+    @MainActor
+    static func problems(display: SkyAlbumHomeDisplayDecider, content: SkyAlbumHomeContentDecider) -> [String] {
+        var found: [String] = []
+        // C 行が種類を全部覆うか（種類を足して行を足し忘れると、足した種類の中身を確かめないまま緑になるため）
+        if Set(contentRows.map(\.kind)) != Set(SkyAlbumHomeViewModel.PermissionDisplay.allCases) {
+            found.append(uncoveredLine)
+        }
+        for row in displayRows where display(.needsPermission(row.authorization), true) != row.expected {
+            found.append(displayLine(row))
+        }
+        for row in contentRows {
+            let actual = content(row.kind)
+            for item in SkyAlbumHomeContentItem.allCases {
+                let differs = switch item {
+                case .title: actual.title != row.expected.title
+                case .lines: actual.lines != row.expected.lines
+                case .actions: actual.actions != row.expected.actions
+                }
+                if differs {
+                    found.append(contentLine(row, item))
+                }
+            }
+        }
+        return found
+    }
+
+    /// P 行の破れの文
+    static func displayLine(_ row: SkyAlbumHomePermissionDisplayRow) -> String {
+        "\(row.label)・表示：期待と違う"
+    }
+
+    /// C 行の破れの文
+    static func contentLine(_ row: SkyAlbumHomePermissionContentRow, _ item: SkyAlbumHomeContentItem) -> String {
+        "\(row.label)・\(item.rawValue)：期待と違う"
+    }
+}
+
 // MARK: - 本物の確かめ
 
 final class SkyAlbumHomeViewModelTests: XCTestCase {
-    /// N1〜N6：係が off で開いたときの読みを終えるまでは読み込み中、読み終えて off なら説明、off 以外なら待たずに仮の表示。
-    /// オンにすると仮の表示（許可は求めない）、オフにすると説明（読み込み中に戻らない）。開いたときの読みは 1 回だけ。
-    /// 名前は写真アプリでの今の名前、無ければ設定の決まった名前（2026-12-04 の問2・問3）
+    /// N1〜N14：係が off で開いたときの読みを終えるまでは読み込み中、読み終えて off なら説明、off 以外なら待たずに出す。
+    /// 未決定でオンにすると理由の画面（許可はまだ求めない）、「続ける」で 1 回だけ求め、答えの画面になる（全写真は仮の表示・
+    /// 限定・拒否はそれぞれの画面）。限定・拒否・制限の端末でオンにすると、それぞれの画面（求めない）。ON・未決定の端末で開くと
+    /// 理由の画面（求めない）。オフにすると説明（読み込み中に戻らない）。開いたときの読みは 1 回だけ。
+    /// 名前は写真アプリでの今の名前、無ければ設定の決まった名前（2026-12-04 の問2・問3・タスク15.2）
     func testHomeScriptHolds() async {
         let scenes = SkyAlbumHomeScript.allScenes
         let problems = await SkyAlbumHomeScript.problems(scenes, SkyAlbumHomeScript.real)
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// P1〜P5・C1〜C4（タスク15.2）：needsPermission の許可の状態ごとの画面（全写真は仮の表示）と、
+    /// 許可の画面の種類ごとの題・文・操作（制限は設定アプリの操作も「続ける」も出さない）
+    func testPermissionTableHolds() async {
+        let problems = await SkyAlbumHomePermissionTable.problems(
+            display: SkyAlbumHomePermissionTable.realDisplay,
+            content: SkyAlbumHomePermissionTable.realContent
+        )
+        XCTAssertEqual(
+            SkyRuleTable.holdProblems(labels: SkyAlbumHomePermissionTable.labels, problems: problems), []
+        )
     }
 }

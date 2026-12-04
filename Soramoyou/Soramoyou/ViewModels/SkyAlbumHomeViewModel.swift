@@ -2,12 +2,21 @@
 //  SkyAlbumHomeViewModel.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの最初の画面の状態（Kiro sky-photo-auto-album タスク15.1 の後半・要件3.2・3.3）
+//  空写真の自動アルバムの最初の画面の状態（Kiro sky-photo-auto-album タスク15.1 の後半・タスク15.2・要件3.2・3.3・4.1・4.2・4.6・4.7・4.9・4.10）
 //
-//  - 画面に出すものは 3 つ：読み込み中・説明の画面・仮の表示（Display）
+//  - 画面に出すものは 4 つ：読み込み中・説明の画面・許可の画面・仮の表示（Display）
 //    - 読み込み中：係がまだ off で、この画面が開いたときの読みを終えていない間（2026-12-04 の問3 で利用者が決めた）
 //    - 説明の画面：読み終えて off のとき（ON の操作より先に説明を出す・要件3.3。既定は OFF・要件3.2）
-//    - 仮の表示：係が off 以外のとき。15.2・15.3 で置き換える（問2 で利用者が決めた）
+//    - 許可の画面：係が needsPermission のとき（タスク15.2）。未決定は理由の画面（OS の許可の画面の前に理由を出し、
+//      「続ける」でだけ求める・要件4.1・4.2）、限定・拒否・制限はそれぞれの使えない画面（要件4.6・4.7・4.9・4.10）。
+//      全写真は係の決め方では needsPermission にならないので、来たら仮の表示にする（安全側）
+//    - 仮の表示：係がほかの off 以外のとき。15.3 で置き換える（問2 で利用者が決めた）
+//  - 許可の画面の中身（題・並べる文・操作）は、入出力の無い関数（permissionContent）で決める。画面は返った値を順に並べるだけ
+//    （どの理由を出すか・設定アプリの操作を出すか・「続ける」を出すかを、表のテストと陽性対照で確かめるため。
+//    制限はシミュレーターで作れない見込みなので、ここでしか確かめられない・タスク15.2 の案）
+//  - 許可の画面 4 つとも、下に「オフにする」を置く（2026-12-05 の問1 で利用者が決めた）
+//  - 「続ける」は係の requestPermissionFromExplanation を呼ぶだけ（求めるかは係が決める＝ON・未決定のときだけ・タスク14.2）。
+//    設定アプリから戻ったときに表示を今に合わせるのは、タスク16.2 の復帰の処理（2026-12-05 の問2 で利用者が決めた）
 //  - 係がもう off 以外を持っていれば、読みの終わりを待たずに出す（問3。開いたときの読みは走っているスキャンの後ろに並び、
 //    スキャンは温度の一時停止で終わりが無いこともあるので、待って表示を止めない＝タスク14.3・14.4 の申し送り）
 //  - 開いたときは係の refreshOnOpen を 1 回だけ呼ぶ（タスク14.4 の申し送り。この ViewModel が生きている間に 1 回）
@@ -23,7 +32,7 @@
 import Combine
 import Foundation
 
-/// 空写真の自動アルバムの最初の画面の状態（タスク15.1）
+/// 空写真の自動アルバムの最初の画面の状態（タスク15.1・タスク15.2）
 @MainActor
 final class SkyAlbumHomeViewModel: ObservableObject {
     // MARK: - Types
@@ -34,8 +43,50 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case loading
         /// 説明の画面（読み終えて off）
         case intro
-        /// 仮の表示（係が off 以外。15.2・15.3 で置き換える）
+        /// 許可の画面（係が needsPermission・タスク15.2）
+        case permission(PermissionDisplay)
+        /// 仮の表示（係がほかの off 以外。15.3 で置き換える）
         case provisional
+    }
+
+    /// 許可の画面の種類（タスク15.2）
+    enum PermissionDisplay: Equatable, CaseIterable {
+        /// 未決定：全写真の許可が要る理由と「続ける」（要件4.1・4.2）
+        case rationale
+        /// 限定：使えない理由と、設定アプリでの変え方・設定アプリへの操作（要件4.6・4.7）
+        case limited
+        /// 拒否：使えないことと、設定アプリでの変え方・設定アプリへの操作（要件4.9）
+        case denied
+        /// 制限：端末の設定で制限されていること。設定アプリの操作も「続ける」も出さない（要件4.10）
+        case restricted
+    }
+
+    /// 許可の画面に並べる文（文言のキーの文か、説明の文）
+    enum PermissionLine: Hashable {
+        /// 名前を含まない文（SkyAlbumCopy.text(_ key:)）
+        case text(SkyAlbumCopy.Key)
+        /// 説明の文（SkyAlbumCopy.text(_ item:)。理由の画面の本文は説明の explainFullAccess を使う・設計の文言の節）
+        case explanation(SkyAlbumCopy.Explanation)
+    }
+
+    /// 許可の画面の操作
+    enum PermissionAction: Hashable {
+        /// 「続ける」（全写真の許可を求める。求めるかは係が決める）
+        case continueToPermission
+        /// 「設定アプリを開く」
+        case openSettings
+        /// 「オフにする」（2026-12-05 の問1）
+        case disable
+    }
+
+    /// 許可の画面の中身（画面はこの順に並べる）
+    struct PermissionContent: Equatable {
+        /// 題のキー
+        let title: SkyAlbumCopy.Key
+        /// 題の下に並べる文（この順）
+        let lines: [PermissionLine]
+        /// 文の下に並べる操作（この順）
+        let actions: [PermissionAction]
     }
 
     // MARK: - Properties
@@ -117,12 +168,20 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         return task
     }
 
-    /// 説明の画面の「オンにする」（要件3.5。許可は求めない。許可の理由の画面はタスク15.2）
+    /// 説明の画面の「オンにする」（要件3.5。許可は求めない。未決定なら、係が needsPermission になって理由の画面が出る）
     func enable() async {
         await coordinator.setEnabled(true)
     }
 
-    /// 仮の表示の「オフにする」（要件3.6・3.7。何も消さない）
+    /// 許可の理由の画面の「続ける」（要件4.2・タスク15.2）
+    ///
+    /// 係の requestPermissionFromExplanation を呼ぶだけ。求めるのは、係が列の中で ON・未決定を確かめたときだけ
+    /// （要件4.3・4.10）。答えは係の状態の変化として届き、購読で表示が変わる
+    func continueToPermission() async {
+        await coordinator.requestPermissionFromExplanation()
+    }
+
+    /// 許可の画面・仮の表示の「オフにする」（要件3.6・3.7。何も消さない）
     func disable() async {
         await coordinator.setEnabled(false)
     }
@@ -133,12 +192,76 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// - Parameters:
     ///   - state: 係の状態
     ///   - hasLoaded: 開いたときの読みが終わったか
-    /// - Returns: off 以外なら仮の表示（待たない）、off で読み終えていれば説明、まだなら読み込み中
+    /// - Returns: off で読み終えていれば説明、まだなら読み込み中。needsPermission なら許可の画面（全写真なら仮の表示）。
+    ///   ほかの off 以外は仮の表示。off 以外は待たない（問3）
     static func decideDisplay(state: SkyAlbumFeatureState, hasLoaded: Bool) -> Display {
-        guard state == .off else {
+        // default を書かない（状態の種類が増えたら、ここが組めなくなる＝出すものを決める合図）
+        switch state {
+        case .off:
+            return hasLoaded ? .intro : .loading
+        case let .needsPermission(authorization):
+            // 全写真は係の決め方では来ない（来たら、ほかの off 以外と同じ仮の表示にする＝安全側）
+            guard let kind = permissionDisplay(for: authorization) else {
+                return .provisional
+            }
+            return .permission(kind)
+        case .readyForInitialScan, .scanning, .idle, .albumMissing, .storeUnavailable:
+            // 操作と件数の画面はタスク15.3 で置き換える
             return .provisional
         }
-        return hasLoaded ? .intro : .loading
+    }
+
+    /// 許可の状態から、許可の画面の種類を決める（タスク15.2）
+    /// - Parameter authorization: 全写真（読み書き）の許可の今の状態
+    /// - Returns: 許可の画面の種類。全写真は nil（許可の画面を出さない）
+    static func permissionDisplay(for authorization: SkyLibraryAuthorization) -> PermissionDisplay? {
+        // default を書かない（許可の種類が増えたら、ここが組めなくなる）
+        switch authorization {
+        case .notDetermined: .rationale
+        case .limited: .limited
+        case .denied: .denied
+        case .restricted: .restricted
+        case .authorized: nil
+        }
+    }
+
+    /// 許可の画面の中身を決める（タスク15.2。画面はこの順に並べるだけ）
+    ///
+    /// - 理由の画面：本文は説明の explainFullAccess（設計の文言の節）、「続ける」を押すと OS の許可の画面が出ること（要件4.1・4.2）、
+    ///   許可しなくてもほかの機能は使えること（要件4.15）。操作は「続ける」
+    /// - 限定・拒否：使えない理由と、設定アプリでの変え方（要件4.6・4.7・4.9）。操作は「設定アプリを開く」
+    /// - 制限：制限されていることだけ（要件4.10。設定アプリの操作も「続ける」も出さない＝文言の型の restrictedReason の注釈）
+    /// - 4 つとも、最後に「オフにする」（2026-12-05 の問1）
+    /// - Parameter kind: 許可の画面の種類
+    /// - Returns: 題・文・操作
+    static func permissionContent(_ kind: PermissionDisplay) -> PermissionContent {
+        // default を書かない（種類が増えたら、ここが組めなくなる）
+        switch kind {
+        case .rationale:
+            PermissionContent(
+                title: .permissionRationaleTitle,
+                lines: [.explanation(.explainFullAccess), .text(.permissionNextHint), .text(.permissionOptionalNote)],
+                actions: [.continueToPermission, .disable]
+            )
+        case .limited:
+            PermissionContent(
+                title: .unavailableTitle,
+                lines: [.text(.limitedReason), .text(.settingsHowTo)],
+                actions: [.openSettings, .disable]
+            )
+        case .denied:
+            PermissionContent(
+                title: .unavailableTitle,
+                lines: [.text(.deniedReason), .text(.settingsHowTo)],
+                actions: [.openSettings, .disable]
+            )
+        case .restricted:
+            PermissionContent(
+                title: .unavailableTitle,
+                lines: [.text(.restrictedReason)],
+                actions: [.disable]
+            )
+        }
     }
 
     /// 名前の文に渡す名前を決める
