@@ -58,7 +58,11 @@ struct ImagePicker: UIViewControllerRepresentable {
         // PHPhotoLibrary.shared() を渡すことで `result.assetIdentifier` が取得できる。
         // これがないと PHAsset を解決できず、写真Appで編集済みバッジが表示できない。
         var configuration = PHPickerConfiguration(photoLibrary: .shared())
-        configuration.filter = .images
+        // 写真に加えてパノラマも一覧に並べる。`.images` だけだと、写真アプリで「パノラマ」に
+        // 分類された写真が一覧に出てこなかった（2026-12-04 利用者の iPhone で確認。
+        // メモアプリの写真選択には並ぶのに、そらもようの一覧には無かった）。
+        // `.images` が本当はパノラマを含んでいても、足すだけなので何も減らない。
+        configuration.filter = .any(of: [.images, .panoramas])
         configuration.selectionLimit = maxSelectionCount
         configuration.preferredAssetRepresentationMode = .current
 

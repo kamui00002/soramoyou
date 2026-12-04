@@ -31,8 +31,9 @@ struct SoratomoPhotoPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PHPickerViewController {
         // 写真ライブラリを渡さない形。選んだ写真だけがアプリに渡り、ライブラリへのアクセス権は要らない
         var configuration = PHPickerConfiguration()
-        // 写真だけ（動画は選べない）
-        configuration.filter = .images
+        // 写真とパノラマだけ（動画は選べない）。`.images` だけだと、写真アプリで「パノラマ」に
+        // 分類された写真が一覧に出てこなかった（2026-12-04 投稿の写真選択で利用者が確認・同じ設定なのでこちらも直す）
+        configuration.filter = .any(of: [.images, .panoramas])
         // 1 枚だけ（要件 6.1）
         configuration.selectionLimit = 1
         // 保存されている形のまま受け取る（`.automatic` だと HEIC が JPEG などに変換されることがあり、元のバイト列でなくなる）
