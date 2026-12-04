@@ -67,6 +67,12 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     func recreateAlbum() async -> SkyAlbumError?
     /// 追加の確定（タスク14.5）
     func apply(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice?) async -> SkyApplyOutcome
+    /// アルバムから外す（タスク14.5 の後半）。画面が失敗を出すためのエラーを返す
+    func removeFromAlbum(_ id: SkyPhotoID) async -> SkyAlbumError?
+    /// 除外の取り消し（タスク14.5 の後半）。画面が失敗を出すためのエラーを返す
+    func restoreExclusion(_ id: SkyPhotoID) async -> SkyAlbumError?
+    /// 記録の消去（タスク14.5 の後半）。画面が失敗を出すためのエラーを返す
+    func eraseRecords() async -> SkyAlbumError?
 }
 
 extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {}

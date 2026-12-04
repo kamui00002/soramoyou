@@ -75,6 +75,15 @@
 //  - 作ったが、まだ sky_album_applied で「作った」と送っていないアルバムの ID をメモリに覚える（初めての確定で作ったとき・
 //    作り直しで記録と違う ID が返ったとき）。その ID のアルバムへの確定を送れたら外す。アプリを閉じると忘れる
 //
+//  タスク14.5（後半＝アルバムから外す・除外の取り消し・記録の消去）で足したこと：
+//  - アルバムから外す（removeFromAlbum）と除外の取り消し（restoreExclusion）は、確定と同じくスキャン中は列に並べずにすぐ返す。
+//    外すのは出口の外す口を通し（窓と除外の記録を 1 回で書く）、外せたら sky_album_removed（source=in_app）を送る。
+//    取り消しは記録だけの操作で、許可を見ず、判定によらず戻す（利用者の決定）
+//  - 記録の消去（eraseRecords）は、OFF と同じく列に並ぶ前にスキャンを止める。消せたら覚え（名前・最後の回・消えた覚え・
+//    まだ送っていない作った ID）を全部消し、読まずに off にする（消去の後は OFF に戻す・利用者の決定）。
+//    読めない記録を消したときは sky_album_error（store_unreadable）を 1 回送る（利用者の決定）
+//  - ログの行の件数：係が最初に読む状態の行の失敗は 0（確定と同じ）。外す・取り消しのその後の失敗は 1（その写真）。消去は 0
+//
 
 import Combine
 import Foundation
@@ -176,7 +185,7 @@ enum SkyApplyOutcome: Equatable, Sendable {
 
 /// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰、
 /// タスク14.3 のスキャンの開始と画面を離れたとき、タスク14.4 の画面を開いたときの比較とアルバムが消えたとき、
-/// タスク14.5 の追加の確定とログの行）
+/// タスク14.5 の追加の確定とログの行・アルバムから外す・除外の取り消し・記録の消去）
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
     // MARK: - Properties
@@ -185,11 +194,12 @@ final class SkyAlbumCoordinator: ObservableObject {
     @Published private(set) var state: SkyAlbumFeatureState = .off
 
     /// 最後に走り終えた回の、最後の進み具合（タスク14.3）。終わった・中断・止まった理由を画面が出すため。
-    /// 次の回を始めたときと、OFF を保存できたときに消す。記録には残さない（アプリを閉じると消える）
+    /// 次の回を始めたときと、OFF を保存できたとき・記録を消せたとき（タスク14.5）に消す。記録には残さない（アプリを閉じると消える）
     @Published private(set) var lastScan: SkyScanProgress?
 
     /// 写真アプリでの専用アルバムの今の名前（要件8.13・タスク14.4）。作った直後は nil（まだ読んでいない）。
-    /// 比べてアルバムを読めたとき・作り直したときに入れ、消えたと分かったときに nil にする。ほかでは変えない
+    /// 比べてアルバムを読めたとき・作り直したとき・確定で決めたときに入れ、消えたと分かったとき・記録を消せたとき（タスク14.5）に
+    /// nil にする。ほかでは変えない
     @Published private(set) var albumTitle: String?
 
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
@@ -486,6 +496,69 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         return await enqueueReturning {
             await self.applyInQueue(choices, albumChoice: albumChoice)
+        }
+    }
+
+    // MARK: - 外す・除外の取り消し・記録の消去（タスク14.5 の後半）
+
+    /// 追加済みの写真を、本機能の画面から専用アルバムの外へ出す（要件9.2・9.3）。列に並べて、終わるまで待つ
+    ///
+    /// - スキャン中（並べてから走り終えるまで）は、列に並べずにすぐ nil を返す（確定と同じ。画面はスキャン中にボタンを出さない前提）
+    /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして送る（ログの行は 0 件）。OFF なら何もしない。
+    ///   全写真でないなら外さない（始める前から無い許可なので送らない）
+    /// - 出口の外す口（removeFromAlbum）を呼ぶ。外して記録に書けたら sky_album_removed（count=1・source=in_app）を送る。
+    ///   追加済みでなかったら何もしない
+    /// - 失敗は確定と同じ写し方（記録の失敗は storeUnavailable にして送る／記録のアルバムが消えた → 覚えて albumMissing にして送る／
+    ///   写真ライブラリの側の失敗 → 表示を今に合わせて送る／取り消し → 送らない）。ログの行の件数は 1（その写真）
+    /// - Parameter id: 外す写真
+    /// - Returns: 画面が失敗を出すためのエラー（nil＝外した・何もしなかった）
+    func removeFromAlbum(_ id: SkyPhotoID) async -> SkyAlbumError? {
+        guard !scanInFlight else {
+            return nil
+        }
+        return await enqueueReturning {
+            await self.removeInQueue(id)
+        }
+    }
+
+    /// 除外を取り消し、その写真を確認待ちの候補に戻す（要件9.12・R10）。列に並べて、終わるまで待つ
+    ///
+    /// - スキャン中は、列に並べずにすぐ nil を返す
+    /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして送る（ログの行は 0 件）。OFF なら何もしない。
+    ///   許可は見ない（記録だけの操作のため）
+    /// - その写真の記録を読み、除外なら判定によらず戻して 1 回で書く（14.5 の案の問3 で利用者が決めた。非該当や未処理に
+    ///   判定し直された除外は、戻すとどの一覧にも出なくなる。取り消しの前に一言出すかはタスク15.8）。除外でない・記録が無いなら何もしない
+    /// - 読めない・書けないときは storeUnavailable にして送る（ログの行は 1 件）。計測のイベントは無い（計測の表に無い）
+    /// - Parameter id: 取り消す写真
+    /// - Returns: 画面が失敗を出すためのエラー（nil＝戻した・何もしなかった）
+    func restoreExclusion(_ id: SkyPhotoID) async -> SkyAlbumError? {
+        guard !scanInFlight else {
+            return nil
+        }
+        return await enqueueReturning {
+            await self.restoreInQueue(id)
+        }
+    }
+
+    /// 記録・専用アルバムの ID・変更履歴の印を消す（要件3.8・3.9。退会のときもタスク14.6 から呼ぶ）。列に並べて、終わるまで待つ
+    ///
+    /// - OFF と同じく、列に並ぶ前に世代を進めてスキャンを止める（温度の一時停止で終わらないスキャンの後ろで待たないため）
+    /// - 列の中では、置き場が無ければ開かずに、覚え（名前・最後の回・消えた覚え・まだ送っていない作った ID）を消して off にする
+    /// - 置き場があれば、状態の行を読み、読めたら件数も読む（読めない記録かを知るためだけ。読めなくても止めない＝P9 の逃げ道）。
+    ///   件数も読むのは、状態の行は読めるが 1 行だけ戻せない記録を見分けるため（画面はその記録で件数の読みから storeUnavailable になる）
+    /// - 消せなければ storeUnavailable にして送る（ログの行は 0 件）
+    /// - 消せたら、覚えを全部消し、読まずに off にする（読むと置き場ができる。消去の後は OFF に戻す＝14.5 の案の問2 で利用者が決めた）。
+    ///   状態の行か件数が読めない記録だったら、sky_album_error（store_unreadable）を 1 回送る（問4 で利用者が決めた）。
+    ///   sky_album_enabled_changed は送らない（利用者が切り替えたのではない）
+    /// - ON・OFF も許可も見ない（OFF の間・退会のときも消す）。専用アルバムと写真ライブラリの写真には触れない（要件3.9）
+    /// - Returns: 画面が失敗を出すためのエラー（nil＝消した・置き場が無かった）
+    func eraseRecords() async -> SkyAlbumError? {
+        // 最初の await の前に世代を進める（並んでいるスキャンが、始める前にこれを見る）
+        requestStop(.stop)
+        // 走っていなければ何もしない（スキャンの決め事）
+        await scanner.stop()
+        return await enqueueReturning {
+            await self.eraseInQueue()
         }
     }
 
@@ -885,16 +958,16 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
     }
 
-    /// 確定の途中の失敗を写す（列の中で呼ぶ・タスク14.5）
+    /// 確定の途中の失敗と、アルバムから外す操作の失敗を写す（列の中で呼ぶ・タスク14.5）
     ///
     /// - 記録の失敗（読めない・書けない・空き容量の不足）：storeUnavailable にして送る
-    /// - アルバムが消えた：渡そうとしたアルバムがあれば、その ID を覚えて名前を消す。表示を今に合わせて送る
+    /// - アルバムが消えた：渡そうとした（外そうとした）アルバムがあれば、その ID を覚えて名前を消す。表示を今に合わせて送る
     /// - 写真ライブラリの側の失敗（許可の不足・変更履歴・取り出し・作る・加える・外す）：記録は無事なので、表示を今に合わせて送る
     /// - 取り消し：表示を今に合わせ、送らない
     /// - Parameters:
     ///   - failure: 止まった理由
     ///   - count: ログの行の件数
-    ///   - albumID: 渡そうとした専用アルバムの ID（渡す段の失敗だけ。消えたときに覚える）
+    ///   - albumID: 渡そうとした専用アルバムの ID（渡す段の失敗と、外す操作では記録の ID。消えたときに覚える）
     private func reportApplyFailure(_ failure: SkyAlbumError, count: Int, deliveringTo albumID: SkyAlbumID?) async {
         switch failure {
         case .storeUnreadable, .saveFailed, .storageFull:
@@ -913,6 +986,132 @@ final class SkyAlbumCoordinator: ObservableObject {
         case .cancelled:
             await refresh(stored: readState())
         }
+    }
+
+    /// アルバムから外す本体（列の中で呼ぶ・タスク14.5）
+    /// - Returns: 画面が失敗を出すためのエラー（nil なら出さない）
+    private func removeInQueue(_ id: SkyPhotoID) async -> SkyAlbumError? {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録では外さない（P9）。写真に関係しない段の失敗なので、ログの行の件数は 0（確定と同じ）
+            fail(error)
+            return error
+        }
+        guard stored.settings.isEnabled else {
+            // OFF の間は外さない（画面に外すボタンが無い前提。失敗の表示は要らない）
+            await refresh(stored: .success(stored))
+            return nil
+        }
+        let authorization = permission.currentStatus()
+        guard authorization == .authorized else {
+            // 始める前から許可が無い：外さず、送らない（許可の案内へ）
+            await refresh(stored: .success(stored))
+            return .permissionInsufficient(authorization)
+        }
+        do {
+            guard try await exit.removeFromAlbum(id) else {
+                // 追加済みでなかった：何もしない
+                await refresh(stored: .success(stored))
+                return nil
+            }
+            logEvent(.removed(count: 1, source: .inApp))
+            await refresh(stored: readState())
+            return nil
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .cancelled
+            // 確定と同じ写し方。消えたのは記録のアルバムなので、記録の ID を覚える（ログの行の件数は、外そうとした 1 枚）
+            await reportApplyFailure(failure, count: 1, deliveringTo: stored.albumID)
+            return failure
+        }
+    }
+
+    /// 除外の取り消しの本体（列の中で呼ぶ・タスク14.5）
+    /// - Returns: 画面が失敗を出すためのエラー（nil なら出さない）
+    private func restoreInQueue(_ id: SkyPhotoID) async -> SkyAlbumError? {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録では書かない（P9）。ログの行の件数は 0（確定と同じ）
+            fail(error)
+            return error
+        }
+        guard stored.settings.isEnabled else {
+            await refresh(stored: .success(stored))
+            return nil
+        }
+        let record: SkyPhotoRecord?
+        do {
+            record = try await store.records(.ids([id])).first
+        } catch {
+            let failure = Self.featureError(error, otherwise: .storeUnreadable)
+            // その写真の記録の読みの失敗なので、ログの行の件数は 1
+            fail(failure, count: 1)
+            return failure
+        }
+        // 除外だけを戻す（判定によらず戻す・問3）。除外でない・記録が無いなら何もしない
+        guard let record, record.membership == .excluded else {
+            await refresh(stored: .success(stored))
+            return nil
+        }
+        do {
+            try await store.commit(SkyRecordBatch(upserts: [SkyAlbumRules.restore(record, at: now())]))
+        } catch {
+            let failure = Self.featureError(error, otherwise: .saveFailed)
+            fail(failure, count: 1)
+            return failure
+        }
+        await refresh(stored: .success(stored))
+        return nil
+    }
+
+    /// 記録の消去の本体（列の中で呼ぶ・タスク14.5）
+    /// - Returns: 画面が失敗を出すためのエラー（nil なら出さない）
+    private func eraseInQueue() async -> SkyAlbumError? {
+        // 使ったことのない端末では開かない（読むだけでも置き場ができるため）。覚えだけ消して off にする
+        guard await store.storeExists() else {
+            forgetAfterErase()
+            return nil
+        }
+        // 読めない記録かを知るためだけに読む（読めなくても消す＝P9 の逃げ道。消した後の送り分けに使う）
+        var unreadable = false
+        switch await readState() {
+        case .success:
+            do {
+                _ = try await store.counts()
+            } catch {
+                unreadable = Self.featureError(error, otherwise: .storeUnreadable) == .storeUnreadable
+            }
+        case let .failure(error):
+            unreadable = error == .storeUnreadable
+        }
+        do {
+            try await store.eraseAll()
+        } catch {
+            // 消せなければ記録は前のまま（覚えも消さない）。写真に関係しない失敗なので、ログの行の件数は 0
+            let failure = Self.featureError(error, otherwise: .saveFailed)
+            fail(failure)
+            return failure
+        }
+        forgetAfterErase()
+        if unreadable {
+            // 読めない記録を消した人も数える（問4）。表示は off のまま（fail を通さない）
+            sendError(.storeUnreadable)
+        }
+        return nil
+    }
+
+    /// 消去の後に、係の覚えを全部消して off にする（状態の行を読まない＝読むと置き場ができるため）
+    private func forgetAfterErase() {
+        lastScan = nil
+        albumTitle = nil
+        missingAlbumID = nil
+        unannouncedCreatedAlbumID = nil
+        state = .off
     }
 
     /// 復帰の確かめ直しの本体（列の中で呼ぶ）

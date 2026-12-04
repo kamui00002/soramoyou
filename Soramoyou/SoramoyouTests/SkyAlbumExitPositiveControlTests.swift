@@ -3,17 +3,20 @@
 //  SoramoyouTests
 //
 //  空写真の自動アルバムの出口（専用アルバムの準備・同じ名前のアルバムの扱い・確かめた写真を渡す部分・
-//  消えた後の作り直しと改名・出口に渡す名前）の陽性対照（Kiro sky-photo-auto-album タスク12.1〜タスク12.4・要件16.11）
+//  消えた後の作り直しと改名・出口に渡す名前・アルバムから外す部分）の陽性対照
+//  （Kiro sky-photo-auto-album タスク12.1〜タスク12.4・タスク14.5・要件16.11）
 //
 //  - 出口を 1 か所だけ壊した作り（FlawedAlbumExit）を、本物と同じ台本（SkyAlbumExitTests の SkyAlbumExitScript）の
-//    全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面 → 名前を違えた場面の順）に流す
+//    全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面 → 名前を違えた場面 →
+//    外す場面の順）に流す
 //  - 見つけた破れが、壊した所の分とぴったり同じで、本物の確かめ（破れが空）が XCTExpectFailure の中で赤になることを見る
 //    （SkyRuleTable.assertFlawCaught）。期待の破れ（赤のマス）は、流す前に場面から手で決めた
 //  - 壊した作りはこのファイルの中だけに置く（出荷版に切り替えの旗を置かない）
 //  - 準備と受け方を壊した作り（1〜26）は、渡す口と作り直しを本物と同じに動かす（渡す口と作り直しは、準備と受け方の
 //    壊した読み方・書き方を通さない）。渡す口を壊した作り（27〜54・69）は、準備と受け方と作り直しを本物と同じに動かす。
 //    作り直しを壊した作り（55〜77。69 を除く）は、作り直しの中だけを壊す。出口に渡す名前を壊した作り（78）は、
-//    組むときに渡された名前を捨てるだけで、どの口も本物と同じ決め方をする。受け方で名前を見直す作り（79）は、受け方の中だけを壊す
+//    組むときに渡された名前を捨てるだけで、どの口も本物と同じ決め方をする。受け方で名前を見直す作り（79）は、受け方の中だけを壊す。
+//    アルバムから外す口を壊した作り（80〜98・タスク14.5）は、外す口の中だけを壊す
 //  - タスク12.3 で足した作り直しの続きの場面（C12・C15 は準備、C13 は渡す手で終わる）と改名の場面（N1 は渡す手）は、
 //    準備や渡す口を壊した作り（3・4・5・6・7・12・29・38・39・40・42・43・46）でも赤になるので、その分を期待に足した
 //  - タスク12.4 で足した名前を違えた場面（T1〜T3）は、写し元（P7・R1・C10）の名前だけを差し替えた場面なので、
@@ -21,10 +24,19 @@
 //    （壊した出口と偽物は設定の名前を直に読まず、偽物の名前探しは文字列の一致なので、名前を差し替えても決め方は変わらない）
 //  - タスク12.4 で足した受け方の改名の場面（N2・N3）は、受け方を壊した作り（17・22・24・25・26）でも赤になるので、
 //    その分を期待に足した（流す前に、壊した出口の流れを場面ごとにたどって決めた）
-//  - 赤の無いマス（177 マス中 3）：R5・R6 の記録（作れないと書く ID が無いので、当てはまる作りが無い）／
+//  - タスク14.5 で足した外す場面（M1〜M17）は、外す口だけを呼ぶ。壊した出口の外す口は本物のそのままの写しで、記録の状態を
+//    load() を通さずに読み、壊した所 1〜79 の旗を見ない（名前を読むのも 90 の中だけ）ので、1〜79 の作りでは M 場面は赤にならない。
+//    80〜98 の作りは外す口の中だけを壊すので、前からの場面（P・R・D・C・N・T）は外す口を呼ばず、赤にならない
+//    （流す前に、両方を場面ごとにたどって決めた）
+//  - 赤の無いマス（228 マス中 9）：R5・R6 の記録（作れないと書く ID が無いので、当てはまる作りが無い）／
 //    R1 の結果（返すのは窓口が返した ID・決まった名前・空の中身だけで、ここを変える作りは呼び出しと記録の方で赤になる。
-//    名前の部分は、写しの T2 の結果が 78 で赤になる）。渡す場面（D1〜D15）の 45 マスと、作り直しの場面（C1〜C15）・
-//    改名の場面（N1〜N3）の 54 マスと、名前を違えた場面（T1〜T3）の 9 マスは、どれも少なくとも 1 つの作りで赤になる
+//    名前の部分は、写しの T2 の結果が 78 で赤になる）／M1・M17 の結果（外せて書けたときに返すのは true だけで、ここを変える作りを
+//    置いていない。外せなかったとする 98 は、前後が同じ印の窓になる M13 でだけ赤になる）／M7 の記録（許可が足りないときに
+//    記録を書く作り〔10・75 の写し〕を置いていない）／M14 の呼び出し・M15 の呼び出しと記録（状態や記録が読めないときに
+//    ライブラリを呼ぶ・記録を書く作りを置いていない。94 は初期値で書き直すが呼び出しは本物と同じ、95 は何も呼ばず書かずに false を返す）。
+//    どれも陽性対照が無いので、検証済みとは言わない。渡す場面（D1〜D15）の 45 マスと、作り直しの場面（C1〜C15）・
+//    改名の場面（N1〜N3）の 54 マスと、名前を違えた場面（T1〜T3）の 9 マスと、外す場面（M1〜M17）のほかの 45 マスは、
+//    どれも少なくとも 1 つの作りで赤になる
 //
 
 import Foundation
@@ -1160,6 +1172,272 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
             "受け方で名前が違えば「アルバムが無い」にする作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - アルバムから外す口（removeFromAlbum）を壊した作り（タスク14.5）
+
+    /// 陽性対照 80（要件9.2：外した写真は除外として記録に残す）：外して記録を除外にしない作りでは赤になる
+    ///
+    /// M9 は書くもの（除外の記録・窓）が無くなるので書かない。M16 は、1 回目の後も記録が追加済みのままなので、
+    /// 2 回目もアルバムを読んで外し（t3→t4 の窓を足し）、true を返す
+    func testPositiveControl80ExclusionSkippedOnRemoveFails() async {
+        let problems = await Self.problems(.exclusionSkippedOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("M1", [.record]),
+                ("M9", [.record]),
+                ("M13", [.record]),
+                ("M16", Self.everyItem),
+                ("M17", [.record])
+            ),
+            "外して記録を除外にしない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 81（要件10.11：書き込みの窓を残す）：外したときの窓を状態に足さない作りでは赤になる
+    ///
+    /// 窓の無い M9 と、書けない M12 は赤にならない
+    func testPositiveControl81WindowDroppedOnRemoveFails() async {
+        let problems = await Self.problems(.windowDroppedOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M1", [.record]), ("M13", [.record]), ("M16", [.record]), ("M17", [.record])),
+            "外したときの窓を状態に足さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 82（直後の印が読めないのは書けた後のことがある）：印が読めなければ、読み直さずに historyUnavailable を投げる作りでは赤になる
+    ///
+    /// M10・M11 は本物も historyUnavailable を投げるので、読み直しの呼び出しが無いことだけが赤になる
+    func testPositiveControl82HistoryUnavailableThrownWithoutRereadFails() async {
+        let problems = await Self.problems(.throwWithoutRereadOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M9", Self.everyItem), ("M10", [.calls]), ("M11", [.calls])),
+            "印が読めなければ読み直さずに投げる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 83（書く前に印が読めなければ書いていない）：印が読めなければ、読み直さずに外せたとする作りでは赤になる
+    ///
+    /// M9 は本物も外せたとするので、読み直しの呼び出しが無いことだけが赤になる
+    func testPositiveControl83RemovedAssumedWithoutRereadFails() async {
+        let problems = await Self.problems(.assumeRemovedWithoutRereadOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M9", [.calls]), ("M10", Self.everyItem), ("M11", Self.everyItem)),
+            "印が読めなければ読み直さずに外せたとする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 84（外すのは追加済みの写真だけ）：追加済みかを見ずに外す作りでは赤になる
+    ///
+    /// 記録があれば除外にし、無ければ（M4）窓を足した状態だけを書く。M3 はアルバムに入っていなくても、
+    /// ライブラリにある写真なので偽物の外す口が書いて印を進める。M16 は 2 回目も外す
+    func testPositiveControl84RemovedWithoutCheckingAddedFails() async {
+        let problems = await Self.problems(.removeWithoutCheckingAdded)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("M2", Self.everyItem),
+                ("M3", Self.everyItem),
+                ("M4", Self.everyItem),
+                ("M16", Self.everyItem)
+            ),
+            "追加済みかを見ずに外す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 85（要件4.14）：外すときの許可の不足を albumMissing にする作りでは赤になる
+    func testPositiveControl85PermissionAsMissingOnRemoveFails() async {
+        let problems = await Self.problems(.permissionAsMissingOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M7", [.outcome])),
+            "外すときの許可の不足を albumMissing にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 86（要件5.7：1 回の保存）：除外の記録と窓を足した状態を 2 回に分けて保存する作りでは赤になる
+    ///
+    /// 窓の無い M9 は 1 回で書き、書けない M12 は 1 回目で止まるので、赤にならない
+    func testPositiveControl86ExclusionAndWindowCommittedSeparatelyFails() async {
+        let problems = await Self.problems(.exclusionAndWindowCommittedSeparately)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M1", [.record]), ("M13", [.record]), ("M16", [.record]), ("M17", [.record])),
+            "除外の記録と状態を 2 回に分けて保存する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 87（最初に読んだ状態を丸ごと書き戻さない）：窓を、読み直さずに最初に読んだ状態に足す作りでは赤になる
+    ///
+    /// 外している間に状態が書き換えられる M17 だけが赤になる（ほかの場面は、読み直しても同じ状態のため）
+    func testPositiveControl87WindowAppendedToFirstReadStateFails() async {
+        let problems = await Self.problems(.windowAppendedToFirstReadState)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M17", [.record])),
+            "窓を最初に読んだ状態に足す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 88（記録を書き換える時刻は時計で読む）：外すときに渡された時計を使わない作りでは赤になる
+    func testPositiveControl88ClockIgnoredOnRemoveFails() async {
+        let problems = await Self.problems(.ignoreClockOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("M1", [.record]),
+                ("M9", [.record]),
+                ("M13", [.record]),
+                ("M16", [.record]),
+                ("M17", [.record])
+            ),
+            "外すときに時計を使わない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 89（関係と時刻だけを書き換え、確認の選択は残す）：外すときに確認の選択を「外した」にする作りでは赤になる
+    ///
+    /// 渡す口の除外の写真（選択が「外した」）との取り違え。M1 は「採った」、ほかは未決が「外した」に変わる
+    func testPositiveControl89ChoiceDroppedOnRemoveFails() async {
+        let problems = await Self.problems(.choiceDroppedOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("M1", [.record]),
+                ("M9", [.record]),
+                ("M13", [.record]),
+                ("M16", [.record]),
+                ("M17", [.record])
+            ),
+            "外すときに確認の選択を書き換える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 90（要件8.4・要件8.8：名前の一致だけで使わない）：記録に ID が無い・記録の ID のアルバムが消えたら、
+    /// 名前で探した最初のアルバムから外す作りでは赤になる
+    func testPositiveControl90SameTitledUsedWhenUnusableOnRemoveFails() async {
+        let problems = await Self.problems(.searchTitleWhenUnusableOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M5", Self.everyItem), ("M6", Self.everyItem)),
+            "外すときに名前で探したアルバムを使う作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 91（頼み直さない）：外せなければ 1 回頼み直す作りでは赤になる
+    func testPositiveControl91RemoveRetriedFails() async {
+        let problems = await Self.problems(.retryRemoveOnce)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M8", [.calls])),
+            "外せなければ頼み直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 92（外せなければ記録は追加済みのまま）：外せなくても除外の記録を書いてから投げる作りでは赤になる
+    ///
+    /// 渡す口の「失敗した回も除外を残す」（タスク10.6）との取り違え
+    func testPositiveControl92ExclusionWrittenOnRemoveFailureFails() async {
+        let problems = await Self.problems(.exclusionWrittenOnRemoveFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M8", [.record])),
+            "外せなくても除外を書く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 93（エラーを直さない）：外すときの失敗を全部 removeFailed(.other) にする作りでは赤になる
+    ///
+    /// M8 の外す口の失敗は userCancelled にして、other に直したことが見えるようにした
+    func testPositiveControl93EveryRemoveFailureAsRemoveFailedFails() async {
+        let problems = await Self.problems(.everyFailureAsRemoveFailed)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("M5", [.outcome]),
+                ("M6", [.outcome]),
+                ("M7", [.outcome]),
+                ("M8", [.outcome]),
+                ("M10", [.outcome]),
+                ("M11", [.outcome]),
+                ("M12", [.outcome]),
+                ("M14", [.outcome]),
+                ("M15", [.outcome])
+            ),
+            "外すときの失敗を全部 removeFailed にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 94（読めない記録を書き直さない）：外すときに記録の状態を読めなければ、初期値で書き直して続ける作りでは赤になる
+    ///
+    /// 書き直した初期値には ID が無いので、何も呼ばずに albumMissing を投げる（呼び出しは本物と同じ）
+    func testPositiveControl94UnreadableStoreOverwrittenOnRemoveFails() async {
+        let problems = await Self.problems(.overwriteUnreadableStoreOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M14", [.outcome, .record])),
+            "外すときに読めない記録を初期値で書き直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 95（読めないのを「追加済みでない」にしない）：写真の記録を読めなければ、記録が無いとして false を返す作りでは赤になる
+    func testPositiveControl95UnreadableRecordsAsNotAddedFails() async {
+        let problems = await Self.problems(.unreadableRecordsAsNotAdded)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M15", [.outcome])),
+            "写真の記録を読めなければ false を返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 96（保存は 1 回）：外した後に保存できなければ 1 回頼み直す作りでは赤になる
+    func testPositiveControl96CommitRetriedOnRemoveFails() async {
+        let problems = await Self.problems(.retryCommitOnceOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M12", [.record])),
+            "外した後の保存を頼み直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 97（本体の 2：外す前に記録の ID のアルバムを読む）：アルバムを読まずに外す口を呼ぶ作りでは赤になる
+    ///
+    /// 消えた M6 は偽物の外す口が albumMissing を、限定の M7 は外す口の門が許可の不足を投げるので、結果と記録は本物と同じになる。
+    /// 呼び出しだけが、本物がアルバムを読む場面の全部で赤になる（読み直しの前に消す M11 も、外す口の後の読みの前に消すので結果は同じ）
+    func testPositiveControl97AlbumNotReadBeforeRemovingFails() async {
+        let problems = await Self.problems(.removeWithoutReadingAlbum)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("M1", [.calls]),
+                ("M6", [.calls]),
+                ("M7", [.calls]),
+                ("M8", [.calls]),
+                ("M9", [.calls]),
+                ("M10", [.calls]),
+                ("M11", [.calls]),
+                ("M12", [.calls]),
+                ("M13", [.calls]),
+                ("M16", [.calls]),
+                ("M17", [.calls])
+            ),
+            "アルバムを読まずに外す口を呼ぶ作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 98（ライブラリから消えた写真は、アルバムにはもう無いので外せたとする）：
+    /// 前後が同じ印の窓（書かなかった）なら、外せなかったとして書かずに false を返す作りでは赤になる
+    func testPositiveControl98UnchangedWindowAsNotRemovedFails() async {
+        let problems = await Self.problems(.unchangedWindowAsNotRemoved)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("M13", [.outcome, .record])),
+            "前後が同じ印の窓を外せなかったとする作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 壊した出口
@@ -1167,7 +1445,7 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
 /// 出口を 1 か所だけ壊した作り。旗が指す所のほかは、本物（PhotosAlbumExit）と同じ決め方をする
 ///
 /// 壊した所の番号は Flaw の case のコメントと同じ（55〜77 はタスク12.3 で足した。69 は渡す口、ほかは作り直しの中。
-/// 78・79 はタスク12.4 で足した。78 は組むときの名前、79 は受け方の中）
+/// 78・79 はタスク12.4 で足した。78 は組むときの名前、79 は受け方の中。80〜98 はタスク14.5 で足した。どれも外す口の中）
 private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
     /// 壊す所（1 つだけ）
     enum Flaw: Sendable {
@@ -1329,6 +1607,44 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
         case useConfiguredTitleDirectly
         /// 79：受け方で、ID で読んだアルバム（記録の ID・使う ID）の名前が渡された名前と違えば albumMissing を投げる
         case renamedAsMissingOnResolve
+        /// 80：外す口で、外しても記録を除外にしない（記録は書かず、窓があれば窓を足した状態だけを書く）
+        case exclusionSkippedOnRemove
+        /// 81：外す口で、外したときの窓を状態に足さない（除外の記録だけを書く）
+        case windowDroppedOnRemove
+        /// 82：外す口で、直後の印が読めない（historyUnavailable）とき、中身を読み直さずにそのまま投げる
+        case throwWithoutRereadOnRemove
+        /// 83：外す口で、直後の印が読めない（historyUnavailable）とき、中身を読み直さずに外せたとする（窓なしで除外を書く）
+        case assumeRemovedWithoutRereadOnRemove
+        /// 84：外す口で、追加済みかを見ずに外す（記録があれば除外にし、無ければ窓を足した状態だけを書く）
+        case removeWithoutCheckingAdded
+        /// 85：外す口で、記録の ID のアルバムを許可の不足で読めないとき、albumMissing を投げる
+        case permissionAsMissingOnRemove
+        /// 86：外す口で、除外の記録を 1 回目、窓を足した状態を 2 回目の commit で書く（1 回目が投げたら 2 回目は試みない）
+        case exclusionAndWindowCommittedSeparately
+        /// 87：外す口で、窓を、状態を読み直さずに最初に読んだ状態に足す
+        case windowAppendedToFirstReadState
+        /// 88：外す口で、除外にした記録の時刻に、渡された時計でなく Date() を使う
+        case ignoreClockOnRemove
+        /// 89：外す口で、除外にした記録の確認の選択を「外した」（dropped）に書き換える
+        case choiceDroppedOnRemove
+        /// 90：外す口で、記録に ID が無い・記録の ID のアルバムが消えたら、名前で探した最初のアルバムから外す
+        case searchTitleWhenUnusableOnRemove
+        /// 91：外す口が投げたら（直後の印が読めないときを除いて）、同じ写真でもう 1 回だけ頼む
+        case retryRemoveOnce
+        /// 92：外す口が投げたら（直後の印が読めないときを除いて）、除外の記録を書いてから投げる
+        case exclusionWrittenOnRemoveFailure
+        /// 93：外す口の失敗を全部 removeFailed(.other) にする
+        case everyFailureAsRemoveFailed
+        /// 94：外す口で、記録の状態を読めなければ、初期値で書き直して続ける
+        case overwriteUnreadableStoreOnRemove
+        /// 95：外す口で、写真の記録を読めなければ、記録が無い（追加済みでない）として false を返す
+        case unreadableRecordsAsNotAdded
+        /// 96：外す口で、保存できなければ、同じ中身でもう 1 回だけ保存を頼む
+        case retryCommitOnceOnRemove
+        /// 97：外す口で、記録の ID のアルバムを読まずに外す口を呼ぶ（無ければ外す口の albumMissing に任せる）
+        case removeWithoutReadingAlbum
+        /// 98：外す口で、前後が同じ印の窓（書かなかった）なら、外せなかったとして書かずに false を返す
+        case unchangedWindowAsNotRemoved
     }
 
     private let flaw: Flaw
@@ -2049,6 +2365,177 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
             return
         }
         try await store.commit(SkyRecordBatch(upserts: upserts, state: next))
+    }
+
+    // MARK: アルバムから外す（タスク14.5）
+
+    /// アルバムから外す（本物の removeFromAlbum のそのままの写し）
+    ///
+    /// 記録の状態は load() を通さずに store.loadState() で直に読み（壊した所 14 を効かせない）、ほかの口の壊した所 1〜79 の旗を見ない。
+    /// 見るのは壊した所 80〜98 だけ（名前を読むのも 90 の中だけ。78 が組むときに名前を差し替えるため）
+    func removeFromAlbum(_ id: SkyPhotoID) async throws -> Bool {
+        do {
+            return try await removeFeature(id)
+        } catch {
+            // 壊した所 93：外すときの失敗を全部 removeFailed(.other) にする
+            if flaw == .everyFailureAsRemoveFailed {
+                throw SkyAlbumError.removeFailed(.other)
+            }
+            throw Self.featureError(error)
+        }
+    }
+
+    /// 外す口の中身（本物の 1〜4）
+    private func removeFeature(_ id: SkyPhotoID) async throws -> Bool {
+        // 1. 記録の状態と、その写真の記録を読む（追加済みでなければ、アルバムを呼ばない）
+        let state: SkyAlbumStoreState
+        do {
+            state = try await store.loadState()
+        } catch {
+            // 壊した所 94：読めない記録を初期値で書き直して続ける
+            guard flaw == .overwriteUnreadableStoreOnRemove else {
+                throw error
+            }
+            try await store.commit(SkyRecordBatch(state: .initial))
+            state = .initial
+        }
+        let record: SkyPhotoRecord?
+        do {
+            record = try await store.records(.ids([id])).first
+        } catch {
+            // 壊した所 95：写真の記録を読めなければ、記録が無い（追加済みでない）として false を返す
+            guard flaw == .unreadableRecordsAsNotAdded else {
+                throw error
+            }
+            return false
+        }
+        // 壊した所 84：追加済みかを見ずに外す（本物は、追加済みでなければ〔記録が無いときも〕アルバムを呼ばずに false）
+        if flaw != .removeWithoutCheckingAdded {
+            guard let record, case .added = record.membership else {
+                return false
+            }
+        }
+
+        // 2. 記録の ID のアルバムを読む（無ければ albumMissing。許可が足りなければ投げたまま）
+        let albumID = try await albumForRemoval(state)
+
+        // 3. 1 回の変更で外す（頼み直さない）。直後の印が読めなければ、中身を読み直して外れていれば外せたとする（窓は無い）
+        var window: SkySelfWriteWindow?
+        do {
+            window = try await albums.remove([id], from: albumID)
+        } catch SkyAlbumError.historyUnavailable {
+            switch flaw {
+            case .throwWithoutRereadOnRemove:
+                // 壊した所 82：読み直さずに投げる
+                throw SkyAlbumError.historyUnavailable
+            case .assumeRemovedWithoutRereadOnRemove:
+                // 壊した所 83：読み直さずに外せたとする
+                break
+            default:
+                guard let reread = try? await albums.album(id: albumID), !reread.memberIDs.contains(id) else {
+                    throw SkyAlbumError.historyUnavailable
+                }
+            }
+        } catch {
+            switch flaw {
+            case .retryRemoveOnce:
+                // 壊した所 91：同じ写真でもう 1 回だけ頼む
+                window = try await albums.remove([id], from: albumID)
+            case .exclusionWrittenOnRemoveFailure:
+                // 壊した所 92：外せなくても、除外の記録を書いてから投げる（渡す口の「失敗した回も除外を残す」との取り違え）
+                if let record {
+                    try await store.commit(SkyRecordBatch(upserts: [excludedRecord(record)]))
+                }
+                throw error
+            default:
+                throw error
+            }
+        }
+        // 壊した所 98：前後が同じ印の窓（書かなかった）なら、外せなかったとして書かずに false を返す
+        if flaw == .unchangedWindowAsNotRemoved, let window, window.before == window.after {
+            return false
+        }
+
+        // 4. 記録を除外にし（関係と時刻だけ）、窓があれば状態を読み直して後ろに足し、1 回で書く
+        //    壊した所 80：除外にしない（記録は書かない）／壊した所 84 の続き：記録が無ければ記録は書かない
+        var upserts: [SkyPhotoRecord] = []
+        if let record, flaw != .exclusionSkippedOnRemove {
+            upserts = [excludedRecord(record)]
+        }
+        var nextState: SkyAlbumStoreState?
+        // 壊した所 81：窓を状態に足さない
+        if let window, flaw != .windowDroppedOnRemove {
+            var latest: SkyAlbumStoreState = if flaw == .windowAppendedToFirstReadState {
+                // 壊した所 87：読み直さずに、最初に読んだ状態に足す
+                state
+            } else {
+                // 状態は読み直す（最初に読んだ状態を丸ごと書き戻さない）
+                try await store.loadState()
+            }
+            latest.pendingSelfWrites.append(window)
+            nextState = latest
+        }
+        // 壊した所 86：除外の記録を 1 回目、窓を足した状態を 2 回目の commit で書く（1 回目が投げたら 2 回目は試みない）
+        if flaw == .exclusionAndWindowCommittedSeparately, let nextState {
+            try await store.commit(SkyRecordBatch(upserts: upserts))
+            try await store.commit(SkyRecordBatch(state: nextState))
+            return true
+        }
+        // 本物は除外の記録をいつも書く。書くものが無いのは、壊した所 80・84 のときだけ
+        guard !upserts.isEmpty || nextState != nil else {
+            return true
+        }
+        do {
+            try await store.commit(SkyRecordBatch(upserts: upserts, state: nextState))
+        } catch {
+            // 壊した所 96：もう 1 回だけ保存を頼む
+            guard flaw == .retryCommitOnceOnRemove else {
+                throw error
+            }
+            try await store.commit(SkyRecordBatch(upserts: upserts, state: nextState))
+        }
+        return true
+    }
+
+    /// 外す先のアルバムを決める（本物の 2。記録の ID のアルバムを読み、ID が無い・nil なら albumMissing。許可が足りなければ投げたまま）
+    private func albumForRemoval(_ state: SkyAlbumStoreState) async throws -> SkyAlbumID {
+        if let recordedID = state.albumID {
+            // 壊した所 97：アルバムを読まずに、外す口へ進む（無ければ外す口の albumMissing に任せる）
+            if flaw == .removeWithoutReadingAlbum {
+                return recordedID
+            }
+            let found: SkyAlbumSnapshot?
+            do {
+                found = try await albums.album(id: recordedID)
+            } catch {
+                // 壊した所 85：許可の不足を albumMissing にする
+                if flaw == .permissionAsMissingOnRemove, Self.isPermissionError(error) {
+                    throw SkyAlbumError.albumMissing
+                }
+                throw error
+            }
+            if found != nil {
+                return recordedID
+            }
+        }
+        // 壊した所 90：記録に ID が無い・記録の ID のアルバムが消えたら、名前で探した最初のアルバムから外す
+        if flaw == .searchTitleWhenUnusableOnRemove, let first = try await albums.albums(titled: title).first {
+            return first.id
+        }
+        throw SkyAlbumError.albumMissing
+    }
+
+    /// 記録を除外にする（本物の 4 の書き換え。関係と時刻だけで、確認の選択・判定・版・印は残す）
+    private func excludedRecord(_ record: SkyPhotoRecord) -> SkyPhotoRecord {
+        var excluded = record
+        excluded.membership = .excluded
+        // 壊した所 88：時計を使わない
+        excluded.updatedAt = flaw == .ignoreClockOnRemove ? Date() : now()
+        // 壊した所 89：確認の選択を「外した」に書き換える（渡す口の除外の写真との取り違え）
+        if flaw == .choiceDroppedOnRemove {
+            excluded.reviewChoice = .dropped
+        }
+        return excluded
     }
 
     // MARK: 共通

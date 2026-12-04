@@ -3,7 +3,8 @@
 //  SoramoyouTests
 //
 //  空写真の自動アルバムの出口（専用アルバムの準備・同じ名前のアルバムの扱い・確かめた写真を渡す部分・
-//  消えた後の作り直しと改名・出口に渡す名前）のテスト（Kiro sky-photo-auto-album タスク12.1〜タスク12.4・要件16.10）
+//  消えた後の作り直しと改名・出口に渡す名前・アルバムから外す部分）のテスト
+//  （Kiro sky-photo-auto-album タスク12.1〜タスク12.4・タスク14.5・要件16.10）
 //
 //  - 偽物の写真ライブラリ（FakeSkyLibrary。アルバムの口と読み取りの口を兼ねる）と偽物の記録（FakeSkyRecordStore）で場面を組み、
 //    出口に流す（台本）
@@ -15,11 +16,14 @@
 //    期待の ID は、この順で直に書く
 //  - 出口は止まった時計（SkyFixture.date(500)）で記録を書き換える。見本の記録の時刻（SkyFixture.date() の 0 秒）と違えて、
 //    書き換えたかを見分ける
-//  - 変更履歴の印は、偽物のライブラリが変わるたびに t0 から 1 つ進む（アルバムを作る・消す・写真を消す・加える）。
+//  - 変更履歴の印は、偽物のライブラリが変わるたびに t0 から 1 つ進む（アルバムを作る・消す・写真を消す・加える・外す・新しい写真を撮る）。
 //    書き込みの窓の期待の印は、場面の組み方の手を数えて直に書く（組み方の行に、その手の後の印を書いておく）
 //  - 期待は直に書く（出口や規則と同じ計算で作らない）
 //  - 出口は場面ごとの名前で組む（既定は決まった名前＝設定の albumTitle）。名前を違えた場面（T1〜T3・タスク12.4）は、
 //    前からの場面の名前だけを差し替えた写しで、出口が渡された名前を使うか（設定の名前を出口の中で直に使わないか）を見る
+//  - タスク14.5 で、追加済みの写真をアルバムから外す口（removeFromAlbum）の場面（M1〜M17）を末尾に足した。
+//    結果は、外せたか（true・false）か投げたエラーで見る。読み直しの前にアルバムが消される場面（M11）と、
+//    外している間に状態が書き換えられる場面（M17）は、偽物のライブラリの呼び出しの前に呼ぶ処理（setCallHook）で作る
 //  - 本物と陽性対照のファイルで共有するもの（口・工場の型・場面・流し手・結果の型）だけを internal にし、
 //    名前を SkyAlbumExit で始める（同じテストのモジュールに足すほかのファイルの名前とぶつけないため）
 //
@@ -37,6 +41,8 @@ protocol SkyAlbumExitUnderTest: Sendable {
     func deliver(_ plan: SkyApplyPlan) async -> SkyDeliveryResult
     /// 消えた後の作り直し（タスク12.3）
     func recreate() async throws -> SkyAlbumSnapshot
+    /// アルバムから外す（タスク14.5）
+    func removeFromAlbum(_ id: SkyPhotoID) async throws -> Bool
 }
 
 extension PhotosAlbumExit: SkyAlbumExitUnderTest {}
@@ -62,6 +68,8 @@ enum SkyAlbumExitStep: Equatable {
     case deliver(SkyApplyPlan)
     /// 消えた後に作り直す（recreate・タスク12.3）
     case recreate
+    /// アルバムから外す（removeFromAlbum・タスク14.5）
+    case remove(SkyPhotoID)
 }
 
 /// 場面の最後の 1 手の結果
@@ -70,14 +78,16 @@ enum SkyAlbumExitOutcome: Equatable {
     case prepared(SkyAlbumPreparation)
     /// resolve が返した値
     case resolved(SkyAlbumSnapshot)
-    /// resolve・recreate が投げた本機能のエラー
+    /// resolve・recreate・removeFromAlbum が投げた本機能のエラー
     case threw(SkyAlbumError)
-    /// resolve・recreate が本機能のエラーでないものを投げた（出口は取り消しも cancelled に写すので、本物では来ない）
+    /// resolve・recreate・removeFromAlbum が本機能のエラーでないものを投げた（出口は取り消しも cancelled に写すので、本物では来ない）
     case threwForeign
     /// deliver が返した値（deliver は投げない）
     case delivered(SkyDeliveryResult)
     /// recreate が返した値（タスク12.3）
     case recreated(SkyAlbumSnapshot)
+    /// removeFromAlbum が返した値（外して記録に書けたら true・追加済みでなければ false・タスク14.5）
+    case removed(Bool)
 }
 
 /// 場面の後の記録の様子
@@ -170,10 +180,11 @@ enum SkyAlbumExitScript {
     /// 決まった名前・違う名前・変えた後の名前のどれとも違えておく
     static let passedTitle = "テスト用の空のアルバム"
 
-    /// 全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面 → 名前を違えた場面の順）。
-    /// タスク12.3 とタスク12.4 の場面は末尾に足した（陽性対照の期待の破れは場面の順に並ぶので、前の場面の並びを変えないため）
+    /// 全部の場面（準備の場面 → 選んだ結果を受ける場面 → 渡す場面 → 作り直しの場面 → 改名の場面 → 名前を違えた場面 →
+    /// 外す場面の順）。タスク12.3・タスク12.4・タスク14.5 の場面は末尾に足した
+    /// （陽性対照の期待の破れは場面の順に並ぶので、前の場面の並びを変えないため）
     static var allScenes: [SkyAlbumExitScene] {
-        preparationScenes + resolutionScenes + deliveryScenes + recreationScenes + renameScenes + titleScenes
+        preparationScenes + resolutionScenes + deliveryScenes + recreationScenes + renameScenes + titleScenes + removalScenes
     }
 
     // MARK: 流し手
@@ -222,6 +233,14 @@ enum SkyAlbumExitScript {
         case .recreate:
             do {
                 return try await .recreated(exit.recreate())
+            } catch let error as SkyAlbumError {
+                return .threw(error)
+            } catch {
+                return .threwForeign
+            }
+        case let .remove(id):
+            do {
+                return try await .removed(exit.removeFromAlbum(id))
             } catch let error as SkyAlbumError {
                 return .threw(error)
             } catch {
@@ -382,6 +401,22 @@ enum SkyAlbumExitScript {
     /// 作り直しで確認待ちに戻した記録（関係なし・未決・時刻は止まった時計。判定は見本のまま・タスク10.9 の規則）
     private static func returnedForReview(_ number: Int) -> SkyPhotoRecord {
         photoRecord(number, at: deliveredSeconds)
+    }
+
+    // MARK: 外す場面の見本の値（タスク14.5）
+
+    /// 出口がアルバムから外して除外にした記録（関係だけを除外にし、時刻は止まった時計。確認の選択と判定はもとのまま）。
+    /// 渡す場面の excluded(_:) は選択を「外した」に決めているので、外す場面ではこちらを使う
+    private static func takenOut(_ number: Int, choice: SkyReviewChoice = .undecided) -> SkyPhotoRecord {
+        photoRecord(number, .excluded, choice: choice, at: deliveredSeconds)
+    }
+
+    /// 外している間に自動追加を OFF にされた状態（ほかは初期値でない状態のまま・記録の ID は a01）。
+    /// 出口が窓を足す前に状態を読み直すか（最初に読んだ状態に足して、外している間の書き換えを消してしまわないか）を見分ける（M17）
+    private static func autoAddTurnedOff(windows: [SkySelfWriteWindow] = [recordedWindow]) -> SkyAlbumStoreState {
+        var state = configured(albumID(1), windows: windows)
+        state.settings.isAutoAddEnabled = false
+        return state
     }
 
     /// 場面を組む。破れの文に出す名前は「番号 説明」にする。出口に渡す名前は、名前を違えた場面だけ渡す（既定は決まった名前）
@@ -1438,12 +1473,312 @@ enum SkyAlbumExitScript {
             record: recorded([configured(albumID(2))], changes: 0, attempts: 1, records: [keptExcluded(1), candidate(2)])
         ),
     ]
+
+    // MARK: 外す場面（removeFromAlbum・要件9.2・要件8.4・要件8.8・要件4.14・要件5.7・要件10.11・タスク14.5）
+
+    /// アルバムから外す場面。どの場面も外す手だけ（M16 は 2 回続けて押す）
+    ///
+    /// - 外す写真の記録は、前の追加済み（時刻は 0 秒）にしておく。外した後は、関係だけを除外にし、時刻を止まった時計にして、
+    ///   確認の選択と判定はもとのまま（M1 は選択を「採った」にして、残すかを見る）
+    /// - 状態は初期値でない状態（もとからある窓を 1 つ持つ）にして、窓を後ろに足したか（前の窓を残したか）を見る。
+    ///   もとからある窓は (t1, t2, p01) なので、窓を足す場面は新しい写真を撮って印を 1 つ余計に進め、足す窓と値を違えた
+    /// - 偽物のライブラリは、ライブラリにもう無い写真を書かずに、前後が同じ印の窓を返す（M13）。
+    ///   外すとき、アルバムに入っているかでなくライブラリにあるかで書くかを決め、書けば印を 1 つ進める
+    static let removalScenes: [SkyAlbumExitScene] = [
+        // 1 回の変更で外し、その写真の記録だけを除外にして（選択はもとのまま・時刻は時計）、窓を足した状態と 1 回で書く。
+        // アルバムに残るほかの写真の記録には触れない（要件9.2・要件9.3・要件5.7）
+        scene(
+            "M1", "追加済みの写真を外す（アルバムにはほかの写真もある）",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 2))
+                library.makeAlbum(titled: decidedTitle, members: photoSet([1, 2])) // a01・印 t1
+                library.insertPhotos([SkyFixture.photo(3)]) // 新しい写真を撮った・印 t2（外すと t3）
+                let store = FakeSkyRecordStore(
+                    records: [previouslyAdded(1, choice: .adopted), previouslyAdded(2, automatically: true)],
+                    state: configured(albumID(1))
+                )
+                return (library, store)
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .removed(true),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1))],
+            record: recorded(
+                [configured(albumID(1), windows: [recordedWindow, window(2, 3, [1])])],
+                changes: 1, attempts: 1,
+                records: [takenOut(1, choice: .adopted), previouslyAdded(2, automatically: true)]
+            )
+        ),
+        // 追加済みでなければ（関係なし）、アルバムに入っていても外さず、何も呼ばず、書かない
+        scene(
+            "M2", "関係なしの写真（アルバムには写真アプリで入れてある）",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                return (library, FakeSkyRecordStore(records: [candidate(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .removed(false),
+            calls: [],
+            record: recorded([], changes: 0, attempts: 0, records: [candidate(1)])
+        ),
+        // 除外の写真は、もう外れているので、何も呼ばず、書かない（時刻も書き換えない）
+        scene(
+            "M3", "除外の写真",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle) // a01・印 t1
+                return (library, FakeSkyRecordStore(records: [keptExcluded(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .removed(false),
+            calls: [],
+            record: recorded([], changes: 0, attempts: 0, records: [keptExcluded(1)])
+        ),
+        // 記録の無い写真（まだ判定していない）は、アルバムに入っていても外さず、何も呼ばず、書かない
+        scene(
+            "M4", "記録の無い写真（アルバムには写真アプリで入れてある）",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 2))
+                library.makeAlbum(titled: decidedTitle, members: photoSet([1, 2])) // a01・印 t1
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(2)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .removed(false),
+            calls: [],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(2)])
+        ),
+        // 記録に ID が無ければ、同じ名前のアルバムを探さずに albumMissing（要件8.4・要件8.8）
+        scene(
+            "M5", "記録に ID が無い（同じ名前のアルバムはある）",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(nil)))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.albumMissing),
+            calls: [],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(1)])
+        ),
+        // 記録の ID のアルバムが消えていたら、同じ名前の別のアルバムから外さずに albumMissing。書かない（要件8.4・要件8.8）
+        scene(
+            "M6", "記録の ID のアルバムが消え、同じ名前の別のアルバムがある",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                let first = library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                library.deleteAlbum(first) // 印 t2
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a02・印 t3
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.albumMissing),
+            calls: [.album(albumID(1))],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(1)])
+        ),
+        // 許可が足りずに読めないのは「消えた」ではない。門のエラーのまま投げ、外さず、書かない（要件4.14）
+        scene(
+            "M7", "限定アクセス",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1), authorization: .limited)
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.permissionInsufficient(.limited)),
+            calls: [.album(albumID(1))],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(1)])
+        ),
+        // 外せなければ、そのエラーのまま投げる。頼み直さず、記録は追加済みのまま（除外を書かない）
+        scene(
+            "M8", "外せない（PhotoKit に断られた）",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                library.failures.remove = .userCancelled
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.removeFailed(.userCancelled)),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1))],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(1)])
+        ),
+        // 直後の印が読めないのは書けた後。中身を読み直し、外れていれば外せたとして除外を書く。窓は無い（状態は書かない）
+        scene(
+            "M9", "直後の印が読めない（外れていた）",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                library.failures.historyUnavailableAfterWrite = true
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .removed(true),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1)), .album(albumID(1))],
+            record: recorded([nil], changes: 1, attempts: 1, records: [takenOut(1)])
+        ),
+        // 直前の印が読めなければ書いていない。読み直してまだ入っていれば historyUnavailable を投げ、書かない
+        scene(
+            "M10", "直前の印が読めない（入ったまま）",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                library.failures.historyUnavailable = true
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.historyUnavailable),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1)), .album(albumID(1))],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(1)])
+        ),
+        // 直後の印が読めず、読み直しでアルバムが無ければ（nil）、外れたと分からないので historyUnavailable を投げ、書かない
+        // （無いアルバムを「写真が入っていない」と読まない）
+        scene(
+            "M11", "直後の印が読めず、読み直しの前にアルバムが消された",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                library.failures.historyUnavailableAfterWrite = true
+                // 外す口が来た後の、アルバムを読む呼び出し（読み直し）の前に、写真アプリでアルバムを消す。
+                // 何回目の読みかで数えず「外す口がもう来たか」で決める（アルバムを先に読まない作りでも、読み直しの前に消すため）。
+                // ライブラリは弱く捕まえる（流し手は処理を外さないので、強く捕まえると互いに放さない）
+                library.setCallHook { [weak library] call in
+                    guard let library, case .album = call,
+                          library.calls.contains(.remove(photoList([1]), from: albumID(1))),
+                          library.members(of: albumID(1)) != nil
+                    else {
+                        return
+                    }
+                    library.deleteAlbum(albumID(1))
+                }
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.historyUnavailable),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1)), .album(albumID(1))],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(1)])
+        ),
+        // 外せたが書けなければ、書けなかったエラーを投げる。記録は何も変わらない（全部か無しか・要件5.7。
+        // アルバムからは外れたまま＝限り）。頼み直さない
+        scene(
+            "M12", "外せたが、記録に書けない",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                let store = FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1)))
+                store.errors.commit = .saveFailed
+                return (library, store)
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.saveFailed),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1))],
+            record: recorded([], changes: 0, attempts: 1, records: [previouslyAdded(1)])
+        ),
+        // ライブラリから消えた追加済みの写真は、窓口が書かずに前後が同じ印の窓を返す。外せたとして除外にし、その窓も足す
+        // （外せなかったとしない。アルバムにはもう無いため・タスク14.5）
+        scene(
+            "M13", "ライブラリから消えた追加済みの写真",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 2))
+                library.makeAlbum(titled: decidedTitle, members: photoSet([1, 2])) // a01・印 t1
+                library.deletePhotos(photoSet([1])) // アルバムからも消える・印 t2（外す口は書かないので t2 のまま）
+                let store = FakeSkyRecordStore(
+                    records: [previouslyAdded(1), previouslyAdded(2, automatically: true)],
+                    state: configured(albumID(1))
+                )
+                return (library, store)
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .removed(true),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1))],
+            record: recorded(
+                [configured(albumID(1), windows: [recordedWindow, window(2, 2, [1])])],
+                changes: 1, attempts: 1,
+                records: [takenOut(1), previouslyAdded(2, automatically: true)]
+            )
+        ),
+        // 記録の状態を読めなければ、何も呼ばずに投げる（読めない記録を書き直さない）
+        scene(
+            "M14", "記録の状態を読めない",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                let store = FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1)))
+                store.errors.loadState = .storeUnreadable
+                return (library, store)
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.storeUnreadable),
+            calls: [],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(1)])
+        ),
+        // 写真の記録を読めなければ、追加済みかが分からないので、何も呼ばずに投げる（false にしない）
+        scene(
+            "M15", "写真の記録を読めない",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                let store = FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1)))
+                store.errors.records = .storeUnreadable
+                return (library, store)
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .threw(.storeUnreadable),
+            calls: [],
+            record: recorded([], changes: 0, attempts: 0, records: [previouslyAdded(1)])
+        ),
+        // 二度押し：1 回目で除外にした後の 2 回目は、追加済みでないので何も呼ばず、書かずに false（2 回外さない）
+        scene(
+            "M16", "外すを 2 回続けて押す",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                library.insertPhotos([SkyFixture.photo(2)]) // 新しい写真を撮った・印 t2（外すと t3）
+                return (library, FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1))))
+            },
+            steps: [.remove(photoID(1)), .remove(photoID(1))],
+            outcome: .removed(false),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1))],
+            record: recorded(
+                [configured(albumID(1), windows: [recordedWindow, window(2, 3, [1])])],
+                changes: 1, attempts: 1,
+                records: [takenOut(1)]
+            )
+        ),
+        // 外している間に状態が書き換えられたら（利用者が自動追加を OFF にした）、窓は読み直した状態に足す
+        // （最初に読んだ状態を丸ごと書き戻して、書き換えを消さない。渡す口と同じ）
+        scene(
+            "M17", "外している間に、自動追加が OFF にされた",
+            arrange: {
+                let library = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 1))
+                library.makeAlbum(titled: decidedTitle, members: [SkyFixture.photo(1)]) // a01・印 t1
+                library.insertPhotos([SkyFixture.photo(2)]) // 新しい写真を撮った・印 t2（外すと t3）
+                let store = FakeSkyRecordStore(records: [previouslyAdded(1)], state: configured(albumID(1)))
+                // 外す口の前に、自動追加を OFF にした状態を書く（この書き込みも、反映した commit の 1 回目に数える）。
+                // 記録は弱く捕まえる
+                library.setCallHook { [weak store] call in
+                    guard let store, case .remove = call else {
+                        return
+                    }
+                    try? await store.commit(SkyRecordBatch(state: autoAddTurnedOff()))
+                }
+                return (library, store)
+            },
+            steps: [.remove(photoID(1))],
+            outcome: .removed(true),
+            calls: [.album(albumID(1)), .remove(photoList([1]), from: albumID(1))],
+            record: recorded(
+                [autoAddTurnedOff(), autoAddTurnedOff(windows: [recordedWindow, window(2, 3, [1])])],
+                changes: 1, attempts: 2,
+                records: [takenOut(1)]
+            )
+        ),
+    ]
 }
 
 // MARK: - 本物のテスト
 
 /// 出口の準備と、選んだ結果の受け方（タスク12.1）と、確かめた写真を渡す部分（タスク12.2）と、
-/// 消えた後の作り直しと改名（タスク12.3）と、出口に渡す名前（タスク12.4）のテスト
+/// 消えた後の作り直しと改名（タスク12.3）と、出口に渡す名前（タスク12.4）と、アルバムから外す部分（タスク14.5）のテスト
 ///
 /// 本物の出口を台本に流し、どの場面のどの項目も期待どおりかを見る。
 /// 場面の番号の重なりと空の表も破れにする（番号が重ならなければ、破れの文に出す名前も重ならない）
@@ -1490,6 +1825,13 @@ final class SkyAlbumExitTests: XCTestCase {
     func testTitleScriptHolds() async {
         XCTAssertNotEqual(SkyAlbumExitScript.passedTitle, SkyAlbumExitScript.decidedTitle)
         let scenes = SkyAlbumExitScript.titleScenes
+        let problems = await SkyAlbumExitScript.problems(scenes, SkyAlbumExitScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// アルバムから外す台本（M1〜M17・タスク14.5）
+    func testRemovalScriptHolds() async {
+        let scenes = SkyAlbumExitScript.removalScenes
         let problems = await SkyAlbumExitScript.problems(scenes, SkyAlbumExitScript.real)
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
     }

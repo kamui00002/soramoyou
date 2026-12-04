@@ -50,6 +50,20 @@
 //    P28 の記録・呼び出し・返り値
 //  - P 場面の赤の無いマスも、どれも「書かない・呼ばない・送らない」か、ほかの場面で同じ決め事が赤になる所で、
 //    ここを変える作りを置いていない（陽性対照が無いので、検証済みとは言わない）
+//  - タスク14.5 の後半の壊した作り（M1〜M23）は R・U・X 場面（SkyAlbumCoordinatorApplyTests の R1〜R12・U1〜U9・X1〜X7。
+//    項目は P 場面の 7 つに「最後の回」を足した 8 つ）だけに流す。壊していない所は本物と同じ流れ（出口は本物）
+//  - R・U・X 場面の赤の無いマス（224 マス中 146）：R1・R5 の状態・記録・呼び出し・名前・返り値・ログの行・最後の回／R2 の全部／
+//    R3・R4・R6・R8 の記録・呼び出し・名前・最後の回／R7・R12 の状態・記録・呼び出し・名前・最後の回／
+//    R9 の名前・返り値・ログの行・最後の回／R10 の状態・名前・返り値・ログの行・最後の回／R11 の状態・記録・名前・最後の回／
+//    U1〜U3・U7 の呼び出し・計測・名前・返り値・ログの行・最後の回／U4 の呼び出し・名前・最後の回／
+//    U5・U6 の状態・記録・呼び出し・名前・最後の回／U8 の状態・呼び出し・計測・名前・返り値・ログの行・最後の回／
+//    U9 の状態・呼び出し・計測・名前・ログの行・最後の回／X1 の状態・呼び出し・返り値・ログの行・最後の回／
+//    X2 の呼び出し・名前・返り値・最後の回／X3 の状態・呼び出し・名前・返り値・最後の回／X4 の全部／
+//    X5 の記録・呼び出し・最後の回／X6 の状態・名前・返り値・ログの行／X7 の状態・呼び出し・名前・返り値・ログの行・最後の回
+//  - R の記録と呼び出しは、係が本物の出口の外す口に渡すだけなので、出口の陽性対照（SkyAlbumExitPositiveControlTests の外す口の作り）で
+//    赤になる所。X4（置き場が無い）は、偽物の記録が消去で置き場を消すので、置き場を開く作りでも終わりの様子が変わらない（作りを置いていない）。
+//    「消えた覚え」と「まだ送っていない作った ID」を消去で消すことは、今の 8 項目では見えない（場面を置いていない＝陽性対照なし）。
+//    ほかの赤の無いマスも「書かない・呼ばない・送らない」か名前・最後の回で、ここを変える作りを置いていない（陽性対照が無いので、検証済みとは言わない）
 //
 
 import Foundation
@@ -1346,6 +1360,257 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
+    // MARK: - 外す・除外の取り消し・記録の消去（タスク14.5 の後半。R・U・X 場面だけに流す）
+
+    /// タスク14.5 の後半の壊した係（M1〜M23）を、R・U・X 場面に流した破れ
+    @MainActor
+    private static func manageProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
+        await SkyAlbumCoordinatorApplyScript.problems(SkyAlbumCoordinatorApplyScript.manageScenes, FlawedCoordinator.maker(flaw))
+    }
+
+    /// R・U・X 場面の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    private static func brokenManage(_ marks: (String, [ApplyItem])...) -> [String] {
+        let scenes = SkyAlbumCoordinatorApplyScript.manageScenes
+        var lines: [String] = []
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in ApplyItem.allCases where items.contains(item) {
+                lines.append(SkyAlbumCoordinatorApplyScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 M1（要件15）：外せても sky_album_removed を送らない作りでは赤になる
+    func testPositiveControlM01SkipsRemovedEventFails() async {
+        let problems = await Self.manageProblems(.skipsRemovedEvent)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("R1", [.events]), ("R5", [.events])),
+            "外しても送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M2（要件8.8）：外すときに記録のアルバムが消えていても覚えない作りでは赤になる
+    func testPositiveControlM02ForgetsMissingOnRemoveFails() async {
+        let problems = await Self.manageProblems(.forgetsMissingOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("R3", [.state])), "外すときに消えたことを覚えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M3（前半の相談役の指摘と同じ：記録の失敗だけを storeUnavailable にする）：外すときの写真ライブラリの側の失敗も
+    /// storeUnavailable にする作りでは赤になる
+    func testPositiveControlM03RemoveLibraryFailureAsStoreFailureFails() async {
+        let problems = await Self.manageProblems(.removeLibraryFailureAsStoreFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("R4", [.state]), ("R6", [.state]), ("R8", [.state])),
+            "外すときの写真ライブラリの失敗を記録の失敗にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M4（要件3.6）：OFF の間も外す作りでは赤になる
+    func testPositiveControlM04RemovesWhileOffFails() async {
+        let problems = await Self.manageProblems(.removesWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("R10", [.record, .calls, .events])), "OFF の間も外す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M5（要件4.4）：全写真の許可かを見ずに外す作りでは、始める前から無い許可で出口を呼んで送るので赤になる
+    func testPositiveControlM05RemovesWithoutPermissionFails() async {
+        let problems = await Self.manageProblems(.removesWithoutPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("R11", [.calls, .events, .lines])),
+            "許可を見ずに外す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M6（要件9.12・R10）：取り消しで戻した記録を書かない作りでは赤になる
+    func testPositiveControlM06SkipsRestoreSaveFails() async {
+        let problems = await Self.manageProblems(.skipsRestoreSave)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenManage(
+                ("U1", [.state, .record]), ("U3", [.state, .record]), ("U4", [.state, .record, .events, .returned, .lines]),
+                ("U9", [.record])
+            ),
+            "取り消しで書かない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M7（R10：取り消せるのは除外だけ）：除外でない写真も戻す作りでは赤になる
+    func testPositiveControlM07RestoresNonExcludedFails() async {
+        let problems = await Self.manageProblems(.restoresNonExcluded)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("U2", [.state, .record])), "除外でない写真も戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M8（要件3.6）：OFF の間も取り消す作りでは赤になる
+    func testPositiveControlM08RestoresWhileOffFails() async {
+        let problems = await Self.manageProblems(.restoresWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("U8", [.record])), "OFF の間も取り消す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M9（Claudeが決めた：取り消しは記録だけの操作なので許可を見ない）：取り消しでも許可を見る作りでは赤になる
+    func testPositiveControlM09RestoreChecksPermissionFails() async {
+        let problems = await Self.manageProblems(.restoreChecksPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("U9", [.record, .returned])), "取り消しで許可を見る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M10（Claudeが決めた：スキャン中は列に並べない）：スキャン中の外す・取り消しも列に並べる作りでは、
+    /// スキャンの後に外す・戻すので赤になる
+    func testPositiveControlM10QueuesManageDuringScanFails() async {
+        let problems = await Self.manageProblems(.queuesManageDuringScan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("R9", [.state, .record, .calls, .events]), ("U7", [.state, .record])),
+            "スキャン中も列に並べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M11（Claudeが決めた：外す・取り消しの失敗のログの行の件数は、その写真の 1 枚）：件数を 0 にする作りでは赤になる
+    func testPositiveControlM11ManageLogCountZeroFails() async {
+        let problems = await Self.manageProblems(.manageLogCountZero)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenManage(
+                ("R3", [.lines]), ("R4", [.lines]), ("R6", [.lines]), ("R7", [.lines]), ("R8", [.lines]), ("U4", [.lines]),
+                ("U5", [.lines])
+            ),
+            "件数を 0 にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M12（案で利用者が承認した：消去はスキャンを止めてから）：スキャンを止めない作りでは、スキャンが最後まで走って赤になる
+    func testPositiveControlM12EraseKeepsScanningFails() async {
+        let problems = await Self.manageProblems(.eraseKeepsScanning)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("X6", [.calls, .events])), "消去でスキャンを止めない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M13（14.3・14.4 の申し送り）：消せた後に覚え（名前・最後の回）を消さない作りでは赤になる
+    func testPositiveControlM13EraseKeepsMemoryFails() async {
+        let problems = await Self.manageProblems(.eraseKeepsMemory)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("X1", [.title]), ("X6", [.lastScan])),
+            "消去で覚えを消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M14（問4）：読めない記録を消したときに送らない作りでは赤になる
+    func testPositiveControlM14EraseSkipsUnreadableErrorFails() async {
+        let problems = await Self.manageProblems(.eraseSkipsUnreadableError)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("X2", [.events, .lines]), ("X3", [.events, .lines])),
+            "読めない記録を消しても送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M15（前半の相談役の指摘：状態の行は読めるが 1 行だけ戻せない記録）：件数を読まずに見分ける作りでは赤になる
+    func testPositiveControlM15EraseSkipsCountsCheckFails() async {
+        let problems = await Self.manageProblems(.eraseSkipsCountsCheck)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("X3", [.events, .lines])), "件数を読まずに見分ける作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M16（問2・要件10.16 と同じ考え：消した後に読むと置き場ができる）：消せた後に状態の行を読み直す作りでは赤になる
+    func testPositiveControlM16EraseRereadsStateFails() async {
+        let problems = await Self.manageProblems(.eraseRereadsState)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenManage(
+                ("X1", [.record]), ("X2", [.state, .record]), ("X3", [.record]), ("X6", [.record]), ("X7", [.record])
+            ),
+            "消した後に読み直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M17（案で利用者が承認した：利用者が切り替えたのではない）：消せた後に sky_album_enabled_changed を送る作りでは赤になる
+    func testPositiveControlM17EraseLogsEnabledChangedFails() async {
+        let problems = await Self.manageProblems(.eraseLogsEnabledChanged)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenManage(
+                ("X1", [.events]), ("X2", [.events]), ("X3", [.events]), ("X6", [.events]), ("X7", [.events])
+            ),
+            "消去で切り替えを送る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M18（要件3.8・退会でも呼ぶ）：OFF なら消さない作りでは赤になる
+    func testPositiveControlM18EraseSkipsWhileOffFails() async {
+        let problems = await Self.manageProblems(.eraseSkipsWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("X7", [.record])), "OFF なら消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M19（案で利用者が承認した：消せなければ storeUnavailable）：消せなかったときに表示を変えない作りでは赤になる
+    func testPositiveControlM19EraseFailureKeepsStateFails() async {
+        let problems = await Self.manageProblems(.eraseFailureKeepsState)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("X5", [.state])), "消せなかったときに表示を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M20：外す・取り消し・消去で止まった理由を返さない作りでは赤になる（画面が失敗を出せない）
+    func testPositiveControlM20ManageReturnsNilFails() async {
+        let problems = await Self.manageProblems(.manageReturnsNil)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenManage(
+                ("R3", [.returned]), ("R4", [.returned]), ("R6", [.returned]), ("R7", [.returned]), ("R8", [.returned]),
+                ("R11", [.returned]), ("R12", [.returned]), ("U4", [.returned]), ("U5", [.returned]), ("U6", [.returned]),
+                ("X5", [.returned])
+            ),
+            "止まった理由を返さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M21（要件14.6）：外す・取り消し・消去でログの行を書かない作りでは赤になる
+    func testPositiveControlM21ManageSkipsLogLineFails() async {
+        let problems = await Self.manageProblems(.manageSkipsLogLine)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenManage(
+                ("R3", [.lines]), ("R4", [.lines]), ("R6", [.lines]), ("R7", [.lines]), ("R8", [.lines]), ("R12", [.lines]),
+                ("U4", [.lines]), ("U5", [.lines]), ("U6", [.lines]), ("X2", [.lines]), ("X3", [.lines]), ("X5", [.lines])
+            ),
+            "ログの行を書かない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M22（要件15）：外す・取り消し・消去で sky_album_error とログの行を送らない作りでは赤になる
+    func testPositiveControlM22ManageSkipsErrorFails() async {
+        let problems = await Self.manageProblems(.manageSkipsError)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenManage(
+                ("R3", [.events, .lines]), ("R4", [.events, .lines]), ("R6", [.events, .lines]), ("R7", [.events, .lines]),
+                ("R8", [.events, .lines]), ("R12", [.events, .lines]), ("U4", [.events, .lines]), ("U5", [.events, .lines]),
+                ("U6", [.events, .lines]), ("X2", [.events, .lines]), ("X3", [.events, .lines]), ("X5", [.events, .lines])
+            ),
+            "後半の操作の失敗を送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 M23（Claudeが決めた：消せなければ記録は前のままなので覚えも消さない）：消せなかったときも覚えを消す作りでは赤になる
+    func testPositiveControlM23EraseFailureForgetsMemoryFails() async {
+        let problems = await Self.manageProblems(.eraseFailureForgetsMemory)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenManage(("X5", [.title])), "消せなかったときも覚えを消す作りでは確かめが失敗するはず"
+        )
+    }
+
     // MARK: - 決め方の表
 
     /// 陽性対照 D1（要件4.10）：ON・制限を off にする決め方では赤になる
@@ -1910,6 +2175,53 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case skipsApplyStoreFailureError
         /// C24：渡さずに止まったときも、エラーでなく notApplied(nil) を返す（画面が失敗を出せない。表示と計測は本物と同じ）
         case returnsNilOnApplyFailure
+        // ここからタスク14.5 の後半（R・U・X 場面だけに流す）
+        /// M1：外せても sky_album_removed を送らない
+        case skipsRemovedEvent
+        /// M2：外すときに記録のアルバムが消えていても、消えた覚えを立てない（送るのは本物と同じ）
+        case forgetsMissingOnRemove
+        /// M3：外すときの写真ライブラリの側の失敗（許可の不足・外す口・変更履歴）を storeUnavailable にする（送るのは本物と同じ）
+        case removeLibraryFailureAsStoreFailure
+        /// M4：外すときに OFF かを見ない
+        case removesWhileOff
+        /// M5：外すときに全写真の許可かを見ずに出口を呼ぶ（OFF かは本物と同じく見る）
+        case removesWithoutPermission
+        /// M6：取り消しで、戻した記録を書かない（書けたとして表示を合わせる）
+        case skipsRestoreSave
+        /// M7：取り消しで、除外かを見ずに戻す（追加済み・関係なしも、関係なし・未決・今の時刻にして書く）
+        case restoresNonExcluded
+        /// M8：取り消しで OFF かを見ない
+        case restoresWhileOff
+        /// M9：取り消しでも全写真の許可を見る（全写真でなければ戻さず、許可の不足を返す・送らない）
+        case restoreChecksPermission
+        /// M10：スキャン中の外す・取り消しも列に並べる
+        case queuesManageDuringScan
+        /// M11：外す・取り消しのログの行の件数を、写真の数でなく 0 にする
+        case manageLogCountZero
+        /// M12：消去で、列に並ぶ前にスキャンを止めない（世代も進めない）
+        case eraseKeepsScanning
+        /// M13：消せた後に、覚え（名前・最後の回・消えた覚え・まだ送っていない作った ID）を消さない（off にするのは本物と同じ）
+        case eraseKeepsMemory
+        /// M14：消せた後に、読めない記録だったことを送らない（sky_album_error もログの行も）
+        case eraseSkipsUnreadableError
+        /// M15：消去の見分けで件数を読まない（状態の行だけで、読めない記録かを決める）
+        case eraseSkipsCountsCheck
+        /// M16：消せた後に、状態の行を読み直して表示を決める（読むと置き場ができる）
+        case eraseRereadsState
+        /// M17：消せた後に sky_album_enabled_changed（false）を送る
+        case eraseLogsEnabledChanged
+        /// M18：消去で、置き場があって状態の行が読めて OFF なら消さない（表示を今に合わせて nil を返す）
+        case eraseSkipsWhileOff
+        /// M19：消せなかったとき、表示を storeUnavailable にしない（送るのは本物と同じ）
+        case eraseFailureKeepsState
+        /// M20：外す・取り消し・消去で、止まった理由を返さない（いつも nil。表示と計測は本物と同じ）
+        case manageReturnsNil
+        /// M21：外す・取り消し・消去で、ログの行を書かない（sky_album_error は本物と同じく送る）
+        case manageSkipsLogLine
+        /// M22：外す・取り消し・消去で、sky_album_error とログの行を送らない（表示は本物と同じ）
+        case manageSkipsError
+        /// M23：消せなかったときも、覚えを消す（表示と計測は本物と同じ）
+        case eraseFailureForgetsMemory
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
@@ -2307,13 +2619,14 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         }
     }
 
-    /// 本物と同じく sky_album_error を送ってログの行を書く（取り消しはどちらもしない。C11 はログの行を書かない）
+    /// 本物と同じく sky_album_error を送ってログの行を書く（取り消しはどちらもしない。C11・M21 はログの行を書かず、
+    /// M22 はどちらもしない。M21・M22 は R・U・X 場面だけに流し、そこで送るのは後半の操作だけ）
     private func sendError(_ error: SkyAlbumError, count: Int = 0) {
-        guard let reason = SkyAlbumErrorReason(error) else {
+        guard flaw != .manageSkipsError, let reason = SkyAlbumErrorReason(error) else {
             return
         }
         sendEvent(.error(reason))
-        if flaw != .skipsLogLine {
+        if flaw != .skipsLogLine, flaw != .manageSkipsLogLine {
             recordError(error, count)
         }
     }
@@ -3060,6 +3373,223 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case .cancelled:
             await refresh(stored: readState())
         }
+    }
+
+    // MARK: 外す・除外の取り消し・記録の消去（タスク14.5 の後半。壊していない所は本物と同じ流れ）
+
+    func removeFromAlbum(_ id: SkyPhotoID) async -> SkyAlbumError? {
+        // 本物と同じく、スキャン中は列に並べずにすぐ返す（M10 は並べる）
+        if flaw != .queuesManageDuringScan {
+            guard !scanInFlight else {
+                return nil
+            }
+        }
+        let result = await enqueueReturning {
+            await self.removeInQueue(id)
+        }
+        return flaw == .manageReturnsNil ? nil : result
+    }
+
+    func restoreExclusion(_ id: SkyPhotoID) async -> SkyAlbumError? {
+        if flaw != .queuesManageDuringScan {
+            guard !scanInFlight else {
+                return nil
+            }
+        }
+        let result = await enqueueReturning {
+            await self.restoreInQueue(id)
+        }
+        return flaw == .manageReturnsNil ? nil : result
+    }
+
+    func eraseRecords() async -> SkyAlbumError? {
+        // 本物と同じく、列に並ぶ前に世代を進めてスキャンを止める（M12 は止めない）
+        if flaw != .eraseKeepsScanning {
+            requestStop(isPause: false)
+            await scanner.stop()
+        }
+        let result = await enqueueReturning {
+            await self.eraseInQueue()
+        }
+        return flaw == .manageReturnsNil ? nil : result
+    }
+
+    /// 本物と同じ、外す本体（M2〜M5・M11 だけが変える）
+    private func removeInQueue(_ id: SkyPhotoID) async -> SkyAlbumError? {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            fail(error)
+            return error
+        }
+        if flaw != .removesWhileOff {
+            guard stored.settings.isEnabled else {
+                await refresh(stored: .success(stored))
+                return nil
+            }
+        }
+        if flaw != .removesWithoutPermission {
+            let authorization = permission.currentStatus()
+            guard authorization == .authorized else {
+                await refresh(stored: .success(stored))
+                return .permissionInsufficient(authorization)
+            }
+        }
+        let count = flaw == .manageLogCountZero ? 0 : 1
+        do {
+            guard try await exit.removeFromAlbum(id) else {
+                await refresh(stored: .success(stored))
+                return nil
+            }
+            if flaw != .skipsRemovedEvent {
+                sendEvent(.removed(count: 1, source: .inApp))
+            }
+            await refresh(stored: readState())
+            return nil
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .cancelled
+            // M3：写真ライブラリの側の失敗も、記録の失敗と同じく storeUnavailable にする
+            if flaw == .removeLibraryFailureAsStoreFailure {
+                switch failure {
+                case .permissionInsufficient, .historyUnavailable, .addFailed, .loadFailed, .createFailed, .removeFailed:
+                    fail(failure, count: count)
+                    return failure
+                case .albumMissing, .storeUnreadable, .saveFailed, .storageFull, .cancelled:
+                    break
+                }
+            }
+            // M2：消えたときに覚える ID を渡さない
+            let albumID = flaw == .forgetsMissingOnRemove ? nil : stored.albumID
+            await reportApplyFailure(failure, count: count, deliveringTo: albumID)
+            return failure
+        }
+    }
+
+    /// 本物と同じ、取り消しの本体（M6〜M9・M11 だけが変える）
+    private func restoreInQueue(_ id: SkyPhotoID) async -> SkyAlbumError? {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            fail(error)
+            return error
+        }
+        if flaw != .restoresWhileOff {
+            guard stored.settings.isEnabled else {
+                await refresh(stored: .success(stored))
+                return nil
+            }
+        }
+        if flaw == .restoreChecksPermission {
+            let authorization = permission.currentStatus()
+            guard authorization == .authorized else {
+                await refresh(stored: .success(stored))
+                return .permissionInsufficient(authorization)
+            }
+        }
+        let count = flaw == .manageLogCountZero ? 0 : 1
+        let record: SkyPhotoRecord?
+        do {
+            record = try await store.records(.ids([id])).first
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .storeUnreadable
+            fail(failure, count: count)
+            return failure
+        }
+        guard let record, record.membership == .excluded || flaw == .restoresNonExcluded else {
+            await refresh(stored: .success(stored))
+            return nil
+        }
+        // M7：除外でなくても、関係なし・未決・今の時刻にする（本物の規則は除外でなければ何も変えない）
+        var restored = SkyAlbumRules.restore(record, at: now())
+        if flaw == .restoresNonExcluded {
+            restored.membership = .none
+            restored.reviewChoice = .undecided
+            restored.updatedAt = now()
+        }
+        if flaw != .skipsRestoreSave {
+            do {
+                try await store.commit(SkyRecordBatch(upserts: [restored]))
+            } catch {
+                let failure = (error as? SkyAlbumError) ?? .saveFailed
+                fail(failure, count: count)
+                return failure
+            }
+        }
+        await refresh(stored: .success(stored))
+        return nil
+    }
+
+    /// 本物と同じ、消去の本体（M13〜M19・M23 だけが変える）
+    private func eraseInQueue() async -> SkyAlbumError? {
+        guard await store.storeExists() else {
+            forgetAfterErase()
+            return nil
+        }
+        var unreadable = false
+        switch await readState() {
+        case let .success(stored):
+            // M18：OFF なら消さない
+            if flaw == .eraseSkipsWhileOff, !stored.settings.isEnabled {
+                await refresh(stored: .success(stored))
+                return nil
+            }
+            // M15：件数を読まない
+            if flaw != .eraseSkipsCountsCheck {
+                do {
+                    _ = try await store.counts()
+                } catch {
+                    unreadable = ((error as? SkyAlbumError) ?? .storeUnreadable) == .storeUnreadable
+                }
+            }
+        case let .failure(error):
+            unreadable = error == .storeUnreadable
+        }
+        do {
+            try await store.eraseAll()
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .saveFailed
+            if flaw == .eraseFailureForgetsMemory {
+                // M23：消せなかったのに覚えを消す（表示は下の本物と同じく storeUnavailable にする）
+                lastScan = nil
+                albumTitle = nil
+                missingAlbumID = nil
+                unannouncedCreatedAlbumID = nil
+            }
+            if flaw == .eraseFailureKeepsState {
+                // M19：表示を変えずに送るだけ
+                sendError(failure)
+            } else {
+                fail(failure)
+            }
+            return failure
+        }
+        forgetAfterErase()
+        if flaw == .eraseRereadsState {
+            // M16：読み直して表示を決める（読むと置き場ができる）
+            await refresh(stored: readState())
+        }
+        if flaw == .eraseLogsEnabledChanged {
+            sendEvent(.enabledChanged(enabled: false))
+        }
+        if unreadable, flaw != .eraseSkipsUnreadableError {
+            sendError(.storeUnreadable)
+        }
+        return nil
+    }
+
+    /// 本物と同じく、覚えを全部消して off にする（M13 は覚えを消さない）
+    private func forgetAfterErase() {
+        if flaw != .eraseKeepsMemory {
+            lastScan = nil
+            albumTitle = nil
+            missingAlbumID = nil
+            unannouncedCreatedAlbumID = nil
+        }
+        state = .off
     }
 
     /// 本物と同じ並べ方で、結果を返す

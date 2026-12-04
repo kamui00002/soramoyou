@@ -7,6 +7,8 @@
 //  タスク12.1 で作ったのは、専用アルバムの準備（prepare）と、同じ名前のアルバムがあるときの選んだ結果の受け方（resolve）の 2 つ。
 //  タスク12.2 で、確かめた写真を渡す口（SkyCandidateExit・その結果の SkyDeliveryResult）と、PhotosAlbumExit の deliver を足した。
 //  タスク12.3 で、消えた後の作り直し（recreate）を PhotosAlbumExit に足した（SkyCandidateExit の口には入れない）。
+//  タスク14.5 で、追加済みの写真をアルバムから外す口（removeFromAlbum）を PhotosAlbumExit に足した（SkyCandidateExit の口には入れない。
+//  外した写真の窓と除外の記録を、deliver と同じく 1 回の commit で書く）。
 //  確認なしで渡す形（自動追加）はタスク21.3 で足す（空の形を置かない）。
 //
 //  - recreate は、記録に ID があってそのアルバムが消えたときだけ、利用者が作り直しを確定した後に作る（要件8.9・要件8.10）。
@@ -286,6 +288,34 @@ final class PhotosAlbumExit: SkyCandidateExit {
         }
     }
 
+    // MARK: - アルバムから外す
+
+    /// 追加済みの写真を専用アルバムから外し、除外として記録に残す（要件9.2・要件9.3・タスク14.5）
+    ///
+    /// 本機能の画面で利用者が「アルバムから外す」を押したときの口（SkyCandidateExit の口には入れない。
+    /// 受け取る口でなく、出口の持ち主の操作のため）
+    ///
+    /// 1. 記録の状態と、その写真の記録を読む。読めなければ何も呼ばずに投げる。追加済みでなければ（記録が無いときも）、
+    ///    アルバムも呼ばずに false を返す
+    /// 2. 記録に ID が無い・記録の ID のアルバムが無い（nil）なら albumMissing を投げる（作らず、名前でも探さない・要件8.8）。
+    ///    許可が足りずに読めなければ、消えたと扱わずにそのまま投げる（要件4.14）
+    /// 3. 1 回の変更で外す（頼み直さない）。写真ライブラリからは消さない（要件9.3）。
+    ///    直後の印が読めない（historyUnavailable）ときは書けた後でありうるので、中身を読み直し、外れていれば外せたとする（窓は無い）。
+    ///    まだ入っている・読み直せない（投げた・アルバムが無い）ときは historyUnavailable を投げる（deliver と同じ考え方）
+    /// 4. その写真の記録を除外にし（関係と時刻だけ。選択・判定・版・印は残す）、書き込みの窓があれば状態を読み直して後ろに足し、
+    ///    1 回の commit で書く（全部か無しか・要件5.7）。書けなければ投げる（アルバムからは外れたまま。次に開いたときの比較が
+    ///    写真アプリで外したとして数える＝限り）
+    /// - Parameter id: 外す写真
+    /// - Returns: 外して記録に書けたら true。追加済みでなければ何もせず false
+    /// - Throws: 本機能のエラー。門と記録のエラーはそのまま（resolve と同じ写し方）。本機能のエラーでないもの（取り消し）は cancelled
+    func removeFromAlbum(_ id: SkyPhotoID) async throws -> Bool {
+        do {
+            return try await removeFeature(id)
+        } catch {
+            throw Self.featureError(error)
+        }
+    }
+
     // MARK: - Private Methods
 
     /// 専用アルバムへ加える段の結果（deliver の中だけで使う）
@@ -502,6 +532,46 @@ final class PhotosAlbumExit: SkyCandidateExit {
 
         // 7. 作った直後のアルバムは空。読み直さずに返す。前の追加済みは入れない（確認の画面で確定したときだけ入る・要件8.11）
         return SkyAlbumSnapshot(id: createdID, title: title, memberIDs: [])
+    }
+
+    /// removeFromAlbum の中身（エラーの写しは removeFromAlbum が行う・タスク14.5）
+    private func removeFeature(_ id: SkyPhotoID) async throws -> Bool {
+        // 1. 記録の状態と、その写真の記録を読む（追加済みでなければ、アルバムを呼ばない）
+        let state = try await store.loadState()
+        guard let record = try await store.records(.ids([id])).first, case .added = record.membership else {
+            return false
+        }
+
+        // 2. 記録の ID のアルバムを読む（無ければ作らず、名前でも探さない・要件8.8。許可が足りなければ投げたまま・要件4.14）
+        guard let albumID = state.albumID, try await albums.album(id: albumID) != nil else {
+            throw SkyAlbumError.albumMissing
+        }
+
+        // 3. 1 回の変更で外す（頼み直さない）。窓は窓口が返したまま足す
+        //    （ライブラリにもう無い写真は窓口が書かずに前後が同じ印の窓を返す。その窓も足す＝段階2 では何も覆わない）
+        var window: SkySelfWriteWindow?
+        do {
+            window = try await albums.remove([id], from: albumID)
+        } catch SkyAlbumError.historyUnavailable {
+            // 直後の印が読めないのは、書けた後のことがある。直前の印が読めずに書いていないこともあるので、中身を読み直す
+            guard let reread = try? await albums.album(id: albumID), !reread.memberIDs.contains(id) else {
+                throw SkyAlbumError.historyUnavailable
+            }
+        }
+
+        // 4. 記録を除外にし（関係と時刻だけ）、窓があれば状態を読み直して後ろに足し、1 回で書く
+        var excluded = record
+        excluded.membership = .excluded
+        excluded.updatedAt = now()
+        var nextState: SkyAlbumStoreState?
+        if let window {
+            // 状態は読み直す（最初に読んだ状態を丸ごと書き戻さない。deliver と同じ）
+            var latest = try await store.loadState()
+            latest.pendingSelfWrites.append(window)
+            nextState = latest
+        }
+        try await store.commit(SkyRecordBatch(upserts: [excluded], state: nextState))
+        return true
     }
 
     /// 本機能のエラーはそのまま、それ以外（取り消し）は cancelled にする（中身は捨てる・要件14.3）
