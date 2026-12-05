@@ -3,20 +3,25 @@
 //  SoramoyouTests
 //
 //  空写真の自動アルバムの最初の画面の状態（SkyAlbumHomeViewModel）のテスト（Kiro sky-photo-auto-album タスク15.1 の後半・
-//  タスク15.2・タスク15.3・要件3.2・3.3・3.5・3.6・3.8・3.9・4.1・4.2・4.4・4.5・4.6・4.7・4.9・4.10・5.1・5.12・5.14・6.4・
-//  2026-12-04 の問2・問3・2026-12-05 の問1〜問3）
+//  タスク15.2・タスク15.3・タスク15.4・要件3.2・3.3・3.5・3.6・3.8・3.9・4.1・4.2・4.4・4.5・4.6・4.7・4.9・4.10・4.12・5.1・
+//  5.4〜5.6・5.8・5.12・5.14・6.4・12.4・12.5・12.7・2026-12-04 の問2・問3・2026-12-05 の問1〜問3・2026-12-05 夜の問1・問2）
 //
-//  - 台本は N 場面（N1〜N20。N7〜N14 はタスク15.2 で足し、N2 の期待を理由の画面に直した。N15〜N20 はタスク15.3 で足し、
-//    N3〜N7 の期待を初回の前の画面・件数の画面に直した）。偽物の写真ライブラリと記録で
+//  - 台本は N 場面（N1〜N24。N7〜N14 はタスク15.2 で足し、N2 の期待を理由の画面に直した。N15〜N20 はタスク15.3 で足し、
+//    N3〜N7 の期待を初回の前の画面・件数の画面に直した。N21〜N24 はタスク15.4 で足し、表示の形〔終わり方・低電力〕と
+//    N4 のスキャン中・N19 の記録が読めない画面・N16・N17 の押した直後の期待を直した）。偽物の写真ライブラリと記録で
 //    組んだ本物の係に、ViewModel を載せて流し、場面ごとに決めた項目を見て、期待と違った項目の破れを「場面・項目：期待と違う」で
 //    返す。本物では破れが空になることを見る（SkyRuleTable.holdProblems を通す）。期待は直に書く（本物と同じ計算で作らない）
 //  - 許可の表（タスク15.2）：P 行（P1〜P5）は、係の needsPermission(許可の状態) をどの画面にするか。C 行（C1〜C4）は、
 //    許可の画面の種類ごとの中身（題・文・操作）。N 場面は表示の種類だけを見るので、画面の中身（どの理由を出すか・
 //    設定アプリの操作や「続ける」を出すか）はこの表でだけ確かめる。期待は直に書く
-//  - 件数の表（タスク15.3）：D 行（D1〜D10）は、係の状態と最後の回をどの画面にするか（終わった印を立てるのは回し終えた回だけ）。
-//    H 行（H1〜H6）は、初回の前の画面と件数の画面の中身（題・行・操作）。N 場面は件数を表示の値として見るが、
-//    どの件数・理由・注を並べるかはこの表でだけ確かめる（未処理の 4 つの理由・0 件の理由・iCloud の注・候補 0 枚）。期待は直に書く
-//  - 見るのは、表示（開いた直後・読みの途中・読み終えた後・操作の後）と名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗。
+//  - 件数の表（タスク15.3・タスク15.4）：D 行（D1〜D16）は、係の状態と最後の回と低電力と押した後の印を、どの画面にするか
+//    （最後の回の終わり方の写し・低電力は初回の前の画面だけ・押した後の印は初回の前と件数の画面だけ）。
+//    H 行（H1〜H20）は、初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身（題・行・操作）。N 場面は件数を
+//    表示の値として見るが、どの件数・理由・注・題・操作を並べるかはこの表でだけ確かめる（未処理の 4 つの理由・0 件の理由・
+//    iCloud の注・候補 0 枚・この回の件数・温度の一時停止・止まった理由・低電力の行・「再開」の種類・記録の消去を出すか）。期待は直に書く
+//  - 片付け（タスク15.4）：ViewModel を手放した後、低電力の知らせの流れ（偽物の端末の状態の流れ）が上限つきで外れるか
+//  - 見るのは、表示（開いた直後・読みの途中・読み終えた後・押した直後・スキャン中・操作の後）と名前・アルバムを読んだ回数・
+//    許可を求めた回数・消去の失敗。
 //    表示は ViewModel の持ち物（@Published）を読む。係の変化が購読で届かないと、操作の後の表示が変わらずに赤になる
 //  - 「開いた直後」は open を呼んだ直後（主スレッドを手放す前）の表示。「読みの途中」は、開いたときの読みが終わっていないことを
 //    偽物で保証してから読む表示（N3＝出口がアルバムを読むところで止める／N4＝開いたときの読みが、取り出しの前で止めた
@@ -26,12 +31,22 @@
 //  - 陽性対照は SkyAlbumHomeViewModelPositiveControlTests（壊した ViewModel の写し）
 //  - 前提（N20）：新しい写真の判定を回し終えてから ViewModel を作る（最後の回が回し終えた形を、作ったときに写すかを見る）。
 //    回し終えられなければ「前提」の項目が赤になる
+//  - 「押した直後」は、スキャンを始める操作（写真をスキャン・新しい写真を判定・再開）を呼んだ直後（主スレッドを手放す前）の表示を、
+//    操作の順に並べたもの。「スキャン中」は、中断する場面（N21・N22）で 1 枚目の取り出しの前で止めている間に、場面の期待の表示に
+//    なるまで上限つきで読み直した表示（係が始めたこと〔世代の確かめの後〕を見てから中断するため。期待に届かなければ上限のときの表示）
+//  - 中断は、取り出しの前の口で止めている間に、台本の側（主スレッド）から ViewModel の pause を呼ぶ（口の中から ViewModel を呼ばない）。
+//    取り出しの番号は偽物の写真ライブラリの通し番号なので、中断する場面は前置き・前の操作で取り出しの無い場面だけにする
+//  - 低電力の切り替え（N24）は、偽物の端末の状態の send を Task.detached の中から呼ぶ（本物の OS の知らせは global queue で届く）。
+//    送った後、場面の期待の表示になるまで上限つきで読み直す
 //  - 限り：画面（SwiftUI の body）・説明の並び・設定画面の区画・「設定アプリを開く」で設定アプリが開くか・OS の許可の画面・
-//    記録の消去の確定の確認の窓・消去の失敗の窓は、このテストでは流れない（シミュレーターで見る）。
+//    記録の消去の確定の確認の窓・消去の失敗の窓・本物の OS の低電力の知らせは、このテストでは流れない（シミュレーターで見る）。
 //    off 以外の状態のうち、場面で通すのは idle・needsPermission（未決定・限定・拒否・制限）・readyForInitialScan・scanning・
-//    storeUnavailable（N19＝記録を消せなかった）だけ（albumMissing は、決め方の関数で scanning と同じ枝〔仮の表示〕だが、
-//    場面では流していない＝D9 の表だけ）。needsPermission(全写真) は係が出さないので、P5 の表だけで見る（場面では流れない）。
-//    中断・止まった回（D5〜D7）と組めなかった回（D2）も、場面では流していない（表だけ）
+//    storeUnavailable（N19＝記録を消せなかった・N23＝記録が読めない）だけ（albumMissing は場面では流していない＝D9 の表だけ）。
+//    needsPermission(全写真) は係が出さないので、P5 の表だけで見る（場面では流れない）。
+//    止まった回（D6・D7・D12）・組めなかった回（D2・D15）・温度の一時停止・空き容量の不足・許可の低下で止まった回は、
+//    場面では流していない（表だけ）。中断した回は N21・N22 で流す
+//  - 限り：メインの外で低電力の知らせを受けて落ちる作りは、陽性対照にしていない（落ちると XCTExpectFailure で受けられず、
+//    テスト全体が止まるため）。N24 はメインの外から送るが、スレッドの違いで赤になる確かめではない
 //
 
 import Foundation
@@ -66,13 +81,19 @@ protocol SkyAlbumHomeModelUnderTest: AnyObject {
     func judgeNewPhotos() -> Task<Void, Never>
     /// 確定の確認の後の「記録を消す」（タスク15.3）
     func eraseRecords() async
+    /// 「中断」（タスク15.4）
+    func pause() async
+    /// 「再開」（タスク15.4。種類はボタンが持つ止まった回の種類）
+    @discardableResult
+    func resume(_ kind: SkyScanKind) -> Task<Void, Never>
 }
 
 extension SkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {}
 
-/// ViewModel を作る関数の形（係と、設定の決まった名前を受け取る）
-typealias SkyAlbumHomeModelFactory = @MainActor (_ coordinator: SkyAlbumCoordinator, _ configuredAlbumTitle: String)
-    -> any SkyAlbumHomeModelUnderTest
+/// ViewModel を作る関数の形（係と、設定の決まった名前と、端末の状態の部品を受け取る。部品はタスク15.4 で足した）
+typealias SkyAlbumHomeModelFactory = @MainActor (
+    _ coordinator: SkyAlbumCoordinator, _ configuredAlbumTitle: String, _ conditions: any SkyDeviceConditionsProviding
+) -> any SkyAlbumHomeModelUnderTest
 
 // MARK: - 場面の型
 
@@ -101,6 +122,15 @@ enum SkyAlbumHomeAction: Equatable {
     case newPhotos
     /// 確定の確認の後の「記録を消す」（タスク15.3）
     case erase
+    /// 「写真をスキャン」を押し、1 枚目の取り出しの前で止めている間に「スキャン中」を読んでから「中断」を押す（タスク15.4。
+    /// スキャンの終わりまで待つ）
+    case scanThenPause
+    /// 「新しい写真を判定」を押し、同じく 1 枚目の取り出しの前で「中断」を押す（タスク15.4）
+    case newPhotosThenPause
+    /// 「再開」（タスク15.4。種類は場面に書く＝画面がボタンの種類を渡すのと同じ口。返った Task の終わりまで待つ）
+    case resume(SkyScanKind)
+    /// 低電力モードを切り替える（タスク15.4。偽物の端末の状態の知らせを主スレッドの外から送り、期待の表示になるまで上限つきで読み直す）
+    case lowPower(Bool)
 }
 
 /// N 場面で見る項目（破れの文に出す名前）
@@ -109,6 +139,8 @@ enum SkyAlbumHomeItem: String, CaseIterable {
     case atOpen = "開いた直後"
     case midRead = "読みの途中"
     case afterLoad = "読み終えた後"
+    case atPress = "押した直後"
+    case midScan = "スキャン中"
     case afterActions = "操作の後"
     case albumName = "名前"
     case albumReads = "アルバムを読んだ回数"
@@ -137,6 +169,10 @@ struct SkyAlbumHomeOutcome: Equatable {
     let permissionRequests: Int
     /// 場面の後の記録の消去の失敗（タスク15.3。既定は無し）
     var eraseFailure: SkyAlbumError?
+    /// スキャンを始める操作ごとの、押した直後（主スレッドを手放す前）の表示（操作の順・タスク15.4。既定は無し）
+    var atPress: [SkyAlbumHomeViewModel.Display] = []
+    /// 中断する場面で、1 枚目の取り出しの前で止めている間の表示（タスク15.4。ほかの場面は nil）
+    var midScan: SkyAlbumHomeViewModel.Display?
 }
 
 /// N 場面の 1 つ
@@ -161,6 +197,10 @@ struct SkyAlbumHomeScene {
     var requestResult: SkyLibraryAuthorization = .authorized
     /// 記録を消すときに偽物の記録が投げるエラー（既定は投げない・タスク15.3）
     var eraseError: SkyAlbumError?
+    /// 状態の行を読むときに偽物の記録が投げるエラー（既定は投げない・タスク15.4。記録が読めない端末）
+    var loadStateError: SkyAlbumError?
+    /// 偽物の端末の状態の、はじめの低電力モード（既定はオフ・タスク15.4）
+    var lowPowerAtStart = false
     let expected: SkyAlbumHomeOutcome
 
     /// 破れの文に出す名前
@@ -177,8 +217,8 @@ enum SkyAlbumHomeScript {
     private typealias OpenScript = SkyAlbumCoordinatorOpenScript
 
     /// 本物の ViewModel
-    static let real: SkyAlbumHomeModelFactory = { coordinator, configuredAlbumTitle in
-        SkyAlbumHomeViewModel(coordinator: coordinator, configuredAlbumTitle: configuredAlbumTitle)
+    static let real: SkyAlbumHomeModelFactory = { coordinator, configuredAlbumTitle, conditions in
+        SkyAlbumHomeViewModel(coordinator: coordinator, configuredAlbumTitle: configuredAlbumTitle, conditions: conditions)
     }
 
     /// 写真アプリで変えられた名前（決まった名前と違える）
@@ -190,7 +230,22 @@ enum SkyAlbumHomeScript {
     /// 偽物の写真ライブラリの 2 枚（p01・p02）を空と判定した後の件数（記録が無い端末から判定したとき。確認待ちは 2 枚・タスク15.3）
     static let scannedCounts = SkyAlbumCoordinatorTables.counts(sky: 2, awaitingReview: 2)
 
-    /// 全部の場面（N1〜N20）
+    /// 1 枚目の取り出しの前で中断した後の件数（p01 が途中で止まった記録だけ・タスク15.4）
+    static let pausedCounts = SkyAlbumCoordinatorTables.counts(pending: [.interrupted: 1])
+
+    /// 記録の無い端末から 2 枚（p01・p02）を対象に始めた形（係が最初の窓の前に出す進み具合・タスク15.4）
+    static func startedRound(_ kind: SkyScanKind) -> SkyScanProgress {
+        SkyScanProgress(kind: kind, total: 2, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: .running)
+    }
+
+    /// 1 枚目の取り出しの前で中断した回（p01 が途中で止まった・p02 はまだ・係の S9 と同じ形・タスク15.4）
+    static func pausedRound(_ kind: SkyScanKind) -> SkyScanProgress {
+        SkyScanProgress(
+            kind: kind, total: 2, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [.interrupted: 1], phase: .pausedByUser
+        )
+    }
+
+    /// 全部の場面（N1〜N24）
     static let allScenes: [SkyAlbumHomeScene] = [
         // N1（問3）記録の無い端末で開く：読み終えるまで読み込み中、読み終えたら説明（既定は OFF・要件3.2・3.3）
         SkyAlbumHomeScene(
@@ -218,18 +273,19 @@ enum SkyAlbumHomeScript {
             code: "N3", title: "ON の端末で開いて読みを止める", authorization: .authorized, storeState: OpenScript.onState,
             albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: true, opens: 1, actions: [],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: .loading, afterLoad: .overview(.zero, finished: false),
+                premise: true, atOpen: .loading, midRead: .loading, afterLoad: .overview(.zero, ending: nil),
                 afterActions: [], albumName: renamedTitle, albumReads: 1, permissionRequests: 0
             )
         ),
-        // N4（問3）スキャン中に開く：係がもう off 以外なので、開いたときの読み（スキャンの後ろに並ぶ）を待たずに仮の表示。
+        // N4（問3・要件5.4）スキャン中に開く：係がもう off 以外なので、開いたときの読み（スキャンの後ろに並ぶ）を待たずに
+        // スキャン中（再スキャン・対象 2 枚・まだ判定 0 枚。タスク15.4 で期待を直した）。
         // 放したスキャンを回し終えたら、件数の画面に終わった印つきで出る（タスク15.3 で期待を直した。最後の回は購読で写す）
         SkyAlbumHomeScene(
             code: "N4", title: "スキャン中に開く", authorization: .authorized, storeState: OpenScript.onState,
             albumTitle: renamedTitle, preparation: .scanHeld, holdsAlbumRead: false, opens: 1, actions: [],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .provisional, midRead: .provisional,
-                afterLoad: .overview(scannedCounts, finished: true), afterActions: [], albumName: renamedTitle,
+                premise: true, atOpen: .scanning(startedRound(.rescan)), midRead: .scanning(startedRound(.rescan)),
+                afterLoad: .overview(scannedCounts, ending: .finished), afterActions: [], albumName: renamedTitle,
                 albumReads: 1, permissionRequests: 0
             )
         ),
@@ -238,7 +294,7 @@ enum SkyAlbumHomeScript {
             code: "N5", title: "件数の画面でオフにする", authorization: .authorized, storeState: OpenScript.onState,
             albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.disable],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, finished: false),
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, ending: nil),
                 afterActions: [.intro], albumName: renamedTitle, albumReads: 1, permissionRequests: 0
             )
         ),
@@ -247,7 +303,7 @@ enum SkyAlbumHomeScript {
             code: "N6", title: "続けて 2 回開く", authorization: .authorized, storeState: OpenScript.onState,
             albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: false, opens: 2, actions: [],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, finished: false),
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, ending: nil),
                 afterActions: [], albumName: renamedTitle, albumReads: 1, permissionRequests: 0
             )
         ),
@@ -260,7 +316,8 @@ enum SkyAlbumHomeScript {
             requestResult: .authorized,
             expected: SkyAlbumHomeOutcome(
                 premise: true, atOpen: .loading, midRead: nil, afterLoad: .intro,
-                afterActions: [.permission(.rationale), .readyToScan], albumName: decidedTitle, albumReads: 0,
+                afterActions: [.permission(.rationale), .readyToScan(ending: nil, lowPower: false)], albumName: decidedTitle,
+                albumReads: 0,
                 permissionRequests: 1
             )
         ),
@@ -340,29 +397,31 @@ enum SkyAlbumHomeScript {
             code: "N15", title: "初回の前の端末で開く", authorization: .authorized, storeState: Script.on(.authorized),
             albumTitle: nil, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: nil, afterLoad: .readyToScan, afterActions: [],
-                albumName: decidedTitle, albumReads: 0, permissionRequests: 0
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .readyToScan(ending: nil, lowPower: false),
+                afterActions: [], albumName: decidedTitle, albumReads: 0, permissionRequests: 0
             )
         ),
-        // N16（要件5.1・5.12）初回の前の画面で「写真をスキャン」：回し終えたら件数の画面に終わった印つきで出る
+        // N16（要件5.1・5.12）初回の前の画面で「写真をスキャン」：押した直後は押した後の準備（タスク15.4 で足した）。
+        // 回し終えたら件数の画面に終わった印つきで出る
         SkyAlbumHomeScene(
             code: "N16", title: "初回の前の画面で写真をスキャン", authorization: .authorized,
             storeState: Script.on(.authorized), albumTitle: nil, preparation: .none, holdsAlbumRead: false, opens: 1,
             actions: [.scan],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: nil, afterLoad: .readyToScan,
-                afterActions: [.overview(scannedCounts, finished: true)], albumName: decidedTitle, albumReads: 0,
-                permissionRequests: 0
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .readyToScan(ending: nil, lowPower: false),
+                afterActions: [.overview(scannedCounts, ending: .finished)], albumName: decidedTitle, albumReads: 0,
+                permissionRequests: 0, atPress: [.starting]
             )
         ),
-        // N17（要件5.14・5.12）件数の画面で「新しい写真を判定」：回し終えたら件数の画面に終わった印つきで出る（件数は記録の今の件数）
+        // N17（要件5.14・5.12）件数の画面で「新しい写真を判定」：押した直後は押した後の準備（タスク15.4 で足した）。
+        // 回し終えたら件数の画面に終わった印つきで出る（件数は記録の今の件数）
         SkyAlbumHomeScene(
             code: "N17", title: "件数の画面で新しい写真を判定", authorization: .authorized, storeState: OpenScript.onState,
             albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.newPhotos],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, finished: false),
-                afterActions: [.overview(scannedCounts, finished: true)], albumName: renamedTitle, albumReads: 1,
-                permissionRequests: 0
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, ending: nil),
+                afterActions: [.overview(scannedCounts, ending: .finished)], albumName: renamedTitle, albumReads: 1,
+                permissionRequests: 0, atPress: [.starting]
             )
         ),
         // N18（要件3.8・3.9・2026-12-05 の問2）件数の画面で記録を消す：説明に戻る（消去の後は OFF に戻す＝タスク14.5 の決定）。
@@ -371,20 +430,20 @@ enum SkyAlbumHomeScript {
             code: "N18", title: "件数の画面で記録を消す", authorization: .authorized, storeState: OpenScript.onState,
             albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.erase],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, finished: false),
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, ending: nil),
                 afterActions: [.intro], albumName: decidedTitle, albumReads: 1, permissionRequests: 0,
                 eraseFailure: nil
             )
         ),
-        // N19（要件3.9）記録を消せない端末で記録を消す：係は storeUnavailable になって仮の表示。失敗を持つ（窓は最初の画面が出す）。
-        // 記録も覚えも前のままなので、名前は写真アプリでの今の名前
+        // N19（要件3.9）記録を消せない端末で記録を消す：係は storeUnavailable(書けない) になって記録が読めない画面
+        // （タスク15.4 で期待を直した）。失敗を持つ（窓は最初の画面が出す）。記録も覚えも前のままなので、名前は写真アプリでの今の名前
         SkyAlbumHomeScene(
             code: "N19", title: "記録を消せない端末で記録を消す", authorization: .authorized, storeState: OpenScript.onState,
             albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.erase],
             eraseError: .saveFailed,
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, finished: false),
-                afterActions: [.provisional], albumName: renamedTitle, albumReads: 1, permissionRequests: 0,
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, ending: nil),
+                afterActions: [.storeUnavailable(.saveFailed)], albumName: renamedTitle, albumReads: 1, permissionRequests: 0,
                 eraseFailure: .saveFailed
             )
         ),
@@ -394,9 +453,67 @@ enum SkyAlbumHomeScript {
             code: "N20", title: "判定を回し終えた後に開く", authorization: .authorized, storeState: OpenScript.onState,
             albumTitle: renamedTitle, preparation: .scanFinished, holdsAlbumRead: false, opens: 1, actions: [],
             expected: SkyAlbumHomeOutcome(
-                premise: true, atOpen: .overview(scannedCounts, finished: true), midRead: nil,
-                afterLoad: .overview(scannedCounts, finished: true), afterActions: [], albumName: renamedTitle,
+                premise: true, atOpen: .overview(scannedCounts, ending: .finished), midRead: nil,
+                afterLoad: .overview(scannedCounts, ending: .finished), afterActions: [], albumName: renamedTitle,
                 albumReads: 1, permissionRequests: 0
+            )
+        ),
+        // N21〜N24 はタスク15.4（スキャン中・中断と再開・記録が読めない画面・低電力の行）
+        // N21（要件5.4〜5.6・5.8）初回の前の画面で「写真をスキャン」→1 枚目の前で「中断」→「再開」：押した直後は押した後の準備、
+        // 止めている間はスキャン中（初回・対象 2 枚・判定 0 枚）、中断の後は初回の前の画面に「中断しました」とこの回の件数
+        // （途中 1 枚）、再開で初回を始め直して回し終えると、件数の画面に終わった印つきで出る
+        SkyAlbumHomeScene(
+            code: "N21", title: "初回の前で中断して再開", authorization: .authorized, storeState: Script.on(.authorized),
+            albumTitle: nil, preparation: .none, holdsAlbumRead: false, opens: 1,
+            actions: [.scanThenPause, .resume(.initial)],
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .readyToScan(ending: nil, lowPower: false),
+                afterActions: [
+                    .readyToScan(ending: .paused(pausedRound(.initial)), lowPower: false),
+                    .overview(scannedCounts, ending: .finished),
+                ],
+                albumName: decidedTitle, albumReads: 0, permissionRequests: 0,
+                atPress: [.starting, .starting], midScan: .scanning(startedRound(.initial))
+            )
+        ),
+        // N22（要件5.6・5.8・5.14）件数の画面で「新しい写真を判定」→1 枚目の前で「中断」→「再開」：中断の後は件数の画面
+        // （記録の今の件数＝途中 1 枚）に「中断しました」。再開は新しい写真の種類で始め直し（初回で始めると係は始めない）、
+        // 回し終えると終わった印つき
+        SkyAlbumHomeScene(
+            code: "N22", title: "件数の画面で中断して再開", authorization: .authorized, storeState: OpenScript.onState,
+            albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: false, opens: 1,
+            actions: [.newPhotosThenPause, .resume(.newPhotos)],
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(.zero, ending: nil),
+                afterActions: [
+                    .overview(pausedCounts, ending: .paused(pausedRound(.newPhotos))),
+                    .overview(scannedCounts, ending: .finished),
+                ],
+                albumName: renamedTitle, albumReads: 1, permissionRequests: 0,
+                atPress: [.starting, .starting], midScan: .scanning(startedRound(.newPhotos))
+            )
+        ),
+        // N23（要件3.9・P9）記録が読めない端末で開いて記録を消す：読み終えたら記録が読めない画面（読めない）。
+        // 消すと説明に戻る（消去の後は OFF）。状態の行が読めないので、開いたときにアルバムを読まない（名前は設定の決まった名前）
+        SkyAlbumHomeScene(
+            code: "N23", title: "記録が読めない端末で記録を消す", authorization: .authorized, storeState: OpenScript.onState,
+            albumTitle: renamedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.erase],
+            loadStateError: .storeUnreadable,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .storeUnavailable(.storeUnreadable),
+                afterActions: [.intro], albumName: decidedTitle, albumReads: 0, permissionRequests: 0, eraseFailure: nil
+            )
+        ),
+        // N24（要件12.5）低電力の端末で初回の前の画面を開き、低電力を切る→入れる：読み終えたら低電力の行つき、
+        // 切ると行が消え、入れると行が出る（知らせで決め直す）
+        SkyAlbumHomeScene(
+            code: "N24", title: "低電力を切り替える", authorization: .authorized, storeState: Script.on(.authorized),
+            albumTitle: nil, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.lowPower(false), .lowPower(true)],
+            lowPowerAtStart: true,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .readyToScan(ending: nil, lowPower: true),
+                afterActions: [.readyToScan(ending: nil, lowPower: false), .readyToScan(ending: nil, lowPower: true)],
+                albumName: decidedTitle, albumReads: 0, permissionRequests: 0
             )
         ),
     ]
@@ -414,6 +531,8 @@ enum SkyAlbumHomeScript {
                 case .atOpen: outcome.atOpen != expected.atOpen
                 case .midRead: outcome.midRead != expected.midRead
                 case .afterLoad: outcome.afterLoad != expected.afterLoad
+                case .atPress: outcome.atPress != expected.atPress
+                case .midScan: outcome.midScan != expected.midScan
                 case .afterActions: outcome.afterActions != expected.afterActions
                 case .albumName: outcome.albumName != expected.albumName
                 case .albumReads: outcome.albumReads != expected.albumReads
@@ -445,9 +564,12 @@ enum SkyAlbumHomeScript {
         let store = FakeSkyRecordStore(state: scene.storeState)
         // 記録を消すときに投げるエラー（タスク15.3。開く・スキャンには効かない）
         store.errors.eraseAll = scene.eraseError
+        // 状態の行を読むときに投げるエラー（タスク15.4。記録が読めない端末）
+        store.errors.loadState = scene.loadStateError
         let classifier = FakeSkyClassifier(library: library)
         classifier.fallback = SkyClassification(verdict: .sky, isHighConfidence: false)
-        let conditions = FakeSkyDeviceConditions()
+        // 係・スキャン・ViewModel で同じ偽物を使う（低電力の今の値と知らせをそろえる・タスク15.4）
+        let conditions = FakeSkyDeviceConditions(isLowPowerMode: scene.lowPowerAtStart)
         // 止まった時計（スキャンが書き換える時刻）。@Sendable の中では値を写して使う
         let stoppedClock = Script.clock
         let scanner = SkyPhotoScanner(
@@ -501,7 +623,7 @@ enum SkyAlbumHomeScript {
             }
         }
 
-        let model = make(coordinator, decidedTitle)
+        let model = make(coordinator, decidedTitle, conditions)
         var openTasks = [model.open()]
         // 開いた直後（主スレッドを手放す前）
         let atOpen = model.display
@@ -530,9 +652,11 @@ enum SkyAlbumHomeScript {
         }
         let afterLoad = model.display
 
-        // 操作の後
+        // 操作の後（スキャンを始める操作は、押した直後の表示も読む・タスク15.4）
         var afterActions: [SkyAlbumHomeViewModel.Display] = []
-        for action in scene.actions {
+        var atPress: [SkyAlbumHomeViewModel.Display] = []
+        var midScan: SkyAlbumHomeViewModel.Display?
+        for (index, action) in scene.actions.enumerated() {
             switch action {
             case .enable:
                 await model.enable()
@@ -541,11 +665,46 @@ enum SkyAlbumHomeScript {
             case .disable:
                 await model.disable()
             case .scan:
-                await SkyAlbumCoordinatorScanScript.wait(model.startInitialScan(), upTo: Script.streamTimeoutSeconds)
+                let task = model.startInitialScan()
+                atPress.append(model.display)
+                await SkyAlbumCoordinatorScanScript.wait(task, upTo: Script.streamTimeoutSeconds)
             case .newPhotos:
-                await SkyAlbumCoordinatorScanScript.wait(model.judgeNewPhotos(), upTo: Script.streamTimeoutSeconds)
+                let task = model.judgeNewPhotos()
+                atPress.append(model.display)
+                await SkyAlbumCoordinatorScanScript.wait(task, upTo: Script.streamTimeoutSeconds)
             case .erase:
                 await model.eraseRecords()
+            case .scanThenPause, .newPhotosThenPause:
+                // 1 枚目の取り出しの前で止める（取り出しの番号は通し番号。この操作の前に取り出しの無い場面だけで使う）
+                let reached = SkyAlbumCoordinatorSignal()
+                let release = SkyAlbumCoordinatorSignal()
+                library.setImageFetchHook { _, fetchNumber in
+                    guard fetchNumber == 1 else {
+                        return
+                    }
+                    reached.fire()
+                    await release.wait(upTo: Script.streamTimeoutSeconds)
+                }
+                let task = action == .scanThenPause ? model.startInitialScan() : model.judgeNewPhotos()
+                atPress.append(model.display)
+                await reached.wait(upTo: Script.waitSeconds)
+                // 係が始めたこと（スキャン中の表示）を見てから中断する（始める前の世代の確かめと入れ違わないため）
+                midScan = await waitForDisplay(model, toBe: scene.expected.midScan, upTo: Script.waitSeconds)
+                await model.pause()
+                release.fire()
+                await SkyAlbumCoordinatorScanScript.wait(task, upTo: Script.streamTimeoutSeconds)
+                library.setImageFetchHook(nil)
+            case let .resume(kind):
+                let task = model.resume(kind)
+                atPress.append(model.display)
+                await SkyAlbumCoordinatorScanScript.wait(task, upTo: Script.streamTimeoutSeconds)
+            case let .lowPower(isOn):
+                // 本物の OS の知らせは global queue で届くので、主スレッドの外から送る
+                await Task.detached {
+                    conditions.send(.lowPowerChanged(isOn))
+                }.value
+                let expected = index < scene.expected.afterActions.count ? scene.expected.afterActions[index] : nil
+                _ = await waitForDisplay(model, toBe: expected, upTo: Script.waitSeconds)
             }
             afterActions.append(model.display)
         }
@@ -565,8 +724,30 @@ enum SkyAlbumHomeScript {
                 return false
             }.count,
             permissionRequests: calls.filter { $0 == .requestFullAccess }.count,
-            eraseFailure: model.eraseFailure
+            eraseFailure: model.eraseFailure,
+            atPress: atPress,
+            midScan: midScan
         )
+    }
+
+    /// 表示が期待になるまで読み直す（上限つき。期待に届かなければ上限のときの表示を返す・タスク15.4）
+    ///
+    /// 間違った作りは、上限まで待ってから赤になる（係の写しや知らせの受け取りは、主スレッドに遅れて乗るため）
+    @MainActor
+    private static func waitForDisplay(
+        _ model: any SkyAlbumHomeModelUnderTest,
+        toBe expected: SkyAlbumHomeViewModel.Display?,
+        upTo seconds: TimeInterval
+    ) async -> SkyAlbumHomeViewModel.Display {
+        let deadline = Date().addingTimeInterval(seconds)
+        while true {
+            let display = model.display
+            if display == expected || Date() >= deadline {
+                return display
+            }
+            // 待つ間は主スレッドを手放す（係の写し・知らせの受け取りが乗れるように）
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
     }
 
     /// 係がスキャン中を写すまで待つ（上限つき。写せたら true）
@@ -591,9 +772,10 @@ enum SkyAlbumHomeScript {
 
 // MARK: - 許可の表（タスク15.2）
 
-/// 表示の決め方の形（係の状態と最後の回と、開いたときの読みが終わったかを受け取る。最後の回はタスク15.3 で足した）
+/// 表示の決め方の形（係の状態と最後の回と、開いたときの読みが終わったかと、低電力と、押した後の印を受け取る。
+/// 最後の回はタスク15.3、低電力と押した後の印はタスク15.4 で足した）
 typealias SkyAlbumHomeDisplayDecider = @MainActor (
-    _ state: SkyAlbumFeatureState, _ lastScan: SkyScanProgress?, _ hasLoaded: Bool
+    _ state: SkyAlbumFeatureState, _ lastScan: SkyScanProgress?, _ hasLoaded: Bool, _ lowPower: Bool, _ awaitingStart: Bool
 ) -> SkyAlbumHomeViewModel.Display
 
 /// 許可の画面の中身の決め方の形
@@ -636,8 +818,10 @@ enum SkyAlbumHomeContentItem: String, CaseIterable {
 /// 許可の表（P 行・C 行と流し手・タスク15.2）
 enum SkyAlbumHomePermissionTable {
     /// 本物の表示の決め方
-    static let realDisplay: SkyAlbumHomeDisplayDecider = { state, lastScan, hasLoaded in
-        SkyAlbumHomeViewModel.decideDisplay(state: state, lastScan: lastScan, hasLoaded: hasLoaded)
+    static let realDisplay: SkyAlbumHomeDisplayDecider = { state, lastScan, hasLoaded, lowPower, awaitingStart in
+        SkyAlbumHomeViewModel.decideDisplay(
+            state: state, lastScan: lastScan, hasLoaded: hasLoaded, lowPower: lowPower, awaitingStart: awaitingStart
+        )
     }
 
     /// 本物の中身の決め方
@@ -719,7 +903,8 @@ enum SkyAlbumHomePermissionTable {
 
     /// 表を流し、期待と違った行・項目の破れを、P 行・C 行の順・項目の順に返す（空なら守れている）
     /// - Parameters:
-    ///   - display: 表示の決め方（needsPermission を、最後の回なし・読み終えた後として渡す。off 以外は読み終わりに左右されない）
+    ///   - display: 表示の決め方（needsPermission を、最後の回なし・読み終えた後・低電力なし・押した後の印なしとして渡す。
+    ///     off 以外は読み終わりに左右されない）
     ///   - content: 中身の決め方
     @MainActor
     static func problems(display: SkyAlbumHomeDisplayDecider, content: SkyAlbumHomeContentDecider) -> [String] {
@@ -728,7 +913,7 @@ enum SkyAlbumHomePermissionTable {
         if Set(contentRows.map(\.kind)) != Set(SkyAlbumHomeViewModel.PermissionDisplay.allCases) {
             found.append(uncoveredLine)
         }
-        for row in displayRows where display(.needsPermission(row.authorization), nil, true) != row.expected {
+        for row in displayRows where display(.needsPermission(row.authorization), nil, true, false, false) != row.expected {
             found.append(displayLine(row))
         }
         for row in contentRows {
@@ -758,26 +943,34 @@ enum SkyAlbumHomePermissionTable {
     }
 }
 
-// MARK: - 件数の表（タスク15.3）
+// MARK: - 件数の表（タスク15.3・タスク15.4）
 
-/// 初回の前の画面と件数の画面の中身の決め方に渡すもの
+/// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身の決め方に渡すもの
 enum SkyAlbumHomeScanInput: Equatable {
-    /// 初回の前の画面（readyContent）
-    case ready
-    /// 件数の画面（overviewContent に件数と終わった印を渡す）
-    case overview(SkyRecordCounts, finished: Bool)
+    /// 初回の前の画面（readyContent に最後の回の終わり方と低電力を渡す）
+    case ready(ending: SkyAlbumHomeViewModel.ScanEnding?, lowPower: Bool)
+    /// 件数の画面（overviewContent に件数と最後の回の終わり方を渡す）
+    case overview(SkyRecordCounts, ending: SkyAlbumHomeViewModel.ScanEnding?)
+    /// スキャン中（scanningContent に進み具合を渡す・タスク15.4）
+    case scanning(SkyScanProgress)
+    /// 記録が読めない画面（storeUnavailableContent に理由を渡す・タスク15.4）
+    case storeUnavailable(SkyAlbumError)
 }
 
-/// 初回の前の画面と件数の画面の中身の決め方の形
+/// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身の決め方の形
 typealias SkyAlbumHomeScanContentDecider = @MainActor (_ input: SkyAlbumHomeScanInput)
     -> SkyAlbumHomeViewModel.ScanContent
 
-/// D 行：係の状態と最後の回を、どの画面にするか（読み終えた後として渡す）
+/// D 行：係の状態と最後の回と低電力と押した後の印を、どの画面にするか（読み終えた後として渡す）
 struct SkyAlbumHomeOverviewDisplayRow {
     let code: String
     let title: String
     let state: SkyAlbumFeatureState
     let lastScan: SkyScanProgress?
+    /// 低電力の知らせを出すか（既定はなし・タスク15.4）
+    var lowPower = false
+    /// 押した後の印（既定はなし・タスク15.4）
+    var awaitingStart = false
     let expected: SkyAlbumHomeViewModel.Display
 
     /// 破れの文に出す名前
@@ -786,7 +979,7 @@ struct SkyAlbumHomeOverviewDisplayRow {
     }
 }
 
-/// H 行：初回の前の画面と件数の画面の中身
+/// H 行：初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身
 struct SkyAlbumHomeOverviewContentRow {
     let code: String
     let title: String
@@ -799,7 +992,7 @@ struct SkyAlbumHomeOverviewContentRow {
     }
 }
 
-/// 件数の表（D 行・H 行と流し手・タスク15.3）
+/// 件数の表（D 行・H 行と流し手・タスク15.3・タスク15.4）
 enum SkyAlbumHomeOverviewTable {
     private typealias Tables = SkyAlbumCoordinatorTables
 
@@ -809,10 +1002,14 @@ enum SkyAlbumHomeOverviewTable {
     /// 本物の中身の決め方
     static let realContent: SkyAlbumHomeScanContentDecider = { input in
         switch input {
-        case .ready:
-            SkyAlbumHomeViewModel.readyContent()
-        case let .overview(counts, finished):
-            SkyAlbumHomeViewModel.overviewContent(counts, finished: finished)
+        case let .ready(ending, lowPower):
+            SkyAlbumHomeViewModel.readyContent(ending: ending, lowPower: lowPower)
+        case let .overview(counts, ending):
+            SkyAlbumHomeViewModel.overviewContent(counts, ending: ending)
+        case let .scanning(progress):
+            SkyAlbumHomeViewModel.scanningContent(progress)
+        case let .storeUnavailable(error):
+            SkyAlbumHomeViewModel.storeUnavailableContent(error)
         }
     }
 
@@ -821,78 +1018,129 @@ enum SkyAlbumHomeOverviewTable {
         SkyScanProgress(kind: kind, total: 0, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: phase)
     }
 
+    /// この回の進み具合の見本（H 行で、この回の件数の行を見るため・タスク15.4。書かない数は 0・未処理の鍵なし）
+    static func roundProgress(
+        _ kind: SkyScanKind, total: Int, judged: Int = 0, sky: Int = 0, hold: Int = 0, nonSky: Int = 0,
+        pending: [SkyPendingReason: Int] = [:], _ phase: SkyScanPhase
+    ) -> SkyScanProgress {
+        SkyScanProgress(
+            kind: kind, total: total, judged: judged, sky: sky, hold: hold, nonSky: nonSky, pending: pending, phase: phase
+        )
+    }
+
     /// D 行で渡す件数（0 でない区分を混ぜる。表示の値として、そのまま渡るかを見る）
     static let someCounts = Tables.counts(
         sky: 3, hold: 1, nonSky: 2, awaitingReview: 4, added: 1, pending: [.loadFailed: 1]
     )
 
-    /// D 行（D1〜D10）。終わった印を立てるのは、最後の回の段階が completed のときだけ（要件5.12）
+    /// D 行（D1〜D16）。終わり方は最後の回の段階から写す（回し終えた・中断・止まった・組めなかった）。低電力は初回の前の画面にだけ
+    /// 付け、押した後の印は初回の前と件数の画面でだけ押した後の準備にする（タスク15.4）
     static let displayRows: [SkyAlbumHomeOverviewDisplayRow] = [
-        // D1（要件5.1）初回の前・最後の回なし → 初回の前の画面
+        // D1（要件5.1）初回の前・最後の回なし → 初回の前の画面（終わり方なし・低電力なし）
         SkyAlbumHomeOverviewDisplayRow(
-            code: "D1", title: "初回の前・最後の回なし", state: .readyForInitialScan, lastScan: nil, expected: .readyToScan
+            code: "D1", title: "初回の前・最後の回なし", state: .readyForInitialScan, lastScan: nil,
+            expected: .readyToScan(ending: nil, lowPower: false)
         ),
-        // D2（タスク15.1 の申し送り）初回の前・判定を組めずに始められなかった回 → 初回の前の画面のまま（文を出すのは 15.4）
+        // D2（タスク15.1 の申し送り・タスク15.4 で期待を直した）初回の前・判定を組めずに始められなかった回 → 組めなかった
         SkyAlbumHomeOverviewDisplayRow(
             code: "D2", title: "初回の前・組めずに止まった回", state: .readyForInitialScan,
-            lastScan: lastScan(.initial, .stopped(.classifierUnavailable)), expected: .readyToScan
+            lastScan: lastScan(.initial, .stopped(.classifierUnavailable)),
+            expected: .readyToScan(ending: .classifierUnavailable, lowPower: false)
         ),
-        // D3（要件4.5）初回済み・最後の回なし（アプリを開き直した後など）→ 件数の画面・終わった印なし
+        // D3（要件4.5）初回済み・最後の回なし（アプリを開き直した後など）→ 件数の画面・終わり方なし
         SkyAlbumHomeOverviewDisplayRow(
             code: "D3", title: "初回済み・最後の回なし", state: .idle(someCounts), lastScan: nil,
-            expected: .overview(someCounts, finished: false)
+            expected: .overview(someCounts, ending: nil)
         ),
-        // D4（要件5.12）回し終えた → 件数の画面・終わった印あり
+        // D4（要件5.12）回し終えた → 件数の画面・回し終えた
         SkyAlbumHomeOverviewDisplayRow(
             code: "D4", title: "回し終えた", state: .idle(someCounts), lastScan: lastScan(.newPhotos, .completed),
-            expected: .overview(someCounts, finished: true)
+            expected: .overview(someCounts, ending: .finished)
         ),
-        // D5（要件5.6）利用者が中断した → 終わった印なし（中断の題と文は 15.4）
+        // D5（要件5.6・タスク15.4 で期待を直した）利用者が中断した → 件数の画面・中断（その回の進み具合つき）
         SkyAlbumHomeOverviewDisplayRow(
             code: "D5", title: "中断した", state: .idle(someCounts), lastScan: lastScan(.newPhotos, .pausedByUser),
-            expected: .overview(someCounts, finished: false)
+            expected: .overview(someCounts, ending: .paused(lastScan(.newPhotos, .pausedByUser)))
         ),
-        // D6 止まった（理由なし＝背面・OFF・メモリ）→ 終わった印なし
+        // D6（タスク15.4 で期待を直した）止まった（理由なし＝背面・OFF・メモリ）→ 件数の画面・止まった
         SkyAlbumHomeOverviewDisplayRow(
             code: "D6", title: "止まった（理由なし）", state: .idle(someCounts), lastScan: lastScan(.newPhotos, .stopped(nil)),
-            expected: .overview(someCounts, finished: false)
+            expected: .overview(someCounts, ending: .stopped(lastScan(.newPhotos, .stopped(nil))))
         ),
-        // D7（要件12.7）止まった（理由あり＝空き容量の不足）→ 終わった印なし
+        // D7（要件12.7・タスク15.4 で期待を直した）止まった（理由あり＝空き容量の不足）→ 件数の画面・止まった
         SkyAlbumHomeOverviewDisplayRow(
             code: "D7", title: "止まった（理由あり）", state: .idle(someCounts),
-            lastScan: lastScan(.newPhotos, .stopped(.storageFull)), expected: .overview(someCounts, finished: false)
+            lastScan: lastScan(.newPhotos, .stopped(.storageFull)),
+            expected: .overview(someCounts, ending: .stopped(lastScan(.newPhotos, .stopped(.storageFull))))
         ),
-        // D8（タスク15.4 で置き換える）スキャン中 → 仮の表示
+        // D8（要件5.4・タスク15.4 で期待を直した）スキャン中 → スキャン中（進み具合をそのまま）
         SkyAlbumHomeOverviewDisplayRow(
             code: "D8", title: "スキャン中", state: .scanning(lastScan(.newPhotos, .running)), lastScan: nil,
-            expected: .provisional
+            expected: .scanning(lastScan(.newPhotos, .running))
         ),
         // D9（タスク15.8 で置き換える）アルバムが消えた（最後の回は回し終えた）→ 仮の表示（終わった印で件数の画面にしない）
         SkyAlbumHomeOverviewDisplayRow(
             code: "D9", title: "アルバムが消えた・回し終えた", state: .albumMissing(someCounts),
             lastScan: lastScan(.newPhotos, .completed), expected: .provisional
         ),
-        // D10（タスク15.4 で置き換える）記録が読めない → 仮の表示
+        // D10（タスク15.4 で期待を直した）記録が読めない → 記録が読めない画面（理由をそのまま）
         SkyAlbumHomeOverviewDisplayRow(
             code: "D10", title: "記録が読めない", state: .storeUnavailable(.storeUnreadable), lastScan: nil,
-            expected: .provisional
+            expected: .storeUnavailable(.storeUnreadable)
+        ),
+        // D11〜D16 はタスク15.4
+        // D11（要件5.6）初回の前・中断した回 → 初回の前の画面・中断
+        SkyAlbumHomeOverviewDisplayRow(
+            code: "D11", title: "初回の前・中断した回", state: .readyForInitialScan,
+            lastScan: lastScan(.initial, .pausedByUser),
+            expected: .readyToScan(ending: .paused(lastScan(.initial, .pausedByUser)), lowPower: false)
+        ),
+        // D12（要件4.12・12.7）初回の前・止まった回（理由なし）→ 初回の前の画面・止まった
+        SkyAlbumHomeOverviewDisplayRow(
+            code: "D12", title: "初回の前・止まった回", state: .readyForInitialScan,
+            lastScan: lastScan(.initial, .stopped(nil)),
+            expected: .readyToScan(ending: .stopped(lastScan(.initial, .stopped(nil))), lowPower: false)
+        ),
+        // D13（要件12.5）初回の前・低電力 → 初回の前の画面・低電力の行あり
+        SkyAlbumHomeOverviewDisplayRow(
+            code: "D13", title: "初回の前・低電力", state: .readyForInitialScan, lastScan: nil, lowPower: true,
+            expected: .readyToScan(ending: nil, lowPower: true)
+        ),
+        // D14（タスク15.4）初回の前・中断の後に「再開」を押した → 押した後の準備
+        SkyAlbumHomeOverviewDisplayRow(
+            code: "D14", title: "初回の前・押した後", state: .readyForInitialScan,
+            lastScan: lastScan(.initial, .pausedByUser), awaitingStart: true, expected: .starting
+        ),
+        // D15（タスク15.1 の申し送り）件数の画面・判定を組めずに始められなかった回 → 件数の画面・組めなかった
+        SkyAlbumHomeOverviewDisplayRow(
+            code: "D15", title: "件数の画面・組めずに止まった回", state: .idle(someCounts),
+            lastScan: lastScan(.newPhotos, .stopped(.classifierUnavailable)),
+            expected: .overview(someCounts, ending: .classifierUnavailable)
+        ),
+        // D16（タスク15.4）件数の画面・「新しい写真を判定」を押した → 押した後の準備
+        SkyAlbumHomeOverviewDisplayRow(
+            code: "D16", title: "件数の画面・押した後", state: .idle(someCounts),
+            lastScan: lastScan(.newPhotos, .completed), awaitingStart: true, expected: .starting
         ),
     ]
 
-    /// H 行（H1〜H6）。件数の画面の 4 つの区分（空・保留・空ではない・判定できなかった）は 0 枚でも出し、
+    /// H 行（H1〜H20）。件数の画面の 4 つの区分（空・保留・空ではない・判定できなかった）は 0 枚でも出し、
     /// 理由ごとの件数は 1 枚以上の理由だけを iCloud・読み込み・許可・途中の順に出す。
-    /// 操作は、初回の前が「写真をスキャン」・「オフにする」、件数の画面が「新しい写真を判定」・「オフにする」・「記録を消す」
+    /// 操作は、初回の前が「写真をスキャン」・「オフにする」、件数の画面が「新しい写真を判定」・「オフにする」・「記録を消す」。
+    /// H7〜H20（タスク15.4）：この回の件数の 6 つは 0 枚でも出し、理由は 1 枚以上だけ。理由の文は先頭、低電力の行は「再開」の
+    /// 案内の前、「再開」の案内は最後。中断・止まった回は「再開」（その回の種類）。組めなかった回は「再開」にしない。
+    /// 記録の消去は、読めない記録の画面だけ
     static let contentRows: [SkyAlbumHomeOverviewContentRow] = [
         // H1（要件5.1）初回の前の画面：題なし・案内・写真をスキャンとオフにする（記録を消す操作は置かない）
         SkyAlbumHomeOverviewContentRow(
-            code: "H1", title: "初回の前", input: .ready,
+            code: "H1", title: "初回の前", input: .ready(ending: nil, lowPower: false),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: nil, lines: [.text(.initialScanHint)], actions: [.scan, .disable]
             )
         ),
         // H2（要件4.5）全部 0・終わっていない：題なし・4 つの区分は 0 枚・注も候補も出さない・オフにしても残る文
         SkyAlbumHomeOverviewContentRow(
-            code: "H2", title: "全部 0・終わっていない", input: .overview(.zero, finished: false),
+            code: "H2", title: "全部 0・終わっていない", input: .overview(.zero, ending: nil),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: nil,
                 lines: [
@@ -905,7 +1153,7 @@ enum SkyAlbumHomeOverviewTable {
         // H3（要件5.12）終わった直後・候補あり・未処理なし：「判定が終わりました」・まだ確かめていない写真の文
         SkyAlbumHomeOverviewContentRow(
             code: "H3", title: "終わった直後・候補あり・未処理なし",
-            input: .overview(Tables.counts(sky: 2, hold: 1, nonSky: 3, awaitingReview: 3), finished: true),
+            input: .overview(Tables.counts(sky: 2, hold: 1, nonSky: 3, awaitingReview: 3), ending: .finished),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: .scanFinishedTitle,
                 lines: [
@@ -922,7 +1170,7 @@ enum SkyAlbumHomeOverviewTable {
                 Tables.counts(
                     sky: 1, pending: [.interrupted: 4, .permissionChanged: 3, .loadFailed: 2, .iCloudOnly: 1]
                 ),
-                finished: false
+                ending: nil
             ),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: nil,
@@ -940,7 +1188,7 @@ enum SkyAlbumHomeOverviewTable {
         SkyAlbumHomeOverviewContentRow(
             code: "H5", title: "読み込みと途中だけ・候補 1・終わった",
             input: .overview(
-                Tables.counts(hold: 1, awaitingReview: 1, pending: [.interrupted: 1, .loadFailed: 2]), finished: true
+                Tables.counts(hold: 1, awaitingReview: 1, pending: [.interrupted: 1, .loadFailed: 2]), ending: .finished
             ),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: .scanFinishedTitle,
@@ -957,7 +1205,7 @@ enum SkyAlbumHomeOverviewTable {
         SkyAlbumHomeOverviewContentRow(
             code: "H6", title: "iCloud だけ・値 0 の鍵・候補 0",
             input: .overview(
-                Tables.counts(nonSky: 5, pending: [.permissionChanged: 0, .iCloudOnly: 2]), finished: false
+                Tables.counts(nonSky: 5, pending: [.permissionChanged: 0, .iCloudOnly: 2]), ending: nil
             ),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: nil,
@@ -967,6 +1215,192 @@ enum SkyAlbumHomeOverviewTable {
                     .text(.pendingNote), .text(.iCloudOnlyNote), .albumNameText(.disableNote),
                 ],
                 actions: [.newPhotos, .disable, .erase]
+            )
+        ),
+        // H7〜H20 はタスク15.4
+        // H7（要件5.4・5.5・5.11）スキャン中・件数あり・値 0 の鍵：題・この回の 6 つ・1 枚以上の理由だけ・離れても続く案内。中断とオフ
+        SkyAlbumHomeOverviewContentRow(
+            code: "H7", title: "スキャン中・値 0 の鍵",
+            input: .scanning(
+                roundProgress(
+                    .newPhotos, total: 10, judged: 6, sky: 2, hold: 1, nonSky: 3,
+                    pending: [.loadFailed: 1, .permissionChanged: 0], .running
+                )
+            ),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .scanningTitle,
+                lines: [
+                    .count(.progressTotalLabel, 10), .count(.progressJudgedLabel, 6), .count(.skySectionTitle, 2),
+                    .count(.holdSectionTitle, 1), .count(.nonSkyLabel, 3), .count(.pendingLabel, 1),
+                    .reasonCount(.pendingLoadFailed, 1), .text(.scanningNote),
+                ],
+                actions: [.pause, .disable]
+            )
+        ),
+        // H8（要件12.4）スキャン中・温度で一時停止：先頭に一時停止の理由の文
+        SkyAlbumHomeOverviewContentRow(
+            code: "H8", title: "スキャン中・温度で一時停止",
+            input: .scanning(roundProgress(.initial, total: 4, judged: 2, sky: 1, nonSky: 1, .pausedThermal)),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .scanningTitle,
+                lines: [
+                    .text(.pausedThermalMessage),
+                    .count(.progressTotalLabel, 4), .count(.progressJudgedLabel, 2), .count(.skySectionTitle, 1),
+                    .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 1), .count(.pendingLabel, 0), .text(.scanningNote),
+                ],
+                actions: [.pause, .disable]
+            )
+        ),
+        // H9（要件12.5）初回の前・低電力：案内の後に低電力の行
+        SkyAlbumHomeOverviewContentRow(
+            code: "H9", title: "初回の前・低電力", input: .ready(ending: nil, lowPower: true),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil, lines: [.text(.initialScanHint), .text(.lowPowerNotice)], actions: [.scan, .disable]
+            )
+        ),
+        // H10（要件5.6・5.8・12.5）初回の前・中断した直後・低電力：「中断しました」・この回の件数・低電力の行・「再開」の案内。
+        // 操作は初回の「再開」とオフ
+        SkyAlbumHomeOverviewContentRow(
+            code: "H10", title: "初回の前・中断・低電力",
+            input: .ready(
+                ending: .paused(roundProgress(.initial, total: 5, judged: 2, sky: 1, hold: 1, pending: [.interrupted: 1], .pausedByUser)),
+                lowPower: true
+            ),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .pausedTitle,
+                lines: [
+                    .count(.progressTotalLabel, 5), .count(.progressJudgedLabel, 2), .count(.skySectionTitle, 1),
+                    .count(.holdSectionTitle, 1), .count(.nonSkyLabel, 0), .count(.pendingLabel, 1),
+                    .reasonCount(.pendingInterrupted, 1), .text(.lowPowerNotice), .text(.resumeHint),
+                ],
+                actions: [.resume(.initial), .disable]
+            )
+        ),
+        // H11（要件4.12）初回の前・止まった直後（理由なし）：「判定を止めました」・理由の文なし・この回の件数・「再開」の案内
+        SkyAlbumHomeOverviewContentRow(
+            code: "H11", title: "初回の前・止まった（理由なし）",
+            input: .ready(ending: .stopped(roundProgress(.initial, total: 3, judged: 1, nonSky: 1, .stopped(nil))), lowPower: false),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .scanStoppedTitle,
+                lines: [
+                    .count(.progressTotalLabel, 3), .count(.progressJudgedLabel, 1), .count(.skySectionTitle, 0),
+                    .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 1), .count(.pendingLabel, 0), .text(.resumeHint),
+                ],
+                actions: [.resume(.initial), .disable]
+            )
+        ),
+        // H12（要件12.7）初回の前・止まった直後（空き容量の不足）：先頭に空き容量の文
+        SkyAlbumHomeOverviewContentRow(
+            code: "H12", title: "初回の前・止まった（空き容量）",
+            input: .ready(
+                ending: .stopped(roundProgress(.initial, total: 3, judged: 1, sky: 1, pending: [.interrupted: 2], .stopped(.storageFull))),
+                lowPower: false
+            ),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .scanStoppedTitle,
+                lines: [
+                    .text(.errorStorageFull),
+                    .count(.progressTotalLabel, 3), .count(.progressJudgedLabel, 1), .count(.skySectionTitle, 1),
+                    .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0), .count(.pendingLabel, 2),
+                    .reasonCount(.pendingInterrupted, 2), .text(.resumeHint),
+                ],
+                actions: [.resume(.initial), .disable]
+            )
+        ),
+        // H13（要件4.12・12.5）初回の前・止まった直後（許可の低下）・低電力：先頭に許可の文・「再開」の案内の前に低電力の行
+        SkyAlbumHomeOverviewContentRow(
+            code: "H13", title: "初回の前・止まった（許可）・低電力",
+            input: .ready(
+                ending: .stopped(
+                    roundProgress(.initial, total: 2, pending: [.permissionChanged: 2], .stopped(.permissionInsufficient(.limited)))
+                ),
+                lowPower: true
+            ),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .scanStoppedTitle,
+                lines: [
+                    .text(.errorPermission),
+                    .count(.progressTotalLabel, 2), .count(.progressJudgedLabel, 0), .count(.skySectionTitle, 0),
+                    .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0), .count(.pendingLabel, 2),
+                    .reasonCount(.pendingPermissionChanged, 2), .text(.lowPowerNotice), .text(.resumeHint),
+                ],
+                actions: [.resume(.initial), .disable]
+            )
+        ),
+        // H14（タスク15.1 の申し送り・12.5）初回の前・判定を組めなかった直後・低電力：題なし・先頭にもう一度の文・案内・低電力の行。
+        // 操作は「写真をスキャン」のまま（始めていないので「再開」にしない）
+        SkyAlbumHomeOverviewContentRow(
+            code: "H14", title: "初回の前・組めなかった・低電力", input: .ready(ending: .classifierUnavailable, lowPower: true),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil,
+                lines: [.text(.errorTryAgain), .text(.initialScanHint), .text(.lowPowerNotice)],
+                actions: [.scan, .disable]
+            )
+        ),
+        // H15（要件5.6・5.8）件数の画面・中断した直後：「中断しました」・記録の今の件数・最後に「再開」の案内。
+        // 「新しい写真を判定」を新しい写真の「再開」に替える
+        SkyAlbumHomeOverviewContentRow(
+            code: "H15", title: "件数の画面・中断",
+            input: .overview(
+                Tables.counts(sky: 1, awaitingReview: 1, pending: [.interrupted: 1]),
+                ending: .paused(roundProgress(.newPhotos, total: 4, judged: 1, sky: 1, pending: [.interrupted: 1], .pausedByUser))
+            ),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .pausedTitle,
+                lines: [
+                    .count(.skySectionTitle, 1), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 1), .reasonCount(.pendingInterrupted, 1), .text(.pendingNote),
+                    .countText(.awaitingReviewCount, 1), .albumNameText(.disableNote), .text(.resumeHint),
+                ],
+                actions: [.resume(.newPhotos), .disable, .erase]
+            )
+        ),
+        // H16（要件12.7）件数の画面・止まった直後（空き容量の不足）：「判定を止めました」・先頭に空き容量の文・最後に「再開」の案内
+        SkyAlbumHomeOverviewContentRow(
+            code: "H16", title: "件数の画面・止まった（空き容量）",
+            input: .overview(.zero, ending: .stopped(roundProgress(.newPhotos, total: 2, .stopped(.storageFull)))),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .scanStoppedTitle,
+                lines: [
+                    .text(.errorStorageFull),
+                    .count(.skySectionTitle, 0), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 0), .albumNameText(.disableNote), .text(.resumeHint),
+                ],
+                actions: [.resume(.newPhotos), .disable, .erase]
+            )
+        ),
+        // H17（タスク15.1 の申し送り）件数の画面・判定を組めなかった直後：題なし・先頭にもう一度の文。「新しい写真を判定」のまま
+        SkyAlbumHomeOverviewContentRow(
+            code: "H17", title: "件数の画面・組めなかった", input: .overview(.zero, ending: .classifierUnavailable),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil,
+                lines: [
+                    .text(.errorTryAgain),
+                    .count(.skySectionTitle, 0), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 0), .albumNameText(.disableNote),
+                ],
+                actions: [.newPhotos, .disable, .erase]
+            )
+        ),
+        // H18（P9）記録が読めない：読めない文と、オフ・記録を消す
+        SkyAlbumHomeOverviewContentRow(
+            code: "H18", title: "記録が読めない", input: .storeUnavailable(.storeUnreadable),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil, lines: [.text(.errorStoreUnreadable)], actions: [.disable, .erase]
+            )
+        ),
+        // H19（要件12.7）記録の空き容量の不足：空き容量の文とオフだけ（記録の消去を勧めない）
+        SkyAlbumHomeOverviewContentRow(
+            code: "H19", title: "記録の空き容量の不足", input: .storeUnavailable(.storageFull),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil, lines: [.text(.errorStorageFull)], actions: [.disable]
+            )
+        ),
+        // H20 記録に書けない：もう一度の文とオフだけ
+        SkyAlbumHomeOverviewContentRow(
+            code: "H20", title: "記録に書けない", input: .storeUnavailable(.saveFailed),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil, lines: [.text(.errorTryAgain)], actions: [.disable]
             )
         ),
     ]
@@ -983,7 +1417,7 @@ enum SkyAlbumHomeOverviewTable {
     @MainActor
     static func problems(display: SkyAlbumHomeDisplayDecider, content: SkyAlbumHomeScanContentDecider) -> [String] {
         var found: [String] = []
-        for row in displayRows where display(row.state, row.lastScan, true) != row.expected {
+        for row in displayRows where display(row.state, row.lastScan, true, row.lowPower, row.awaitingStart) != row.expected {
             found.append(displayLine(row))
         }
         for row in contentRows {
@@ -1013,16 +1447,82 @@ enum SkyAlbumHomeOverviewTable {
     }
 }
 
+// MARK: - 片付け（タスク15.4）
+
+/// 片付けの確かめ：ViewModel を手放した後、低電力の知らせの流れ（偽物の端末の状態の流れ）が外れるか
+///
+/// 作った直後に流れが 1 本あることを先に見る（0 本のまま緑に化けないため）。外れるのは、ViewModel の deinit が知らせを読む Task を
+/// 止め、流れの終わりで偽物が手放すとき（上限つきで待つ）
+enum SkyAlbumHomeCleanupCheck {
+    private typealias Script = SkyAlbumCoordinatorScript
+
+    /// 作った直後に、知らせの流れが 1 本でないときの破れの文
+    static let premiseLine = "作った直後に、低電力の知らせの流れが 1 本でない"
+    /// 手放しても、知らせの流れが外れないときの破れの文
+    static let lingeringLine = "ViewModel を手放しても、低電力の知らせの流れが外れない"
+
+    /// 作って手放し、破れを返す（空なら守れている）
+    @MainActor
+    static func problems(_ make: SkyAlbumHomeModelFactory) async -> [String] {
+        let library = FakeSkyLibrary(photos: Script.scanPhotos, authorization: .authorized)
+        let store = FakeSkyRecordStore(state: Script.on(.authorized))
+        let classifier = FakeSkyClassifier(library: library)
+        let conditions = FakeSkyDeviceConditions()
+        let stoppedClock = Script.clock
+        let scanner = SkyPhotoScanner(
+            reader: library, classifier: classifier, store: store, conditions: conditions, policy: Script.policy,
+            now: { stoppedClock }
+        )
+        let parts = Script.parts(
+            library: library, store: store, scanner: scanner, conditions: conditions, notificationCenter: NotificationCenter(),
+            log: SkyAlbumCoordinatorEventLog()
+        )
+        let coordinator = SkyAlbumCoordinator(
+            permission: parts.permission, store: parts.store, scanner: parts.scanner, reader: parts.reader,
+            history: parts.history, scope: parts.scope, conditions: parts.conditions, exit: parts.exit,
+            notificationCenter: parts.notificationCenter, uptime: parts.uptime, now: parts.now, logEvent: parts.logEvent,
+            recordError: parts.recordError
+        )
+        var found: [String] = []
+        // 作って、生きている間に流れの数を読み、手放す（この関数から戻ると ViewModel への参照は無くなる）
+        if streamsWhileAlive(make, coordinator: coordinator, conditions: conditions) != 1 {
+            found.append(premiseLine)
+        }
+        let deadline = Date().addingTimeInterval(Script.waitSeconds)
+        while conditions.activeStreamCount != 0, Date() < deadline {
+            // 待つ間は主スレッドを手放す（止めた Task の終わりと、流れの手放しが乗れるように）
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        if conditions.activeStreamCount != 0 {
+            found.append(lingeringLine)
+        }
+        return found
+    }
+
+    /// ViewModel を作り、生きている間に偽物の流れの数を読む（戻ると ViewModel を手放す）
+    @MainActor
+    private static func streamsWhileAlive(
+        _ make: SkyAlbumHomeModelFactory, coordinator: SkyAlbumCoordinator, conditions: FakeSkyDeviceConditions
+    ) -> Int {
+        let model = make(coordinator, Script.albumTitle, conditions)
+        return withExtendedLifetime(model) {
+            conditions.activeStreamCount
+        }
+    }
+}
+
 // MARK: - 本物の確かめ
 
 final class SkyAlbumHomeViewModelTests: XCTestCase {
-    /// N1〜N20：係が off で開いたときの読みを終えるまでは読み込み中、読み終えて off なら説明、off 以外なら待たずに出す。
+    /// N1〜N24：係が off で開いたときの読みを終えるまでは読み込み中、読み終えて off なら説明、off 以外なら待たずに出す。
     /// 未決定でオンにすると理由の画面（許可はまだ求めない）、「続ける」で 1 回だけ求め、答えの画面になる（全写真は初回の前の画面・
     /// 限定・拒否はそれぞれの画面）。限定・拒否・制限の端末でオンにすると、それぞれの画面（求めない）。ON・未決定の端末で開くと
     /// 理由の画面（求めない）。オフにすると説明（読み込み中に戻らない）。開いたときの読みは 1 回だけ。
     /// 初回の前は初回の前の画面、初回済みは件数の画面（記録の今の件数）。「写真をスキャン」・「新しい写真を判定」を回し終えると
-    /// 終わった印つきの件数の画面（回し終えた後に開いても）。記録を消すと説明に戻り、消せなければ仮の表示で失敗を持つ。
-    /// 名前は写真アプリでの今の名前、無ければ設定の決まった名前（2026-12-04 の問2・問3・タスク15.2・タスク15.3）
+    /// 終わった印つきの件数の画面（回し終えた後に開いても）。記録を消すと説明に戻り、消せなければ記録が読めない画面で失敗を持つ。
+    /// スキャンを始める操作の直後は押した後の準備、スキャン中はこの回の進み具合。中断すると「中断しました」で、再開は止まった回の
+    /// 種類で始め直す。記録が読めない端末で開くと記録が読めない画面で、消すと説明に戻る。低電力の切り替えで行が出し直る。
+    /// 名前は写真アプリでの今の名前、無ければ設定の決まった名前（2026-12-04 の問2・問3・タスク15.2・タスク15.3・タスク15.4）
     func testHomeScriptHolds() async {
         let scenes = SkyAlbumHomeScript.allScenes
         let problems = await SkyAlbumHomeScript.problems(scenes, SkyAlbumHomeScript.real)
@@ -1041,9 +1541,11 @@ final class SkyAlbumHomeViewModelTests: XCTestCase {
         )
     }
 
-    /// D1〜D10・H1〜H6（タスク15.3）：係の状態と最後の回ごとの画面（終わった印は回し終えた回だけ。スキャン中・アルバムが消えた・
-    /// 記録が読めないは仮の表示）と、初回の前の画面・件数の画面の題・行・操作（4 つの区分は 0 枚でも出す・理由は 1 枚以上だけを
-    /// 決まった順に・注と候補は 1 枚以上のときだけ・記録を消す操作は件数の画面だけ）
+    /// D1〜D16・H1〜H20（タスク15.3・タスク15.4）：係の状態と最後の回と低電力と押した後の印ごとの画面（終わり方の写し・
+    /// 低電力は初回の前だけ・押した後の印は初回の前と件数の画面だけ・アルバムが消えたは仮の表示）と、初回の前の画面・件数の画面・
+    /// スキャン中・記録が読めない画面の題・行・操作（4 つの区分とこの回の 6 つは 0 枚でも出す・理由は 1 枚以上だけを決まった順に・
+    /// 注と候補は 1 枚以上のときだけ・理由の文は先頭・低電力の行は「再開」の案内の前・「再開」はその回の種類・組めなかった回は
+    /// 「再開」にしない・記録を消す操作は件数の画面と読めない記録の画面だけ）
     func testOverviewTableHolds() async {
         let problems = await SkyAlbumHomeOverviewTable.problems(
             display: SkyAlbumHomeOverviewTable.realDisplay,
@@ -1052,5 +1554,11 @@ final class SkyAlbumHomeViewModelTests: XCTestCase {
         XCTAssertEqual(
             SkyRuleTable.holdProblems(labels: SkyAlbumHomeOverviewTable.labels, problems: problems), []
         )
+    }
+
+    /// 片付け（タスク15.4）：作った直後に低電力の知らせの流れが 1 本あり、ViewModel を手放すと上限つきで外れる
+    func testCleanupHolds() async {
+        let problems = await SkyAlbumHomeCleanupCheck.problems(SkyAlbumHomeScript.real)
+        XCTAssertEqual(problems, [])
     }
 }

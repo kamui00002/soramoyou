@@ -2,38 +2,45 @@
 //  SkyAlbumHomeViewModelPositiveControlTests.swift ⭐️
 //  SoramoyouTests
 //
-//  空写真の自動アルバムの最初の画面の状態の陽性対照（Kiro sky-photo-auto-album タスク15.1 の後半・タスク15.2・タスク15.3）
+//  空写真の自動アルバムの最初の画面の状態の陽性対照（Kiro sky-photo-auto-album タスク15.1 の後半・タスク15.2・タスク15.3・タスク15.4）
 //
 //  - 1 か所だけ壊した ViewModel（FlawedSkyAlbumHomeViewModel＝本物の写し）を、本物と同じ台本（SkyAlbumHomeViewModelTests の
-//    N 場面）と許可の表（P 行・C 行）と件数の表（D 行・H 行）に流し、見つけた破れが壊した所の分とぴったり同じで、
+//    N 場面）と許可の表（P 行・C 行）と件数の表（D 行・H 行）と片付けの確かめに流し、見つけた破れが壊した所の分とぴったり同じで、
 //    本物の確かめ（破れが空）が XCTExpectFailure の中で赤になることを見る（SkyRuleTable.assertFlawCaught）。期待の破れ（赤のマス）は、
-//    書いた後・流す前に、壊した流れを場面ごとにたどって手で決めた。どの壊し方も、N 場面と 2 つの表の全部に流す
+//    書いた後・流す前に、壊した流れを場面ごとにたどって手で決めた。どの壊し方も、N 場面と 2 つの表と片付けの全部に流す
 //    （壊していない側の破れが空であることも見る）
-//  - 番号は Z14〜Z22（タスク15.1 の後半）と Z24〜Z30（タスク15.2）と Z31〜Z45（タスク15.3）。
-//    Z1〜Z13 は 15.1 の前半、Z23 は 15.1 の問7（係の陽性対照）
+//  - 番号は Z14〜Z22（タスク15.1 の後半）と Z24〜Z30（タスク15.2）と Z31〜Z45（タスク15.3）と Z46〜Z63（タスク15.4）。
+//    Z1〜Z13 は 15.1 の前半、Z23 は 15.1 の問7（係の陽性対照）。タスク15.4 で、表示の形（終わり方・低電力・押した後の準備・
+//    スキャン中・記録が読めない画面）と場面（N21〜N24）と項目（押した直後・スキャン中）が増えたので、Z14〜Z45 の赤のマスもたどり直した
 //  - 写しも本物と同じく、状態と最後の回を作ったときに係から写し、あとは購読で流れてきた値と読み終わりの印だけから決める
 //    （タスク15.3。読み終わりでも係を読み直さない。読み直すと、購読を壊しても読み終えた後の表示が本物と同じになるため）
-//  - 赤の無いマス（N の 180 マス中 103）：前提の 20 マス全部（ViewModel を作る前に整える前置きなので、ViewModel を壊しても変わらない）・
-//    N1 の読みの途中・操作の後・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
-//    N2 の読みの途中・名前・アルバムを読んだ回数・消去の失敗／N3 の操作の後・許可を求めた回数・消去の失敗／
-//    N4 の操作の後・許可を求めた回数・消去の失敗／N5 の読みの途中・許可を求めた回数・消去の失敗／
-//    N6 の読みの途中・操作の後・許可を求めた回数・消去の失敗／N7〜N9 の読みの途中・名前・アルバムを読んだ回数・消去の失敗／
-//    N10〜N12 の読みの途中・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
-//    N13 の読みの途中・操作の後・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
-//    N14 の読みの途中・名前・アルバムを読んだ回数・消去の失敗／
-//    N15 の読みの途中・操作の後・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
-//    N16 の読みの途中・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／N17 の読みの途中・許可を求めた回数・消去の失敗／
-//    N18 の読みの途中・許可を求めた回数・消去の失敗／N19 の読みの途中・許可を求めた回数／
-//    N20 の読みの途中・操作の後・許可を求めた回数・消去の失敗
+//  - 赤の無いマスは、宣言した赤のマスを機械で集めて数えた（タスク15.4）
+//  - 赤の無いマス（N の 264 マス中 167）：前提の 24 マス全部（ViewModel を作る前に整える前置きなので、ViewModel を壊しても変わらない）・
+//    N1 の読みの途中・押した直後・スキャン中・操作の後・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
+//    N2・N7〜N9・N14 の読みの途中・押した直後・スキャン中・名前・アルバムを読んだ回数・消去の失敗／
+//    N3・N4 の押した直後・スキャン中・操作の後・許可を求めた回数・消去の失敗／
+//    N5・N18 の読みの途中・押した直後・スキャン中・許可を求めた回数・消去の失敗／
+//    N6・N20 の読みの途中・押した直後・スキャン中・操作の後・許可を求めた回数・消去の失敗／
+//    N10〜N12・N23・N24 の読みの途中・押した直後・スキャン中・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
+//    N13・N15 の読みの途中・押した直後・スキャン中・操作の後・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
+//    N16 の読みの途中・スキャン中・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
+//    N17 の読みの途中・スキャン中・許可を求めた回数・消去の失敗／N19 の読みの途中・押した直後・スキャン中・許可を求めた回数／
+//    N21 の読みの途中・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／N22 の読みの途中・許可を求めた回数・消去の失敗
 //  - 赤の無いマス（許可の表の 17 マス中 9）：C1 の題・文／C2 の題・文・操作／C3 の題・操作／C4 の題・文。
 //    C 行が種類を全部覆うかの確かめにも、陽性対照は無い
-//  - 赤の無いマス（件数の表の 28 マス中 14）：D3・D8・D9・D10 の表示／H1 の題・行／H2 の題・操作／H3 の操作／H4 の題・操作／
-//    H5 の操作／H6 の題・操作
+//  - 赤の無いマス（件数の表の 76 マス中 31）：D3・D9 の表示／H1 の題・行／H2 の題・操作／H3 の操作／H4 の題・操作／H5 の操作／
+//    H6 の題・操作／H7 の題・操作／H8 の題・操作／H9 の題／H11 の題・行／H12〜H14・H16・H17 の題／H18・H19 の題・行／
+//    H20 の題・行・操作
+//  - 赤の無い確かめ（片付け）：作った直後に流れが 1 本あるかの確かめ（壊し方を置いていない）
 //  - 赤の無いマスは、ほかの場面・行で同じ決め事が赤になるか、ここを変える作りを置いていない所（陽性対照が無いので、検証済みとは言わない）。
-//    このうち、読みを止めない場面（N1・N2・N5〜N20）の「読みの途中」と、操作の無い場面（N1・N3・N4・N6・N13・N15・N20）の「操作の後」と、
-//    記録を消さない場面（N1〜N17・N20）の「消去の失敗」は、どれも空どうしの比べ（nil と nil・[] と []）で、そもそも確かめになっていない。
-//    N13 の名前・アルバムを読んだ回数（全写真でなければ開いたときにアルバムを読まない）は係の決め事で、ViewModel を壊しても変わらない。
-//    N18 の消去の失敗（消せたら nil）は空どうしではないが、壊し方を置いていない
+//    このうち、読みを止めない場面（N1・N2・N5〜N24）の「読みの途中」と、スキャンを始めない場面（N1〜N15・N18〜N20・N23・N24）の
+//    「押した直後」と、中断しない場面（N1〜N20・N23・N24）の「スキャン中」と、操作の無い場面（N1・N3・N4・N6・N13・N15・N20）の
+//    「操作の後」と、記録を消さない場面（N1〜N17・N20〜N22・N24）の「消去の失敗」は、どれも空どうしの比べ（nil と nil・[] と []）で、
+//    そもそも確かめになっていない。N13 の名前・アルバムを読んだ回数（全写真でなければ開いたときにアルバムを読まない）と、
+//    N23 の名前・アルバムを読んだ回数（状態の行が読めなければアルバムを読まない）は係の決め事で、ViewModel を壊しても変わらない。
+//    N18・N23 の消去の失敗（消せたら nil）は空どうしではないが、壊し方を置いていない
+//  - 限り：メインの外で低電力の知らせを受けて落ちる作りは、陽性対照にしていない（落ちると XCTExpectFailure で受けられず、
+//    テスト全体が止まるため）。Z63 の写しは手放されないので、流した後もテストのプロセスの中に残る（その偽物の流れは閉じない）
 //
 
 import Combine
@@ -46,6 +53,12 @@ import XCTest
 /// 1 か所だけ壊した最初の画面の状態（SkyAlbumHomeViewModel の写し。壊していない所は本物と同じ）
 @MainActor
 final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
+    private typealias Display = SkyAlbumHomeViewModel.Display
+    private typealias ScanEnding = SkyAlbumHomeViewModel.ScanEnding
+    private typealias ScanContent = SkyAlbumHomeViewModel.ScanContent
+    private typealias ScanLine = SkyAlbumHomeViewModel.ScanLine
+    private typealias ScanAction = SkyAlbumHomeViewModel.ScanAction
+
     /// 壊し方
     enum Flaw {
         /// Z14（問3）：係がもう off 以外でも、開いたときの読みの終わりまで読み込み中にする
@@ -80,21 +93,21 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         case deniedShowsLimitedReason
         /// Z30（要件4.2）：理由の画面に「続ける」を出さない
         case rationaleWithoutContinue
-        /// Z31（要件5.1）：初回の前を、初回の前の画面でなく仮の表示にする
+        /// Z31（要件5.1）：初回の前を、初回の前の画面でなく仮の表示にする（押した後の印より先に決める）
         case readyAsProvisional
-        /// Z32（要件5.1）：「写真をスキャン」で係を呼ばない
+        /// Z32（要件5.1）：「写真をスキャン」で係を呼ばない（押した後の印を立てる前で返す）
         case scanDoesNothing
-        /// Z33（要件5.14）：「新しい写真を判定」で初回のスキャンを呼ぶ（係は種類が合わないので始めない）
+        /// Z33（要件5.14）：「新しい写真を判定」で初回のスキャンを呼ぶ（押した後の印は立てる。係は種類が合わないので始めない）
         case newPhotosStartsInitial
-        /// Z34（要件5.12）：件数の画面の終わった印を、いつも立てない
+        /// Z34（要件5.12）：件数の画面で、回し終えた回を終わり方にしない（終わった印をいつも立てない）
         case neverFinished
-        /// Z35（要件5.12）：最後の回があれば、回し終えていなくても終わった印を立てる（中断・止まったでも立てる）
+        /// Z35（要件5.12）：件数の画面で、最後の回があれば回し終えたにする（中断・止まった・組めなかったでも）
         case finishedWhenAnyLastScan
         /// Z36（要件5.12）：係の最後の回の変化を追わない（$lastScan を購読しない。最後の回の写しは作ったときの値のまま）
         case ignoresLastScanChanges
-        /// Z37（要件6.4）：判定できなかった理由のうち、途中で止まった（interrupted）の行を出さない
+        /// Z37（要件6.4）：判定できなかった理由のうち、途中で止まった（interrupted）の行を出さない（件数の画面とこの回の件数で共通）
         case dropsInterruptedReason
-        /// Z38（要件6.4）：判定できなかった理由を、1 枚以上で絞らない（鍵があれば 0 枚でも出す）
+        /// Z38（要件6.4）：判定できなかった理由を、1 枚以上で絞らない（鍵があれば 0 枚でも出す。件数の画面とこの回の件数で共通）
         case showsReasonsWithoutCount
         /// Z39（要件6.3）：iCloud にだけある写真の注を、0 枚でも出す
         case alwaysShowsICloudNote
@@ -106,10 +119,46 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         case alwaysShowsAwaitingReview
         /// Z43（要件5.12）：最後の回を回し終えても、件数の画面に「判定が終わりました」の題を出さない
         case neverShowsFinishedTitle
-        /// Z44（タスク15.3 で Claudeが決めた）：初回の前の画面にも「記録を消す」を出す
+        /// Z44（タスク15.3 で Claudeが決めた）：初回の前の画面にも「記録を消す」を出す（どの形でも操作の最後に足す）
         case readyOffersErase
-        /// Z45（要件5.12）：作ったときに係の最後の回を写さない（開き直したときに終わった印が消える）
+        /// Z45（要件5.12）：作ったときに係の最後の回を写さない（開き直したときに終わり方が消える）
         case skipsLastScanAtInit
+        /// Z46（要件5.4）：スキャン中を、スキャン中の画面でなく仮の表示にする
+        case scanningAsProvisional
+        /// Z47（要件12.4）：温度で一時止めている間の理由の文を落とす
+        case dropsThermalMessage
+        /// Z48（要件5.6）：「中断」で係を呼ばない
+        case pauseDoesNothing
+        /// Z49（要件5.8）：「再開」を、渡された種類によらず初回で始める
+        case resumeAlwaysInitial
+        /// Z50（要件5.6）：中断の題を「判定が終わりました」にする（初回の前・件数の画面とも）
+        case pausedTitledFinished
+        /// Z51（要件4.12・12.7）：止まった回の理由の文を落とす（初回の前・件数の画面とも）
+        case dropsStopReason
+        /// Z52（タスク15.1 の申し送り）：判定を組めなかった回に「再開」を出す（初回の前・件数の画面とも）
+        case classifierUnavailableOffersResume
+        /// Z53（P9）：読めない記録の画面に「記録を消す」を出さない
+        case storeUnreadableWithoutErase
+        /// Z54（要件12.7）：空き容量の不足の画面に「記録を消す」を出す
+        case storageFullOffersErase
+        /// Z55（要件12.5）：決め方で低電力を捨てる（いつも行を出さない）
+        case ignoresLowPower
+        /// Z56（要件12.5）：低電力の切り替えの知らせで決め直さない
+        case ignoresLowPowerEvents
+        /// Z57（P9）：記録が読めないを、記録が読めない画面でなく仮の表示にする
+        case storeUnavailableAsProvisional
+        /// Z58（タスク15.4）：決め方で押した後の印を見ない（押した後の準備を出さない）
+        case ignoresPressMark
+        /// Z59（タスク15.4）：係の状態が流れてきても、押した後の印を下ろさない
+        case neverClearsPressMark
+        /// Z60（要件12.5）：中身に低電力の行を出さない（初回の前の画面のどの形でも）
+        case dropsLowPowerLine
+        /// Z61（タスク15.1 の申し送り）：判定を組めなかった回を、止まった回として写す
+        case classifierUnavailableAsStopped
+        /// Z62（要件5.8）：中断・止まった後も「再開」を出さず、「写真をスキャン」・「新しい写真を判定」のままにする
+        case noResumeAfterPause
+        /// Z63（タスク15.4）：低電力の知らせを読む Task が self を強く持つ（手放しても流れが外れない）
+        case keepsSelfInLowPowerTask
     }
 
     private(set) var display: SkyAlbumHomeViewModel.Display
@@ -122,18 +171,26 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
     private var followedState: SkyAlbumFeatureState
     private var followedLastScan: SkyScanProgress?
     private var hasLoaded = false
+    private var awaitingScanStart = false
     private var openTask: Task<Void, Never>?
+    private var lowPowerTask: Task<Void, Never>?
     private var subscriptions: Set<AnyCancellable> = []
 
-    init(flaw: Flaw, coordinator: SkyAlbumCoordinator, configuredAlbumTitle: String) {
+    init(
+        flaw: Flaw, coordinator: SkyAlbumCoordinator, configuredAlbumTitle: String, conditions: any SkyDeviceConditionsProviding
+    ) {
         self.flaw = flaw
         self.coordinator = coordinator
         self.configuredAlbumTitle = configuredAlbumTitle
+        let lowPowerEvents = conditions.events()
         followedState = coordinator.state
         // Z45 は作ったときに最後の回を写さない
         let firstLastScan = flaw == .skipsLastScanAtInit ? nil : coordinator.lastScan
         followedLastScan = firstLastScan
-        display = Self.decideDisplay(flaw, state: coordinator.state, lastScan: firstLastScan, hasLoaded: false)
+        display = Self.decideDisplay(
+            flaw, state: coordinator.state, lastScan: firstLastScan, hasLoaded: false,
+            lowPower: coordinator.needsLowPowerNotice(before: .initial), awaitingStart: false
+        )
         albumName = Self.decideAlbumName(flaw, current: coordinator.albumTitle, configured: configuredAlbumTitle)
 
         // Z16 は状態の変化を購読しない
@@ -166,19 +223,48 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
                 }
             }
             .store(in: &subscriptions)
+
+        if flaw == .keepsSelfInLowPowerTask {
+            // Z63 は self を強く持つ（deinit が来ず、流れが外れない）
+            lowPowerTask = Task {
+                for await event in lowPowerEvents {
+                    guard case .lowPowerChanged = event else {
+                        continue
+                    }
+                    self.followLowPower()
+                }
+            }
+        } else {
+            lowPowerTask = Task { [weak self] in
+                for await event in lowPowerEvents {
+                    guard case .lowPowerChanged = event else {
+                        continue
+                    }
+                    self?.followLowPower()
+                }
+            }
+        }
+    }
+
+    deinit {
+        lowPowerTask?.cancel()
     }
 
     /// 壊した作りを作る関数（台本に渡す。作る関数そのものは主アクターの上で呼ばれるので、ここは主アクターに縛らない）
     nonisolated static func maker(_ flaw: Flaw) -> SkyAlbumHomeModelFactory {
-        { coordinator, configuredAlbumTitle in
-            FlawedSkyAlbumHomeViewModel(flaw: flaw, coordinator: coordinator, configuredAlbumTitle: configuredAlbumTitle)
+        { coordinator, configuredAlbumTitle, conditions in
+            FlawedSkyAlbumHomeViewModel(
+                flaw: flaw, coordinator: coordinator, configuredAlbumTitle: configuredAlbumTitle, conditions: conditions
+            )
         }
     }
 
     /// 壊した表示の決め方（許可の表と件数の表に渡す）
     nonisolated static func tableDisplay(_ flaw: Flaw) -> SkyAlbumHomeDisplayDecider {
-        { state, lastScan, hasLoaded in
-            FlawedSkyAlbumHomeViewModel.decideDisplay(flaw, state: state, lastScan: lastScan, hasLoaded: hasLoaded)
+        { state, lastScan, hasLoaded, lowPower, awaitingStart in
+            FlawedSkyAlbumHomeViewModel.decideDisplay(
+                flaw, state: state, lastScan: lastScan, hasLoaded: hasLoaded, lowPower: lowPower, awaitingStart: awaitingStart
+            )
         }
     }
 
@@ -189,14 +275,18 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         }
     }
 
-    /// 壊した初回の前の画面と件数の画面の中身の決め方（件数の表に渡す・タスク15.3）
+    /// 壊した初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身の決め方（件数の表に渡す・タスク15.3・タスク15.4）
     nonisolated static func tableScanContent(_ flaw: Flaw) -> SkyAlbumHomeScanContentDecider {
         { input in
             switch input {
-            case .ready:
-                FlawedSkyAlbumHomeViewModel.readyContent(flaw)
-            case let .overview(counts, finished):
-                FlawedSkyAlbumHomeViewModel.overviewContent(flaw, counts, finished: finished)
+            case let .ready(ending, lowPower):
+                FlawedSkyAlbumHomeViewModel.readyContent(flaw, ending: ending, lowPower: lowPower)
+            case let .overview(counts, ending):
+                FlawedSkyAlbumHomeViewModel.overviewContent(flaw, counts, ending: ending)
+            case let .scanning(progress):
+                FlawedSkyAlbumHomeViewModel.scanningContent(flaw, progress)
+            case let .storeUnavailable(error):
+                FlawedSkyAlbumHomeViewModel.storeUnavailableContent(flaw, error)
             }
         }
     }
@@ -254,16 +344,33 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
     @discardableResult
     func startInitialScan() -> Task<Void, Never> {
         if flaw == .scanDoesNothing {
-            // Z32 は係を呼ばない
+            // Z32 は押した後の印を立てる前で返し、係を呼ばない
             return Task {}
         }
+        markScanRequested()
         return coordinator.startScan(.initial)
     }
 
     @discardableResult
     func judgeNewPhotos() -> Task<Void, Never> {
-        // Z33 は初回のスキャンを呼ぶ
-        coordinator.startScan(flaw == .newPhotosStartsInitial ? .initial : .newPhotos)
+        markScanRequested()
+        // Z33 は押した後の印を立てた後で、初回のスキャンを呼ぶ
+        return coordinator.startScan(flaw == .newPhotosStartsInitial ? .initial : .newPhotos)
+    }
+
+    func pause() async {
+        if flaw == .pauseDoesNothing {
+            // Z48 は係を呼ばない
+            return
+        }
+        await coordinator.pauseScan()
+    }
+
+    @discardableResult
+    func resume(_ kind: SkyScanKind) -> Task<Void, Never> {
+        markScanRequested()
+        // Z49 は渡された種類によらず初回で始める
+        return coordinator.startScan(flaw == .resumeAlwaysInitial ? .initial : kind)
     }
 
     func eraseRecords() async {
@@ -281,6 +388,10 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
     }
 
     private func follow(state: SkyAlbumFeatureState) {
+        // Z59 は押した後の印を下ろさない
+        if flaw != .neverClearsPressMark {
+            awaitingScanStart = false
+        }
         followedState = state
         redecide()
     }
@@ -294,6 +405,14 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         albumName = Self.decideAlbumName(flaw, current: albumTitle, configured: configuredAlbumTitle)
     }
 
+    /// 低電力の切り替えの知らせを受けた（Z56 は決め直さない）
+    private func followLowPower() {
+        if flaw == .ignoresLowPowerEvents {
+            return
+        }
+        redecide()
+    }
+
     private func finishLoading() {
         if flaw == .neverFinishesLoading {
             // Z22 は読み終わりの印を立てない
@@ -303,18 +422,30 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         redecide()
     }
 
-    private func redecide() {
-        display = Self.decideDisplay(flaw, state: followedState, lastScan: followedLastScan, hasLoaded: hasLoaded)
+    private func markScanRequested() {
+        awaitingScanStart = true
+        redecide()
     }
 
-    /// 出すものの決め方（Z14・Z15 と、許可の写しの Z24・Z25・Z27 と、Z31・Z34・Z35 だけ壊す。ほかは本物の決め方と同じ形）
+    private func redecide() {
+        display = Self.decideDisplay(
+            flaw, state: followedState, lastScan: followedLastScan, hasLoaded: hasLoaded,
+            lowPower: coordinator.needsLowPowerNotice(before: .initial), awaitingStart: awaitingScanStart
+        )
+    }
+
+    /// 出すものの決め方（Z14・Z15・Z24・Z25・Z27・Z31・Z34・Z35・Z46・Z55・Z57・Z58・Z61 だけ壊す。ほかは本物の決め方と同じ形）
     private static func decideDisplay(
-        _ flaw: Flaw, state: SkyAlbumFeatureState, lastScan: SkyScanProgress?, hasLoaded: Bool
-    ) -> SkyAlbumHomeViewModel.Display {
+        _ flaw: Flaw, state: SkyAlbumFeatureState, lastScan: SkyScanProgress?, hasLoaded: Bool, lowPower: Bool,
+        awaitingStart: Bool
+    ) -> Display {
         if flaw == .alwaysWaitsForRead, !hasLoaded {
             // Z14 は、状態によらず読み終わりまで読み込み中
             return .loading
         }
+        // Z55 は低電力を捨てる。Z58 は押した後の印を見ない
+        let lowPower = flaw == .ignoresLowPower ? false : lowPower
+        let awaitingStart = flaw == .ignoresPressMark ? false : awaitingStart
         switch state {
         case .off:
             // Z15 は読み終わりを待たずに説明
@@ -325,26 +456,63 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             }
             return .permission(kind)
         case .readyForInitialScan:
-            // Z31 は初回の前を仮の表示にする
-            return flaw == .readyAsProvisional ? .provisional : .readyToScan
+            if flaw == .readyAsProvisional {
+                // Z31 は初回の前を仮の表示にする（押した後の印より先）
+                return .provisional
+            }
+            if awaitingStart {
+                return .starting
+            }
+            let ending = scanEnding(flaw, of: lastScan).flatMap { $0 == .finished ? nil : $0 }
+            return .readyToScan(ending: ending, lowPower: lowPower)
         case let .idle(counts):
-            return .overview(counts, finished: finished(flaw, lastScan))
-        case .scanning, .albumMissing, .storeUnavailable:
+            if awaitingStart {
+                return .starting
+            }
+            return .overview(counts, ending: overviewEnding(flaw, lastScan))
+        case let .scanning(progress):
+            // Z46 はスキャン中を仮の表示にする
+            return flaw == .scanningAsProvisional ? .provisional : .scanning(progress)
+        case .albumMissing:
             return .provisional
+        case let .storeUnavailable(error):
+            // Z57 は記録が読めないを仮の表示にする
+            return flaw == .storeUnavailableAsProvisional ? .provisional : .storeUnavailable(error)
         }
     }
 
-    /// 終わった印の決め方（Z34・Z35 だけ壊す。ほかは本物の決め方）
-    private static func finished(_ flaw: Flaw, _ lastScan: SkyScanProgress?) -> Bool {
+    /// 件数の画面の終わり方（Z34・Z35 だけ壊す。ほかは本物の写し方）
+    private static func overviewEnding(_ flaw: Flaw, _ lastScan: SkyScanProgress?) -> ScanEnding? {
         switch flaw {
         case .neverFinished:
-            // Z34 はいつも立てない
-            false
+            // Z34 は回し終えた回を終わり方にしない
+            let ending = scanEnding(flaw, of: lastScan)
+            return ending == .finished ? nil : ending
         case .finishedWhenAnyLastScan:
-            // Z35 は最後の回があれば立てる
-            lastScan != nil
+            // Z35 は最後の回があれば回し終えたにする
+            return lastScan == nil ? nil : .finished
         default:
-            lastScan?.phase == .completed
+            return scanEnding(flaw, of: lastScan)
+        }
+    }
+
+    /// 終わり方の写し方（Z61 だけ壊す。ほかは本物の写し方）
+    private static func scanEnding(_ flaw: Flaw, of lastScan: SkyScanProgress?) -> ScanEnding? {
+        guard let lastScan else {
+            return nil
+        }
+        switch lastScan.phase {
+        case .completed:
+            return .finished
+        case .pausedByUser:
+            return .paused(lastScan)
+        case .stopped(.some(.classifierUnavailable)):
+            // Z61 は組めなかった回を止まった回として写す
+            return flaw == .classifierUnavailableAsStopped ? .stopped(lastScan) : .classifierUnavailable
+        case .stopped:
+            return .stopped(lastScan)
+        case .running, .pausedThermal:
+            return nil
         }
     }
 
@@ -397,41 +565,52 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         }
     }
 
-    /// 初回の前の画面の中身の決め方（Z44 だけ壊す。ほかは本物の決め方）
-    private static func readyContent(_ flaw: Flaw) -> SkyAlbumHomeViewModel.ScanContent {
-        let real = SkyAlbumHomeViewModel.readyContent()
+    /// 初回の前の画面の中身の決め方（Z44・Z50・Z51・Z52・Z60・Z62 と、行の写しの Z37・Z38 だけ壊す。ほかは本物の決め方と同じ形）
+    private static func readyContent(_ flaw: Flaw, ending: ScanEnding?, lowPower: Bool) -> ScanContent {
+        // Z60 は低電力の行を出さない
+        let lowPowerLines: [ScanLine] = lowPower && flaw != .dropsLowPowerLine ? [.text(.lowPowerNotice)] : []
+        let content: ScanContent
+        switch ending {
+        case nil, .finished?:
+            content = ScanContent(title: nil, lines: [.text(.initialScanHint)] + lowPowerLines, actions: [.scan, .disable])
+        case let .paused(progress)?:
+            content = ScanContent(
+                title: pausedTitle(flaw),
+                lines: roundLines(flaw, progress) + lowPowerLines + [.text(.resumeHint)],
+                actions: [restartAction(flaw, progress.kind, otherwise: .scan), .disable]
+            )
+        case let .stopped(progress)?:
+            content = ScanContent(
+                title: .scanStoppedTitle,
+                lines: stopLines(flaw, progress) + roundLines(flaw, progress) + lowPowerLines + [.text(.resumeHint)],
+                actions: [restartAction(flaw, progress.kind, otherwise: .scan), .disable]
+            )
+        case .classifierUnavailable?:
+            // Z52 は組めなかった回に「再開」を出す
+            let first: ScanAction = flaw == .classifierUnavailableOffersResume ? .resume(.initial) : .scan
+            content = ScanContent(
+                title: nil,
+                lines: errorLines(.classifierUnavailable) + [.text(.initialScanHint)] + lowPowerLines,
+                actions: [first, .disable]
+            )
+        }
         guard flaw == .readyOffersErase else {
-            return real
+            return content
         }
         // Z44 は初回の前にも「記録を消す」を出す
-        return SkyAlbumHomeViewModel.ScanContent(title: real.title, lines: real.lines, actions: [.scan, .disable, .erase])
+        return ScanContent(title: content.title, lines: content.lines, actions: content.actions + [.erase])
     }
 
-    /// 件数の画面の中身の決め方（Z37・Z38・Z39・Z42・Z43 だけ壊す。ほかは本物の決め方と同じ形）
-    private static func overviewContent(
-        _ flaw: Flaw, _ counts: SkyRecordCounts, finished: Bool
-    ) -> SkyAlbumHomeViewModel.ScanContent {
+    /// 件数の画面の中身の決め方（Z39・Z42・Z43・Z50・Z51・Z52・Z62 と、行の写しの Z37・Z38 だけ壊す。ほかは本物の決め方と同じ形）
+    private static func overviewContent(_ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
         let pendingTotal = counts.pending.values.reduce(0, +)
-        var lines: [SkyAlbumHomeViewModel.ScanLine] = [
+        var lines: [ScanLine] = [
             .count(.skySectionTitle, counts.sky),
             .count(.holdSectionTitle, counts.hold),
             .count(.nonSkyLabel, counts.nonSky),
             .count(.pendingLabel, pendingTotal),
         ]
-        for reason in SkyPendingReason.allCases {
-            if flaw == .dropsInterruptedReason, reason == .interrupted {
-                // Z37 は途中で止まった理由の行を出さない
-                continue
-            }
-            guard let count = counts.pending[reason] else {
-                continue
-            }
-            // Z38 は 1 枚以上で絞らない（鍵があれば出す）
-            if flaw != .showsReasonsWithoutCount, count < 1 {
-                continue
-            }
-            lines.append(.reasonCount(SkyAlbumCopy.pendingReasonKey(reason), count))
-        }
+        lines += pendingReasonLines(flaw, counts.pending)
         if pendingTotal >= 1 {
             lines.append(.text(.pendingNote))
         }
@@ -444,9 +623,119 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             lines.append(.countText(.awaitingReviewCount, counts.awaitingReview))
         }
         lines.append(.albumNameText(.disableNote))
-        // Z43 は終わっても題を出さない
-        let title: SkyAlbumCopy.Key? = finished && flaw != .neverShowsFinishedTitle ? .scanFinishedTitle : nil
-        return SkyAlbumHomeViewModel.ScanContent(title: title, lines: lines, actions: [.newPhotos, .disable, .erase])
+        switch ending {
+        case nil:
+            return ScanContent(title: nil, lines: lines, actions: [.newPhotos, .disable, .erase])
+        case .finished?:
+            // Z43 は終わっても題を出さない
+            let title: SkyAlbumCopy.Key? = flaw == .neverShowsFinishedTitle ? nil : .scanFinishedTitle
+            return ScanContent(title: title, lines: lines, actions: [.newPhotos, .disable, .erase])
+        case let .paused(progress)?:
+            return ScanContent(
+                title: pausedTitle(flaw),
+                lines: lines + [.text(.resumeHint)],
+                actions: [restartAction(flaw, progress.kind, otherwise: .newPhotos), .disable, .erase]
+            )
+        case let .stopped(progress)?:
+            return ScanContent(
+                title: .scanStoppedTitle,
+                lines: stopLines(flaw, progress) + lines + [.text(.resumeHint)],
+                actions: [restartAction(flaw, progress.kind, otherwise: .newPhotos), .disable, .erase]
+            )
+        case .classifierUnavailable?:
+            // Z52 は組めなかった回に「再開」を出す
+            let first: ScanAction = flaw == .classifierUnavailableOffersResume ? .resume(.newPhotos) : .newPhotos
+            return ScanContent(
+                title: nil,
+                lines: errorLines(.classifierUnavailable) + lines,
+                actions: [first, .disable, .erase]
+            )
+        }
+    }
+
+    /// スキャン中の中身の決め方（Z47 と、行の写しの Z37・Z38 だけ壊す。ほかは本物の決め方と同じ形）
+    private static func scanningContent(_ flaw: Flaw, _ progress: SkyScanProgress) -> ScanContent {
+        // Z47 は一時停止の理由の文を落とす
+        let thermalLines: [ScanLine] = progress.phase == .pausedThermal && flaw != .dropsThermalMessage
+            ? [.text(.pausedThermalMessage)] : []
+        return ScanContent(
+            title: .scanningTitle,
+            lines: thermalLines + roundLines(flaw, progress) + [.text(.scanningNote)],
+            actions: [.pause, .disable]
+        )
+    }
+
+    /// 記録が読めない画面の中身の決め方（Z53・Z54 だけ壊す。ほかは本物の決め方）
+    private static func storeUnavailableContent(_ flaw: Flaw, _ error: SkyAlbumError) -> ScanContent {
+        let real = SkyAlbumHomeViewModel.storeUnavailableContent(error)
+        switch (flaw, error) {
+        case (.storeUnreadableWithoutErase, .storeUnreadable):
+            // Z53 は読めない記録で記録の消去を出さない
+            return ScanContent(title: real.title, lines: real.lines, actions: [.disable])
+        case (.storageFullOffersErase, .storageFull):
+            // Z54 は空き容量の不足でも記録の消去を出す
+            return ScanContent(title: real.title, lines: real.lines, actions: [.disable, .erase])
+        default:
+            return real
+        }
+    }
+
+    /// この回の件数の行（行の写しの Z37・Z38 だけ壊す。ほかは本物の作り方と同じ形）
+    private static func roundLines(_ flaw: Flaw, _ progress: SkyScanProgress) -> [ScanLine] {
+        [
+            .count(.progressTotalLabel, progress.total),
+            .count(.progressJudgedLabel, progress.judged),
+            .count(.skySectionTitle, progress.sky),
+            .count(.holdSectionTitle, progress.hold),
+            .count(.nonSkyLabel, progress.nonSky),
+            .count(.pendingLabel, progress.pending.values.reduce(0, +)),
+        ] + pendingReasonLines(flaw, progress.pending)
+    }
+
+    /// 判定できなかった理由ごとの件数の行（Z37・Z38 だけ壊す。件数の画面とこの回の件数で共通＝本物と同じ）
+    private static func pendingReasonLines(_ flaw: Flaw, _ pending: [SkyPendingReason: Int]) -> [ScanLine] {
+        var lines: [ScanLine] = []
+        for reason in SkyPendingReason.allCases {
+            if flaw == .dropsInterruptedReason, reason == .interrupted {
+                // Z37 は途中で止まった理由の行を出さない
+                continue
+            }
+            guard let count = pending[reason] else {
+                continue
+            }
+            // Z38 は 1 枚以上で絞らない（鍵があれば出す）
+            if flaw != .showsReasonsWithoutCount, count < 1 {
+                continue
+            }
+            lines.append(.reasonCount(SkyAlbumCopy.pendingReasonKey(reason), count))
+        }
+        return lines
+    }
+
+    /// 中断の題（Z50 は「判定が終わりました」にする）
+    private static func pausedTitle(_ flaw: Flaw) -> SkyAlbumCopy.Key {
+        flaw == .pausedTitledFinished ? .scanFinishedTitle : .pausedTitle
+    }
+
+    /// 止まった回の理由の文の行（Z51 は落とす）
+    private static func stopLines(_ flaw: Flaw, _ progress: SkyScanProgress) -> [ScanLine] {
+        guard flaw != .dropsStopReason, case let .stopped(error) = progress.phase else {
+            return []
+        }
+        return errorLines(error)
+    }
+
+    /// 中断・止まった後の最初の操作（Z62 は「再開」でなく始める操作のまま）
+    private static func restartAction(_ flaw: Flaw, _ kind: SkyScanKind, otherwise: ScanAction) -> ScanAction {
+        flaw == .noResumeAfterPause ? otherwise : .resume(kind)
+    }
+
+    /// 理由の文の行（本物と同じ）
+    private static func errorLines(_ error: SkyAlbumError?) -> [ScanLine] {
+        guard let error, let key = SkyAlbumCopy.errorKey(error) else {
+            return []
+        }
+        return [.text(key)]
     }
 
     /// 名前の決め方（Z19 だけ壊す。ほかは本物の決め方）
@@ -468,7 +757,7 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
 
     // MARK: - 道具
 
-    /// 壊した ViewModel を N 場面に流した破れと、壊した決め方を許可の表・件数の表に流した破れ（この順につなぐ）
+    /// 壊した ViewModel を N 場面に流した破れと、壊した決め方を許可の表・件数の表に流した破れと、片付けの破れ（この順につなぐ）
     private static func problems(_ flaw: FlawedSkyAlbumHomeViewModel.Flaw) async -> [String] {
         let script = await SkyAlbumHomeScript.problems(
             SkyAlbumHomeScript.allScenes, FlawedSkyAlbumHomeViewModel.maker(flaw)
@@ -481,7 +770,8 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
             display: FlawedSkyAlbumHomeViewModel.tableDisplay(flaw),
             content: FlawedSkyAlbumHomeViewModel.tableScanContent(flaw)
         )
-        return script + table + overview
+        let cleanup = await SkyAlbumHomeCleanupCheck.problems(FlawedSkyAlbumHomeViewModel.maker(flaw))
+        return script + table + overview + cleanup
     }
 
     /// N 場面の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
@@ -585,15 +875,20 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
                 ("N16", [.atOpen]),
                 ("N17", [.atOpen]),
                 ("N18", [.atOpen]),
-                ("N19", [.atOpen])
+                ("N19", [.atOpen]),
+                ("N21", [.atOpen]),
+                ("N22", [.atOpen]),
+                ("N23", [.atOpen]),
+                ("N24", [.atOpen])
             ),
             "読みを待たない作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 Z16：係の状態の変化を追わない作りでは赤になる（状態の写しが作ったときの off のままなので、読み終えると説明になる。
-    /// off 以外になるはずの場面は読み終えた後が、操作で状態が変わる場面は操作の後が赤。オフ・消去で説明に戻る N5・N18 の操作の後と、
-    /// 作ったときにもう off 以外だった N4・N20 の開いた直後は本物と同じ）
+    /// off 以外になるはずの場面は読み終えた後が、操作で状態が変わる場面は操作の後が、スキャンを始める場面は押した直後
+    /// （off のままなので押した後の準備にならない）が、中断する場面はスキャン中も赤。オフ・消去で説明に戻る N5・N18・N23 の
+    /// 操作の後と、作ったときにもう off 以外だった N4・N20 の開いた直後は本物と同じ。N20 は作ったときの写しのまま件数の画面）
     func testPositiveControlZ16IgnoresStateChangesFails() async {
         let problems = await Self.problems(.ignoresStateChanges)
         SkyRuleTable.assertFlawCaught(
@@ -613,10 +908,14 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
                 ("N13", [.afterLoad]),
                 ("N14", [.afterActions]),
                 ("N15", [.afterLoad]),
-                ("N16", [.afterLoad, .afterActions]),
-                ("N17", [.afterLoad, .afterActions]),
+                ("N16", [.afterLoad, .atPress, .afterActions]),
+                ("N17", [.afterLoad, .atPress, .afterActions]),
                 ("N18", [.afterLoad]),
-                ("N19", [.afterLoad, .afterActions])
+                ("N19", [.afterLoad, .afterActions]),
+                ("N21", [.afterLoad, .atPress, .midScan, .afterActions]),
+                ("N22", [.afterLoad, .atPress, .midScan, .afterActions]),
+                ("N23", [.afterLoad]),
+                ("N24", [.afterLoad, .afterActions])
             ),
             "係の状態の変化を追わない作りでは確かめが失敗するはず"
         )
@@ -633,7 +932,7 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 Z22：開いたときの読みが終わっても読み込み中を外さない作りでは赤になる
-    /// （off のまま読み終えた場面は読み込み中に残り、オフ・消去で off に戻る N5・N14・N18 は読み込み中になる。
+    /// （off のまま読み終えた場面は読み込み中に残り、オフ・消去で off に戻る N5・N14・N18・N23 は読み込み中になる。
     /// off 以外になれば購読でその画面に変わるので、ほかの読み終えた後と、オンの後・スキャンの後・消去の失敗の後の表示は本物と同じ）
     func testPositiveControlZ22NeverFinishesLoadingFails() async {
         let problems = await Self.problems(.neverFinishesLoading)
@@ -650,7 +949,8 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
                 ("N11", [.afterLoad]),
                 ("N12", [.afterLoad]),
                 ("N14", [.afterLoad, .afterActions]),
-                ("N18", [.afterActions])
+                ("N18", [.afterActions]),
+                ("N23", [.afterActions])
             ),
             "読み込み中を外さない作りでは確かめが失敗するはず"
         )
@@ -660,8 +960,8 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
 
     /// 陽性対照 Z17：開いたときに reloadState を呼ぶ作りでは赤になる（アルバムを読まないので、今の名前が入らない。
     /// N3 はアルバムの読みを待つ上限がたってから読むので、読みはもう終わっていて件数の画面になる。
-    /// N18 は消去で係が名前を消すので、名前は本物と同じ。記録の無い場面・初回の前の場面と、全写真でない N13 は、
-    /// 比べてもアルバムを読まないので本物と同じ）
+    /// N18 は消去で係が名前を消すので、名前は本物と同じ。記録の無い場面・初回の前の場面と、全写真でない N13 と、
+    /// 状態の行が読めない N23 は、比べてもアルバムを読まないので本物と同じ）
     func testPositiveControlZ17ReloadsInsteadOfComparingFails() async {
         let problems = await Self.problems(.reloadsInsteadOfComparing)
         SkyRuleTable.assertFlawCaught(
@@ -674,7 +974,8 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
                 ("N17", [.albumName, .albumReads]),
                 ("N18", [.albumReads]),
                 ("N19", [.albumName, .albumReads]),
-                ("N20", [.albumName, .albumReads])
+                ("N20", [.albumName, .albumReads]),
+                ("N22", [.albumName, .albumReads])
             ),
             "開いたときに読み直しを呼ぶ作りでは確かめが失敗するはず"
         )
@@ -693,7 +994,7 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
     // MARK: - 名前と許可
 
     /// 陽性対照 Z19：名前をいつも設定の決まった名前にする作りでは赤になる（写真アプリで名前を変えたアルバムを読み、名前が残る場面。
-    /// N13 はアルバムを読まず、N18 は消去で係が名前を消すので本物と同じ）
+    /// N13・N23 はアルバムを読まず、N18 は消去で係が名前を消すので本物と同じ）
     func testPositiveControlZ19ConfiguredNameOnlyFails() async {
         let problems = await Self.problems(.configuredNameOnly)
         SkyRuleTable.assertFlawCaught(
@@ -705,7 +1006,8 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
                 ("N6", [.albumName]),
                 ("N17", [.albumName]),
                 ("N19", [.albumName]),
-                ("N20", [.albumName])
+                ("N20", [.albumName]),
+                ("N22", [.albumName])
             ),
             "名前をいつも決まった名前にする作りでは確かめが失敗するはず"
         )
@@ -820,8 +1122,9 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
 
     // MARK: - 初回の前の画面・件数の画面（タスク15.3）
 
-    /// 陽性対照 Z31：初回の前を仮の表示にする作りでは赤になる（「続ける」で全写真を許可した N7 の最後・初回の前の端末で開く N15・N16 の
-    /// 読み終えた後と、D1・D2。N16 のスキャンの後は件数の画面なので本物と同じ）
+    /// 陽性対照 Z31：初回の前を仮の表示にする作りでは赤になる（「続ける」で全写真を許可した N7 の最後・初回の前の端末で開く N15・N16・
+    /// N21・N24 の読み終えた後と、初回の前で押した直後〔押した後の印より先に仮の表示にする〕・中断の後・低電力の切り替えの後と、
+    /// 初回の前の D 行。スキャン中と、スキャンの後の件数の画面は本物と同じ）
     func testPositiveControlZ31ReadyAsProvisionalFails() async {
         let problems = await Self.problems(.readyAsProvisional)
         SkyRuleTable.assertFlawCaught(
@@ -829,35 +1132,46 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
             expected: Self.broken(
                 ("N7", [.afterActions]),
                 ("N15", [.afterLoad]),
-                ("N16", [.afterLoad])
-            ) + Self.overviewBroken(display: ["D1", "D2"]),
+                ("N16", [.afterLoad, .atPress]),
+                ("N21", [.afterLoad, .atPress, .afterActions]),
+                ("N24", [.afterLoad, .afterActions])
+            ) + Self.overviewBroken(display: ["D1", "D2", "D11", "D12", "D13", "D14"]),
             "初回の前を仮の表示にする作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z32：「写真をスキャン」で係を呼ばない作りでは赤になる（N16 の操作の後だけ。初回の前の画面のまま）
+    /// 陽性対照 Z32：「写真をスキャン」で係を呼ばない作り（押した後の印を立てる前で返す）では赤になる
+    /// （N16 は押した直後も操作の後も初回の前の画面のまま。N21 は始まらないのでスキャン中も中断の後も初回の前の画面のまま
+    /// 〔上限まで待つ〕。N21 の再開は本当に始まって回し終えるので、操作の後の 2 つ目は本物と同じ）
     func testPositiveControlZ32ScanDoesNothingFails() async {
         let problems = await Self.problems(.scanDoesNothing)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("N16", [.afterActions])),
+            expected: Self.broken(
+                ("N16", [.atPress, .afterActions]),
+                ("N21", [.atPress, .midScan, .afterActions])
+            ),
             "写真をスキャンで係を呼ばない作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z33：「新しい写真を判定」で初回のスキャンを呼ぶ作りでは赤になる（N17 の操作の後だけ。係は種類が合わないので始めず、
-    /// 最後の回も変えないので、件数 0・終わった印なしの件数の画面のまま）
+    /// 陽性対照 Z33：「新しい写真を判定」で初回のスキャンを呼ぶ作り（押した後の印は立てる）では赤になる（係は種類が合わないので始めず、
+    /// 状態を流して印が下りる。N17 は件数 0・終わり方なしの件数の画面のまま。N22 はスキャン中にならず〔上限まで待つ〕、
+    /// 中断の後も件数 0 のまま。N22 の再開は新しい写真で始まるので、操作の後の 2 つ目と押した直後は本物と同じ）
     func testPositiveControlZ33NewPhotosStartsInitialFails() async {
         let problems = await Self.problems(.newPhotosStartsInitial)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken(("N17", [.afterActions])),
+            expected: Self.broken(
+                ("N17", [.afterActions]),
+                ("N22", [.midScan, .afterActions])
+            ),
             "新しい写真を判定で初回を呼ぶ作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z34：終わった印をいつも立てない作りでは赤になる（回し終えた後の件数の画面＝N4 の読み終えた後・N16・N17 の操作の後・
-    /// N20 の開いた直後と読み終えた後と、D4）
+    /// 陽性対照 Z34：件数の画面で回し終えた回を終わり方にしない作りでは赤になる（回し終えた後の件数の画面＝N4 の読み終えた後・
+    /// N16・N17・N21・N22 の操作の後・N20 の開いた直後と読み終えた後と、D4）
     func testPositiveControlZ34NeverFinishedFails() async {
         let problems = await Self.problems(.neverFinished)
         SkyRuleTable.assertFlawCaught(
@@ -866,25 +1180,28 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
                 ("N4", [.afterLoad]),
                 ("N16", [.afterActions]),
                 ("N17", [.afterActions]),
-                ("N20", [.atOpen, .afterLoad])
+                ("N20", [.atOpen, .afterLoad]),
+                ("N21", [.afterActions]),
+                ("N22", [.afterActions])
             ) + Self.overviewBroken(display: ["D4"]),
             "終わった印をいつも立てない作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z35：最後の回があれば終わった印を立てる作りでは赤になる（中断・止まった回の D5〜D7 だけ。
-    /// N 場面の最後の回は、どれも回し終えた回か無しなので本物と同じ）
+    /// 陽性対照 Z35：件数の画面で最後の回があれば回し終えたにする作りでは赤になる（中断した N22 の操作の後と、中断・止まった・
+    /// 組めなかった回の D5〜D7・D15。N21 の中断の後は初回の前の画面なので本物と同じ）
     func testPositiveControlZ35FinishedWhenAnyLastScanFails() async {
         let problems = await Self.problems(.finishedWhenAnyLastScan)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.overviewBroken(display: ["D5", "D6", "D7"]),
+            expected: Self.broken(("N22", [.afterActions]))
+                + Self.overviewBroken(display: ["D5", "D6", "D7", "D15"]),
             "中断・止まった回でも終わった印を立てる作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z36：係の最後の回の変化を追わない作りでは赤になる（ViewModel を作った後に回し終えた N4 の読み終えた後・N16・N17 の
-    /// 操作の後。回し終えた後に作った N20 は、作ったときに写すので本物と同じ）
+    /// 陽性対照 Z36：係の最後の回の変化を追わない作りでは赤になる（ViewModel を作った後に回し終えた・中断した N4 の読み終えた後・
+    /// N16・N17・N21・N22 の操作の後。回し終えた後に作った N20 は、作ったときに写すので本物と同じ）
     func testPositiveControlZ36IgnoresLastScanChangesFails() async {
         let problems = await Self.problems(.ignoresLastScanChanges)
         SkyRuleTable.assertFlawCaught(
@@ -892,57 +1209,69 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
             expected: Self.broken(
                 ("N4", [.afterLoad]),
                 ("N16", [.afterActions]),
-                ("N17", [.afterActions])
+                ("N17", [.afterActions]),
+                ("N21", [.afterActions]),
+                ("N22", [.afterActions])
             ),
             "最後の回の変化を追わない作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z37：途中で止まった理由の行を出さない作りでは赤になる（その理由がある H4・H5 の行だけ）
+    /// 陽性対照 Z37：途中で止まった理由の行を出さない作り（件数の画面とこの回の件数で共通）では赤になる（その理由がある H4・H5・
+    /// H10・H12・H15 の行だけ）
     func testPositiveControlZ37DropsInterruptedReasonFails() async {
         let problems = await Self.problems(.dropsInterruptedReason)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.overviewBroken(content: [("H4", [.lines]), ("H5", [.lines])]),
+            expected: Self.overviewBroken(
+                content: [("H4", [.lines]), ("H5", [.lines]), ("H10", [.lines]), ("H12", [.lines]), ("H15", [.lines])]
+            ),
             "途中で止まった理由を落とす作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z38：理由を 1 枚以上で絞らない作りでは赤になる（値 0 の鍵がある H6 の行だけ）
+    /// 陽性対照 Z38：理由を 1 枚以上で絞らない作り（件数の画面とこの回の件数で共通）では赤になる（値 0 の鍵がある H6・H7 の行だけ）
     func testPositiveControlZ38ShowsReasonsWithoutCountFails() async {
         let problems = await Self.problems(.showsReasonsWithoutCount)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.overviewBroken(content: [("H6", [.lines])]),
+            expected: Self.overviewBroken(content: [("H6", [.lines]), ("H7", [.lines])]),
             "0 枚の理由も出す作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z39：iCloud にだけある写真の注をいつも出す作りでは赤になる（iCloud の理由が無い H2・H3・H5 の行だけ）
+    /// 陽性対照 Z39：iCloud にだけある写真の注をいつも出す作りでは赤になる（件数の画面のうち iCloud の理由が無い H2・H3・H5・
+    /// H15〜H17 の行だけ）
     func testPositiveControlZ39AlwaysShowsICloudNoteFails() async {
         let problems = await Self.problems(.alwaysShowsICloudNote)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.overviewBroken(content: [("H2", [.lines]), ("H3", [.lines]), ("H5", [.lines])]),
+            expected: Self.overviewBroken(
+                content: [
+                    ("H2", [.lines]), ("H3", [.lines]), ("H5", [.lines]), ("H15", [.lines]), ("H16", [.lines]),
+                    ("H17", [.lines]),
+                ]
+            ),
             "iCloud の注をいつも出す作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照 Z40：「記録を消す」で係を呼ばない作りでは赤になる（N18 は件数の画面のまま・名前も残る。
-    /// N19 は件数の画面のまま・失敗なし）
+    /// N19 は件数の画面のまま・失敗なし。N23 は記録が読めない画面のまま）
     func testPositiveControlZ40EraseDoesNothingFails() async {
         let problems = await Self.problems(.eraseDoesNothing)
         SkyRuleTable.assertFlawCaught(
             problems,
             expected: Self.broken(
                 ("N18", [.afterActions, .albumName]),
-                ("N19", [.afterActions, .eraseFailure])
+                ("N19", [.afterActions, .eraseFailure]),
+                ("N23", [.afterActions])
             ),
             "記録を消すで係を呼ばない作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z41：記録を消せなかった失敗を捨てる作りでは赤になる（N19 の消去の失敗だけ。表示は係の状態で仮の表示になる）
+    /// 陽性対照 Z41：記録を消せなかった失敗を捨てる作りでは赤になる（N19 の消去の失敗だけ。表示は係の状態で記録が読めない画面になる）
     func testPositiveControlZ41DropsEraseFailureFails() async {
         let problems = await Self.problems(.dropsEraseFailure)
         SkyRuleTable.assertFlawCaught(
@@ -952,17 +1281,20 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照 Z42：まだ確かめていない写真の文をいつも出す作りでは赤になる（候補が 0 枚の H2・H4・H6 の行だけ）
+    /// 陽性対照 Z42：まだ確かめていない写真の文をいつも出す作りでは赤になる（件数の画面のうち候補が 0 枚の H2・H4・H6・H16・H17 の
+    /// 行だけ）
     func testPositiveControlZ42AlwaysShowsAwaitingReviewFails() async {
         let problems = await Self.problems(.alwaysShowsAwaitingReview)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.overviewBroken(content: [("H2", [.lines]), ("H4", [.lines]), ("H6", [.lines])]),
+            expected: Self.overviewBroken(
+                content: [("H2", [.lines]), ("H4", [.lines]), ("H6", [.lines]), ("H16", [.lines]), ("H17", [.lines])]
+            ),
             "候補 0 枚でも文を出す作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 Z43：回し終えても「判定が終わりました」を出さない作りでは赤になる（終わった印の付いた H3・H5 の題だけ。
+    /// 陽性対照 Z43：回し終えても「判定が終わりました」を出さない作りでは赤になる（回し終えた H3・H5 の題だけ。
     /// N 場面は表示の値しか見ないので本物と同じ）
     func testPositiveControlZ43NeverShowsFinishedTitleFails() async {
         let problems = await Self.problems(.neverShowsFinishedTitle)
@@ -973,12 +1305,17 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照 Z44：初回の前の画面にも「記録を消す」を出す作りでは赤になる（H1 の操作だけ）
+    /// 陽性対照 Z44：初回の前の画面にも「記録を消す」を出す作りでは赤になる（初回の前の H1・H9〜H14 の操作だけ）
     func testPositiveControlZ44ReadyOffersEraseFails() async {
         let problems = await Self.problems(.readyOffersErase)
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.overviewBroken(content: [("H1", [.actions])]),
+            expected: Self.overviewBroken(
+                content: [
+                    ("H1", [.actions]), ("H9", [.actions]), ("H10", [.actions]), ("H11", [.actions]), ("H12", [.actions]),
+                    ("H13", [.actions]), ("H14", [.actions]),
+                ]
+            ),
             "初回の前にも記録を消すを出す作りでは確かめが失敗するはず"
         )
     }
@@ -991,6 +1328,218 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
             problems,
             expected: Self.broken(("N20", [.atOpen, .afterLoad])),
             "作ったときに最後の回を写さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - スキャン中・中断と再開・記録が読めない画面・低電力・押した後・片付け（タスク15.4）
+
+    /// 陽性対照 Z46：スキャン中を仮の表示にする作りでは赤になる（スキャン中に開いた N4 の開いた直後と読みの途中・中断する N21・N22 の
+    /// スキャン中〔上限まで待つ〕と、D8）
+    func testPositiveControlZ46ScanningAsProvisionalFails() async {
+        let problems = await Self.problems(.scanningAsProvisional)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("N4", [.atOpen, .midRead]),
+                ("N21", [.midScan]),
+                ("N22", [.midScan])
+            ) + Self.overviewBroken(display: ["D8"]),
+            "スキャン中を仮の表示にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z47：温度で一時止めている間の理由の文を落とす作りでは赤になる（H8 の行だけ。場面では温度の一時停止を流していない）
+    func testPositiveControlZ47DropsThermalMessageFails() async {
+        let problems = await Self.problems(.dropsThermalMessage)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(content: [("H8", [.lines])]),
+            "一時停止の理由の文を落とす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z48：「中断」で係を呼ばない作りでは赤になる（中断する N21・N22 は回し終えてしまい、中断の後が終わった印つきの
+    /// 件数の画面になる。再開の後は本物と同じ件数の画面になるが、操作の後の並びとして赤）
+    func testPositiveControlZ48PauseDoesNothingFails() async {
+        let problems = await Self.problems(.pauseDoesNothing)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("N21", [.afterActions]), ("N22", [.afterActions])),
+            "中断で係を呼ばない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z49：「再開」をいつも初回で始める作りでは赤になる（新しい写真を再開する N22 の操作の後だけ。係は種類が合わないので
+    /// 始めず、中断の後の件数の画面のまま。初回を再開する N21 は本物と同じ）
+    func testPositiveControlZ49ResumeAlwaysInitialFails() async {
+        let problems = await Self.problems(.resumeAlwaysInitial)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("N22", [.afterActions])),
+            "再開をいつも初回で始める作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z50：中断の題を「判定が終わりました」にする作りでは赤になる（中断した H10・H15 の題だけ）
+    func testPositiveControlZ50PausedTitledFinishedFails() async {
+        let problems = await Self.problems(.pausedTitledFinished)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(content: [("H10", [.title]), ("H15", [.title])]),
+            "中断の題を終わりましたにする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z51：止まった回の理由の文を落とす作りでは赤になる（理由のある止まった回の H12・H13・H16 の行だけ。
+    /// 理由の無い H11 は本物と同じ）
+    func testPositiveControlZ51DropsStopReasonFails() async {
+        let problems = await Self.problems(.dropsStopReason)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(content: [("H12", [.lines]), ("H13", [.lines]), ("H16", [.lines])]),
+            "止まった理由の文を落とす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z52：判定を組めなかった回に「再開」を出す作りでは赤になる（組めなかった H14・H17 の操作だけ）
+    func testPositiveControlZ52ClassifierUnavailableOffersResumeFails() async {
+        let problems = await Self.problems(.classifierUnavailableOffersResume)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(content: [("H14", [.actions]), ("H17", [.actions])]),
+            "組めなかった回に再開を出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z53：読めない記録の画面に「記録を消す」を出さない作りでは赤になる（H18 の操作だけ。場面は表示の値しか見ない）
+    func testPositiveControlZ53StoreUnreadableWithoutEraseFails() async {
+        let problems = await Self.problems(.storeUnreadableWithoutErase)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(content: [("H18", [.actions])]),
+            "読めない記録で消去を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z54：空き容量の不足の画面に「記録を消す」を出す作りでは赤になる（H19 の操作だけ）
+    func testPositiveControlZ54StorageFullOffersEraseFails() async {
+        let problems = await Self.problems(.storageFullOffersErase)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(content: [("H19", [.actions])]),
+            "空き容量の不足で消去を出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z55：決め方で低電力を捨てる作りでは赤になる（低電力の端末で開く N24 の読み終えた後と、入れ直した後〔上限まで待つ〕と、
+    /// D13。切った後は本物と同じ表示だが、操作の後の並びとして赤）
+    func testPositiveControlZ55IgnoresLowPowerFails() async {
+        let problems = await Self.problems(.ignoresLowPower)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("N24", [.afterLoad, .afterActions])) + Self.overviewBroken(display: ["D13"]),
+            "低電力を捨てる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z56：低電力の切り替えの知らせで決め直さない作りでは赤になる（N24 の操作の後だけ。切った後も行が残る〔上限まで待つ〕。
+    /// 読み終えた後は、読み終わりで決め直すので本物と同じ）
+    func testPositiveControlZ56IgnoresLowPowerEventsFails() async {
+        let problems = await Self.problems(.ignoresLowPowerEvents)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("N24", [.afterActions])),
+            "低電力の知らせで決め直さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z57：記録が読めないを仮の表示にする作りでは赤になる（記録を消せなかった N19 の操作の後・記録が読めない端末で開いた
+    /// N23 の読み終えた後と、D10。N23 の消した後は説明なので本物と同じ）
+    func testPositiveControlZ57StoreUnavailableAsProvisionalFails() async {
+        let problems = await Self.problems(.storeUnavailableAsProvisional)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(("N19", [.afterActions]), ("N23", [.afterLoad]))
+                + Self.overviewBroken(display: ["D10"]),
+            "記録が読めないを仮の表示にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z58：決め方で押した後の印を見ない作りでは赤になる（スキャンを始める N16・N17・N21・N22 の押した直後と、D14・D16）
+    func testPositiveControlZ58IgnoresPressMarkFails() async {
+        let problems = await Self.problems(.ignoresPressMark)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("N16", [.atPress]),
+                ("N17", [.atPress]),
+                ("N21", [.atPress]),
+                ("N22", [.atPress])
+            ) + Self.overviewBroken(display: ["D14", "D16"]),
+            "押した後の印を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z59：係の状態が流れてきても押した後の印を下ろさない作りでは赤になる（スキャンを始める N16・N17・N21・N22 の操作の後が
+    /// 押した後の準備のまま。スキャン中は印を見ないので、N21・N22 のスキャン中は本物と同じ）
+    func testPositiveControlZ59NeverClearsPressMarkFails() async {
+        let problems = await Self.problems(.neverClearsPressMark)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                ("N16", [.afterActions]),
+                ("N17", [.afterActions]),
+                ("N21", [.afterActions]),
+                ("N22", [.afterActions])
+            ),
+            "押した後の印を下ろさない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z60：中身に低電力の行を出さない作りでは赤になる（低電力の H9・H10・H13・H14 の行だけ。場面は表示の値しか見ない）
+    func testPositiveControlZ60DropsLowPowerLineFails() async {
+        let problems = await Self.problems(.dropsLowPowerLine)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(
+                content: [("H9", [.lines]), ("H10", [.lines]), ("H13", [.lines]), ("H14", [.lines])]
+            ),
+            "低電力の行を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z61：判定を組めなかった回を止まった回として写す作りでは赤になる（組めなかった回の D2・D15 だけ。場面では流していない）
+    func testPositiveControlZ61ClassifierUnavailableAsStoppedFails() async {
+        let problems = await Self.problems(.classifierUnavailableAsStopped)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(display: ["D2", "D15"]),
+            "組めなかった回を止まった回として写す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z62：中断・止まった後も「再開」を出さない作りでは赤になる（中断・止まった回の H10〜H13・H15・H16 の操作だけ）
+    func testPositiveControlZ62NoResumeAfterPauseFails() async {
+        let problems = await Self.problems(.noResumeAfterPause)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(
+                content: [
+                    ("H10", [.actions]), ("H11", [.actions]), ("H12", [.actions]), ("H13", [.actions]), ("H15", [.actions]),
+                    ("H16", [.actions]),
+                ]
+            ),
+            "中断・止まった後に再開を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z63：低電力の知らせを読む Task が self を強く持つ作りでは赤になる（片付けの「外れない」だけ。表示は本物と同じ）
+    func testPositiveControlZ63KeepsSelfInLowPowerTaskFails() async {
+        let problems = await Self.problems(.keepsSelfInLowPowerTask)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: [SkyAlbumHomeCleanupCheck.lingeringLine],
+            "Task が self を強く持つ作りでは確かめが失敗するはず"
         )
     }
 }

@@ -2,30 +2,32 @@
 //  SkyAlbumOverviewView.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの初回の前の画面と件数の画面（Kiro sky-photo-auto-album タスク15.3・
-//  要件3.6・3.8・3.9・4.5・5.1・5.12・5.14・6.4）
+//  空写真の自動アルバムの初回の前の画面・件数の画面・スキャン中・記録が読めない画面（Kiro sky-photo-auto-album タスク15.3・
+//  タスク15.4・要件3.6・3.8・3.9・4.5・5.1・5.4〜5.6・5.8・5.12・5.14・6.4・12.4・12.5・12.7）
 //
-//  - 係が readyForInitialScan（初回の前）か idle（初回済み）のときに、最初の画面（SkyAlbumHomeView）から出す
-//  - 何を出すか（題・並べる行・操作）は、ViewModel の readyContent・overviewContent で決める。この画面は、返った中身を順に並べるだけ
-//    （どの件数・理由・注を出すかを、件数の表のテストと陽性対照で確かめられるようにするため）
-//  - 「写真をスキャン」・「新しい写真を判定」・「オフにする」は呼び手に返す（ViewModel が係を呼ぶ）
+//  - 係が readyForInitialScan（初回の前）・idle（初回済み）・scanning（スキャン中）・storeUnavailable（記録が読めない）の
+//    ときに、最初の画面（SkyAlbumHomeView）から出す（スキャン中と記録が読めない画面はタスク15.4 で足した）
+//  - 何を出すか（題・並べる行・操作）は、ViewModel の readyContent・overviewContent・scanningContent・storeUnavailableContent で
+//    決める。この画面は、返った中身を順に並べるだけ（どの件数・理由・注を出すかを、件数の表のテストと陽性対照で確かめられるようにするため）
+//  - 「写真をスキャン」・「新しい写真を判定」・「中断」・「再開」・「オフにする」は呼び手に返す（ViewModel が係を呼ぶ）。
+//    「再開」はボタンが持つ種類（止まった回の種類）をそのまま返す（タスク15.4）
 //  - 「この端末の判定の記録を消す」は、確定の確認（confirmationDialog）を挟んでから呼び手に返す（要件3.9・
 //    2026-12-05 の問2 で利用者が決めた）。確認の窓は、そのボタンにだけ付ける（幅の広い画面では、窓がボタンを根元にした
 //    吹き出しになる。共通のボタンの作りに付けると、同じ印が全部のボタンに掛かる）。取り消しは OS が付ける標準のものを使い、
 //    文言を足さない（Apple の文書の「Dialogs include a standard dismiss action by default.」）
 //  - 消せなかったときの窓は、この画面でなく最初の画面が出す（失敗すると係は storeUnavailable になり、この画面ごと消えるため）
-//  - 「写真をスキャン」・「新しい写真を判定」を目立つボタンにし、「オフにする」は普通のボタン、「記録を消す」は普通のボタンに
-//    壊す操作の印（destructive）を付ける（タスク15.3 で Claudeが決めた）
+//  - 「写真をスキャン」・「新しい写真を判定」・「再開」を目立つボタンにし、「中断」・「オフにする」は普通のボタン、
+//    「記録を消す」は普通のボタンに壊す操作の印（destructive）を付ける（タスク15.3・タスク15.4 で Claudeが決めた）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
 //
 
 import SwiftUI
 
-/// 空写真の自動アルバムの初回の前の画面と件数の画面（タスク15.3）
+/// 空写真の自動アルバムの初回の前の画面・件数の画面・スキャン中・記録が読めない画面（タスク15.3・タスク15.4）
 struct SkyAlbumOverviewView: View {
     // MARK: - Properties
 
-    /// 出す中身（ViewModel の readyContent・overviewContent が決めたもの）
+    /// 出す中身（ViewModel の readyContent・overviewContent・scanningContent・storeUnavailableContent が決めたもの）
     let content: SkyAlbumHomeViewModel.ScanContent
     /// 名前の文に渡すアルバムの名前（係の今の名前、無ければ設定の決まった名前＝SkyAlbumHomeViewModel.albumName）
     let albumName: String
@@ -33,6 +35,10 @@ struct SkyAlbumOverviewView: View {
     let onScan: () -> Void
     /// 「新しい写真を判定」を押したとき
     let onNewPhotos: () -> Void
+    /// 「中断」を押したとき（タスク15.4）
+    let onPause: () -> Void
+    /// 「再開」を押したとき（渡すのは、ボタンが持つ止まった回の種類・タスク15.4）
+    let onResume: (SkyScanKind) -> Void
     /// 「オフにする」を押したとき
     let onDisable: () -> Void
     /// 確定の確認で「記録を消す」を押したとき
@@ -46,7 +52,7 @@ struct SkyAlbumOverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-                // 題（終わった直後だけ。ほかはナビの題が本機能の名前）
+                // 題（スキャン中・終わった直後・中断・止まった直後だけ。ほかはナビの題が本機能の名前）
                 if let title = content.title {
                     Text(SkyAlbumCopy.text(title))
                         .font(.system(size: 22, weight: .bold, design: .rounded))
@@ -194,6 +200,10 @@ struct SkyAlbumOverviewView: View {
             onScan()
         case .newPhotos:
             onNewPhotos()
+        case .pause:
+            onPause()
+        case let .resume(kind):
+            onResume(kind)
         case .disable:
             onDisable()
         case .erase:
@@ -202,13 +212,13 @@ struct SkyAlbumOverviewView: View {
         }
     }
 
-    /// 目立つボタンにするか（スキャンを始める 2 つだけ）
+    /// 目立つボタンにするか（スキャンを始める 3 つだけ）
     private static func isPrimary(_ action: SkyAlbumHomeViewModel.ScanAction) -> Bool {
         // default を書かない（操作が増えたら、ここが組めなくなる）
         switch action {
-        case .scan, .newPhotos:
+        case .scan, .newPhotos, .resume:
             true
-        case .disable, .erase:
+        case .pause, .disable, .erase:
             false
         }
     }
@@ -221,6 +231,10 @@ struct SkyAlbumOverviewView: View {
             SkyAlbumCopy.text(.scanButton)
         case .newPhotos:
             SkyAlbumCopy.text(.newPhotosButton)
+        case .pause:
+            SkyAlbumCopy.text(.pauseButton)
+        case .resume:
+            SkyAlbumCopy.text(.resumeButton)
         case .disable:
             SkyAlbumCopy.text(.disableButton)
         case .erase:
