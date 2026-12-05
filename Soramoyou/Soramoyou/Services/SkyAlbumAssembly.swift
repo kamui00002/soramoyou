@@ -58,7 +58,16 @@ struct SkyAlbumAssemblyParts {
             makeCoverageProvider: { HeuristicSkyMaskProvider() },
             notificationCenter: .default,
             // 係の init の既定と同じ送り先（既存の窓口へ送る・端末のログと Crashlytics の記録の行へ渡す）
-            logEvent: { SkyAlbumAnalytics.log($0) },
+            logEvent: { event in
+                #if DEBUG && targetEnvironment(simulator)
+                    // 偽の判定で起動した間は、本機能の計測を本番へ送らない
+                    // （偽の件数と、待ちでふくらんだ 1 枚あたりの時間が本番の数字に混ざらないため。SkyAlbumDebugScan.swift）
+                    if SkyAlbumDebugScan.requested != nil {
+                        return
+                    }
+                #endif
+                SkyAlbumAnalytics.log(event)
+            },
             recordError: { SkyAlbumAnalytics.record($0, count: $1) }
         )
     }
@@ -87,7 +96,14 @@ enum SkyAlbumAssembly {
         let scanner = SkyPhotoScanner(
             reader: parts.reader,
             makeClassifier: {
-                try settings.makeClassifier(vision: vision, coverageProvider: makeCoverageProvider())
+                #if DEBUG && targetEnvironment(simulator)
+                    // Debug のシミュレーターで、起動の引数で頼まれたときだけ偽の判定を使う
+                    // （SkyAlbumDebugScan.swift・Release と実機には入らない。引数が無ければ本物の判定のまま）
+                    if let debugScan = SkyAlbumDebugScan.requested {
+                        return debugScan.classifier(inputLongSide: settings.inputLongSide)
+                    }
+                #endif
+                return try settings.makeClassifier(vision: vision, coverageProvider: makeCoverageProvider())
             },
             store: parts.store,
             conditions: parts.conditions,
