@@ -84,9 +84,15 @@ final class FirstPostCardViewModel: ObservableObject {
     ) {
         self.store = store ?? .shared
         self.fetchPostsCount = fetchPostsCount ?? { userId in
+            let service = FirestoreService()
             // 表示名・写真と同じく、投稿数も Firestore の users にしか無い
             // （Firebase Auth から作る User の postsCount は常に 0。pre-release-checklist §2 の罠）
-            try await FirestoreService().fetchUser(userId: userId).postsCount
+            let storedCount = try await service.fetchUser(userId: userId).postsCount
+            guard storedCount == 0 else { return storedCount }
+            // 0 のときだけ、投稿そのものを数えて確かめる（読み取り 1 回）。
+            // 投稿の数え直しに失敗すると postsCount が 0 のまま残ることがあり、
+            // 別の端末・入れ直したアプリで、もう投稿した人にカードを出してしまうのを防ぐ
+            return try await service.countPosts(userId: userId)
         }
         self.logger = logger
         self.sessionLog = sessionLog ?? .shared
