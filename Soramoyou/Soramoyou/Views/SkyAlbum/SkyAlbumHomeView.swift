@@ -99,7 +99,8 @@ struct SkyAlbumHomeView: View {
         case let .readyToScan(ending, lowPower):
             overviewView(SkyAlbumHomeViewModel.readyContent(ending: ending, lowPower: lowPower))
         case let .overview(counts, ending):
-            overviewView(SkyAlbumHomeViewModel.overviewContent(counts, ending: ending))
+            // 確定の結果（タスク15.7）も渡す。結果の文は行の一番先頭に出る
+            overviewView(SkyAlbumHomeViewModel.overviewContent(counts, ending: ending, applied: viewModel.lastApplied))
         case .starting:
             startingView
         case let .scanning(progress):

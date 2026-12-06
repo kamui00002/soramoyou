@@ -35,6 +35,17 @@
 //  - スキャン中の読み書き（F7・O7）は、R9・U7 と同じく 1 枚目の取り出しの前の処理の中で呼び、返るか 1 秒たったら放す（本物はすぐ返る）
 //  - 「読む途中で許可が下がる」（F8）は、偽物の写真ライブラリのスキャンの範囲の読みの前に呼ぶ処理で作る（時間に頼らない）
 //
+//  タスク15.7 で足したこと：
+//  - 確定は、確認の画面と同じく、スキャンの範囲の並びを読んでから記録を全部読み、その並びで引き直す。手順 3 まで進む確定の呼び出しの
+//    先頭に、スキャンの範囲の読み（targetsCall）が足された（P1〜P17・P22〜P28）。返り値の「渡した」には計画の加える枚数（attempted）が付く
+//  - 場面 P29〜P32（libraryScenes）：非表示の写真を加えない（偽物の写真ライブラリの非表示の写真で作る）・消した写真を計画に入れず
+//    新しい順に加える・確定の途中で許可が下がる（F8 と同じ呼ぶ処理）・もう入っていた写真があって加える口が断る。allScenes に入れる
+//    （14.5 の陽性対照 C も P29〜P32 に流れる）
+//  - 場面 P33〜P38（appliedScenes）：確定の結果の覚え（lastApplied）が入る・入らない・消える時機（次の確定・スキャン・OFF・記録の消去）。
+//    7 つの項目に「結果の覚え」（手ごとの lastApplied）を足して見る。allScenes には入れない（14.5 の陽性対照 C と 15.7 の Z97〜Z100 を
+//    流さないため。新しい壊し方 Z105〜Z111 だけを P1〜P38 に流す）
+//  - I 行（SkyApplyVerdictTable）：渡した確定の分け方（SkyApplyVerdict.of）を表で確かめる。陽性対照は Z101〜Z104
+//
 
 import Foundation
 @testable import Soramoyou
@@ -53,6 +64,8 @@ enum SkyAlbumCoordinatorApplyItem: String, CaseIterable {
     case lines = "ログの行"
     /// 最後の回（後半の場面だけで見る・タスク14.5 の後半）
     case lastScan = "最後の回"
+    /// 確定の結果の覚え（手ごとの lastApplied。結果の覚えの場面だけで見る・タスク15.7）
+    case lastApplied = "結果の覚え"
 }
 
 /// 後半の操作（タスク14.5 の後半）
@@ -92,6 +105,10 @@ enum SkyAlbumCoordinatorApplyStep: Equatable {
     case readReviewDuringScan
     /// 同じく、スキャン中に 1 枚の選択を書く（タスク15.6）
     case chooseDuringScan(SkyPhotoID, SkyReviewChoice)
+    /// 新しい写真のスキャンを始め、走り終えるまで待つ（タスク15.7。結果の覚えを消す時機を見る）
+    case scanNewPhotos
+    /// OFF にする（setEnabled(false)・タスク15.7。結果の覚えを消す時機を見る）
+    case disable
 }
 
 /// 専用アルバムのはじめの様子（偽物の写真ライブラリに、並べた順に作る）
@@ -132,6 +149,8 @@ struct SkyAlbumCoordinatorApplyExpectation {
     var reviewed: [SkyReviewReadOutcome] = []
     /// 1 枚の選択を書く口の返り値の並び（既定は無し・タスク15.6。返り値の項目で見る）
     var chosen: [SkyReviewChoiceOutcome] = []
+    /// 手ごとの、手の後の確定の結果の覚え（既定は無し・タスク15.7。結果の覚えの場面だけで見る）
+    var appliedAfterSteps: [Int?] = []
 }
 
 /// P 場面
@@ -150,6 +169,8 @@ struct SkyAlbumCoordinatorApplyScene {
     var errors = FakeSkyRecordStore.Errors()
     /// 写真ライブラリの写真（新しい順）
     var photos: [SkyPhotoID] = []
+    /// 写真ライブラリの非表示の写真（既定は無し。スキャンの対象に出ない・タスク15.7）
+    var hiddenPhotos: [SkyPhotoID] = []
     /// 専用アルバムのはじめの様子（並べた順に a01・a02）
     var albums: [SkyAlbumCoordinatorApplyAlbum] = []
     /// 真なら、アルバムを作る口が createFailed(.other) で断る
@@ -166,6 +187,8 @@ struct SkyAlbumCoordinatorApplyScene {
     var callAction: SkyAlbumCoordinatorApplyCallAction?
     /// 真なら、最後の回の項目も見る（後半の場面だけ・タスク14.5 の後半）
     var checksLastScan = false
+    /// 真なら、結果の覚えの項目も見る（結果の覚えの場面だけ・タスク15.7）
+    var checksLastApplied = false
     /// 係に流す手（順に）
     let steps: [SkyAlbumCoordinatorApplyStep]
     let expected: SkyAlbumCoordinatorApplyExpectation
@@ -193,6 +216,8 @@ struct SkyAlbumCoordinatorApplyOutcome {
     let reviewed: [SkyReviewReadOutcome]
     /// 1 枚の選択を書く口の返り値の並び（タスク15.6）
     let chosen: [SkyReviewChoiceOutcome]
+    /// 手ごとの、手の後の確定の結果の覚え（タスク15.7）
+    let appliedAfterSteps: [Int?]
 }
 
 /// アルバムを ID で読んだ回数を数える（呼び出しの前に呼ぶ処理から数える）
@@ -391,6 +416,9 @@ enum SkyAlbumCoordinatorApplyScript {
     /// 決まった名前でアルバムを作る呼び出し
     static let createCall = FakeSkyLibraryCall.createAlbum(titled: SkyAlbumCoordinatorScript.albumTitle)
 
+    /// スキャンの範囲の写真の並びを読む呼び出し（確定の手順 3 で、記録の全部より先に読む・タスク15.7）
+    static let targetsCall = ScanScript.scanTargetsCall
+
     /// 今もある写真を読む呼び出し（渡した写真の集まり）
     static func existingCall(_ numbers: Int...) -> FakeSkyLibraryCall {
         .existingIDs(Set(numbers.map(SkyFixture.photo)))
@@ -447,12 +475,15 @@ enum SkyAlbumCoordinatorApplyScript {
         SkyAlbumSummary(id: SkyFixture.album(album), title: decidedTitle, photoCount: count)
     }
 
-    /// 渡した結果の返り値
-    static func delivered(_ numbers: [Int], already: [Int] = [], failure: SkyAlbumError? = nil) -> SkyApplyOutcome {
+    /// 渡した結果の返り値（attempted は計画の加える写真の数・タスク15.7。期待は直に書く）
+    static func delivered(
+        _ numbers: [Int], already: [Int] = [], failure: SkyAlbumError? = nil, attempted: Int
+    ) -> SkyApplyOutcome {
         .applied(
             SkyDeliveryResult(
                 delivered: Set(numbers.map(SkyFixture.photo)), alreadyPresent: Set(already.map(SkyFixture.photo)), failure: failure
-            )
+            ),
+            attempted: attempted
         )
     }
 
@@ -559,8 +590,8 @@ enum SkyAlbumCoordinatorApplyScript {
                     state: appending(onState, window(1, 2, 1, 3)),
                     records: [addedNow(1), excludedNow(2), addedNow(3, .hold, choice: .adopted), hold(4)]
                 ),
-                calls: [titledCall, createCall, albumCall(1), existingCall(1, 3), addCall([1, 3], to: 1)],
-                events: [applied(2, 2, 1, .created)], title: decidedTitle, returned: [delivered([1, 3])]
+                calls: [targetsCall, titledCall, createCall, albumCall(1), existingCall(1, 3), addCall([1, 3], to: 1)],
+                events: [applied(2, 2, 1, .created)], title: decidedTitle, returned: [delivered([1, 3], attempted: 2)]
             )
         ),
         // P2 記録のアルバム a01 を使い回す：準備と渡すで a01 を 2 回読む。使い回した
@@ -574,8 +605,8 @@ enum SkyAlbumCoordinatorApplyScript {
                     [appending(onState, window(1, 2, 1))], attempts: 1, state: appending(onState, window(1, 2, 1)),
                     records: [addedNow(1), added(5)]
                 ),
-                calls: [albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
-                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([1])]
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
+                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([1], attempted: 1)]
             )
         ),
         // P3 同じ名前のアルバム a01 があるのに「新しく作る」を選んだ：a02 を作って ID を書き、a02 へ渡す。作った
@@ -590,8 +621,8 @@ enum SkyAlbumCoordinatorApplyScript {
                     [a02State, appending(a02State, window(2, 3, 1))], attempts: 2, state: appending(a02State, window(2, 3, 1)),
                     records: [addedNow(1)]
                 ),
-                calls: [titledCall, createCall, albumCall(2), existingCall(1), addCall([1], to: 2)],
-                events: [applied(1, 0, 0, .created)], title: decidedTitle, returned: [delivered([1])]
+                calls: [targetsCall, titledCall, createCall, albumCall(2), existingCall(1), addCall([1], to: 2)],
+                events: [applied(1, 0, 0, .created)], title: decidedTitle, returned: [delivered([1], attempted: 1)]
             )
         ),
         // P4 選択（使う a05）が付いているが、同じ名前のアルバムが無い（準備は needsCreation）：選択によらず作る（8.1）
@@ -605,8 +636,8 @@ enum SkyAlbumCoordinatorApplyScript {
                     [onState, appending(onState, window(1, 2, 1))], attempts: 2, state: appending(onState, window(1, 2, 1)),
                     records: [addedNow(1)]
                 ),
-                calls: [titledCall, createCall, albumCall(1), existingCall(1), addCall([1], to: 1)],
-                events: [applied(1, 0, 0, .created)], title: decidedTitle, returned: [delivered([1])]
+                calls: [targetsCall, titledCall, createCall, albumCall(1), existingCall(1), addCall([1], to: 1)],
+                events: [applied(1, 0, 0, .created)], title: decidedTitle, returned: [delivered([1], attempted: 1)]
             )
         ),
         // P5 消えたと分かった後に作り直し（a02）、確定する：作り直しの後の最初の確定は「作った」、次の確定（保留 p03 を採る）は
@@ -624,11 +655,11 @@ enum SkyAlbumCoordinatorApplyScript {
                 ),
                 calls: [
                     albumCall(1), albumCall(1), existingCall(1), createCall,
-                    albumCall(2), albumCall(2), existingCall(1), addCall([1], to: 2),
-                    albumCall(2), albumCall(2), existingCall(3), addCall([3], to: 2),
+                    targetsCall, albumCall(2), albumCall(2), existingCall(1), addCall([1], to: 2),
+                    targetsCall, albumCall(2), albumCall(2), existingCall(3), addCall([3], to: 2),
                 ],
                 events: [applied(1, 1, 0, .created), applied(1, 0, 1, .reused)], title: decidedTitle,
-                returned: [delivered([1]), delivered([3])]
+                returned: [delivered([1], attempted: 1), delivered([3], attempted: 1)]
             )
         ),
         // P6 初めての確定で a01 を作れたが、加える口が断った：applied は送らず error(add_failed)・ログの行は加わらなかった 1 枚。
@@ -644,11 +675,11 @@ enum SkyAlbumCoordinatorApplyScript {
                     records: [addedNow(1)]
                 ),
                 calls: [
-                    titledCall, createCall, albumCall(1), existingCall(1), addCall([1], to: 1),
-                    albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1),
+                    targetsCall, titledCall, createCall, albumCall(1), existingCall(1), addCall([1], to: 1),
+                    targetsCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1),
                 ],
                 events: [.error(.addFailed), applied(1, 0, 0, .created)], title: decidedTitle,
-                returned: [delivered([], failure: .addFailed(.other)), delivered([1])],
+                returned: [delivered([], failure: .addFailed(.other), attempted: 1), delivered([1], attempted: 1)],
                 lines: [line(.addFailed(.other), 1)]
             )
         ),
@@ -660,7 +691,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(sky: 2, added: 1, excluded: 1)),
                 record: trace([nil, nil], attempts: 2, records: [excludedNow(1), added(5)]),
-                calls: [], events: [], title: nil, returned: [delivered([])]
+                calls: [targetsCall], events: [], title: nil, returned: [delivered([], attempted: 0)]
             )
         ),
         // P8 p01 はもうアルバムに入っていた：p01 を飛ばして p02 だけ加え、両方を追加済みにする。added_count は今回加わった 1
@@ -674,8 +705,8 @@ enum SkyAlbumCoordinatorApplyScript {
                     [appending(onState, window(1, 2, 2))], attempts: 1, state: appending(onState, window(1, 2, 2)),
                     records: [addedNow(1), addedNow(2)]
                 ),
-                calls: [albumCall(1), albumCall(1), existingCall(2), addCall([2], to: 1)],
-                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([2], already: [1])]
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(2), addCall([2], to: 1)],
+                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([2], already: [1], attempted: 2)]
             )
         ),
         // P9 引数の選択が記録の選択を上書きする（記録で外した p01 を未決にして加える）。候補でない写真
@@ -691,8 +722,8 @@ enum SkyAlbumCoordinatorApplyScript {
                     [nil, appending(onState, window(1, 2, 1))], attempts: 2, state: appending(onState, window(1, 2, 1)),
                     records: [addedNow(1), nonSky(2), added(3), excluded(4)]
                 ),
-                calls: [albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
-                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([1])]
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
+                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([1], attempted: 1)]
             )
         ),
         // P10 記録にアルバムの ID があるとき、選択（新しく作る）は見ない：作らず a01 を使い回す
@@ -706,8 +737,8 @@ enum SkyAlbumCoordinatorApplyScript {
                     [appending(onState, window(1, 2, 1))], attempts: 1, state: appending(onState, window(1, 2, 1)),
                     records: [addedNow(1)]
                 ),
-                calls: [albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
-                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([1])]
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
+                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([1], attempted: 1)]
             )
         ),
     ]
@@ -723,7 +754,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(sky: 2, awaitingReview: 2)),
                 record: trace([nil], attempts: 1, state: noAlbumState, records: [plain(1), chosen(2, .sky, .dropped)]),
-                calls: [titledCall], events: [], title: nil, returned: [.needsAlbumChoice([summary(1, count: 1)])]
+                calls: [targetsCall, titledCall], events: [], title: nil, returned: [.needsAlbumChoice([summary(1, count: 1)])]
             )
         ),
         // P12 P11 の後に一覧の a01 を「使う」で呼び直す：準備を読み直し、a01 の ID を書いて渡す。使い回した。
@@ -739,9 +770,11 @@ enum SkyAlbumCoordinatorApplyScript {
                     [nil, onState, appending(onState, window(1, 2, 1))], attempts: 3, state: appending(onState, window(1, 2, 1)),
                     records: [addedNow(1), excludedNow(2)]
                 ),
-                calls: [titledCall, titledCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
+                calls: [
+                    targetsCall, titledCall, targetsCall, titledCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1),
+                ],
                 events: [applied(1, 1, 0, .reused)], title: decidedTitle,
-                returned: [.needsAlbumChoice([summary(1, count: 1)]), delivered([1])]
+                returned: [.needsAlbumChoice([summary(1, count: 1)]), delivered([1], attempted: 1)]
             )
         ),
         // P13 一覧に無い a02（違う名前のアルバム）を「使う」で呼んだ：使わず、読み直した一覧を返す（送らない）
@@ -753,7 +786,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(sky: 1, awaitingReview: 1)),
                 record: trace([], attempts: 0, state: noAlbumState, records: [plain(1)]),
-                calls: [titledCall], events: [], title: nil, returned: [.needsAlbumChoice([summary(1, count: 1)])]
+                calls: [targetsCall, titledCall], events: [], title: nil, returned: [.needsAlbumChoice([summary(1, count: 1)])]
             )
         ),
         // P14 一覧の a01 を「使う」で呼んだが、出口が a01 を読む直前に写真アプリで消された：送らず、消えた覚えも立てない
@@ -767,7 +800,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(sky: 1, awaitingReview: 1)),
                 record: trace([], attempts: 0, state: noAlbumState, records: [plain(1)]),
-                calls: [titledCall, albumCall(1)], events: [], title: nil, returned: [.notApplied(.albumMissing)]
+                calls: [targetsCall, titledCall, albumCall(1)], events: [], title: nil, returned: [.notApplied(.albumMissing)]
             )
         ),
     ]
@@ -785,8 +818,8 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .albumMissing(counts(sky: 3, awaitingReview: 1, added: 1, excluded: 1)),
                 record: trace([nil, nil], attempts: 2, records: [plain(1), excludedNow(2), added(5)]),
-                calls: [albumCall(1), albumCall(1)], events: [.error(.albumMissing)], title: nil,
-                returned: [delivered([], failure: .albumMissing)], lines: [line(.albumMissing, 1)]
+                calls: [targetsCall, albumCall(1), albumCall(1)], events: [.error(.albumMissing)], title: nil,
+                returned: [delivered([], failure: .albumMissing, attempted: 1)], lines: [line(.albumMissing, 1)]
             )
         ),
         // P16 記録のアルバム a01 が消えていた（準備が missing）：作らず、覚えて albumMissing。error(album_missing)
@@ -798,7 +831,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .albumMissing(counts(sky: 1, awaitingReview: 1)),
                 record: trace([], attempts: 0, records: [plain(1)]),
-                calls: [albumCall(1)], events: [.error(.albumMissing)], title: nil,
+                calls: [targetsCall, albumCall(1)], events: [.error(.albumMissing)], title: nil,
                 returned: [.notApplied(.albumMissing)], lines: [line(.albumMissing, 1)]
             )
         ),
@@ -810,7 +843,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(hold: 1, nonSky: 1, awaitingReview: 1)),
                 record: trace([], attempts: 0, records: [hold(1), nonSky(2)]),
-                calls: [], events: [], title: nil, returned: [.notApplied(nil)]
+                calls: [targetsCall], events: [], title: nil, returned: [.notApplied(nil)]
             )
         ),
         // P18 新しい写真のスキャン中に確定：列に並べずにすぐ notApplied(nil)。スキャンは最後まで走り、確定は何もしない
@@ -870,7 +903,7 @@ enum SkyAlbumCoordinatorApplyScript {
             steps: [.apply(choices((1, .dropped)), nil)],
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .storeUnavailable(.storeUnreadable), record: trace([], attempts: 0, records: [plain(1)]),
-                calls: [], events: [.error(.storeUnreadable)], title: nil, returned: [.notApplied(.storeUnreadable)],
+                calls: [targetsCall], events: [.error(.storeUnreadable)], title: nil, returned: [.notApplied(.storeUnreadable)],
                 lines: [line(.storeUnreadable, 0)]
             )
         ),
@@ -882,7 +915,7 @@ enum SkyAlbumCoordinatorApplyScript {
             steps: [.apply(choices((2, .dropped)), nil)],
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .storeUnavailable(.saveFailed), record: trace([], attempts: 1, records: [plain(1), plain(2)]),
-                calls: [], events: [.error(.unknown)], title: nil, returned: [.notApplied(.saveFailed)],
+                calls: [targetsCall], events: [.error(.unknown)], title: nil, returned: [.notApplied(.saveFailed)],
                 lines: [line(.saveFailed, 0)]
             )
         ),
@@ -896,8 +929,9 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(sky: 2, awaitingReview: 1, excluded: 1)),
                 record: trace([nil, nil], attempts: 2, records: [plain(1), excludedNow(2)]),
-                calls: [albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
-                events: [.error(.addFailed)], title: decidedTitle, returned: [delivered([], failure: .addFailed(.other))],
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
+                events: [.error(.addFailed)], title: decidedTitle,
+                returned: [delivered([], failure: .addFailed(.other), attempted: 1)],
                 lines: [line(.addFailed(.other), 1)]
             )
         ),
@@ -909,7 +943,7 @@ enum SkyAlbumCoordinatorApplyScript {
             steps: [.apply([:], nil)],
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .needsPermission(.limited), record: trace([], attempts: 0, records: [plain(1)]),
-                calls: [albumCall(1)], events: [.error(.permissionChanged)], title: nil,
+                calls: [targetsCall, albumCall(1)], events: [.error(.permissionChanged)], title: nil,
                 returned: [.notApplied(.permissionInsufficient(.limited))], lines: [line(.permissionInsufficient(.limited), 1)]
             )
         ),
@@ -921,7 +955,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(sky: 1, awaitingReview: 1)),
                 record: trace([], attempts: 0, state: noAlbumState, records: [plain(1)]),
-                calls: [titledCall, createCall], events: [.error(.addFailed)], title: nil,
+                calls: [targetsCall, titledCall, createCall], events: [.error(.addFailed)], title: nil,
                 returned: [.notApplied(.createFailed(.other))], lines: [line(.createFailed(.other), 1)]
             )
         ),
@@ -933,7 +967,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .storeUnavailable(.saveFailed),
                 record: trace([], attempts: 1, state: noAlbumState, records: [plain(1)]),
-                calls: [titledCall, createCall], events: [.error(.unknown)], title: nil,
+                calls: [targetsCall, titledCall, createCall], events: [.error(.unknown)], title: nil,
                 returned: [.notApplied(.saveFailed)], lines: [line(.saveFailed, 1)]
             )
         ),
@@ -946,9 +980,186 @@ enum SkyAlbumCoordinatorApplyScript {
             steps: [.apply([:], nil)],
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(sky: 1, added: 1)), record: trace([nil], attempts: 1, records: [addedNow(1)]),
-                calls: [albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1), albumCall(1)],
-                events: [.error(.unknown)], title: decidedTitle, returned: [delivered([1], failure: .historyUnavailable)],
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1), albumCall(1)],
+                events: [.error(.unknown)], title: decidedTitle,
+                returned: [delivered([1], failure: .historyUnavailable, attempted: 1)],
                 lines: [line(.historyUnavailable, 0)]
+            )
+        ),
+    ]
+
+    /// 確認の画面と同じ写真・並びで確定する場面と、計画の枚数の場面（P29〜P32・タスク15.7）
+    static let libraryScenes: [SkyAlbumCoordinatorApplyScene] = [
+        // P29 非表示の写真（空 p02・p03 と保留 p04）は、加えず、外しても除外にせず、計測の数にも入れない：見える p01 だけを加える。
+        //   p03 の外したは書かない（画面に出ていない写真の選択は捨てる）。excluded_count は 0（非表示の保留 p04 を数えない）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P29", title: "非表示の写真は加えない",
+            records: [plain(1), plain(2), plain(3), hold(4)], photos: photos(1), hiddenPhotos: photos(2, 3, 4),
+            albums: [.present(title: decidedTitle, members: [])],
+            steps: [.apply(choices((3, .dropped)), nil)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 3, hold: 1, awaitingReview: 3, added: 1)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1))], attempts: 1, state: appending(onState, window(1, 2, 1)),
+                    records: [addedNow(1), plain(2), plain(3), hold(4)]
+                ),
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1), addCall([1], to: 1)],
+                events: [applied(1, 0, 0, .reused)], title: decidedTitle, returned: [delivered([1], attempted: 1)]
+            )
+        ),
+        // P30 消した写真（p02）は計画に入れず、加える並びはライブラリの並び（新しい順＝p03・p01。写真の ID の順と違う）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P30", title: "消した写真は計画に入れず新しい順に加える",
+            records: [plain(1), plain(2), plain(3)], photos: photos(3, 1),
+            albums: [.present(title: decidedTitle, members: [])],
+            steps: [.apply([:], nil)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 3, awaitingReview: 1, added: 2)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 3))], attempts: 1, state: appending(onState, window(1, 2, 1, 3)),
+                    records: [addedNow(1), plain(2), addedNow(3)]
+                ),
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1, 3), addCall([3, 1], to: 1)],
+                events: [applied(2, 0, 0, .reused)], title: decidedTitle, returned: [delivered([1, 3], attempted: 2)]
+            )
+        ),
+        // P31 確定の途中で許可が限定に下がる（スキャンの範囲の読みの直前）：並びが読めないので、記録を読まず・書かず（選択も）、
+        //   表示を今に合わせて送る。ログの行は 0 件（計画の前）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P31", title: "確定の途中で許可が下がる",
+            records: [plain(1)], photos: photos(1), albums: [.present(title: decidedTitle, members: [])],
+            callAction: .lowerBeforeScanTargets(.limited),
+            steps: [.apply(choices((1, .dropped)), nil)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .needsPermission(.limited), record: trace([], attempts: 0, records: [plain(1)]),
+                calls: [targetsCall], events: [.error(.permissionChanged)], title: nil,
+                returned: [.notApplied(.permissionInsufficient(.limited))], lines: [line(.permissionInsufficient(.limited), 0)]
+            )
+        ),
+        // P32 もう入っていた写真（p01）があって、加える口が断った：p01 は追加済みにし（窓なし）、p02 は今のまま。
+        //   applied は送らず error(add_failed)・ログの行は入らなかった p02 の 1 件（もう入っていた p01 を引く）。
+        //   返り値の attempted は計画の 2（画面の失敗の件数＝2−0−1＝1）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P32", title: "もう入っていた写真があって加える口が断る",
+            records: [plain(1), plain(2)], photos: photos(1, 2), albums: [.present(title: decidedTitle, members: members(1))],
+            addFailure: .other,
+            steps: [.apply([:], nil)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, awaitingReview: 1, added: 1)),
+                record: trace([nil], attempts: 1, records: [addedNow(1), plain(2)]),
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(2), addCall([2], to: 1)],
+                events: [.error(.addFailed)], title: decidedTitle,
+                returned: [delivered([], already: [1], failure: .addFailed(.other), attempted: 2)],
+                lines: [line(.addFailed(.other), 1)]
+            )
+        ),
+    ]
+
+    /// 確定の結果の覚えの場面（P33〜P38・タスク15.7）。7 つの項目に「結果の覚え」（手ごとの lastApplied）を足した 8 つを見る。
+    /// P 場面の並び（allScenes）には入れない（14.5 の陽性対照 C・15.7 の Z97〜Z100 を流さないため）
+    static let appliedScenes: [SkyAlbumCoordinatorApplyScene] = [
+        // P33 入ったら覚え、次の確定の始めで消す：1 回目は p02・p01 を新しい順に加えて 2 を覚える。2 回目は加える写真も除外も無く
+        //   notApplied(nil)（始めに消したまま）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P33", title: "入ったら覚え次の確定で消す",
+            records: [plain(1), plain(2)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .apply([:], nil)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, added: 2)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2))], attempts: 1, state: appending(onState, window(1, 2, 1, 2)),
+                    records: [addedNow(1), addedNow(2)]
+                ),
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), targetsCall],
+                events: [applied(2, 0, 0, .reused)], title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2), .notApplied(nil)],
+                appliedAfterSteps: [2, nil]
+            )
+        ),
+        // P34 失敗の回は覚えない：P32 と同じ形（もう入っていた p01 があって、加える口が断る）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P34", title: "失敗の回は覚えない",
+            records: [plain(1), plain(2)], photos: photos(1, 2), albums: [.present(title: decidedTitle, members: members(1))],
+            addFailure: .other, checksLastApplied: true,
+            steps: [.apply([:], nil)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, awaitingReview: 1, added: 1)),
+                record: trace([nil], attempts: 1, records: [addedNow(1), plain(2)]),
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(2), addCall([2], to: 1)],
+                events: [.error(.addFailed)], title: decidedTitle,
+                returned: [delivered([], already: [1], failure: .addFailed(.other), attempted: 2)],
+                lines: [line(.addFailed(.other), 1)],
+                appliedAfterSteps: [nil]
+            )
+        ),
+        // P35 直後の印が読めず全部入った回は覚える：P28 と同じ道（窓は書かない・error(unknown)・ログの行は 0 件）で、
+        //   入らなかった写真が無いので分け方は成功
+        SkyAlbumCoordinatorApplyScene(
+            code: "P35", title: "直後の印が読めず全部入った回は覚える",
+            records: [plain(1), plain(2)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
+            historyUnavailableAfterWrite: true, checksLastApplied: true,
+            steps: [.apply([:], nil)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, added: 2)), record: trace([nil], attempts: 1, records: [addedNow(1), addedNow(2)]),
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1)],
+                events: [.error(.unknown)], title: decidedTitle,
+                returned: [delivered([1, 2], failure: .historyUnavailable, attempted: 2)],
+                lines: [line(.historyUnavailable, 0)],
+                appliedAfterSteps: [2]
+            )
+        ),
+        // P36 スキャンを始めると消す：P33 の形に、記録の無い写真 p03 を足す（新しい写真のスキャンが p03 だけを判定して回し終える）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P36", title: "スキャンを始めると消す",
+            records: [plain(1), plain(2)], photos: photos(3, 2, 1), albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .scanNewPhotos],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 3, awaitingReview: 1, added: 2)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2)), nil], attempts: 2, state: appending(onState, window(1, 2, 1, 2)),
+                    records: [addedNow(1), addedNow(2), ScanScript.judged(3, .sky)]
+                ),
+                calls: [
+                    targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1),
+                    ScanScript.scanTargetsCall, ScanScript.fetch(3),
+                ],
+                events: [applied(2, 0, 0, .reused)] + scannedOnePhoto, title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2)],
+                appliedAfterSteps: [2, nil]
+            )
+        ),
+        // P37 OFF で消す：P33 の形で、確定の後に OFF にする（OFF を書いて送る）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P37", title: "OFF で消す",
+            records: [plain(1), plain(2)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .disable],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .off,
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2)), appending(offState, window(1, 2, 1, 2))], attempts: 2,
+                    state: appending(offState, window(1, 2, 1, 2)), records: [addedNow(1), addedNow(2)]
+                ),
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1)],
+                events: [applied(2, 0, 0, .reused), .enabledChanged(enabled: false)], title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2)],
+                appliedAfterSteps: [2, nil]
+            )
+        ),
+        // P38 記録を消すと消す：P33 の形で、確定の後に記録を消す（名前も消える・off）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P38", title: "記録の消去で消す",
+            records: [plain(1), plain(2)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .operate(.erase)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .off, record: erased([appending(onState, window(1, 2, 1, 2))], attempts: 1),
+                calls: [targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1)],
+                events: [applied(2, 0, 0, .reused)], title: nil,
+                returned: [delivered([1, 2], attempted: 2)], operated: [nil],
+                appliedAfterSteps: [2, nil]
             )
         ),
     ]
@@ -1499,9 +1710,9 @@ enum SkyAlbumCoordinatorApplyScript {
         reviewReadScenes + reviewChoiceScenes
     }
 
-    /// 全部の場面（番号の順）
+    /// 全部の場面（番号の順。P29〜P32 はタスク15.7 で足した）
     static var allScenes: [SkyAlbumCoordinatorApplyScene] {
-        (deliverScenes + choiceScenes + stopScenes).sorted { order($0.code) < order($1.code) }
+        (deliverScenes + choiceScenes + stopScenes + libraryScenes).sorted { order($0.code) < order($1.code) }
     }
 
     /// 場面の並びの鍵（番号の数の部分。P12 → 12）
@@ -1546,6 +1757,10 @@ enum SkyAlbumCoordinatorApplyScript {
             if scene.checksLastScan, outcome.lastScan != expected.lastScan {
                 found.append(line(scene, .lastScan))
             }
+            // 結果の覚えは、結果の覚えの場面だけで見る（タスク15.7。今の P・後半・候補の確認の場面の項目は変わらない）
+            if scene.checksLastApplied, outcome.appliedAfterSteps != expected.appliedAfterSteps {
+                found.append(line(scene, .lastApplied))
+            }
         }
         return found
     }
@@ -1558,26 +1773,11 @@ enum SkyAlbumCoordinatorApplyScript {
     /// 1 つの場面を組んで流す
     @MainActor
     private static func run(_ scene: SkyAlbumCoordinatorApplyScene, _ make: SkyAlbumCoordinatorFactory) async -> SkyAlbumCoordinatorApplyOutcome {
-        let library = FakeSkyLibrary(photos: scene.photos, authorization: scene.authorization)
-        // アルバムは写真アプリの操作として作る（許可の門を通らない・呼び出しに残らない）
-        for album in scene.albums {
-            switch album {
-            case let .present(title, members):
-                library.makeAlbum(titled: title, members: members)
-            case .deleted:
-                let made = library.makeAlbum(titled: decidedTitle)
-                library.deleteAlbum(made)
-            }
-        }
-        var failures = library.failures
-        if scene.createFails {
-            failures.createAlbum = .other
-        }
-        failures.add = scene.addFailure
-        failures.remove = scene.removeFailure
-        failures.historyUnavailable = scene.historyUnavailable
-        failures.historyUnavailableAfterWrite = scene.historyUnavailableAfterWrite
-        library.failures = failures
+        let library = makeLibrary(
+            photos: scene.photos, hiddenPhotos: scene.hiddenPhotos, authorization: scene.authorization, albums: scene.albums,
+            createFails: scene.createFails, addFailure: scene.addFailure, removeFailure: scene.removeFailure,
+            historyUnavailable: scene.historyUnavailable, historyUnavailableAfterWrite: scene.historyUnavailableAfterWrite
+        )
         let store = FakeSkyRecordStore(records: scene.records, state: scene.storeState)
         store.errors = scene.errors
         let classifier = FakeSkyClassifier(library: library)
@@ -1601,6 +1801,7 @@ enum SkyAlbumCoordinatorApplyScript {
         var operated: [SkyAlbumError?] = []
         var reviewed: [SkyReviewReadOutcome] = []
         var chosen: [SkyReviewChoiceOutcome] = []
+        var appliedAfterSteps: [Int?] = []
 
         for step in scene.steps {
             switch step {
@@ -1639,7 +1840,13 @@ enum SkyAlbumCoordinatorApplyScript {
                 if let outcome = await duringScan(coordinator: coordinator, library: library, write) {
                     chosen.append(outcome)
                 }
+            case .scanNewPhotos:
+                await ScanScript.wait(coordinator.startScan(.newPhotos), upTo: Script.streamTimeoutSeconds)
+            case .disable:
+                await coordinator.setEnabled(false)
             }
+            // 手の後の結果の覚え（タスク15.7。見るのは結果の覚えの場面だけ）
+            appliedAfterSteps.append(coordinator.lastApplied)
         }
         await settle(conditions)
         library.setCallHook(nil)
@@ -1655,8 +1862,45 @@ enum SkyAlbumCoordinatorApplyScript {
             operated: operated,
             lastScan: coordinator.lastScan,
             reviewed: reviewed,
-            chosen: chosen
+            chosen: chosen,
+            appliedAfterSteps: appliedAfterSteps
         )
+    }
+
+    /// 場面の偽物の写真ライブラリを組む（写真・非表示の写真・許可・アルバムのはじめの様子・作る口・加える口・外す口・印の失敗）。
+    /// P の流し手と、確認の画面の確定の台本（SkyAlbumReviewViewModelTests の K 場面）で使い回す（タスク15.7 で切り出した。P の振る舞いは変えない）
+    static func makeLibrary(
+        photos: [SkyPhotoID],
+        hiddenPhotos: [SkyPhotoID] = [],
+        authorization: SkyLibraryAuthorization = .authorized,
+        albums: [SkyAlbumCoordinatorApplyAlbum],
+        createFails: Bool = false,
+        addFailure: SkyPhotoKitFailure? = nil,
+        removeFailure: SkyPhotoKitFailure? = nil,
+        historyUnavailable: Bool = false,
+        historyUnavailableAfterWrite: Bool = false
+    ) -> FakeSkyLibrary {
+        let library = FakeSkyLibrary(photos: photos, hiddenPhotos: hiddenPhotos, authorization: authorization)
+        // アルバムは写真アプリの操作として作る（許可の門を通らない・呼び出しに残らない）
+        for album in albums {
+            switch album {
+            case let .present(title, members):
+                library.makeAlbum(titled: title, members: members)
+            case .deleted:
+                let made = library.makeAlbum(titled: decidedTitle)
+                library.deleteAlbum(made)
+            }
+        }
+        var failures = library.failures
+        if createFails {
+            failures.createAlbum = .other
+        }
+        failures.add = addFailure
+        failures.remove = removeFailure
+        failures.historyUnavailable = historyUnavailable
+        failures.historyUnavailableAfterWrite = historyUnavailableAfterWrite
+        library.failures = failures
+        return library
     }
 
     /// 新しい写真のスキャンを始め、1 枚目の取り出しの前の処理の中で候補の読み書きをする。読み書きが返るか 1 秒たったら放す。
@@ -1840,6 +2084,104 @@ enum SkyAlbumCoordinatorApplyScript {
     }
 }
 
+// MARK: - 渡した確定の分け方の表（タスク15.7）
+
+/// 渡した確定の分け方の形（出口の結果と計画の加える写真の数から、成功・失敗・どちらでもない）
+typealias SkyApplyVerdictDecider = @Sendable (_ result: SkyDeliveryResult, _ attempted: Int) -> SkyApplyVerdict
+
+/// I 行：出口の結果（加わった・もう入っていた・失敗）と計画の加える写真の数から、分け方
+struct SkyApplyVerdictRow {
+    let code: String
+    let title: String
+    /// 加わった写真の番号
+    let delivered: [Int]
+    /// もう入っていた写真の番号
+    let already: [Int]
+    /// 止まった理由（nil なら失敗なし）
+    let failure: SkyAlbumError?
+    /// 計画の加える写真の数
+    let attempted: Int
+    let expected: SkyApplyVerdict
+
+    /// 破れの文に出す名前
+    var label: String {
+        "\(code) \(title)"
+    }
+}
+
+/// 渡した確定の分け方の表（I 行と流し手・タスク15.7。陽性対照は SkyAlbumCoordinatorPositiveControlTests の Z101〜Z104）
+enum SkyApplyVerdictTable {
+    /// 本物の分け方
+    static let real: SkyApplyVerdictDecider = { result, attempted in
+        SkyApplyVerdict.of(result, attempted: attempted)
+    }
+
+    /// 加える口が断った（other）
+    private static let addOther = SkyAlbumError.addFailed(.other)
+
+    /// I 行（I1〜I9）。期待は直に書く
+    static let rows: [SkyApplyVerdictRow] = [
+        SkyApplyVerdictRow(
+            code: "I1", title: "全部加わった", delivered: [1, 2], already: [], failure: nil, attempted: 2, expected: .added(inAlbum: 2)
+        ),
+        SkyApplyVerdictRow(
+            code: "I2", title: "もう入っていた写真がある", delivered: [1], already: [2], failure: nil, attempted: 2,
+            expected: .added(inAlbum: 2)
+        ),
+        SkyApplyVerdictRow(
+            code: "I3", title: "途中で失敗", delivered: [1], already: [], failure: addOther, attempted: 2,
+            expected: .failed(notAdded: 1, reason: addOther)
+        ),
+        // P32 と同じ形（もう入っていた p01 があって、加える口が断る）
+        SkyApplyVerdictRow(
+            code: "I4", title: "もう入っていた写真があって失敗", delivered: [], already: [1], failure: addOther, attempted: 2,
+            expected: .failed(notAdded: 1, reason: addOther)
+        ),
+        // T23：直後の印が読めず、読み直したら全部入っていた
+        SkyApplyVerdictRow(
+            code: "I5", title: "直後の印が読めず全部入っていた", delivered: [1, 2], already: [], failure: .historyUnavailable,
+            attempted: 2, expected: .added(inAlbum: 2)
+        ),
+        SkyApplyVerdictRow(
+            code: "I6", title: "何も入らず失敗なし", delivered: [], already: [], failure: nil, attempted: 0, expected: .nothing
+        ),
+        // 外した空だけの回で、記録に書けなかった
+        SkyApplyVerdictRow(
+            code: "I7", title: "外した空だけで記録の失敗", delivered: [], already: [], failure: .saveFailed, attempted: 0,
+            expected: .nothing
+        ),
+        // T22：入ったが記録に書けなかった（出口は加わった写真を delivered に入れて返す）
+        SkyApplyVerdictRow(
+            code: "I8", title: "入ったが記録に書けない", delivered: [1, 2], already: [], failure: .saveFailed, attempted: 2,
+            expected: .added(inAlbum: 2)
+        ),
+        SkyApplyVerdictRow(
+            code: "I9", title: "何も入らず失敗", delivered: [], already: [], failure: addOther, attempted: 2,
+            expected: .failed(notAdded: 2, reason: addOther)
+        ),
+    ]
+
+    /// 行の出口の結果
+    static func result(of row: SkyApplyVerdictRow) -> SkyDeliveryResult {
+        SkyDeliveryResult(
+            delivered: Set(row.delivered.map(SkyFixture.photo)), alreadyPresent: Set(row.already.map(SkyFixture.photo)),
+            failure: row.failure
+        )
+    }
+
+    /// 破れの文
+    static func line(_ row: SkyApplyVerdictRow) -> String {
+        "\(row.label)・分け方：期待と違う"
+    }
+
+    /// 表を流し、期待と違った行の破れを、行の順に返す（空なら守れている）
+    static func problems(_ decide: SkyApplyVerdictDecider) -> [String] {
+        rows.compactMap { row in
+            decide(result(of: row), row.attempted) == row.expected ? nil : line(row)
+        }
+    }
+}
+
 // MARK: - 本物のテスト
 
 /// 係の追加の確定のテスト（タスク14.5 の前半）と、外す・取り消し・消去のテスト（タスク14.5 の後半）と、
@@ -1867,6 +2209,14 @@ final class SkyAlbumCoordinatorApplyTests: XCTestCase {
     @MainActor
     func testApplyStopScriptHolds() async {
         let scenes = SkyAlbumCoordinatorApplyScript.stopScenes
+        let problems = await SkyAlbumCoordinatorApplyScript.problems(scenes, SkyAlbumCoordinatorScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// 確認の画面と同じ写真・並びで確定する台本と、計画の枚数の台本（P29〜P32・タスク15.7）
+    @MainActor
+    func testApplyLibraryScriptHolds() async {
+        let scenes = SkyAlbumCoordinatorApplyScript.libraryScenes
         let problems = await SkyAlbumCoordinatorApplyScript.problems(scenes, SkyAlbumCoordinatorScript.real)
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
     }
@@ -1923,10 +2273,26 @@ final class SkyAlbumCoordinatorApplyTests: XCTestCase {
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
     }
 
-    /// 候補の確認の場面の番号が、候補の確認どうしでも、P 場面とも後半の場面とも重ならない（タスク15.6）
+    /// 候補の確認の場面の番号が、候補の確認どうしでも、P 場面とも後半の場面とも重ならない（タスク15.6）。
+    /// 結果の覚えの場面（P33〜P38・タスク15.7）も入れる
     func testReviewSceneCodesAreUnique() {
         let script = SkyAlbumCoordinatorApplyScript.self
-        let codes = (script.allScenes + script.manageScenes + script.reviewScenes).map(\.code)
+        let codes = (script.allScenes + script.manageScenes + script.reviewScenes + script.appliedScenes).map(\.code)
         XCTAssertEqual(Set(codes).count, codes.count)
+    }
+
+    /// 確定の結果の覚えの台本（P33〜P38・タスク15.7）
+    @MainActor
+    func testApplyResultScriptHolds() async {
+        let scenes = SkyAlbumCoordinatorApplyScript.appliedScenes
+        let problems = await SkyAlbumCoordinatorApplyScript.problems(scenes, SkyAlbumCoordinatorScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// 渡した確定の分け方の表（I1〜I9・タスク15.7）：本物の分け方では、どの行も期待どおり
+    func testApplyVerdictTableHolds() {
+        let rows = SkyApplyVerdictTable.rows
+        let problems = SkyApplyVerdictTable.problems(SkyApplyVerdictTable.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: rows.map(\.code), problems: problems), [])
     }
 }

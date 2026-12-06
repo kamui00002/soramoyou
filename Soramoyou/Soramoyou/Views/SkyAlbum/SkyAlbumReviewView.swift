@@ -16,7 +16,11 @@
 //  - 縮小画像は、1 枚ごとに見えている間だけ読んで持ち、見えなくなったら手放す（task と onDisappear・要件7.11）。取り出せない写真
 //    （iCloud だけ・許可が変わった）は空の枠のまま（限り）。縮小画像は VoiceOver から隠す（写真の中身を説明する文のキーが無い＝限り）。
 //    「入れない」には VoiceOver の補足（dropHint）を付ける
-//  - 確定のボタン（confirmAddButton）はタスク15.7。この画面は選ぶだけ
+//  - 確定（タスク15.7）：一覧の下に帯（safeAreaInset）を出し、入れる枚数とアルバムの名前の文（confirmAddSummary）と、
+//    ボタン（confirmAddButton、失敗の後は retryAddButton）を並べる。帯の中身は ViewModel の confirmBar（0 枚なら帯を出さない・問1）。
+//    確定の間はボタンを押せない。失敗の文は一覧の上（ViewModel の failureLines）。同じ名前のアルバムがあれば、下から出る画面
+//    （SkyAlbumConflictSheet・問2）で選ばせる。成功したら自分で閉じる（ViewModel の finished・問3。結果の文は最初の画面が出す）
+//  - 帯・シート・自分で閉じる動きは、テストでは流れない（シミュレーターで見る）
 //  - ViewModel は @StateObject の autoclosure で作る。この画面の init は係に触らない（NavigationLink は行き先の画面の init を
 //    件数の画面の描画のたびに呼ぶので、描いただけで本番の係を作らないため。入るたびに ViewModel を作り直し、記録を読み直す）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
@@ -31,6 +35,9 @@ struct SkyAlbumReviewView: View {
 
     /// 画面の状態（本番の係で作る。作るのはこの画面が出たとき）
     @StateObject private var viewModel = SkyAlbumReviewViewModel()
+
+    /// 自分で閉じる（確定が成功したとき・タスク15.7）
+    @Environment(\.dismiss) private var dismiss
 
     /// 格子の列（3 列・同じ幅）
     private let columns = Array(
@@ -52,12 +59,49 @@ struct SkyAlbumReviewView: View {
 
             content
         }
+        // 下の帯（入れる写真が 1 枚以上の一覧のときだけ・タスク15.7）
+        .safeAreaInset(edge: .bottom) {
+            if let bar = viewModel.confirmBar {
+                confirmBarView(bar)
+            }
+        }
         .navigationTitle(SkyAlbumCopy.text(.reviewTitle))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             // 開いたときの読み（係の reviewCandidates は ViewModel が 1 回だけ呼ぶ。待たない）
             viewModel.open()
         }
+        // 同じ名前のアルバムの選択（タスク15.7・問2）
+        .sheet(isPresented: albumChoiceBinding) {
+            SkyAlbumConflictSheet(
+                albums: viewModel.albumChoices ?? [],
+                albumName: viewModel.albumName,
+                onChoose: { choice in
+                    viewModel.chooseAlbum(choice)
+                }
+            )
+        }
+        // 確定が成功したら自分で閉じる（タスク15.7・問3）
+        .onChange(of: viewModel.finished) { finished in
+            if finished {
+                dismiss()
+            }
+        }
+    }
+
+    /// 同じ名前のアルバムの下から出る画面を出すか（タスク15.7）
+    ///
+    /// 出すのは一覧が nil でないとき。閉じた（下へ引いた）ときだけ、set に false が来るので ViewModel の一覧を下ろす。
+    /// onDismiss には付けない（閉じ終わりの遅い呼び出しが、新しい一覧で出し直したシートを消しうるため・相談役の指摘）
+    private var albumChoiceBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.albumChoices != nil },
+            set: { presented in
+                if !presented {
+                    viewModel.dismissAlbumChoice()
+                }
+            }
+        )
     }
 
     // MARK: - Private Views
@@ -75,13 +119,21 @@ struct SkyAlbumReviewView: View {
         }
     }
 
-    /// 一覧（書けなかった理由・空の区画・保留の区画の順）
+    /// 一覧（確定の失敗・書けなかった理由・空の区画・保留の区画の順）
     private func listView(
         sky: [SkyAlbumReviewViewModel.Candidate],
         hold: [SkyAlbumReviewViewModel.Candidate]
     ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                // 確定の失敗（題・入らなかった枚数・理由の順・タスク15.7）
+                if let failure = viewModel.applyFailure {
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                        ForEach(SkyAlbumReviewViewModel.failureLines(failure), id: \.self) { line in
+                            sentence(Self.text(of: line))
+                        }
+                    }
+                }
                 // 書けなかった理由（取り消しのように文の無い失敗では出さない）
                 if let key = viewModel.writeFailure.flatMap(SkyAlbumCopy.errorKey) {
                     sentence(SkyAlbumCopy.text(key))
@@ -152,7 +204,38 @@ struct SkyAlbumReviewView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// 下の帯（入れる枚数とアルバムの名前の文・確定のボタン・タスク15.7・要件7.7）
+    private func confirmBarView(_ bar: SkyAlbumReviewViewModel.ConfirmBar) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            sentence(SkyAlbumCopy.text(.confirmAddSummary, count: bar.count, albumName: viewModel.albumName))
+            Button {
+                viewModel.confirm()
+            } label: {
+                Text(SkyAlbumCopy.text(bar.button))
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            // 確定の間は押せない（二度押しで 2 回渡さない）
+            .disabled(!bar.enabled)
+        }
+        .padding()
+        .background(.regularMaterial)
+    }
+
     // MARK: - Private Methods
+
+    /// 失敗の文の 1 行を引く（タスク15.7）
+    private static func text(of line: SkyAlbumReviewViewModel.FailureLine) -> String {
+        // default を書かない（行の種類が増えたら、ここが組めなくなる）
+        switch line {
+        case let .text(key):
+            SkyAlbumCopy.text(key)
+        case let .countText(key, count):
+            SkyAlbumCopy.text(key, count: count)
+        }
+    }
 
     /// 1 枚のボタンを流す
     private func perform(_ action: SkyAlbumReviewViewModel.CellAction, for id: SkyPhotoID) {

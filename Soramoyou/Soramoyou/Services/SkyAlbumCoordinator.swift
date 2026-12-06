@@ -188,17 +188,59 @@ enum SkyAlbumStateStep: Equatable {
 
 /// 追加の確定の結果（タスク14.5。画面はこの値で次に出すものを決める）
 ///
-/// - applied：渡した。中の failure が nil でなければ途中で止まった（止まった理由は failure、表示は係の state）
+/// - applied：渡した。中の failure が nil でなければ途中で止まった（止まった理由は failure、表示は係の state）。
+///   attempted は計画の加える写真の数（外した空だけの回は 0・タスク15.7）。入らなかった写真の数は
+///   「attempted − 加わった − もう入っていた」で出す（タスク12.2 の申し送り。結果は計画の枚数を持たないため）
 /// - needsAlbumChoice：記録にアルバムの ID が無く、同じ名前のアルバムがある。一覧から選ばせ、albumChoice を付けて呼び直す（要件8.6）。
 ///   一覧は、準備が名前で探した順のまま全部（要件8.7）
 /// - notApplied：渡さなかった。nil は何もしなかった（スキャン中・OFF・確定する写真が無い・記録と違う ID のアルバム）、
 ///   エラーは止まった理由（画面が出す）
 /// - notApplied(.albumMissing) は 2 通りある。記録のアルバムが消えた（state が albumMissing）と、選んだアルバムが消えた
-///   （state は albumMissing でない＝準備を読み直す合図）。画面は state で見分ける（タスク15.7 への申し送り）
+///   （state は albumMissing でない）。確認の画面は見分けない（タスク15.7）：前者は係の表示が替わって最初の画面がその表示を出し、
+///   後者は確認の画面に失敗の文と「もう一度」を出す（押すと準備から読み直す）
+/// - applied の成功・失敗・どちらでもないの分け方は SkyApplyVerdict.of（係と確認の画面が同じ関数で分ける・タスク15.7）
 enum SkyApplyOutcome: Equatable, Sendable {
-    case applied(SkyDeliveryResult)
+    case applied(SkyDeliveryResult, attempted: Int)
     case needsAlbumChoice([SkyAlbumSummary])
     case notApplied(SkyAlbumError?)
+}
+
+// MARK: - 渡した確定の分け方（タスク15.7）
+
+/// 渡した確定（SkyApplyOutcome.applied）の結果を、成功・失敗・どちらでもないに分けたもの（タスク15.7・要件8.18・8.20）
+///
+/// 係（結果の覚え lastApplied）と確認の画面（閉じる・失敗の文・読み直し）が、同じ of で分ける（分け方を 1 か所に置く）
+/// - added：成功。inAlbum はアルバムに入っている写真の数（今回加わった＋もう入っていた・要件8.20 の枚数）
+/// - failed：失敗。notAdded は入らなかった写真の数（attempted − 加わった − もう入っていた）、reason は止まった理由（要件8.18）
+/// - nothing：どちらでもない（何も入らず、入らなかった写真も無い）。画面は一覧を読み直すだけ
+enum SkyApplyVerdict: Equatable, Sendable {
+    case added(inAlbum: Int)
+    case failed(notAdded: Int, reason: SkyAlbumError)
+    case nothing
+
+    /// 渡した結果と、計画の加える写真の数から分ける
+    ///
+    /// - 失敗があって、入らなかった写真が 1 枚以上なら failed
+    /// - ほかで、アルバムに入っている写真が 1 枚以上なら added。直後の印が読めず全部入っていた回（historyUnavailable）と、
+    ///   入ったが記録に書けなかった回（出口は加わった写真を delivered に入れて返す）も、写真はアルバムに入っているので added
+    ///   （12/06 の案で Claudeが決めた）
+    /// - どちらでもなければ nothing（外した空だけの回は、記録に書けなくても nothing＝係の表示が替わる）
+    /// - Parameters:
+    ///   - result: 出口の結果
+    ///   - attempted: 計画の加える写真の数
+    /// - Returns: 分けた結果
+    static func of(_ result: SkyDeliveryResult, attempted: Int) -> SkyApplyVerdict {
+        let inAlbum = result.delivered.count + result.alreadyPresent.count
+        // 計画の外の写真は結果に入らない約束なので負にならない見込みだが、なっても 0 にそろえる
+        let notAdded = max(0, attempted - inAlbum)
+        if let failure = result.failure, notAdded >= 1 {
+            return .failed(notAdded: notAdded, reason: failure)
+        }
+        if inAlbum >= 1 {
+            return .added(inAlbum: inAlbum)
+        }
+        return .nothing
+    }
 }
 
 // MARK: - 候補の確認の結果（タスク15.6）
@@ -235,7 +277,8 @@ enum SkyReviewChoiceOutcome: Equatable, Sendable {
 
 /// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰、
 /// タスク14.3 のスキャンの開始と画面を離れたとき、タスク14.4 の画面を開いたときの比較とアルバムが消えたとき、
-/// タスク14.5 の追加の確定とログの行・アルバムから外す・除外の取り消し・記録の消去、タスク15.6 の候補の確認の読み書き）
+/// タスク14.5 の追加の確定とログの行・アルバムから外す・除外の取り消し・記録の消去、タスク15.6 の候補の確認の読み書き、
+/// タスク15.7 の確定を確認の画面と同じ写真・並びにすることと確定の結果の覚え）
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
     // MARK: - Properties
@@ -252,6 +295,12 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 比べてアルバムを読めたとき・作り直したとき・確定で決めたときに入れ、消えたと分かったとき・記録を消せたとき（タスク14.5）に
     /// nil にする。ほかでは変えない
     @Published private(set) var albumTitle: String?
+
+    /// 最後の確定でアルバムに入っている写真の数（タスク15.7・要件8.20。最初の画面が結果の文を出すため）。
+    /// 渡した確定の分け方（SkyApplyVerdict.of）が成功のときだけ、表示を今に合わせる前に入れる（最初の画面に件数と結果がそろって届く）。
+    /// 次の確定の始め・スキャンを始めたとき・OFF を保存できたとき・記録を消せたときに消す。アルバムが消えた・作り直したときは消さない
+    /// （タスク15.8 への申し送り）。記録には残さない（アプリを閉じると消える＝最後の回と同じ置き方）
+    @Published private(set) var lastApplied: Int?
 
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
     private let permission: any SkyLibraryPermissionProviding
@@ -528,16 +577,21 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   温度の一時停止で終わらないスキャンの後ろで待たせないため。画面はスキャン中に確定のボタンを出さない前提）
     /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして送る。OFF・全写真でないなら渡さない
     ///   （始める前から無い許可なので送らない。作り直しと同じ分け方）
-    /// - 記録を全部読み（写真の ID の順）、引数の選択を確認の候補（関係なし・判定が空か保留）の記録に重ね、
+    /// - スキャンの範囲の写真の並び（新しい順）を読んでから記録を全部読み、記録をその並びで引き直す（確認の画面と同じ写真・並び＝
+    ///   タスク15.7。非表示にした・消した写真の記録は落ち、加えも除外もしない＝記録は今のまま）。並びが読めない（途中で許可が下がった）
+    ///   ときは、表示を今に合わせて送る（計画の前なのでログの行は 0 件）
+    /// - 引き直した記録に、引数の選択を確認の候補（関係なし・判定が空か保留）の記録だけ重ね、
     ///   変わった記録だけを先に 1 回で書く（渡せなかった写真の選択を残し、やり直せるようにする・要件8.18）。
-    ///   候補でない写真の選択は捨てる
-    /// - 重ねた記録の並びで計画（applyPlan）を作る。加える写真も除外も無ければ何もしない。
+    ///   候補でない写真・引き直しで落ちた写真の選択は捨てる
+    /// - 重ねた記録の並び（新しい順）で計画（applyPlan）を作る。加える写真も除外も無ければ何もしない。
     ///   加える写真が無ければ（外した空だけ）、アルバムを読まず作らず、除外だけを書く（sky_album_applied は送らない・問5）
     /// - 加える写真があれば、出口の準備の結果で専用アルバムを決め（使う・作る・同じ名前なら選ばせる・消えていたら止める）、渡す
     /// - 失敗の無い回だけ sky_album_applied を送る（問6。added_count は今回加わった写真で、もう入っていた写真は数えない）。
     ///   album は、作ったがまだ送っていないアルバムなら「作った」、ほかは「使い回した」
     /// - 失敗した回は sky_album_error とログの行を送る。記録の失敗だけを storeUnavailable にする
     ///   （写真ライブラリの側の失敗は記録が無事なので、表示を今に合わせる）
+    /// - 列の中のはじめに前の確定の結果の覚え（lastApplied）を消し、渡した回の分け方（SkyApplyVerdict.of）が成功なら、
+    ///   表示を今に合わせる前に、アルバムに入っている写真の数を覚える（タスク15.7）
     /// - Parameters:
     ///   - choices: 確認の画面の選択（写真ごと）。候補でない写真の選択は捨てる
     ///   - albumChoice: 同じ名前のアルバムから選んだ結果（needsAlbumChoice を受けて呼び直すときだけ渡す。
@@ -866,6 +920,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 追加の確定の本体（列の中で呼ぶ）
     /// - Returns: 確定の結果
     private func applyInQueue(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice?) async -> SkyApplyOutcome {
+        // 0. 前の確定の結果の覚えを消す（タスク15.7。この確定が成功したときだけ入れ直す）
+        lastApplied = nil
         // 1. 状態の行を読む（読めなければ渡さない・P9。利用者の操作の失敗なので送る。写真に関係しないので件数は 0）
         let stored: SkyAlbumStoreState
         switch await readState() {
@@ -885,8 +941,19 @@ final class SkyAlbumCoordinator: ObservableObject {
             await refresh(stored: .success(stored))
             return .notApplied(.permissionInsufficient(authorization))
         }
-        // 3. 記録を全部読む（写真の ID の順。確認の画面はスキャンと同じ読みの並びで、ライブラリに無い写真を出さない〔inLibraryOrder・
-        //    タスク15.6〕。加える写真と並びを画面に合わせるのはタスク15.7＝今は画面に出していない候補も加える写真に入る）
+        // 3. スキャンの範囲の写真の並び（新しい順）を読んでから記録を全部読み、記録をその並びで引き直す
+        //    （確認の画面〔readReviewInQueue〕と同じ順・同じ写真＝タスク15.7。画面に出していない非表示・消した写真の候補を、
+        //    黙って加えたり除外にしたりしないため。落ちた記録は今のまま残る）
+        let library: [SkyPhotoID]
+        do {
+            library = try await reader.scanTargets(scope: scope)
+        } catch {
+            // 読む途中で許可が下がった（読む口は許可の不足だけを投げる約束）。確定は利用者の操作なので送る（14.5 の決まり）。
+            // 計画の前なので、ログの行は 0 件
+            let failure = Self.featureError(error, otherwise: .loadFailed(.other))
+            await reportApplyFailure(failure, count: 0, deliveringTo: nil)
+            return .notApplied(failure)
+        }
         let records: [SkyPhotoRecord]
         do {
             records = try await store.records(.all)
@@ -895,16 +962,17 @@ final class SkyAlbumCoordinator: ObservableObject {
             fail(failure)
             return .notApplied(failure)
         }
+        let ordered = Self.inLibraryOrder(records, library: library)
         // 4. 引数の選択を候補の記録に重ね、変わった記録だけを先に書く（書けなければ渡さない）
         let merged: [SkyPhotoRecord]
-        switch await saveChoices(choices, onto: records) {
+        switch await saveChoices(choices, onto: ordered) {
         case let .success(value):
             merged = value
         case let .failure(failure):
             fail(failure)
             return .notApplied(failure)
         }
-        // 5. 計画と、計測の数（重ねた記録から数える）
+        // 5. 計画と、計測の数（重ねた記録から数える＝画面と同じ写真だけ。非表示・消した写真の保留は excluded_count に入らない）
         let plan = SkyAlbumRules.applyPlan(merged)
         let holds = SkyAlbumRules.reviewList(merged).hold
         let adoptedHoldCount = holds.filter { $0.reviewChoice == .adopted }.count
@@ -918,13 +986,15 @@ final class SkyAlbumCoordinator: ObservableObject {
         // 7. 外した空だけ：アルバムを読まず作らず、除外だけを書く。sky_album_applied は送らない（album の値が決まらない・問5）
         guard !plan.toAdd.isEmpty else {
             let result = await exit.deliver(plan)
+            // 加える写真が無いので、分け方は成功にならない見込み（ほかの 2 か所とそろえて同じ関数で分ける）
+            rememberApplied(result, attempted: 0)
             if let failure = result.failure {
                 // 加える写真が無いので、ログの行の件数は 0
                 await reportApplyFailure(failure, count: 0, deliveringTo: nil)
             } else {
                 await refresh(stored: readState())
             }
-            return .applied(result)
+            return .applied(result, attempted: 0)
         }
         // 8. 渡す専用アルバムを決める（決まらなければ、その結果で終える）
         let snapshot: SkyAlbumSnapshot
@@ -937,6 +1007,8 @@ final class SkyAlbumCoordinator: ObservableObject {
         let action: SkyAlbumAction = snapshot.id == unannouncedCreatedAlbumID ? .created : .reused
         // 9. 渡す（もう入っている写真は飛ばす・結果と除外は出口が 1 回で書く）
         let result = await exit.deliver(plan)
+        // 結果の覚えは、表示を今に合わせる（refresh・reportApplyFailure）前に入れる（タスク15.7）
+        rememberApplied(result, attempted: plan.toAdd.count)
         guard let failure = result.failure else {
             logEvent(
                 .applied(
@@ -949,13 +1021,24 @@ final class SkyAlbumCoordinator: ObservableObject {
                 unannouncedCreatedAlbumID = nil
             }
             await refresh(stored: readState())
-            return .applied(result)
+            return .applied(result, attempted: plan.toAdd.count)
         }
         // 途中で止まった：sky_album_applied は送らない（やり直しで二重に数えない・問6）。
         // ログの行の件数は、加える写真のうち、加わらず・もう入ってもいなかった写真の数
         let notAdded = plan.toAdd.filter { !result.delivered.contains($0) && !result.alreadyPresent.contains($0) }.count
         await reportApplyFailure(failure, count: notAdded, deliveringTo: snapshot.id)
-        return .applied(result)
+        // 画面は attempted から入らなかった写真の数を出す（ログの行の件数と同じ数になる）
+        return .applied(result, attempted: plan.toAdd.count)
+    }
+
+    /// 渡した確定の結果を、分け方（SkyApplyVerdict.of）が成功のときだけ覚える（タスク15.7。失敗・どちらでもないは覚えない）
+    /// - Parameters:
+    ///   - result: 出口の結果
+    ///   - attempted: 計画の加える写真の数
+    private func rememberApplied(_ result: SkyDeliveryResult, attempted: Int) {
+        if case let .added(inAlbum) = SkyApplyVerdict.of(result, attempted: attempted) {
+            lastApplied = inAlbum
+        }
     }
 
     /// 引数の選択を確認の候補の記録に重ね、変わった記録だけを 1 回で書く（列の中で呼ぶ・要件8.18）
@@ -963,7 +1046,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 候補（関係なし・判定が空か保留）でない写真・記録の無い写真の選択は捨てる。変わった記録は時刻も今にする
     /// - Parameters:
     ///   - choices: 確認の画面の選択
-    ///   - records: 記録の全部（写真の ID の順）
+    ///   - records: 重ねる先の記録（確定ではスキャンの範囲の並びで引き直した記録、1 枚の選択ではその写真の記録）
     /// - Returns: 重ねた記録（records の並びのまま）。書けなければ、そのエラー
     private func saveChoices(
         _ choices: [SkyPhotoID: SkyReviewChoice], onto records: [SkyPhotoRecord]
@@ -1313,6 +1396,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 消去の後に、係の覚えを全部消して off にする（状態の行を読まない＝読むと置き場ができるため）
     private func forgetAfterErase() {
         lastScan = nil
+        // 確定の結果の覚えも消す（タスク15.7）
+        lastApplied = nil
         albumTitle = nil
         missingAlbumID = nil
         unannouncedCreatedAlbumID = nil
@@ -1418,8 +1503,9 @@ final class SkyAlbumCoordinator: ObservableObject {
             return
         }
         if !enabled {
-            // OFF を保存できたら、最後の回を消す（タスク14.3）
+            // OFF を保存できたら、最後の回を消す（タスク14.3）。確定の結果の覚えも消す（タスク15.7）
             lastScan = nil
+            lastApplied = nil
         }
         logEvent(.enabledChanged(enabled: enabled))
         await refresh(stored: .success(changed))
@@ -1545,6 +1631,8 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         logEvent(.scanStarted(kind: kind, totalCount: targets.count))
         lastScan = nil
+        // 確定の結果の覚えも、スキャンを始めたら消す（タスク15.7。件数が変わるので前の結果の文を残さない）
+        lastApplied = nil
         // 最初の窓が終わるまでスキャンは何も流さないので、始めた形を係が自分で出す
         let first = SkyScanProgress(
             kind: kind, total: targets.count, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: .running
@@ -1810,8 +1898,8 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// 記録を、スキャンと同じ読みの写真の並び（新しい順）で引き直す（タスク15.6）
     ///
-    /// ライブラリに無い記録（消した・非表示にした写真）は落ちる。確認の画面は、これで出す写真と並びを決める。
-    /// 追加の確定（apply）は、まだ記録の全部（写真の ID の順）で計画を作る。画面と同じ写真・並びにするのはタスク15.7（申し送り）
+    /// ライブラリに無い記録（消した・非表示にした写真）は落ちる。確認の画面（タスク15.6）と追加の確定（タスク15.7）の両方が、
+    /// これで写真と並びを決める（画面に出した写真と、確定で加える・除外にする写真を同じにする）
     /// - Parameters:
     ///   - records: 記録の全部
     ///   - library: スキャンの範囲の写真（新しい順。SkyPhotoLibraryReading.scanTargets の結果）

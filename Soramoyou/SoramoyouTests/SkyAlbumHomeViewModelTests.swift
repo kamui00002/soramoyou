@@ -49,6 +49,10 @@
 //    場面では流していない（表だけ）。中断した回は N21・N22 で流す
 //  - 限り：メインの外で低電力の知らせを受けて落ちる作りは、陽性対照にしていない（落ちると XCTExpectFailure で受けられず、
 //    テスト全体が止まるため）。N24 はメインの外から送るが、スレッドの違いで赤になる確かめではない
+//  - タスク15.7 で足したこと：確定の結果の覚えの場面 N25（appliedScenes・項目に「結果の覚え」を足して見る）と、確定の結果の行の
+//    H21〜H23（appliedRows）。どちらも今の並びには入れない（今の壊した作りを流さないため）。結果の覚えが消える時機は係（P33〜P38）で見る。
+//    最初の画面が作ったときに係の結果の覚えを写すこと（確認の画面から戻った後・入り直した後に結果の文が出るかはここで決まる）と、
+//    消えたことを写すことには、場面も陽性対照も無い（検証済みとは言わない）
 //
 
 import Foundation
@@ -88,6 +92,8 @@ protocol SkyAlbumHomeModelUnderTest: AnyObject {
     /// 「再開」（タスク15.4。種類はボタンが持つ止まった回の種類）
     @discardableResult
     func resume(_ kind: SkyScanKind) -> Task<Void, Never>
+    /// 係の最後の確定でアルバムに入っている写真の数（タスク15.7）
+    var lastApplied: Int? { get }
 }
 
 extension SkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {}
@@ -133,6 +139,8 @@ enum SkyAlbumHomeAction: Equatable {
     case resume(SkyScanKind)
     /// 低電力モードを切り替える（タスク15.4。偽物の端末の状態の知らせを主スレッドの外から送り、期待の表示になるまで上限つきで読み直す）
     case lowPower(Bool)
+    /// 流し手が係の apply([:]) を直に呼ぶ（確認の画面で確定した形・タスク15.7。返るまで待つ）
+    case applyAll
 }
 
 /// N 場面で見る項目（破れの文に出す名前）
@@ -148,6 +156,8 @@ enum SkyAlbumHomeItem: String, CaseIterable {
     case albumReads = "アルバムを読んだ回数"
     case permissionRequests = "許可を求めた回数"
     case eraseFailure = "消去の失敗"
+    /// 場面の後の ViewModel の確定の結果（結果の覚えの場面だけで見る・タスク15.7）
+    case lastApplied = "結果の覚え"
 }
 
 /// N 場面の結果（と期待）
@@ -175,6 +185,8 @@ struct SkyAlbumHomeOutcome: Equatable {
     var atPress: [SkyAlbumHomeViewModel.Display] = []
     /// 中断する場面で、1 枚目の取り出しの前で止めている間の表示（タスク15.4。ほかの場面は nil）
     var midScan: SkyAlbumHomeViewModel.Display?
+    /// 場面の後の ViewModel の確定の結果（タスク15.7。既定は無し。結果の覚えの場面だけで見る）
+    var lastApplied: Int?
 }
 
 /// N 場面の 1 つ
@@ -203,6 +215,8 @@ struct SkyAlbumHomeScene {
     var loadStateError: SkyAlbumError?
     /// 偽物の端末の状態の、はじめの低電力モード（既定はオフ・タスク15.4）
     var lowPowerAtStart = false
+    /// 真なら、結果の覚えの項目も見る（結果の覚えの場面だけ・タスク15.7。今の N 場面は変わらない）
+    var checksLastApplied = false
     let expected: SkyAlbumHomeOutcome
 
     /// 破れの文に出す名前
@@ -520,6 +534,23 @@ enum SkyAlbumHomeScript {
         ),
     ]
 
+    /// 確定の結果の覚えの場面（N25・タスク15.7）。今の N 場面の並び（allScenes）には入れない（今の壊した作りを流さないため）
+    static let appliedScenes: [SkyAlbumHomeScene] = [
+        // N25（要件8.20・問3）N20 の形（新しい写真の判定を回し終えた後に開く）で、確定して p01・p02 を入れる：件数が追加済み 2 枚に
+        //   変わり（終わった印はそのまま）、ViewModel が係の結果の覚え 2 を写す。アルバムは開いたときに 1 回・確定で 2 回読む
+        SkyAlbumHomeScene(
+            code: "N25", title: "確定で入れると最初の画面に結果が出る", authorization: .authorized, storeState: OpenScript.onState,
+            albumTitle: renamedTitle, preparation: .scanFinished, holdsAlbumRead: false, opens: 1, actions: [.applyAll],
+            checksLastApplied: true,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .overview(scannedCounts, ending: .finished), midRead: nil,
+                afterLoad: .overview(scannedCounts, ending: .finished),
+                afterActions: [.overview(SkyAlbumCoordinatorTables.counts(sky: 2, added: 2), ending: .finished)],
+                albumName: renamedTitle, albumReads: 3, permissionRequests: 0, lastApplied: 2
+            )
+        ),
+    ]
+
     /// 場面を順に流し、期待と違った項目の破れを、場面の順・項目の順に返す（空なら守れている）
     @MainActor
     static func problems(_ scenes: [SkyAlbumHomeScene], _ make: SkyAlbumHomeModelFactory) async -> [String] {
@@ -540,6 +571,7 @@ enum SkyAlbumHomeScript {
                 case .albumReads: outcome.albumReads != expected.albumReads
                 case .permissionRequests: outcome.permissionRequests != expected.permissionRequests
                 case .eraseFailure: outcome.eraseFailure != expected.eraseFailure
+                case .lastApplied: scene.checksLastApplied && outcome.lastApplied != expected.lastApplied
                 }
                 if differs {
                     found.append(line(scene, item))
@@ -707,6 +739,9 @@ enum SkyAlbumHomeScript {
                 }.value
                 let expected = index < scene.expected.afterActions.count ? scene.expected.afterActions[index] : nil
                 _ = await waitForDisplay(model, toBe: expected, upTo: Script.waitSeconds)
+            case .applyAll:
+                // 確認の画面で確定した形（流し手が係を直に呼ぶ・タスク15.7）
+                _ = await coordinator.apply([:])
             }
             afterActions.append(model.display)
         }
@@ -728,7 +763,8 @@ enum SkyAlbumHomeScript {
             permissionRequests: calls.filter { $0 == .requestFullAccess }.count,
             eraseFailure: model.eraseFailure,
             atPress: atPress,
-            midScan: midScan
+            midScan: midScan,
+            lastApplied: model.lastApplied
         )
     }
 
@@ -951,8 +987,8 @@ enum SkyAlbumHomePermissionTable {
 enum SkyAlbumHomeScanInput: Equatable {
     /// 初回の前の画面（readyContent に最後の回の終わり方と低電力を渡す）
     case ready(ending: SkyAlbumHomeViewModel.ScanEnding?, lowPower: Bool)
-    /// 件数の画面（overviewContent に件数と最後の回の終わり方を渡す）
-    case overview(SkyRecordCounts, ending: SkyAlbumHomeViewModel.ScanEnding?)
+    /// 件数の画面（overviewContent に件数と最後の回の終わり方と確定の結果を渡す。結果はタスク15.7 で足した。既定値を付けない）
+    case overview(SkyRecordCounts, ending: SkyAlbumHomeViewModel.ScanEnding?, applied: Int?)
     /// スキャン中（scanningContent に進み具合を渡す・タスク15.4）
     case scanning(SkyScanProgress)
     /// 記録が読めない画面（storeUnavailableContent に理由を渡す・タスク15.4）
@@ -1006,8 +1042,8 @@ enum SkyAlbumHomeOverviewTable {
         switch input {
         case let .ready(ending, lowPower):
             SkyAlbumHomeViewModel.readyContent(ending: ending, lowPower: lowPower)
-        case let .overview(counts, ending):
-            SkyAlbumHomeViewModel.overviewContent(counts, ending: ending)
+        case let .overview(counts, ending, applied):
+            SkyAlbumHomeViewModel.overviewContent(counts, ending: ending, applied: applied)
         case let .scanning(progress):
             SkyAlbumHomeViewModel.scanningContent(progress)
         case let .storeUnavailable(error):
@@ -1142,7 +1178,7 @@ enum SkyAlbumHomeOverviewTable {
         ),
         // H2（要件4.5）全部 0・終わっていない：題なし・4 つの区分は 0 枚・注も候補も出さない・オフにしても残る文
         SkyAlbumHomeOverviewContentRow(
-            code: "H2", title: "全部 0・終わっていない", input: .overview(.zero, ending: nil),
+            code: "H2", title: "全部 0・終わっていない", input: .overview(.zero, ending: nil, applied: nil),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: nil,
                 lines: [
@@ -1156,7 +1192,7 @@ enum SkyAlbumHomeOverviewTable {
         //   操作の先頭に候補の確認への入口（タスク15.6 で期待を直した）
         SkyAlbumHomeOverviewContentRow(
             code: "H3", title: "終わった直後・候補あり・未処理なし",
-            input: .overview(Tables.counts(sky: 2, hold: 1, nonSky: 3, awaitingReview: 3), ending: .finished),
+            input: .overview(Tables.counts(sky: 2, hold: 1, nonSky: 3, awaitingReview: 3), ending: .finished, applied: nil),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: .scanFinishedTitle,
                 lines: [
@@ -1173,7 +1209,8 @@ enum SkyAlbumHomeOverviewTable {
                 Tables.counts(
                     sky: 1, pending: [.interrupted: 4, .permissionChanged: 3, .loadFailed: 2, .iCloudOnly: 1]
                 ),
-                ending: nil
+                ending: nil,
+                applied: nil
             ),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: nil,
@@ -1191,7 +1228,8 @@ enum SkyAlbumHomeOverviewTable {
         SkyAlbumHomeOverviewContentRow(
             code: "H5", title: "読み込みと途中だけ・候補 1・終わった",
             input: .overview(
-                Tables.counts(hold: 1, awaitingReview: 1, pending: [.interrupted: 1, .loadFailed: 2]), ending: .finished
+                Tables.counts(hold: 1, awaitingReview: 1, pending: [.interrupted: 1, .loadFailed: 2]), ending: .finished,
+                applied: nil
             ),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: .scanFinishedTitle,
@@ -1208,7 +1246,7 @@ enum SkyAlbumHomeOverviewTable {
         SkyAlbumHomeOverviewContentRow(
             code: "H6", title: "iCloud だけ・値 0 の鍵・候補 0",
             input: .overview(
-                Tables.counts(nonSky: 5, pending: [.permissionChanged: 0, .iCloudOnly: 2]), ending: nil
+                Tables.counts(nonSky: 5, pending: [.permissionChanged: 0, .iCloudOnly: 2]), ending: nil, applied: nil
             ),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: nil,
@@ -1346,7 +1384,8 @@ enum SkyAlbumHomeOverviewTable {
             code: "H15", title: "件数の画面・中断",
             input: .overview(
                 Tables.counts(sky: 1, awaitingReview: 1, pending: [.interrupted: 1]),
-                ending: .paused(roundProgress(.newPhotos, total: 4, judged: 1, sky: 1, pending: [.interrupted: 1], .pausedByUser))
+                ending: .paused(roundProgress(.newPhotos, total: 4, judged: 1, sky: 1, pending: [.interrupted: 1], .pausedByUser)),
+                applied: nil
             ),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: .pausedTitle,
@@ -1361,7 +1400,7 @@ enum SkyAlbumHomeOverviewTable {
         // H16（要件12.7）件数の画面・止まった直後（空き容量の不足）：「判定を止めました」・先頭に空き容量の文・最後に「再開」の案内
         SkyAlbumHomeOverviewContentRow(
             code: "H16", title: "件数の画面・止まった（空き容量）",
-            input: .overview(.zero, ending: .stopped(roundProgress(.newPhotos, total: 2, .stopped(.storageFull)))),
+            input: .overview(.zero, ending: .stopped(roundProgress(.newPhotos, total: 2, .stopped(.storageFull))), applied: nil),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: .scanStoppedTitle,
                 lines: [
@@ -1374,7 +1413,7 @@ enum SkyAlbumHomeOverviewTable {
         ),
         // H17（タスク15.1 の申し送り）件数の画面・判定を組めなかった直後：題なし・先頭にもう一度の文。「新しい写真を判定」のまま
         SkyAlbumHomeOverviewContentRow(
-            code: "H17", title: "件数の画面・組めなかった", input: .overview(.zero, ending: .classifierUnavailable),
+            code: "H17", title: "件数の画面・組めなかった", input: .overview(.zero, ending: .classifierUnavailable, applied: nil),
             expected: SkyAlbumHomeViewModel.ScanContent(
                 title: nil,
                 lines: [
@@ -1408,9 +1447,75 @@ enum SkyAlbumHomeOverviewTable {
         ),
     ]
 
+    /// 確定の結果の行の H 行（H21〜H23・タスク15.7）。結果の文（数とアルバムの名前を含む文）は、行の一番先頭（止まった理由の文より前）。
+    /// 今の H 行の並び（contentRows）には入れない（今の壊した作りを流さないため）
+    static let appliedRows: [SkyAlbumHomeOverviewContentRow] = [
+        // H21 結果あり・終わった印なし：行の先頭に結果の文
+        SkyAlbumHomeOverviewContentRow(
+            code: "H21", title: "結果あり・終わった印なし", input: .overview(Tables.counts(sky: 2, added: 2), ending: nil, applied: 2),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil,
+                lines: [
+                    .countAlbumText(.addedSummary, 2),
+                    .count(.skySectionTitle, 2), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 0), .albumNameText(.disableNote),
+                ],
+                actions: [.newPhotos, .disable, .erase]
+            )
+        ),
+        // H22 結果あり・回し終えた・確かめていない写真あり：題「判定が終わりました」・行の先頭に結果の文・操作の先頭に入口
+        SkyAlbumHomeOverviewContentRow(
+            code: "H22", title: "結果あり・回し終えた・確かめていない写真あり",
+            input: .overview(Tables.counts(sky: 2, awaitingReview: 1, added: 1), ending: .finished, applied: 1),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .scanFinishedTitle,
+                lines: [
+                    .countAlbumText(.addedSummary, 1),
+                    .count(.skySectionTitle, 2), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 0), .countText(.awaitingReviewCount, 1), .albumNameText(.disableNote),
+                ],
+                actions: [.review, .newPhotos, .disable, .erase]
+            )
+        ),
+        // H23 結果あり・止まった回（理由あり）：結果の文が理由の文より前
+        SkyAlbumHomeOverviewContentRow(
+            code: "H23", title: "結果あり・止まった回（理由あり）",
+            input: .overview(.zero, ending: .stopped(roundProgress(.newPhotos, total: 2, .stopped(.storageFull))), applied: 1),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .scanStoppedTitle,
+                lines: [
+                    .countAlbumText(.addedSummary, 1), .text(.errorStorageFull),
+                    .count(.skySectionTitle, 0), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 0), .albumNameText(.disableNote), .text(.resumeHint),
+                ],
+                actions: [.resume(.newPhotos), .disable, .erase]
+            )
+        ),
+    ]
+
     /// 表の行の名前（holdProblems に渡す）
     static var labels: [String] {
         displayRows.map(\.code) + contentRows.map(\.code)
+    }
+
+    /// 確定の結果の行を流し、期待と違った行・項目の破れを、行の順・項目の順に返す（空なら守れている・タスク15.7）
+    @MainActor
+    static func appliedProblems(content: SkyAlbumHomeScanContentDecider) -> [String] {
+        var found: [String] = []
+        for row in appliedRows {
+            let actual = content(row.input)
+            for item in SkyAlbumHomeContentItem.allCases {
+                let differs = switch item {
+                case .title: actual.title != row.expected.title
+                case .lines: actual.lines != row.expected.lines
+                case .actions: actual.actions != row.expected.actions
+                }
+                if differs {
+                    found.append(contentLine(row, item))
+                }
+            }
+        }
+        return found
     }
 
     /// 表を流し、期待と違った行・項目の破れを、D 行・H 行の順・項目の順に返す（空なら守れている）
@@ -1563,5 +1668,23 @@ final class SkyAlbumHomeViewModelTests: XCTestCase {
     func testCleanupHolds() async {
         let problems = await SkyAlbumHomeCleanupCheck.problems(SkyAlbumHomeScript.real)
         XCTAssertEqual(problems, [])
+    }
+
+    /// N25（タスク15.7・要件8.20・問3）：確定で入れると、件数が変わり、ViewModel が係の結果の覚えを写す
+    func testHomeAppliedScriptHolds() async {
+        let scenes = SkyAlbumHomeScript.appliedScenes
+        let problems = await SkyAlbumHomeScript.problems(scenes, SkyAlbumHomeScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// H21〜H23（タスク15.7・要件8.20）：確定の結果があれば、件数の画面の行の一番先頭（止まった理由の文より前）に結果の文。
+    /// 場面の番号は今の N 場面とも H 行とも重ならない
+    func testAppliedRowsHold() async {
+        let rows = SkyAlbumHomeOverviewTable.appliedRows
+        let problems = await SkyAlbumHomeOverviewTable.appliedProblems(content: SkyAlbumHomeOverviewTable.realContent)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: rows.map(\.code), problems: problems), [])
+        let codes = (SkyAlbumHomeScript.allScenes + SkyAlbumHomeScript.appliedScenes).map(\.code)
+            + (SkyAlbumHomeOverviewTable.contentRows + rows).map(\.code)
+        XCTAssertEqual(Set(codes).count, codes.count)
     }
 }

@@ -98,6 +98,9 @@ struct SkyAlbumOverviewView: View {
             countRow(name: SkyAlbumCopy.text(key), count: count, isReason: true)
         case let .countText(key, count):
             sentence(SkyAlbumCopy.text(key, count: count))
+        case let .countAlbumText(key, count):
+            // 数とアルバムの名前を含む文（確定の結果・タスク15.7）
+            sentence(SkyAlbumCopy.text(key, count: count, albumName: albumName))
         }
     }
 

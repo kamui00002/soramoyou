@@ -42,6 +42,9 @@
 //    N18・N23 の消去の失敗（消せたら nil）は空どうしではないが、壊し方を置いていない
 //  - 限り：メインの外で低電力の知らせを受けて落ちる作りは、陽性対照にしていない（落ちると XCTExpectFailure で受けられず、
 //    テスト全体が止まるため）。Z63 の写しは手放されないので、流した後もテストのプロセスの中に残る（その偽物の流れは閉じない）
+//  - タスク15.7 の壊した作り（Z123・Z124）は、今の確かめの全部（N・P・C・D・H・片付け）と、新しい N25・H21〜H23 に流す
+//    （今の確かめは赤にならない＝壊していない側の破れが空であることを見る）。今の作り（Z1〜Z63・Z95・Z96）は N25・H21〜H23 に流さない。
+//    N25 の結果の覚え以外の項目と、H21〜H23 の題・操作には、ここを変える作りを置いていない（検証済みとは言わない）
 //
 
 import Combine
@@ -164,11 +167,16 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         case alwaysOffersReview
         /// Z96（タスク15.6・要件5.12）：まだ確かめていない写真があっても、候補の確認への入口を出さない
         case neverOffersReview
+        /// Z123（タスク15.7・問3）：係の確定の結果を、作ったときに写すだけで追わない
+        case skipsAppliedChanges
+        /// Z124（タスク15.7・要件8.20）：件数の画面に確定の結果の行を出さない
+        case skipsAppliedLine
     }
 
     private(set) var display: SkyAlbumHomeViewModel.Display
     private(set) var albumName: String
     private(set) var eraseFailure: SkyAlbumError?
+    private(set) var lastApplied: Int?
 
     private let flaw: Flaw
     private let coordinator: SkyAlbumCoordinator
@@ -197,6 +205,8 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             lowPower: coordinator.needsLowPowerNotice(before: .initial), awaitingStart: false
         )
         albumName = Self.decideAlbumName(flaw, current: coordinator.albumTitle, configured: configuredAlbumTitle)
+        // 本物と同じく、確定の結果を作ったときに写す（タスク15.7）
+        lastApplied = coordinator.lastApplied
 
         // Z16 は状態の変化を購読しない
         if flaw != .ignoresStateChanges {
@@ -228,6 +238,17 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
                 }
             }
             .store(in: &subscriptions)
+        // Z123 は確定の結果の変化を購読しない（作ったときに写した値のまま）
+        if flaw != .skipsAppliedChanges {
+            coordinator.$lastApplied
+                .dropFirst()
+                .sink { [weak self] applied in
+                    MainActor.assumeIsolated {
+                        self?.lastApplied = applied
+                    }
+                }
+                .store(in: &subscriptions)
+        }
 
         if flaw == .keepsSelfInLowPowerTask {
             // Z63 は self を強く持つ（deinit が来ず、流れが外れない）
@@ -286,8 +307,8 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             switch input {
             case let .ready(ending, lowPower):
                 FlawedSkyAlbumHomeViewModel.readyContent(flaw, ending: ending, lowPower: lowPower)
-            case let .overview(counts, ending):
-                FlawedSkyAlbumHomeViewModel.overviewContent(flaw, counts, ending: ending)
+            case let .overview(counts, ending, applied):
+                FlawedSkyAlbumHomeViewModel.overviewContent(flaw, counts, ending: ending, applied: applied)
             case let .scanning(progress):
                 FlawedSkyAlbumHomeViewModel.scanningContent(flaw, progress)
             case let .storeUnavailable(error):
@@ -606,15 +627,21 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         return ScanContent(title: content.title, lines: content.lines, actions: content.actions + [.erase])
     }
 
-    /// 件数の画面の中身の決め方（入口を足す所だけ。Z95・Z96 だけ壊す。ほかは本物の決め方と同じ形・タスク15.6）
-    private static func overviewContent(_ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
+    /// 件数の画面の中身の決め方（入口と確定の結果の行を足す所だけ。Z95・Z96・Z124 だけ壊す。ほかは本物の決め方と同じ形・
+    /// タスク15.6・タスク15.7）
+    private static func overviewContent(
+        _ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?, applied: Int?
+    ) -> ScanContent {
         let content = overviewContentWithoutEntry(flaw, counts, ending: ending)
+        // Z124 は確定の結果の行を出さない
+        var resultLines: [ScanLine] = []
+        if flaw != .skipsAppliedLine, let applied, applied >= 1 {
+            resultLines = [.countAlbumText(.addedSummary, applied)]
+        }
         // Z95 は 0 枚でも入口を出し、Z96 は入口を出さない
         let offersReview = flaw == .alwaysOffersReview || (flaw != .neverOffersReview && counts.awaitingReview >= 1)
-        guard offersReview else {
-            return content
-        }
-        return ScanContent(title: content.title, lines: content.lines, actions: [.review] + content.actions)
+        let actions = offersReview ? [.review] + content.actions : content.actions
+        return ScanContent(title: content.title, lines: resultLines + content.lines, actions: actions)
     }
 
     /// 件数の画面の、入口を足す前の中身の決め方（Z39・Z42・Z43・Z50・Z51・Z52・Z62 と、行の写しの Z37・Z38 だけ壊す。
@@ -1580,6 +1607,60 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
             problems,
             expected: Self.overviewBroken(content: [("H3", [.actions]), ("H5", [.actions]), ("H15", [.actions])]),
             "入口を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 確定の結果（タスク15.7。今の N・P・C・D・H と片付けに加え、N25・H21〜H23 に流す）
+
+    /// タスク15.7 の壊した作りを、今の確かめの全部（problems と同じ）と、N25・H21〜H23 に流した破れ（この順につなぐ）
+    private static func appliedProblems(_ flaw: FlawedSkyAlbumHomeViewModel.Flaw) async -> [String] {
+        let current = await problems(flaw)
+        let scenes = await SkyAlbumHomeScript.problems(SkyAlbumHomeScript.appliedScenes, FlawedSkyAlbumHomeViewModel.maker(flaw))
+        let rows = await OverviewTable.appliedProblems(content: FlawedSkyAlbumHomeViewModel.tableScanContent(flaw))
+        return current + scenes + rows
+    }
+
+    /// N25・H21〜H23 の赤のマスを、流し手の破れの文の形にし、場面・行の順・項目の順に並べる（今の確かめには赤を置かない＝空であることを見る。
+    /// 無い番号は、その番号の文を足す）
+    private static func appliedBroken(scenes marks: [(String, [Item])] = [], rows: [(String, [ContentItem])] = []) -> [String] {
+        var lines: [String] = []
+        let scenes = SkyAlbumHomeScript.appliedScenes
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in Item.allCases where items.contains(item) {
+                lines.append(SkyAlbumHomeScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        for row in OverviewTable.appliedRows {
+            let items = rows.filter { $0.0 == row.code }.flatMap(\.1)
+            for item in ContentItem.allCases where items.contains(item) {
+                lines.append(OverviewTable.contentLine(row, item))
+            }
+        }
+        for (code, _) in rows where !OverviewTable.appliedRows.contains(where: { $0.code == code }) {
+            lines.append("表に無い行：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 Z123（タスク15.7・問3：結果は最初の画面に出す）：係の確定の結果を作ったときに写すだけで追わない作りでは、
+    /// 開いた後の確定の結果を写せず赤になる
+    func testPositiveControlZ123SkipsAppliedChangesFails() async {
+        let problems = await Self.appliedProblems(.skipsAppliedChanges)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.appliedBroken(scenes: [("N25", [.lastApplied])]), "確定の結果を追わない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z124（タスク15.7・要件8.20）：件数の画面に確定の結果の行を出さない作りでは赤になる（結果のある H21〜H23 の行だけ）
+    func testPositiveControlZ124SkipsAppliedLineFails() async {
+        let problems = await Self.appliedProblems(.skipsAppliedLine)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.appliedBroken(rows: [("H21", [.lines]), ("H22", [.lines]), ("H23", [.lines])]),
+            "確定の結果の行を出さない作りでは確かめが失敗するはず"
         )
     }
 }

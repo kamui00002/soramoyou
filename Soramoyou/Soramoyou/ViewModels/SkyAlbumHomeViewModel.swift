@@ -69,6 +69,8 @@
 //    計算プロパティにすると、係が変わっても画面に知らせが届かず描き直されない（テストは計算を読むので緑のまま）ため
 //  - 名前の文に渡す名前は、係の今の名前（写真アプリでの名前・要件8.13）があればそれ、無ければ設定の決まった名前
 //    （設計の「アルバムがまだ無いときに渡す名前は画面のタスクで決める」の答え）
+//  - 確定の結果（lastApplied・タスク15.7）も @Published の持ち物にし、係の $lastApplied の購読で書き直す。件数の画面は、
+//    これが 1 枚以上なら行の一番先頭に「N枚の写真を…入れました。…」を出す（確認の画面は成功したら閉じる＝問3）
 //  - 本番の係（SkyAlbumCoordinator.shared）に触るのは、引数なしの init の中だけ。画面は @StateObject の
 //    autoclosure でこの init を呼ぶので、設定画面を開いただけでは係を作らない（NavigationLink は行き先の画面の
 //    init を設定画面の描画のたびに呼ぶため）
@@ -169,6 +171,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case reasonCount(SkyAlbumCopy.Key, Int)
         /// 数を 1 つ含む文（SkyAlbumCopy.text(_:count:)）
         case countText(SkyAlbumCopy.CountKey, Int)
+        /// 数とアルバムの名前を含む文（SkyAlbumCopy.text(_:count:albumName:)。名前は画面が ViewModel の albumName を渡す・タスク15.7）
+        case countAlbumText(SkyAlbumCopy.CountAlbumKey, Int)
     }
 
     /// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の操作（タスク15.3・タスク15.4）
@@ -206,6 +210,10 @@ final class SkyAlbumHomeViewModel: ObservableObject {
 
     /// 名前の文に渡すアルバムの名前（係の今の名前、無ければ設定の決まった名前）
     @Published private(set) var albumName: String
+
+    /// 係の最後の確定でアルバムに入っている写真の数（タスク15.7・要件8.20。件数の画面の先頭に結果の文を出す。nil なら出さない）。
+    /// 作ったときに係から写し、あとは係の $lastApplied の購読で流れてきた値で書き直す（最後の回と同じ写し方）
+    @Published private(set) var lastApplied: Int?
 
     /// 記録の消去の失敗（画面が失敗の窓を出す。nil なら出さない・タスク15.3）。
     /// 失敗すると係は storeUnavailable になって件数の画面ごと消えるので、表示と別に持つ
@@ -264,6 +272,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             awaitingStart: false
         )
         albumName = Self.decideAlbumName(current: coordinator.albumTitle, configured: configuredAlbumTitle)
+        // 確定の結果の覚えも、ここで 1 回だけ係から写す（確認の画面から戻った後・入り直した後に結果の文を出すため・タスク15.7）
+        lastApplied = coordinator.lastApplied
 
         // 係の変化を追う。@Published は値が入る「前」に流れるので、中で coordinator.state を読み直さず、
         // 流れてきた値を使う（読み直すと古い値になる）。receive(on:) を付けないのは、変更と同じ流れで直ちに書き直すため
@@ -292,6 +302,15 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             .sink { [weak self] title in
                 MainActor.assumeIsolated {
                     self?.follow(albumTitle: title)
+                }
+            }
+            .store(in: &subscriptions)
+        // 確定の結果の覚えも追う（タスク15.7。入る・消えるの両方を、流れてきた値で写す）
+        coordinator.$lastApplied
+            .dropFirst()
+            .sink { [weak self] applied in
+                MainActor.assumeIsolated {
+                    self?.lastApplied = applied
                 }
             }
             .store(in: &subscriptions)
@@ -595,17 +614,25 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// - 操作：「新しい写真を判定」・「オフにする」・「この端末の判定の記録を消す」（要件5.14・3.6・3.8）。
     ///   中断・止まった回は「新しい写真を判定」を「再開」（その回の種類）に替える（タスク15.4）。
     ///   まだ確かめていない写真が 1 枚以上なら、どの終わり方でも先頭に「アルバムに入れる写真を確かめる」を足す（タスク15.6・要件5.12）
+    /// - 確定の結果（係の lastApplied）が 1 枚以上なら、行の一番先頭（止まった理由の文より前）に「N枚の写真を…入れました。…」を足す
+    ///   （タスク15.7・要件8.20・問3。確認の画面は成功したら閉じるので、結果はここに出す）
     /// - Parameters:
     ///   - counts: 記録の今の件数（この回の件数ではない）
     ///   - ending: 最後の回の終わり方（無ければ nil）
+    ///   - applied: 最後の確定でアルバムに入っている写真の数（無ければ nil）。既定値を付けない（画面が渡し忘れると、組めてしまい
+    ///     テストも緑のまま結果の行が出ないため・相談役の指摘）
     /// - Returns: 題・行・操作
-    static func overviewContent(_ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
+    static func overviewContent(_ counts: SkyRecordCounts, ending: ScanEnding?, applied: Int?) -> ScanContent {
         let content = overviewContentWithoutEntry(counts, ending: ending)
-        // 確かめていない写真が無いときは入口を出さない（候補 0 枚の確認の画面に入らせない）
-        guard counts.awaitingReview >= 1 else {
-            return content
+        // 確定の結果の文は、行の一番先頭に置く
+        let resultLines: [ScanLine] = if let applied, applied >= 1 {
+            [.countAlbumText(.addedSummary, applied)]
+        } else {
+            []
         }
-        return ScanContent(title: content.title, lines: content.lines, actions: [.review] + content.actions)
+        // 確かめていない写真が無いときは入口を出さない（候補 0 枚の確認の画面に入らせない）
+        let actions = counts.awaitingReview >= 1 ? [.review] + content.actions : content.actions
+        return ScanContent(title: content.title, lines: resultLines + content.lines, actions: actions)
     }
 
     /// 件数の画面の、入口を足す前の中身（overviewContent の題・行・操作。タスク15.6 で入口を足すために分けた）

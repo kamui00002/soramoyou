@@ -13,6 +13,8 @@
 //    陽性対照は、見つけた破れの一覧が壊した所の分とぴったり同じであることも見る。壊した作り（Flawed…）は、このファイルの中だけにある
 //  - タスク14.1 で、偽物の記録の件数（15 節）と、commit の当てる前に呼ぶ処理（16 節）の確かめを足した
 //  - タスク14.2 で、偽物の記録の置き場の有無（17 節・本物にも流す）と、許可を求めたときに呼ぶ処理（18 節）の確かめを足した
+//  - タスク15.7 で、偽物の写真ライブラリの非表示の写真（20 節）の確かめを足した。アルバムに加えられることには陽性対照を置いていない
+//    （本物の窓口の引き方〔非表示を含む条件〕に合わせた約束。PhotoKit が実際に加えるかは実機で流していない）
 //
 
 import Foundation
@@ -1460,6 +1462,56 @@ final class SkyAlbumFakesTests: XCTestCase {
             "呼び出しの後で処理を呼ぶ作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 20. 偽物の写真ライブラリ：非表示の写真（タスク15.7）
+
+    /// 非表示の写真は、スキャンの範囲に出ず、今もある写真には入り、アルバムに加えられる
+    /// （本物の窓口は、スキャンの範囲だけを範囲の設定で引き、今もある写真・加える写真・アルバムの中身は非表示を含む条件で引く）
+    private func hiddenProblems(_ make: MakeLibrary) async -> [String] {
+        let p1 = SkyFixture.photo(1)
+        let p2 = SkyFixture.photo(2)
+        let p3 = SkyFixture.photo(3)
+        let base = FakeSkyLibrary(photos: [p1], hiddenPhotos: [p2])
+        let album = base.makeAlbum(titled: "見本")
+        let ports = make(base).ports
+        var problems: [String] = []
+        do {
+            if try await ports.scanTargets(scope: Self.scope) != [p1] {
+                problems.append("非表示の写真がスキャンの範囲に出る")
+            }
+            if try await ports.existingIDs(among: [p1, p2, p3]) != [p1, p2] {
+                problems.append("非表示の写真が今もある写真に無い")
+            }
+            _ = try await ports.add([p2], to: album)
+            if try await ports.album(id: album)?.memberIDs != [p2] {
+                problems.append("非表示の写真をアルバムに加えられない")
+            }
+        } catch {
+            problems.append("途中で失敗した：\(error)")
+        }
+        return problems
+    }
+
+    func testFakeLibraryHiddenPhotosFollowContract() async {
+        let problems = await hiddenProblems(Self.realLibrary)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：非表示の写真を今もある写真から落とす作りでは赤になる（確定がライブラリで絞らなくても、出口が黙って外して見えなくなる）
+    func testFakeLibraryHiddenPositiveControlDropsFromExistingFails() async {
+        let problems = await hiddenProblems(Self.flawedLibrary(.dropsHiddenFromExisting))
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["非表示の写真が今もある写真に無い"], "非表示を今もある写真から落とす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：スキャンの範囲に非表示の写真を出す作りでは赤になる
+    func testFakeLibraryHiddenPositiveControlScansHiddenFails() async {
+        let problems = await hiddenProblems(Self.flawedLibrary(.scansHidden))
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["非表示の写真がスキャンの範囲に出る"], "非表示をスキャンの範囲に出す作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 確かめの道具（このファイルの中だけ）
@@ -1861,6 +1913,10 @@ private final class FlawedLibrary: SkyAlbumAccessing, SkyPhotoChangeHistoryReadi
         case servesDegradedWhenRefused
         /// 取り出した後で、取り出しの前の処理を呼ぶ
         case hookAfterFetch
+        /// 非表示の写真を、今もある写真から落とす（タスク15.7）
+        case dropsHiddenFromExisting
+        /// スキャンの範囲に、非表示の写真も出す（タスク15.7）
+        case scansHidden
     }
 
     private let flaw: Flaw
@@ -1887,11 +1943,18 @@ private final class FlawedLibrary: SkyAlbumAccessing, SkyPhotoChangeHistoryReadi
     }
 
     func scanTargets(scope: SkyScanScope) async throws -> [SkyPhotoID] {
-        try await base.scanTargets(scope: scope)
+        let targets = try await base.scanTargets(scope: scope)
+        guard flaw == .scansHidden else {
+            return targets
+        }
+        // 非表示の写真を後ろに足す（識別子の順にして、並びを決める）
+        return targets + base.hiddenPhotos.sorted { $0.rawValue < $1.rawValue }
     }
 
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
         switch flaw {
+        case .dropsHiddenFromExisting:
+            return try await base.existingIDs(among: ids).intersection(base.photos)
         case .softensPermission:
             do {
                 return try await base.existingIDs(among: ids)

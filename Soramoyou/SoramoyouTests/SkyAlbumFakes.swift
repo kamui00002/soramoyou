@@ -210,6 +210,9 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
 ///   （「準備の直前に許可が下がる」「2 つの読みの間に写真が消える」を作るため）。判定用の画像・縮小画像・許可を求める口では呼ばない
 /// - 写真は新しい順の並び。スキャンの対象は、範囲を呼び出しに残すだけで絞らずに今の並びを返す
 ///   （範囲で絞るのは本物の窓口の仕事で、タスク 8.2 で確かめた）
+/// - 非表示の写真（タスク15.7）は、スキャンの対象に出ないが、今もある写真・加える・アルバムの中身では「ライブラリにある」とする
+///   （本物は、今もある写真・加える写真の引き・アルバムの中身を、どれも非表示を含む条件〔existenceFetchOptions〕で引く。
+///   スキャンの対象だけが範囲に従う）。判定用の画像・縮小画像では見ない（ライブラリに無い写真と同じ）
 /// - 判定用の画像は写真ごとに別の画像を作って覚える。FakeSkyClassifier が画像から写真を引き当てる（呼ばれた順に頼らない）
 /// - アルバムは通常のアルバムだけで、どれも編集できる。名前は文字列の == で比べる（合成済みと分解済みは同じ）
 /// - 変更履歴の印は、ライブラリが変わるたびに 1 つ進む（本機能の書き込みと、テストが手で変えたとき）
@@ -252,6 +255,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     private var state: SkyLibraryAuthorization
     private var requestResultValue: SkyLibraryAuthorization = .authorized
     private var photoOrder: [SkyPhotoID]
+    /// 非表示の写真（スキャンの対象に出ない・タスク15.7）
+    private var hiddenSet: Set<SkyPhotoID>
     private var albumsByID: [SkyAlbumID: Album] = [:]
     private var albumOrder: [SkyAlbumID] = []
     private var albumCount = 0
@@ -267,10 +272,12 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     private var log: [FakeSkyLibraryCall] = []
 
     /// - Parameters:
-    ///   - photos: ライブラリの写真（新しい順）
+    ///   - photos: ライブラリの写真（新しい順。非表示でない写真）
+    ///   - hiddenPhotos: 非表示の写真（既定は無し。スキャンの対象に出ない・タスク15.7）
     ///   - authorization: 許可の状態（既定は全写真）
-    init(photos: [SkyPhotoID] = [], authorization: SkyLibraryAuthorization = .authorized) {
+    init(photos: [SkyPhotoID] = [], hiddenPhotos: [SkyPhotoID] = [], authorization: SkyLibraryAuthorization = .authorized) {
         photoOrder = photos
+        hiddenSet = Set(hiddenPhotos)
         state = authorization
     }
 
@@ -322,10 +329,11 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         }
     }
 
-    /// 写真をライブラリから消した（どのアルバムからも消える）。印を進める
+    /// 写真をライブラリから消した（どのアルバムからも消える。非表示の写真も消す）。印を進める
     func deletePhotos(_ photos: Set<SkyPhotoID>) {
         lock.withLock {
             photoOrder.removeAll { photos.contains($0) }
+            hiddenSet.subtract(photos)
             for id in albumOrder {
                 albumsByID[id]?.members.subtract(photos)
             }
@@ -339,10 +347,10 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         lock.withLock { insertAlbum(titled: title, members: members) }
     }
 
-    /// 利用者が写真アプリで写真をアルバムへ入れた（ライブラリに無い写真は入らない）。印を進める
+    /// 利用者が写真アプリで写真をアルバムへ入れた（ライブラリに無い写真は入らない。非表示の写真は入る）。印を進める
     func putPhotos(_ photos: Set<SkyPhotoID>, into album: SkyAlbumID) {
         lock.withLock {
-            albumsByID[album]?.members.formUnion(photos.intersection(photoOrder))
+            albumsByID[album]?.members.formUnion(photos.intersection(libraryIDs))
             tokenNumber += 1
         }
     }
@@ -371,9 +379,14 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         lock.withLock { log }
     }
 
-    /// 今の写真の並び（新しい順）
+    /// 今の写真の並び（新しい順。非表示の写真は入らない）
     var photos: [SkyPhotoID] {
         lock.withLock { photoOrder }
+    }
+
+    /// 今の非表示の写真（タスク15.7）
+    var hiddenPhotos: Set<SkyPhotoID> {
+        lock.withLock { hiddenSet }
     }
 
     /// アルバムの今の中身（無ければ nil）
@@ -421,7 +434,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
 
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
         await beforeCall(.existingIDs(ids))
-        return try gated(.existingIDs(ids)) { ids.intersection(photoOrder) }
+        // 非表示の写真も「今もある」（本物と同じ・タスク15.7）
+        return try gated(.existingIDs(ids)) { ids.intersection(libraryIDs) }
     }
 
     func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
@@ -566,7 +580,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         let before = Self.token(tokenNumber)
         guard var target = albumsByID[album] else { throw SkyAlbumError.albumMissing }
         let requested = Set(ids)
-        let chosen = try choose(requested, requested.intersection(photoOrder))
+        // 非表示の写真も、ライブラリにある写真として書ける（本物と同じ・タスク15.7）
+        let chosen = try choose(requested, requested.intersection(libraryIDs))
         if !chosen.isEmpty {
             if let failure {
                 throw failure
@@ -580,11 +595,16 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         return SkySelfWriteWindow(before: before, after: Self.token(tokenNumber), ids: requested)
     }
 
-    /// アルバムを足して印を進める（鍵を持って呼ぶ）
+    /// ライブラリにある写真（非表示の写真も含む。鍵を持って読む・タスク15.7）
+    private var libraryIDs: Set<SkyPhotoID> {
+        Set(photoOrder).union(hiddenSet)
+    }
+
+    /// アルバムを足して印を進める（鍵を持って呼ぶ。非表示の写真も中身に入る）
     private func insertAlbum(titled title: String, members: Set<SkyPhotoID>) -> SkyAlbumID {
         albumCount += 1
         let id = SkyFixture.album(albumCount)
-        albumsByID[id] = Album(title: title, members: members.intersection(photoOrder))
+        albumsByID[id] = Album(title: title, members: members.intersection(libraryIDs))
         albumOrder.append(id)
         tokenNumber += 1
         return id
