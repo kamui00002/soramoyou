@@ -16,7 +16,9 @@
 //  - 写しも本物と同じく、状態と最後の回を作ったときに係から写し、あとは購読で流れてきた値と読み終わりの印だけから決める
 //    （タスク15.3。読み終わりでも係を読み直さない。読み直すと、購読を壊しても読み終えた後の表示が本物と同じになるため）
 //  - 赤の無いマスは、宣言した赤のマスを機械で集めて数えた（タスク15.4）
-//  - 赤の無いマス（N の 264 マス中 167）：前提の 24 マス全部（ViewModel を作る前に整える前置きなので、ViewModel を壊しても変わらない）・
+//  - 赤の無いマス（N の 288 マス中 191。タスク15.8 で項目「作り直しの窓」を足して 264 マス中 167 から増えた）：
+//    N1〜N24 の作り直しの窓の 24 マス全部（どの場面も作り直さない）・
+//    前提の 24 マス全部（ViewModel を作る前に整える前置きなので、ViewModel を壊しても変わらない）・
 //    N1 の読みの途中・押した直後・スキャン中・操作の後・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／
 //    N2・N7〜N9・N14 の読みの途中・押した直後・スキャン中・名前・アルバムを読んだ回数・消去の失敗／
 //    N3・N4 の押した直後・スキャン中・操作の後・許可を求めた回数・消去の失敗／
@@ -29,14 +31,16 @@
 //    N21 の読みの途中・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／N22 の読みの途中・許可を求めた回数・消去の失敗
 //  - 赤の無いマス（許可の表の 17 マス中 9）：C1 の題・文／C2 の題・文・操作／C3 の題・操作／C4 の題・文。
 //    C 行が種類を全部覆うかの確かめにも、陽性対照は無い
-//  - 赤の無いマス（件数の表の 76 マス中 26）：D3・D9 の表示／H1 の題・行／H2 の題／H4 の題／
+//  - 赤の無いマス（件数の表の 76 マス中 25）：D3 の表示／H1 の題・行／H2 の題／H4 の題／
 //    H6 の題／H7 の題・操作／H8 の題・操作／H9 の題／H11 の題・行／H12〜H14・H16・H17 の題／H18・H19 の題・行／
-//    H20 の題・行・操作（タスク15.6 の Z95・Z96 で、H2〜H6 の操作が全部赤になった。H2・H4・H6 の操作は Z95、H3・H5 の操作は Z96）
+//    H20 の題・行・操作（タスク15.6 の Z95・Z96 で、H2〜H6 の操作が全部赤になった。H2・H4・H6 の操作は Z95、H3・H5 の操作は Z96。
+//    タスク15.8 の Z138 で D9 の表示が赤になり、76 マス中 26 から 25 になった）
 //  - 赤の無い確かめ（片付け）：作った直後に流れが 1 本あるかの確かめ（壊し方を置いていない）
 //  - 赤の無いマスは、ほかの場面・行で同じ決め事が赤になるか、ここを変える作りを置いていない所（陽性対照が無いので、検証済みとは言わない）。
 //    このうち、読みを止めない場面（N1・N2・N5〜N24）の「読みの途中」と、スキャンを始めない場面（N1〜N15・N18〜N20・N23・N24）の
 //    「押した直後」と、中断しない場面（N1〜N20・N23・N24）の「スキャン中」と、操作の無い場面（N1・N3・N4・N6・N13・N15・N20）の
-//    「操作の後」と、記録を消さない場面（N1〜N17・N20〜N22・N24）の「消去の失敗」は、どれも空どうしの比べ（nil と nil・[] と []）で、
+//    「操作の後」と、記録を消さない場面（N1〜N17・N20〜N22・N24）の「消去の失敗」と、作り直さない場面（N1〜N24）の「作り直しの窓」
+//    （タスク15.8）は、どれも空どうしの比べ（nil と nil・[] と []）で、
 //    そもそも確かめになっていない。N13 の名前・アルバムを読んだ回数（全写真でなければ開いたときにアルバムを読まない）と、
 //    N23 の名前・アルバムを読んだ回数（状態の行が読めなければアルバムを読まない）は係の決め事で、ViewModel を壊しても変わらない。
 //    N18・N23 の消去の失敗（消せたら nil）は空どうしではないが、壊し方を置いていない
@@ -44,7 +48,23 @@
 //    テスト全体が止まるため）。Z63 の写しは手放されないので、流した後もテストのプロセスの中に残る（その偽物の流れは閉じない）
 //  - タスク15.7 の壊した作り（Z123・Z124）は、今の確かめの全部（N・P・C・D・H・片付け）と、新しい N25・H21〜H23 に流す
 //    （今の確かめは赤にならない＝壊していない側の破れが空であることを見る）。今の作り（Z1〜Z63・Z95・Z96）は N25・H21〜H23 に流さない。
-//    N25 の結果の覚え以外の項目と、H21〜H23 の題・操作には、ここを変える作りを置いていない（検証済みとは言わない）
+//    N25 の結果の覚え以外の項目と、H21〜H23 の題には、ここを変える作りを置いていない（検証済みとは言わない）。
+//    H21〜H23 の操作は、タスク15.8 の Z136（H21〜H23）・Z137（H21・H22）で赤になった
+//  - タスク15.8 の壊した作り（Z136〜Z141。どれも Claudeが決めた）は、今の確かめの全部（N・P・C・D・H・片付け）と、N25・H21〜H23 と、
+//    新しい N26〜N28（missingScenes）・H24〜H28（manageRows）・A1〜A8（作り直しの窓の表）に、この順につないで流す（managedProblems）。
+//    今の作り（Z14〜Z63・Z95・Z96・Z123・Z124）は N26〜N28・H24〜H28・A1〜A8 に流さない（今の慣例）。
+//    写しにも本物のタスク15.8 の変更（アルバムが消えた画面・一覧への入口・作り直しと窓）を入れたので、今の作りがもう当たっている
+//    D9（期待をアルバムが消えた画面に直した）と H21・H22（操作の期待に入口を足した）の、今の作りの赤のマスもたどり直した：
+//    D9 は、どの今の作りも消えた状態の決め方を変えず、表から読み終えた後・低電力なし・押した後の印なしで渡すので、本物と同じ
+//    （Z14 の読み終わりの待ち・Z55 の低電力・Z58 の押した後の印も効かない）。H21・H22 を流す Z123・Z124 は、入口の足し方を変えないので
+//    操作は本物と同じ（Z124 の行の赤だけ）。今の H 行（H1〜H20）は追加済みも除外も 0 枚なので、入口を足しても変わらない。
+//    今の作りの宣言した赤のマスは、どれも変わらない（流していない）
+//  - 赤の無いマス（タスク15.8 の新しい行・場面。宣言した赤のマスを機械で数えた）：
+//    H24〜H28 の 15 マス中 11（H24〜H27 の題・行と、H28 の題・行・操作。アルバムが消えた画面の中身には壊し方を置いていない）／
+//    A1〜A8 の 8 マス中 1（A1）／N26〜N28 の 36 マス中 30（3 場面の前提・開いた直後・読みの途中・押した直後・スキャン中・名前・
+//    許可を求めた回数・消去の失敗と、N26・N28 のアルバムを読んだ回数と、N26・N27 の操作の後・作り直しの窓）。
+//    このうち、読みの途中・押した直後・スキャン中・消去の失敗と、N26・N27 の作り直しの窓は空どうしの比べ。
+//    限り：作り直しの間のボタン（isRecreating）・窓を閉じる（dismissRecreateFailure）には、場面も壊し方も無い（検証済みとは言わない）
 //
 
 import Combine
@@ -171,12 +191,28 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         case skipsAppliedChanges
         /// Z124（タスク15.7・要件8.20）：件数の画面に確定の結果の行を出さない
         case skipsAppliedLine
+        /// Z136（タスク15.8・要件9.1・9.11）：追加済み・除外が 0 枚でも、一覧への入口を 2 つとも出す
+        case alwaysOffersLists
+        /// Z137（タスク15.8・要件9.1・9.11）：追加済み・除外があっても、一覧への入口を出さない
+        case neverOffersLists
+        /// Z138（タスク15.8・要件8.8）：アルバムが消えたを、アルバムが消えた画面でなく仮の表示のままにする
+        case albumMissingAsProvisional
+        /// Z139（タスク15.8）：作り直しの返り値を絞らず、どの失敗でも窓に出す（記録の失敗・記録に ID が無いでも）
+        case alertsEveryRecreateFailure
+        /// Z140（タスク15.8・要件8.9）：作り直しの窓に出す失敗を返さない（窓に出すものの決め方がいつも nil）
+        case dropsRecreateAlert
+        /// Z141（タスク15.8）：作り直しの間でも、2 回目の押下で係の作り直しをもう一度呼ぶ（走っている Task を返さない）
+        case recreatesOnEveryPress
     }
 
     private(set) var display: SkyAlbumHomeViewModel.Display
     private(set) var albumName: String
     private(set) var eraseFailure: SkyAlbumError?
     private(set) var lastApplied: Int?
+    /// 作り直しの失敗の窓（本物と同じ・タスク15.8）
+    private(set) var recreateFailure: SkyAlbumError?
+    /// 作り直しの間か（本物と同じ・タスク15.8。この確かめでは読まない）
+    private(set) var isRecreating = false
 
     private let flaw: Flaw
     private let coordinator: SkyAlbumCoordinator
@@ -186,6 +222,8 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
     private var hasLoaded = false
     private var awaitingScanStart = false
     private var openTask: Task<Void, Never>?
+    /// 走っている作り直しの Task（本物と同じ・タスク15.8）
+    private var recreateTask: Task<Void, Never>?
     private var lowPowerTask: Task<Void, Never>?
     private var subscriptions: Set<AnyCancellable> = []
 
@@ -301,7 +339,8 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         }
     }
 
-    /// 壊した初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身の決め方（件数の表に渡す・タスク15.3・タスク15.4）
+    /// 壊した初回の前の画面・件数の画面・スキャン中・記録が読めない画面・アルバムが消えた画面の中身の決め方（件数の表に渡す・
+    /// タスク15.3・タスク15.4・タスク15.8）
     nonisolated static func tableScanContent(_ flaw: Flaw) -> SkyAlbumHomeScanContentDecider {
         { input in
             switch input {
@@ -313,7 +352,16 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
                 FlawedSkyAlbumHomeViewModel.scanningContent(flaw, progress)
             case let .storeUnavailable(error):
                 FlawedSkyAlbumHomeViewModel.storeUnavailableContent(flaw, error)
+            case .albumMissing:
+                FlawedSkyAlbumHomeViewModel.albumMissingContent()
             }
+        }
+    }
+
+    /// 壊した作り直しの窓に出す失敗の決め方（作り直しの窓の表に渡す・タスク15.8）
+    nonisolated static func tableRecreateAlert(_ flaw: Flaw) -> SkyAlbumHomeRecreateAlertDecider {
+        { failure in
+            FlawedSkyAlbumHomeViewModel.recreateAlert(flaw, for: failure)
         }
     }
 
@@ -413,6 +461,29 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         eraseFailure = failure
     }
 
+    /// 「アルバムを作り直す」（Z141 だけ壊す。ほかは本物と同じ形・タスク15.8）
+    @discardableResult
+    func recreateAlbum() -> Task<Void, Never> {
+        // Z141 は作り直しの間でも走っている Task を返さず、係をもう一度呼ぶ
+        if flaw != .recreatesOnEveryPress, let recreateTask {
+            return recreateTask
+        }
+        isRecreating = true
+        recreateFailure = nil
+        let coordinator = coordinator
+        let task = Task { [weak self] in
+            let failure = await coordinator.recreateAlbum()
+            self?.finishRecreate(failure)
+        }
+        recreateTask = task
+        return task
+    }
+
+    /// 作り直しの失敗の窓を閉じた（本物と同じ・タスク15.8）
+    func dismissRecreateFailure() {
+        recreateFailure = nil
+    }
+
     private func follow(state: SkyAlbumFeatureState) {
         // Z59 は押した後の印を下ろさない
         if flaw != .neverClearsPressMark {
@@ -453,6 +524,13 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         redecide()
     }
 
+    /// 作り直しが返った（本物と同じ形。窓に出す失敗の決め方は Z139・Z140 で壊す・タスク15.8）
+    private func finishRecreate(_ failure: SkyAlbumError?) {
+        recreateFailure = Self.recreateAlert(flaw, for: failure)
+        isRecreating = false
+        recreateTask = nil
+    }
+
     private func redecide() {
         display = Self.decideDisplay(
             flaw, state: followedState, lastScan: followedLastScan, hasLoaded: hasLoaded,
@@ -460,7 +538,7 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         )
     }
 
-    /// 出すものの決め方（Z14・Z15・Z24・Z25・Z27・Z31・Z34・Z35・Z46・Z55・Z57・Z58・Z61 だけ壊す。ほかは本物の決め方と同じ形）
+    /// 出すものの決め方（Z14・Z15・Z24・Z25・Z27・Z31・Z34・Z35・Z46・Z55・Z57・Z58・Z61・Z138 だけ壊す。ほかは本物の決め方と同じ形）
     private static func decideDisplay(
         _ flaw: Flaw, state: SkyAlbumFeatureState, lastScan: SkyScanProgress?, hasLoaded: Bool, lowPower: Bool,
         awaitingStart: Bool
@@ -500,7 +578,8 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             // Z46 はスキャン中を仮の表示にする
             return flaw == .scanningAsProvisional ? .provisional : .scanning(progress)
         case .albumMissing:
-            return .provisional
+            // 本物と同じく、最後の回・押した後の印は見ない（タスク15.8）。Z138 は仮の表示のまま
+            return flaw == .albumMissingAsProvisional ? .provisional : .albumMissing
         case let .storeUnavailable(error):
             // Z57 は記録が読めないを仮の表示にする
             return flaw == .storeUnavailableAsProvisional ? .provisional : .storeUnavailable(error)
@@ -627,8 +706,8 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         return ScanContent(title: content.title, lines: content.lines, actions: content.actions + [.erase])
     }
 
-    /// 件数の画面の中身の決め方（入口と確定の結果の行を足す所だけ。Z95・Z96・Z124 だけ壊す。ほかは本物の決め方と同じ形・
-    /// タスク15.6・タスク15.7）
+    /// 件数の画面の中身の決め方（入口と確定の結果の行を足す所だけ。Z95・Z96・Z124・Z136・Z137 だけ壊す。ほかは本物の決め方と同じ形・
+    /// タスク15.6・タスク15.7・タスク15.8）
     private static func overviewContent(
         _ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?, applied: Int?
     ) -> ScanContent {
@@ -638,10 +717,43 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         if flaw != .skipsAppliedLine, let applied, applied >= 1 {
             resultLines = [.countAlbumText(.addedSummary, applied)]
         }
+        // 一覧の入口は、本物と同じく先頭のスキャンの操作の後ろに、追加済み → 除外の順で置く（タスク15.8）。
+        // Z136 は 0 枚でも 2 つとも出し、Z137 は出さない
+        let realEntries: [ScanAction] = (counts.added >= 1 ? [.addedList] : []) + (counts.excluded >= 1 ? [.excludedList] : [])
+        let listEntries: [ScanAction] = switch flaw {
+        case .alwaysOffersLists:
+            [.addedList, .excludedList]
+        case .neverOffersLists:
+            []
+        default:
+            realEntries
+        }
+        var scanActions = content.actions
+        scanActions.insert(contentsOf: listEntries, at: min(1, scanActions.count))
         // Z95 は 0 枚でも入口を出し、Z96 は入口を出さない
         let offersReview = flaw == .alwaysOffersReview || (flaw != .neverOffersReview && counts.awaitingReview >= 1)
-        let actions = offersReview ? [.review] + content.actions : content.actions
+        let actions = offersReview ? [.review] + scanActions : scanActions
         return ScanContent(title: content.title, lines: resultLines + content.lines, actions: actions)
+    }
+
+    /// アルバムが消えた画面の中身の決め方（壊し方を置いていない＝本物の決め方・タスク15.8）
+    private static func albumMissingContent() -> ScanContent {
+        SkyAlbumHomeViewModel.albumMissingContent()
+    }
+
+    /// 作り直しの窓に出す失敗の決め方（Z139・Z140 だけ壊す。ほかは本物の決め方・タスク15.8）。
+    /// 作り直しが返ったとき（finishRecreate）と、作り直しの窓の表の両方がここを通る
+    private static func recreateAlert(_ flaw: Flaw, for error: SkyAlbumError?) -> SkyAlbumError? {
+        switch flaw {
+        case .alertsEveryRecreateFailure:
+            // Z139 は絞らず、どの失敗でもそのまま窓に出す
+            error
+        case .dropsRecreateAlert:
+            // Z140 は窓に出す失敗を返さない
+            nil
+        default:
+            SkyAlbumHomeViewModel.recreateAlert(for: error)
+        }
     }
 
     /// 件数の画面の、入口を足す前の中身の決め方（Z39・Z42・Z43・Z50・Z51・Z52・Z62 と、行の写しの Z37・Z38 だけ壊す。
@@ -1661,6 +1773,135 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
         SkyRuleTable.assertFlawCaught(
             problems, expected: Self.appliedBroken(rows: [("H21", [.lines]), ("H22", [.lines]), ("H23", [.lines])]),
             "確定の結果の行を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - アルバムが消えた画面・一覧への入口・作り直し（タスク15.8。今の N・P・C・D・H・片付けと N25・H21〜H23 に加え、
+
+    //   N26〜N28・H24〜H28・A1〜A8 に流す）
+
+    /// タスク15.8 の壊した作りを、今の確かめの全部と確定の結果の場面・行（appliedProblems と同じ）と、N26〜N28・H24〜H28・A1〜A8 に
+    /// 流した破れ（この順につなぐ）
+    private static func managedProblems(_ flaw: FlawedSkyAlbumHomeViewModel.Flaw) async -> [String] {
+        let current = await appliedProblems(flaw)
+        let scenes = await SkyAlbumHomeScript.problems(SkyAlbumHomeScript.missingScenes, FlawedSkyAlbumHomeViewModel.maker(flaw))
+        let rows = await OverviewTable.manageProblems(content: FlawedSkyAlbumHomeViewModel.tableScanContent(flaw))
+        let alerts = await SkyAlbumHomeRecreateTable.problems(alert: FlawedSkyAlbumHomeViewModel.tableRecreateAlert(flaw))
+        return current + scenes + rows + alerts
+    }
+
+    /// N26〜N28・H24〜H28・A1〜A8 の赤のマスを、流し手の破れの文の形にし、場面・行の順・項目の順に並べる
+    /// （今の確かめと確定の結果の場面・行の赤は、broken・tableBroken・overviewBroken・appliedBroken で前につなぐ。無い番号は、その番号の文を足す）
+    /// - Parameters:
+    ///   - marks: 赤になる N26〜N28 の番号と項目
+    ///   - rows: 赤になる H24〜H28 の番号と項目
+    ///   - alerts: 赤になる A 行の番号
+    private static func managedBroken(
+        scenes marks: [(String, [Item])] = [], rows: [(String, [ContentItem])] = [], alerts: [String] = []
+    ) -> [String] {
+        var lines: [String] = []
+        let scenes = SkyAlbumHomeScript.missingScenes
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in Item.allCases where items.contains(item) {
+                lines.append(SkyAlbumHomeScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        for row in OverviewTable.manageRows {
+            let items = rows.filter { $0.0 == row.code }.flatMap(\.1)
+            for item in ContentItem.allCases where items.contains(item) {
+                lines.append(OverviewTable.contentLine(row, item))
+            }
+        }
+        for (code, _) in rows where !OverviewTable.manageRows.contains(where: { $0.code == code }) {
+            lines.append("表に無い行：\(code)")
+        }
+        for row in SkyAlbumHomeRecreateTable.rows where alerts.contains(row.code) {
+            lines.append(SkyAlbumHomeRecreateTable.line(row))
+        }
+        for code in alerts where !SkyAlbumHomeRecreateTable.rows.contains(where: { $0.code == code }) {
+            lines.append("表に無い行：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 Z136（タスク15.8・要件9.1・9.11）：追加済み・除外が 0 枚でも一覧への入口を 2 つとも出す作りでは赤になる
+    /// （件数の画面の H 行のうち、追加済みか除外が 0 枚の H2〜H6・H15〜H17・H21〜H25 の操作だけ。両方 1 枚以上の H26・H27 と、
+    /// 表示の値しか見ない N 場面・D 行は本物と同じ）
+    func testPositiveControlZ136AlwaysOffersListsFails() async {
+        let problems = await Self.managedProblems(.alwaysOffersLists)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(
+                content: [
+                    ("H2", [.actions]), ("H3", [.actions]), ("H4", [.actions]), ("H5", [.actions]), ("H6", [.actions]),
+                    ("H15", [.actions]), ("H16", [.actions]), ("H17", [.actions]),
+                ]
+            )
+                + Self.appliedBroken(rows: [("H21", [.actions]), ("H22", [.actions]), ("H23", [.actions])])
+                + Self.managedBroken(rows: [("H24", [.actions]), ("H25", [.actions])]),
+            "0 枚でも一覧の入口を出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z137（タスク15.8・要件9.1・9.11）：追加済み・除外があっても一覧への入口を出さない作りでは赤になる
+    /// （追加済みか除外が 1 枚以上の H21・H22・H24〜H27 の操作だけ。今の H 行〔H1〜H20〕はどれも両方 0 枚なので本物と同じ）
+    func testPositiveControlZ137NeverOffersListsFails() async {
+        let problems = await Self.managedProblems(.neverOffersLists)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.appliedBroken(rows: [("H21", [.actions]), ("H22", [.actions])])
+                + Self.managedBroken(rows: [("H24", [.actions]), ("H25", [.actions]), ("H26", [.actions]), ("H27", [.actions])]),
+            "一覧の入口を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z138（タスク15.8・要件8.8）：アルバムが消えたを仮の表示のままにする作りでは赤になる（D9 と、N26〜N28 の読み終えた後と、
+    /// 作り直せずにアルバムが消えた状態のままの N28 の操作の後。N26・N27 は作り直すと件数の画面になるので、操作の後は本物と同じ。
+    /// 開いた直後は係がまだ off なので読み込み中＝本物と同じ）
+    func testPositiveControlZ138AlbumMissingAsProvisionalFails() async {
+        let problems = await Self.managedProblems(.albumMissingAsProvisional)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(display: ["D9"])
+                + Self.managedBroken(scenes: [("N26", [.afterLoad]), ("N27", [.afterLoad]), ("N28", [.afterLoad, .afterActions])]),
+            "アルバムが消えたを仮の表示にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z139（タスク15.8）：作り直しの返り値を絞らず、どの失敗でも窓に出す作りでは赤になる（窓を出さない失敗の A2〜A5 だけ。
+    /// 返り値なしの A1 と、N26・N27〔返り値なし〕・N28〔作る口の失敗＝もともと窓に出す〕は本物と同じ）
+    func testPositiveControlZ139AlertsEveryRecreateFailureFails() async {
+        let problems = await Self.managedProblems(.alertsEveryRecreateFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.managedBroken(alerts: ["A2", "A3", "A4", "A5"]),
+            "どの失敗でも作り直しの窓を出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z140（タスク15.8・要件8.9）：作り直しの窓に出す失敗を返さない作りでは赤になる（窓に出す A6〜A8 と、作る口が断る N28 の
+    /// 作り直しの窓だけ。表示は係の状態で決まるので本物と同じ）
+    func testPositiveControlZ140DropsRecreateAlertFails() async {
+        let problems = await Self.managedProblems(.dropsRecreateAlert)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.managedBroken(scenes: [("N28", [.recreateFailure])], alerts: ["A6", "A7", "A8"]),
+            "作り直しの窓を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z141（タスク15.8・要件8.9）：作り直しの二度押しで係を 2 回呼ぶ作りでは赤になる（続けて 2 回押す N27 のアルバムを読んだ回数
+    /// だけ。2 回目の作り直しは、1 回目で作った a02 を読んで、作らずに返る。表示と窓は本物と同じ）
+    func testPositiveControlZ141RecreatesOnEveryPressFails() async {
+        let problems = await Self.managedProblems(.recreatesOnEveryPress)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.managedBroken(scenes: [("N27", [.albumReads])]),
+            "作り直しの二度押しで係を 2 回呼ぶ作りでは確かめが失敗するはず"
         )
     }
 }

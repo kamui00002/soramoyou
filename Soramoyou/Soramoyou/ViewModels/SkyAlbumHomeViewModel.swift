@@ -3,10 +3,11 @@
 //  Soramoyou
 //
 //  空写真の自動アルバムの最初の画面の状態（Kiro sky-photo-auto-album タスク15.1 の後半・タスク15.2・タスク15.3・タスク15.4・
-//  要件3.2・3.3・3.6〜3.9・4.1・4.2・4.5・4.6・4.7・4.9・4.10・4.12・5.1・5.4〜5.6・5.8・5.11・5.12・5.14・6.4・12.4・12.5・12.7）
+//  タスク15.8・要件3.2・3.3・3.6〜3.9・4.1・4.2・4.5・4.6・4.7・4.9・4.10・4.12・5.1・5.4〜5.6・5.8・5.11・5.12・5.14・6.4・
+//  8.8・8.22・9.1・9.11・12.4・12.5・12.7）
 //
-//  - 画面に出すものは 9 つ：読み込み中・説明の画面・許可の画面・初回の前の画面・件数の画面・押した後の準備・スキャン中・
-//    記録が読めない画面・仮の表示（Display）
+//  - 画面に出すものは 10 こ：読み込み中・説明の画面・許可の画面・初回の前の画面・件数の画面・押した後の準備・スキャン中・
+//    記録が読めない画面・アルバムが消えた画面・仮の表示（Display）
 //    - 読み込み中：係がまだ off で、この画面が開いたときの読みを終えていない間（2026-12-04 の問3 で利用者が決めた）
 //    - 説明の画面：読み終えて off のとき（ON の操作より先に説明を出す・要件3.3。既定は OFF・要件3.2）
 //    - 許可の画面：係が needsPermission のとき（タスク15.2）。未決定は理由の画面（OS の許可の画面の前に理由を出し、
@@ -25,7 +26,11 @@
 //      その理由の文を先頭に出す（要件12.4）
 //    - 記録が読めない画面：係が storeUnavailable のとき（タスク15.4）。理由の文と、読めない記録だけ「記録を消す」（要件12.7 の
 //      空き容量の不足では記録の消去を勧めない＝文言の errorStorageFull の注）
-//    - 仮の表示：係のアルバムが消えた（タスク15.8 で置き換える）・needsPermission(全写真)（安全側）
+//    - アルバムが消えた画面：係が albumMissing のとき（タスク15.8・要件8.8・8.22）。題と説明の文と「アルバムを作り直す」・
+//      「オフにする」・「記録を消す」。作り直しは係の recreateAlbum を 1 回だけ呼び（作り直しの間の 2 回目は呼ばない）、窓に出す失敗
+//      （許可の不足・作る口の失敗・取り消し）だけを recreateFailure に持つ。記録の失敗は係が storeUnavailable にして画面ごと替わり、
+//      記録に ID が無い（albumMissing）は失敗ではないので、どちらも窓を出さない（係の recreateInQueue と同じ分け方・Claudeが決めた）
+//    - 仮の表示：needsPermission(全写真)（係の決め方では来ない。来たら安全側）だけ（タスク15.8 でアルバムが消えたを外した）
 //  - 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身（題・並べる行・操作）も、入出力の無い関数
 //    （readyContent・overviewContent・scanningContent・storeUnavailableContent）で決める（タスク15.3・タスク15.4。どの件数・理由・
 //    注を出すかを、件数の表のテストと陽性対照で確かめるため）
@@ -40,6 +45,9 @@
 //      候補の確認への入口はタスク15.6 で足した：件数の画面で、まだ確かめていない写真が 1 枚以上のときだけ、どの終わり方でも
 //      操作の先頭に置く（案で利用者が承認した。先頭に置くこととボタンの見た目は Claudeが決めた）。押した後は画面が確認の画面へ進む
 //      （この ViewModel は何もしない）
+//      追加済みと除外の一覧への入口はタスク15.8 で足した：件数の画面で、追加済み（手でも自動でも）が 1 枚以上なら「アルバムに入れた写真」、
+//      除外が 1 枚以上なら「アルバムに入れない写真」を、先頭のスキャンの操作（「新しい写真を判定」か「再開」）の後ろに置く
+//      （0 枚の一覧に入らせない。置き場所と出す条件は Claudeが決めた）。押した後は画面が一覧の画面へ進む（この ViewModel は何もしない）
 //      「もう一度ぜんぶ判定する」は、版が上がったときだけ知らせと一緒にタスク15.5 で出す（問1 で利用者が決めた）
 //  - 最後の回（係の lastScan）は、次の回を始めたとき・オフ・記録の消去で消え、記録には残らない（アプリを閉じると消える）。
 //    画面を開き直しても、消えるまでは出る。初回の途中で止めた後にアプリを開き直すと、初回の前の画面（案内と「写真をスキャン」）に
@@ -103,7 +111,9 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case scanning(SkyScanProgress)
         /// 記録が読めない・書けない（係が storeUnavailable。中身はその理由・タスク15.4）
         case storeUnavailable(SkyAlbumError)
-        /// 仮の表示（アルバムが消えた・needsPermission(全写真)。アルバムが消えたはタスク15.8 で置き換える）
+        /// アルバムが消えた画面（係が albumMissing・タスク15.8。中身は albumMissingContent で決める）
+        case albumMissing
+        /// 仮の表示（needsPermission(全写真)。係の決め方では来ない）
         case provisional
     }
 
@@ -191,6 +201,12 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case erase
         /// 「アルバムに入れる写真を確かめる」（候補の確認の画面への入口・要件5.12・タスク15.6。画面は押すと確認の画面へ進む）
         case review
+        /// 「アルバムを作り直す」（アルバムが消えた画面・要件8.8・タスク15.8）
+        case recreate
+        /// 「アルバムに入れた写真」（追加済みの一覧の画面への入口・要件9.1・タスク15.8。画面は押すと一覧の画面へ進む）
+        case addedList
+        /// 「アルバムに入れない写真」（除外の一覧の画面への入口・要件9.11・タスク15.8。画面は押すと一覧の画面へ進む）
+        case excludedList
     }
 
     /// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身（画面はこの順に並べる・タスク15.3・タスク15.4）
@@ -219,6 +235,12 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 失敗すると係は storeUnavailable になって件数の画面ごと消えるので、表示と別に持つ
     @Published private(set) var eraseFailure: SkyAlbumError?
 
+    /// 作り直しの失敗（画面が失敗の窓を出す。nil なら出さない・タスク15.8）。窓に出す失敗だけを持つ（recreateAlert で絞る）
+    @Published private(set) var recreateFailure: SkyAlbumError?
+
+    /// 作り直しの間か（押してから係が返るまで。アルバムが消えた画面のボタンを押せなくする・タスク15.8）
+    @Published private(set) var isRecreating = false
+
     /// 本機能の係
     private let coordinator: SkyAlbumCoordinator
     /// 設定の決まった名前（アルバムがまだ無いとき・係がまだ読んでいないときに使う）
@@ -233,6 +255,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private var awaitingScanStart = false
     /// 開いたときの読みを待つ Task（2 回目の open は、これを返すだけにする）
     private var openTask: Task<Void, Never>?
+    /// 走っている作り直しの Task（作り直しの間の 2 回目は、これを返すだけにする・タスク15.8）
+    private var recreateTask: Task<Void, Never>?
     /// 低電力の切り替えの知らせを読む Task（deinit で止める・タスク15.4）
     private var lowPowerTask: Task<Void, Never>?
     /// 係の購読
@@ -368,7 +392,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         await coordinator.requestPermissionFromExplanation()
     }
 
-    /// 許可の画面・初回の前の画面・件数の画面・スキャン中・記録が読めない画面・仮の表示の「オフにする」（要件3.6・3.7。何も消さない）
+    /// 許可の画面・初回の前の画面・件数の画面・スキャン中・記録が読めない画面・アルバムが消えた画面・仮の表示の「オフにする」
+    /// （要件3.6・3.7。何も消さない）
     func disable() async {
         await coordinator.setEnabled(false)
     }
@@ -415,7 +440,7 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         return coordinator.startScan(kind)
     }
 
-    /// 件数の画面・記録が読めない画面の「記録を消す」（確定の確認の後に呼ぶ・要件3.8・3.9・タスク15.3）
+    /// 件数の画面・記録が読めない画面・アルバムが消えた画面の「記録を消す」（確定の確認の後に呼ぶ・要件3.8・3.9・タスク15.3）
     ///
     /// 前の失敗を下ろしてから係の eraseRecords を呼び、返った失敗を持つ（nil＝消した）。消せたら係は off になり、
     /// 購読で説明の画面に戻る（消去の後は OFF に戻す＝タスク14.5 の利用者の決定）
@@ -429,6 +454,34 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         eraseFailure = nil
     }
 
+    /// アルバムが消えた画面の「アルバムを作り直す」（要件8.8・8.22・タスク15.8）。すぐ戻る
+    ///
+    /// - 作り直しの間なら、走っている Task を返すだけ（二度押しで係を 2 回呼ばない）
+    /// - 印を立て、前の窓を下ろしてから係の recreateAlbum を呼ぶ。返った失敗は recreateAlert で窓に出すものだけに絞って持つ。
+    ///   作れたら、係が状態を今に合わせ（件数の画面）、購読で表示が変わる
+    /// - 係は強く持ち、自分は弱く持つ（画面を閉じても作り直しは終える。写す先が無ければ写さない）
+    /// - Returns: 作り直しの終わりを待つ Task（画面は待たない。テストはこれで終わりを待つ）
+    @discardableResult
+    func recreateAlbum() -> Task<Void, Never> {
+        if let recreateTask {
+            return recreateTask
+        }
+        isRecreating = true
+        recreateFailure = nil
+        let coordinator = coordinator
+        let task = Task { [weak self] in
+            let failure = await coordinator.recreateAlbum()
+            self?.finishRecreate(failure)
+        }
+        recreateTask = task
+        return task
+    }
+
+    /// 作り直しの失敗の窓を閉じた（タスク15.8）
+    func dismissRecreateFailure() {
+        recreateFailure = nil
+    }
+
     // MARK: - 決め方（入出力の無い関数）
 
     /// 画面に出すものを決める
@@ -440,7 +493,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     ///   - awaitingStart: 押した後の印が立っているか（タスク15.4。初回の前・件数の画面のときだけ見る＝ほかの状態には押せる画面が無い）
     /// - Returns: off で読み終えていれば説明、まだなら読み込み中。needsPermission なら許可の画面（全写真なら仮の表示）。
     ///   readyForInitialScan なら初回の前の画面、idle なら件数の画面（どちらも、押した後の印があれば押した後の準備）。
-    ///   scanning ならスキャン中、storeUnavailable なら記録が読めない画面、albumMissing なら仮の表示。off 以外は待たない（問3）
+    ///   scanning ならスキャン中、storeUnavailable なら記録が読めない画面、albumMissing ならアルバムが消えた画面（タスク15.8。
+    ///   最後の回・押した後の印は見ない）。off 以外は待たない（問3）
     static func decideDisplay(
         state: SkyAlbumFeatureState,
         lastScan: SkyScanProgress?,
@@ -453,7 +507,7 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case .off:
             return hasLoaded ? .intro : .loading
         case let .needsPermission(authorization):
-            // 全写真は係の決め方では来ない（来たら、ほかの off 以外と同じ仮の表示にする＝安全側）
+            // 全写真は係の決め方では来ない（来たら仮の表示にする＝安全側。タスク15.8 から、仮の表示はここだけ）
             guard let kind = permissionDisplay(for: authorization) else {
                 return .provisional
             }
@@ -474,8 +528,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case let .scanning(progress):
             return .scanning(progress)
         case .albumMissing:
-            // アルバムが消えたはタスク15.8 で置き換える
-            return .provisional
+            // アルバムが消えた画面（タスク15.8。作り直す前に押せるスキャンの操作は無いので、押した後の印は見ない）
+            return .albumMissing
         case let .storeUnavailable(error):
             return .storeUnavailable(error)
         }
@@ -613,7 +667,9 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     ///   止まった回・組めなかった回は、理由の文を先頭に足す。中断・止まった回は「再開」の案内を最後に足す（タスク15.4）
     /// - 操作：「新しい写真を判定」・「オフにする」・「この端末の判定の記録を消す」（要件5.14・3.6・3.8）。
     ///   中断・止まった回は「新しい写真を判定」を「再開」（その回の種類）に替える（タスク15.4）。
-    ///   まだ確かめていない写真が 1 枚以上なら、どの終わり方でも先頭に「アルバムに入れる写真を確かめる」を足す（タスク15.6・要件5.12）
+    ///   まだ確かめていない写真が 1 枚以上なら、どの終わり方でも先頭に「アルバムに入れる写真を確かめる」を足す（タスク15.6・要件5.12）。
+    ///   追加済み（手でも自動でも）が 1 枚以上なら「アルバムに入れた写真」、除外が 1 枚以上なら「アルバムに入れない写真」を、
+    ///   先頭のスキャンの操作（「新しい写真を判定」か「再開」）の後ろに、この順で足す（タスク15.8・要件9.1・9.11）
     /// - 確定の結果（係の lastApplied）が 1 枚以上なら、行の一番先頭（止まった理由の文より前）に「N枚の写真を…入れました。…」を足す
     ///   （タスク15.7・要件8.20・問3。確認の画面は成功したら閉じるので、結果はここに出す）
     /// - Parameters:
@@ -630,9 +686,45 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         } else {
             []
         }
+        // 追加済み・除外の一覧の入口は、0 枚なら出さない（0 枚の一覧に入らせない・タスク15.8）。
+        // 先頭のスキャンの操作（overviewContentWithoutEntry の操作の先頭は、いつも「新しい写真を判定」か「再開」）の後ろに置く
+        // （目立つボタンを上にまとめ、見る入口 → 止める操作の順にする・Claudeが決めた）
+        let listEntries: [ScanAction] = (counts.added >= 1 ? [.addedList] : []) + (counts.excluded >= 1 ? [.excludedList] : [])
+        var scanActions = content.actions
+        scanActions.insert(contentsOf: listEntries, at: min(1, scanActions.count))
         // 確かめていない写真が無いときは入口を出さない（候補 0 枚の確認の画面に入らせない）
-        let actions = counts.awaitingReview >= 1 ? [.review] + content.actions : content.actions
+        let actions = counts.awaitingReview >= 1 ? [.review] + scanActions : scanActions
         return ScanContent(title: content.title, lines: resultLines + content.lines, actions: actions)
+    }
+
+    /// アルバムが消えた画面の中身を決める（タスク15.8・要件8.8・8.22。画面はこの順に並べるだけ）
+    ///
+    /// 題「「写真」アプリのアルバムが見つかりません」・作り直すと前に入れた写真を確かめ直せることの文。
+    /// 操作は「アルバムを作り直す」・「オフにする」・「この端末の判定の記録を消す」（オフと消去は件数の画面と同じく置く・Claudeが決めた）
+    /// - Returns: 題・行・操作
+    static func albumMissingContent() -> ScanContent {
+        ScanContent(title: .albumMissingTitle, lines: [.text(.albumMissingMessage)], actions: [.recreate, .disable, .erase])
+    }
+
+    /// 作り直しの失敗のうち、窓に出すものを決める（タスク15.8）
+    ///
+    /// 係の recreateInQueue と同じ分け方（default を書かない＝エラーの種類が増えたら、ここが組めなくなる）：
+    /// - 許可の不足・作る口の失敗・取り消し → そのまま（窓に出す。題は createFailedTitle・文は理由の errorKey）
+    /// - 記録に ID が無い（albumMissing＝準備を読み直す合図・失敗ではない）→ nil
+    /// - 記録の読み・書きの失敗など → nil（係が storeUnavailable にし、記録が読めない画面が理由を出す）
+    /// - Parameter error: 係の recreateAlbum の返り値（nil＝作れた・もうあった・OFF で何もしなかった）
+    /// - Returns: 窓に出す失敗（nil なら窓を出さない）
+    static func recreateAlert(for error: SkyAlbumError?) -> SkyAlbumError? {
+        guard let error else {
+            return nil
+        }
+        switch error {
+        case .permissionInsufficient, .createFailed, .cancelled:
+            return error
+        case .albumMissing, .storageFull, .storeUnreadable, .historyUnavailable, .addFailed, .loadFailed, .removeFailed,
+             .saveFailed, .classifierUnavailable:
+            return nil
+        }
     }
 
     /// 件数の画面の、入口を足す前の中身（overviewContent の題・行・操作。タスク15.6 で入口を足すために分けた）
@@ -797,6 +889,14 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private func finishLoading() {
         hasLoaded = true
         redecide()
+    }
+
+    /// 作り直しが返った（窓に出す失敗だけを持ち、印を下ろす・タスク15.8）
+    /// - Parameter failure: 係の recreateAlbum の返り値
+    private func finishRecreate(_ failure: SkyAlbumError?) {
+        recreateFailure = Self.recreateAlert(for: failure)
+        isRecreating = false
+        recreateTask = nil
     }
 
     /// スキャンを始める操作を押した（押した後の印を立てて決め直す・タスク15.4）

@@ -79,6 +79,8 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     func recordReviewChoice(_ choice: SkyReviewChoice, for id: SkyPhotoID) async -> SkyReviewChoiceOutcome
     /// 最後の確定でアルバムに入っている写真の数（タスク15.7）
     var lastApplied: Int? { get }
+    /// 追加済みと除外の一覧の画面に出す写真を読む（タスク15.8）
+    func manageLists() async -> SkyManageReadOutcome
 }
 
 extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {}

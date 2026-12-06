@@ -95,6 +95,18 @@
 //    今の壊した作り（C1〜C24・Z97〜Z100）は P33〜P38 に流さない（流すと 7 項目のたどり直しになり、結果の覚えの確かめに役立たない）。
 //    P33〜P38 の結果の覚え以外の 7 項目は、新しい作りでは赤にならない（どの作りも結果の覚えしか変えない）。
 //    最初の画面が結果の覚えを写すことは、最初の画面の陽性対照（Z123）で見る
+//  - タスク15.8 の一覧を読む口の壊した作り（Z125〜Z132）は B 場面（SkyAlbumCoordinatorApplyTests の B1〜B8。項目は後半の場面と同じ 8 つ）
+//    だけに流す。今の作りは B 場面に流さない。壊していない所は本物と同じ流れ（読み方は候補を読む口の写しと同じ形）
+//  - B 場面の赤の無いマス（64 マス中 47）：B1・B2 の状態・記録・呼び出し・計測・名前・ログの行・最後の回／
+//    B3・B4・B8 の状態・記録・呼び出し・名前・最後の回／B5〜B7 の状態・記録・計測・名前・ログの行・最後の回
+//    （どれも「書かない」か表示・名前・最後の回で、ここを変える作りを置いていない。陽性対照が無いので、検証済みとは言わない）
+//  - タスク15.8 の結果の覚えを消す時機の壊した作り（Z133〜Z135）は、Z105〜Z111 と同じく P 場面の全部（P1〜P41）に流す。
+//    P39〜P41 は、どれも確定の後に、ほかの 2 か所を通らずに 1 か所だけを通る場面（相談役の指摘で決めた）。
+//    Z105 は P39〜P41 の結果の覚えも赤になる。Z106〜Z111 は P39〜P41 で赤にならない（失敗の回・2 回目の確定・スキャン・OFF・消去の手が無い）。
+//    P39〜P41 の結果の覚え以外の 7 項目（21 マス）には、ここを変える作りを置いていない（検証済みとは言わない）。
+//    作り直しで「もうあった」回（覚えを消さない）には場面も作りも無い
+//  - 写しの消す 3 か所：開いたときは markMissing の名前を消す隣（K9 の早い戻りより前＝K の作りは覚えを変えない）、外す・確定の途中は
+//    reportApplyFailure の消えた覚えを立てる所、作り直しは「作った」の分岐（C2 の作りとは分けて置く＝C2 は覚えを変えない）
 //
 
 import Foundation
@@ -1510,16 +1522,16 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
-    // MARK: - 確定の結果の覚え（タスク15.7。P 場面の全部〔P1〜P38〕に流す）
+    // MARK: - 確定の結果の覚え（タスク15.7。P 場面の全部〔P1〜P38、タスク15.8 から P39〜P41 も〕に流す）
 
-    /// 結果の覚えの壊した係を、P 場面の全部（P1〜P32 と P33〜P38）に流した破れ
+    /// 結果の覚えの壊した係を、P 場面の全部（P1〜P32 と P33〜P41）に流した破れ
     @MainActor
     private static func appliedProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
         let script = SkyAlbumCoordinatorApplyScript.self
         return await script.problems(script.allScenes + script.appliedScenes, FlawedCoordinator.maker(flaw))
     }
 
-    /// P1〜P38 の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    /// P1〜P41 の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
     private static func brokenApplied(_ marks: (String, [ApplyItem])...) -> [String] {
         let scenes = SkyAlbumCoordinatorApplyScript.allScenes + SkyAlbumCoordinatorApplyScript.appliedScenes
         var lines: [String] = []
@@ -1536,13 +1548,14 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 Z105（タスク15.7・問3 で利用者が決めた：結果は最初の画面に出す＝係が覚える）：覚えない作りでは赤になる
+    /// （タスク15.8 で足した P39〜P41 も、1 回目の確定の後の覚えが無くて赤になる）
     func testPositiveControlZ105ForgetsAppliedFails() async {
         let problems = await Self.appliedProblems(.forgetsApplied)
         SkyRuleTable.assertFlawCaught(
             problems,
             expected: Self.brokenApplied(
                 ("P33", [.lastApplied]), ("P35", [.lastApplied]), ("P36", [.lastApplied]), ("P37", [.lastApplied]),
-                ("P38", [.lastApplied])
+                ("P38", [.lastApplied]), ("P39", [.lastApplied]), ("P40", [.lastApplied]), ("P41", [.lastApplied])
             ),
             "確定の結果を覚えない作りでは確かめが失敗するはず"
         )
@@ -1593,6 +1606,129 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         let problems = await Self.appliedProblems(.keepsAppliedOnErase)
         SkyRuleTable.assertFlawCaught(
             problems, expected: Self.brokenApplied(("P38", [.lastApplied])), "記録の消去で消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z133（タスク15.8・案で利用者が承認した：アルバムが消えたと分かったら結果の覚えを消す）：
+    /// 開いたときに消えたと分かっても消さない作りでは赤になる（P39 だけ。ほかの 2 か所を通らない場面）
+    func testPositiveControlZ133KeepsAppliedOnOpenMissingFails() async {
+        let problems = await Self.appliedProblems(.keepsAppliedOnOpenMissing)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenApplied(("P39", [.lastApplied])), "開いたときに消えても消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z134（タスク15.8・同じ）：外す・確定の途中で消えたと分かっても消さない作りでは赤になる（P40 だけ）
+    func testPositiveControlZ134KeepsAppliedOnDeliverMissingFails() async {
+        let problems = await Self.appliedProblems(.keepsAppliedOnDeliverMissing)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenApplied(("P40", [.lastApplied])), "外す途中で消えても消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z135（タスク15.8・案で利用者が承認した：作り直したら結果の覚えを消す）：作り直しても消さない作りでは赤になる（P41 だけ）
+    func testPositiveControlZ135KeepsAppliedOnRecreateFails() async {
+        let problems = await Self.appliedProblems(.keepsAppliedOnRecreate)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenApplied(("P41", [.lastApplied])), "作り直しても消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 追加済みと除外の一覧を読む口（タスク15.8。B 場面だけに流す）
+
+    /// タスク15.8 の一覧を読む口の壊した係（Z125〜Z132）を、B 場面の全部に流した破れ
+    @MainActor
+    private static func listProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
+        await SkyAlbumCoordinatorApplyScript.problems(SkyAlbumCoordinatorApplyScript.listReadScenes, FlawedCoordinator.maker(flaw))
+    }
+
+    /// B 場面の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    private static func brokenList(_ marks: (String, [ApplyItem])...) -> [String] {
+        let scenes = SkyAlbumCoordinatorApplyScript.listReadScenes
+        var lines: [String] = []
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in ApplyItem.allCases where items.contains(item) {
+                lines.append(SkyAlbumCoordinatorApplyScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 Z125（案で利用者が承認した：確認の画面と同じ読み方＝消した・非表示にした写真を出さない）：
+    /// ライブラリで絞らない作りでは、並び（B1）と、ライブラリに無い写真（B2）で赤になる
+    func testPositiveControlZ125ListSkipsLibraryFilterFails() async {
+        let problems = await Self.listProblems(.listSkipsLibraryFilter)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenList(("B1", [.returned]), ("B2", [.returned])),
+            "ライブラリで絞らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z126（案で利用者が承認した：新しい順）：記録の順のまま出す作りでは赤になる（B1 だけ。B2 は記録の順とライブラリの順が同じ）
+    func testPositiveControlZ126ListKeepsRecordOrderFails() async {
+        let problems = await Self.listProblems(.listKeepsRecordOrder)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenList(("B1", [.returned])), "一覧を並べ直さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z127（要件9.1：追加済みは手でも自動でも外せる）：自動で加えた写真を一覧に入れない作りでは赤になる
+    /// （自動で加えた写真がライブラリにある B1・B2）
+    func testPositiveControlZ127ListDropsAutoAddedFails() async {
+        let problems = await Self.listProblems(.listDropsAutoAdded)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenList(("B1", [.returned]), ("B2", [.returned])),
+            "自動で加えた写真を入れない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z128（14.5 の決まり：受け身の読みは送らない）：一覧が読めないときに送る作りでは赤になる
+    /// （状態の行・記録の全部・写真の並びが読めない B3・B4・B8）
+    func testPositiveControlZ128ListSendsReadErrorFails() async {
+        let problems = await Self.listProblems(.listSendsReadError)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenList(("B3", [.events, .lines]), ("B4", [.events, .lines]), ("B8", [.events, .lines])),
+            "読めないときに送る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z129（要件3.6）：OFF の間も一覧を読む作りでは赤になる
+    func testPositiveControlZ129ListsWhileOffFails() async {
+        let problems = await Self.listProblems(.listsWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenList(("B5", [.calls, .returned])), "OFF の間も読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z130（要件4.4：全写真でなければ写真の並びを読まない）：許可を見ずに写真の並びを読む作りでは赤になる
+    func testPositiveControlZ130ListsWithoutPermissionFails() async {
+        let problems = await Self.listProblems(.listsWithoutPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenList(("B6", [.calls])), "許可を見ずに読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z131（案で利用者が承認した：候補を読む口と同じく、スキャン中は列に並べない）：スキャン中の読みも列に並べる作りでは、
+    /// スキャンの後に読むので赤になる
+    func testPositiveControlZ131QueuesListDuringScanFails() async {
+        let problems = await Self.listProblems(.queuesListDuringScan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenList(("B7", [.calls, .returned])), "スキャン中の読みも並べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z132（画面は返り値で理由の文を出す）：読めなかった理由を返さない作りでは赤になる（理由のある B3・B4・B6・B8）
+    func testPositiveControlZ132ListReturnsNilReasonFails() async {
+        let problems = await Self.listProblems(.listReturnsNilReason)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenList(("B3", [.returned]), ("B4", [.returned]), ("B6", [.returned]), ("B8", [.returned])),
+            "読めなかった理由を返さない作りでは確かめが失敗するはず"
         )
     }
 
@@ -2849,13 +2985,37 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case keepsAppliedOnDisable
         /// Z111：記録を消せたときに消さない
         case keepsAppliedOnErase
+        // ここからタスク15.8 の一覧を読む口（B 場面だけに流す）
+        /// Z125：一覧をライブラリで絞らない（写真の並びは読むが使わず、記録の全部から記録の順＝識別子の順で出す）
+        case listSkipsLibraryFilter
+        /// Z126：一覧を並べ直さない（ライブラリにある記録だけ残すが、記録の順＝識別子の順のまま）
+        case listKeepsRecordOrder
+        /// Z127：自動で加えた写真を追加済みの一覧に入れない
+        case listDropsAutoAdded
+        /// Z128：一覧が読めないとき（状態の行・写真の並び・記録の全部）も sky_album_error とログの行を送る（受け身の読みなのに）
+        case listSendsReadError
+        /// Z129：一覧を読むときに OFF かを見ない
+        case listsWhileOff
+        /// Z130：一覧を読むときに全写真の許可かを見ずに写真の並びを読む（投げたら本物と同じく表示を今に合わせて理由を返す）
+        case listsWithoutPermission
+        /// Z131：スキャン中の一覧の読みも列に並べる
+        case queuesListDuringScan
+        /// Z132：一覧を読めなかった理由を返さない（notRead(nil) にする）
+        case listReturnsNilReason
+        // ここからタスク15.8 の結果の覚えを消す時機（P 場面の全部〔P1〜P41〕に流す）
+        /// Z133：開いたときにアルバムが消えたと分かっても、結果の覚えを消さない
+        case keepsAppliedOnOpenMissing
+        /// Z134：外す・確定の途中でアルバムが消えたと分かっても、結果の覚えを消さない
+        case keepsAppliedOnDeliverMissing
+        /// Z135：作り直して新しいアルバムを作っても、結果の覚えを消さない
+        case keepsAppliedOnRecreate
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
     private(set) var lastScan: SkyScanProgress?
     /// 写真アプリでの今の名前（タスク14.4。本物と同じく、読めたとき・作り直したときに入れ、消えたときに nil）
     private(set) var albumTitle: String?
-    /// 最後の確定でアルバムに入っている写真の数（タスク15.7。本物と同じ時機に入れ・消す。Z105〜Z111 だけが変える）
+    /// 最後の確定でアルバムに入っている写真の数（タスク15.7。本物と同じ時機に入れ・消す。Z105〜Z111・Z133〜Z135 だけが変える）
     private(set) var lastApplied: Int?
 
     private let flaw: Flaw
@@ -3647,6 +3807,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
     /// 消えたと分かったとき（本物：覚えて名前を消し、表示を今に合わせる。K9・K20 だけが変える）
     private func markMissing(_ recordedID: SkyAlbumID?, stored: SkyAlbumStoreState) async {
         albumTitle = nil
+        if flaw != .keepsAppliedOnOpenMissing {
+            // 本物と同じく、確定の結果の覚えも消す（タスク15.8。Z133 は消さない。K9 の早い戻りより前に置く＝K の作りは覚えを変えない）
+            lastApplied = nil
+        }
         if flaw == .forgetsMissing {
             // 覚えずに、この場だけ albumMissing を出す
             do {
@@ -3790,6 +3954,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             // 本物と同じく、記録と違う ID が返ったら覚える（タスク14.5。C2 は覚えない）
             if snapshot.id != stored.albumID, flaw != .skipsCreatedMemoryOnRecreate {
                 unannouncedCreatedAlbumID = snapshot.id
+            }
+            // 本物と同じく、作ったら確定の結果の覚えも消す（タスク15.8。Z135 は消さない。C2 の作りとは分けて置く＝C2 は覚えを変えない）
+            if snapshot.id != stored.albumID, flaw != .keepsAppliedOnRecreate {
+                lastApplied = nil
             }
             if flaw != .skipsAlbumTitle {
                 albumTitle = snapshot.title
@@ -4137,6 +4305,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
                     missingAlbumID = albumID
                 }
                 albumTitle = nil
+                if flaw != .keepsAppliedOnDeliverMissing {
+                    // 本物と同じく、確定の結果の覚えも消す（タスク15.8。Z134 は消さない）
+                    lastApplied = nil
+                }
             }
             await refresh(stored: readState())
             sendError(failure, count: count)
@@ -4493,6 +4665,104 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             sky: review.sky.map { SkyReviewCandidate(id: $0.id, choice: $0.reviewChoice) },
             hold: review.hold.map { SkyReviewCandidate(id: $0.id, choice: $0.reviewChoice) }
         )
+    }
+
+    // MARK: 追加済みと除外の一覧（タスク15.8。壊していない所は本物と同じ流れ）
+
+    func manageLists() async -> SkyManageReadOutcome {
+        // 本物と同じく、スキャン中は列に並べずにすぐ返す（Z131 は並べる）
+        if flaw != .queuesListDuringScan {
+            guard !scanInFlight else {
+                return .notRead(nil)
+            }
+        }
+        let result = await enqueueReturning {
+            await self.readManageInQueue()
+        }
+        // Z132：読めなかった理由を返さない
+        if flaw == .listReturnsNilReason, case .notRead = result {
+            return .notRead(nil)
+        }
+        return result
+    }
+
+    /// 本物と同じ、一覧を読む本体（Z125〜Z130 だけが変える）
+    private func readManageInQueue() async -> SkyManageReadOutcome {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            state = .storeUnavailable(error)
+            // Z128：受け身の読みなのに送る
+            if flaw == .listSendsReadError {
+                sendError(error)
+            }
+            return .notRead(error)
+        }
+        if flaw != .listsWhileOff {
+            guard stored.settings.isEnabled else {
+                await refresh(stored: .success(stored))
+                return .notRead(nil)
+            }
+        }
+        if flaw != .listsWithoutPermission {
+            let authorization = permission.currentStatus()
+            guard authorization == .authorized else {
+                await refresh(stored: .success(stored))
+                return .notRead(.permissionInsufficient(authorization))
+            }
+        }
+        let library: [SkyPhotoID]
+        do {
+            library = try await reader.scanTargets(scope: scope)
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .loadFailed(.other)
+            await refresh(stored: .success(stored))
+            if flaw == .listSendsReadError {
+                sendError(failure)
+            }
+            return .notRead(failure)
+        }
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .storeUnreadable
+            state = .storeUnavailable(failure)
+            if flaw == .listSendsReadError {
+                sendError(failure)
+            }
+            return .notRead(failure)
+        }
+        let inLibrary = Set(library)
+        let ordered: [SkyPhotoRecord] = switch flaw {
+        case .listSkipsLibraryFilter:
+            // Z125：ライブラリで絞らない（記録の全部を、記録の順のまま）
+            records
+        case .listKeepsRecordOrder:
+            // Z126：ライブラリにある記録だけ残すが、記録の順のまま
+            records.filter { inLibrary.contains($0.id) }
+        default:
+            library.compactMap { id in records.last { $0.id == id } }
+        }
+        var added: [SkyPhotoID] = []
+        var excluded: [SkyPhotoID] = []
+        for record in ordered {
+            switch record.membership {
+            case let .added(automatically):
+                // Z127：自動で加えた写真を入れない
+                if !(automatically && flaw == .listDropsAutoAdded) {
+                    added.append(record.id)
+                }
+            case .excluded:
+                excluded.append(record.id)
+            case .none:
+                break
+            }
+        }
+        await refresh(stored: .success(stored))
+        return .read(added: added, excluded: excluded)
     }
 
     /// 本物と同じ、1 枚の選択を書く本体（Z73・Z75〜Z78・Z80〜Z82 だけが変える。本物の saveChoices と同じ書き方を、ここに写した）

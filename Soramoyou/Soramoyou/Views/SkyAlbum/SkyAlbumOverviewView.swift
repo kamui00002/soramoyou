@@ -2,11 +2,18 @@
 //  SkyAlbumOverviewView.swift ⭐️
 //  Soramoyou
 //
-//  空写真の自動アルバムの初回の前の画面・件数の画面・スキャン中・記録が読めない画面（Kiro sky-photo-auto-album タスク15.3・
-//  タスク15.4・要件3.6・3.8・3.9・4.5・5.1・5.4〜5.6・5.8・5.12・5.14・6.4・12.4・12.5・12.7）
+//  空写真の自動アルバムの初回の前の画面・件数の画面・スキャン中・記録が読めない画面・アルバムが消えた画面
+//  （Kiro sky-photo-auto-album タスク15.3・タスク15.4・タスク15.8・要件3.6・3.8・3.9・4.5・5.1・5.4〜5.6・5.8・5.12・5.14・6.4・
+//  8.8・8.22・9.1・9.11・12.4・12.5・12.7）
 //
-//  - 係が readyForInitialScan（初回の前）・idle（初回済み）・scanning（スキャン中）・storeUnavailable（記録が読めない）の
-//    ときに、最初の画面（SkyAlbumHomeView）から出す（スキャン中と記録が読めない画面はタスク15.4 で足した）
+//  - 係が readyForInitialScan（初回の前）・idle（初回済み）・scanning（スキャン中）・storeUnavailable（記録が読めない）・
+//    albumMissing（アルバムが消えた）のときに、最初の画面（SkyAlbumHomeView）から出す（スキャン中と記録が読めない画面は
+//    タスク15.4、アルバムが消えた画面はタスク15.8 で足した）
+//  - 「アルバムを作り直す」は呼び手に返す（ViewModel が係を呼ぶ・タスク15.8）。作り直しの間は、呼び手が actionsDisabled を立てて
+//    全部の操作を押せなくする（アルバムが消えた画面だけが渡す。ほかの画面は既定の false）。見た目は目立つボタン（Claudeが決めた）
+//  - 「アルバムに入れた写真」・「アルバムに入れない写真」は、追加済み・除外の一覧の画面（SkyAlbumManageView）へ進む
+//    NavigationLink にする（タスク15.8。確認の画面への入口と同じ形＝呼び手に返さない・行き先の init は係に触らない）。
+//    見た目は普通のボタン（Claudeが決めた）
 //  - 何を出すか（題・並べる行・操作）は、ViewModel の readyContent・overviewContent・scanningContent・storeUnavailableContent で
 //    決める。この画面は、返った中身を順に並べるだけ（どの件数・理由・注を出すかを、件数の表のテストと陽性対照で確かめられるようにするため）
 //  - 「写真をスキャン」・「新しい写真を判定」・「中断」・「再開」・「オフにする」は呼び手に返す（ViewModel が係を呼ぶ）。
@@ -26,11 +33,12 @@
 
 import SwiftUI
 
-/// 空写真の自動アルバムの初回の前の画面・件数の画面・スキャン中・記録が読めない画面（タスク15.3・タスク15.4）
+/// 空写真の自動アルバムの初回の前の画面・件数の画面・スキャン中・記録が読めない画面・アルバムが消えた画面（タスク15.3・タスク15.4・
+/// タスク15.8）
 struct SkyAlbumOverviewView: View {
     // MARK: - Properties
 
-    /// 出す中身（ViewModel の readyContent・overviewContent・scanningContent・storeUnavailableContent が決めたもの）
+    /// 出す中身（ViewModel の readyContent・overviewContent・scanningContent・storeUnavailableContent・albumMissingContent が決めたもの）
     let content: SkyAlbumHomeViewModel.ScanContent
     /// 名前の文に渡すアルバムの名前（係の今の名前、無ければ設定の決まった名前＝SkyAlbumHomeViewModel.albumName）
     let albumName: String
@@ -46,6 +54,10 @@ struct SkyAlbumOverviewView: View {
     let onDisable: () -> Void
     /// 確定の確認で「記録を消す」を押したとき
     let onErase: () -> Void
+    /// 「アルバムを作り直す」を押したとき（タスク15.8。既定値を付けない＝渡し忘れると組めなくなる）
+    let onRecreate: () -> Void
+    /// 全部の操作を押せなくするか（作り直しの間・タスク15.8。アルバムが消えた画面だけが渡す）
+    var actionsDisabled = false
 
     /// 記録の消去の確定の確認を出しているか
     @State private var confirmingErase = false
@@ -72,10 +84,11 @@ struct SkyAlbumOverviewView: View {
                     }
                 }
 
-                // 操作（中身の順に）
+                // 操作（中身の順に。作り直しの間は全部押せない＝タスク15.8）
                 ForEach(content.actions, id: \.self) { action in
                     actionButton(action)
                 }
+                .disabled(actionsDisabled)
             }
             .padding()
         }
@@ -132,13 +145,18 @@ struct SkyAlbumOverviewView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// 操作のボタン（「記録を消す」だけは、確定の確認をそのボタンに付ける。「アルバムに入れる写真を確かめる」は確認の画面への入口）
+    /// 操作のボタン（「記録を消す」だけは、確定の確認をそのボタンに付ける。「アルバムに入れる写真を確かめる」は確認の画面への入口、
+    /// 「アルバムに入れた写真」・「アルバムに入れない写真」は一覧の画面への入口＝タスク15.8）
     @ViewBuilder
     private func actionButton(_ action: SkyAlbumHomeViewModel.ScanAction) -> some View {
         if action == .erase {
             eraseButton
         } else if action == .review {
             reviewLink
+        } else if action == .addedList {
+            manageLink(.added, action: action)
+        } else if action == .excludedList {
+            manageLink(.excluded, action: action)
         } else {
             let button = Button {
                 perform(action)
@@ -184,6 +202,18 @@ struct SkyAlbumOverviewView: View {
         .buttonStyle(.borderedProminent)
     }
 
+    /// 「アルバムに入れた写真」・「アルバムに入れない写真」（追加済み・除外の一覧の画面への入口・タスク15.8）
+    /// - Parameters:
+    ///   - kind: 一覧の種類
+    ///   - action: ボタンの文を引く操作（addedList か excludedList）
+    private func manageLink(_ kind: SkyAlbumManageViewModel.Kind, action: SkyAlbumHomeViewModel.ScanAction) -> some View {
+        // 行き先の画面の init は係に触らない（ViewModel は行き先の画面が出たときに作る）
+        NavigationLink(destination: SkyAlbumManageView(kind: kind)) {
+            buttonLabel(action)
+        }
+        .buttonStyle(.bordered)
+    }
+
     /// ボタンの文
     private func buttonLabel(_ action: SkyAlbumHomeViewModel.ScanAction) -> some View {
         Text(Self.title(of: action))
@@ -226,19 +256,21 @@ struct SkyAlbumOverviewView: View {
         case .erase:
             // すぐ消さず、確定の確認を出す（消すのは確認の「記録を消す」から）
             confirmingErase = true
-        case .review:
-            // 入口は NavigationLink（reviewLink）なので、ボタンとしては来ない
+        case .review, .addedList, .excludedList:
+            // 入口は NavigationLink（reviewLink・manageLink）なので、ボタンとしては来ない
             break
+        case .recreate:
+            onRecreate()
         }
     }
 
-    /// 目立つボタンにするか（スキャンを始める 3 つと、候補の確認への入口）
+    /// 目立つボタンにするか（スキャンを始める 3 つと、候補の確認への入口と、作り直し）
     private static func isPrimary(_ action: SkyAlbumHomeViewModel.ScanAction) -> Bool {
         // default を書かない（操作が増えたら、ここが組めなくなる）
         switch action {
-        case .scan, .newPhotos, .resume, .review:
+        case .scan, .newPhotos, .resume, .review, .recreate:
             true
-        case .pause, .disable, .erase:
+        case .pause, .disable, .erase, .addedList, .excludedList:
             false
         }
     }
@@ -261,6 +293,12 @@ struct SkyAlbumOverviewView: View {
             SkyAlbumCopy.text(.eraseRecordsButton)
         case .review:
             SkyAlbumCopy.text(.reviewTitle)
+        case .recreate:
+            SkyAlbumCopy.text(.recreateButton)
+        case .addedList:
+            SkyAlbumCopy.text(.addedListTitle)
+        case .excludedList:
+            SkyAlbumCopy.text(.excludedListTitle)
         }
     }
 }

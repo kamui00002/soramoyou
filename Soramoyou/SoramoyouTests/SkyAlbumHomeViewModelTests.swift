@@ -3,8 +3,9 @@
 //  SoramoyouTests
 //
 //  空写真の自動アルバムの最初の画面の状態（SkyAlbumHomeViewModel）のテスト（Kiro sky-photo-auto-album タスク15.1 の後半・
-//  タスク15.2・タスク15.3・タスク15.4・要件3.2・3.3・3.5・3.6・3.8・3.9・4.1・4.2・4.4・4.5・4.6・4.7・4.9・4.10・4.12・5.1・
-//  5.4〜5.6・5.8・5.12・5.14・6.4・12.4・12.5・12.7・2026-12-04 の問2・問3・2026-12-05 の問1〜問3・2026-12-05 夜の問1・問2）
+//  タスク15.2・タスク15.3・タスク15.4・タスク15.8・要件3.2・3.3・3.5・3.6・3.8・3.9・4.1・4.2・4.4・4.5・4.6・4.7・4.9・4.10・4.12・5.1・
+//  5.4〜5.6・5.8・5.12・5.14・6.4・8.8・8.22・9.1・9.11・12.4・12.5・12.7・2026-12-04 の問2・問3・2026-12-05 の問1〜問3・
+//  2026-12-05 夜の問1・問2）
 //
 //  - 台本は N 場面（N1〜N24。N7〜N14 はタスク15.2 で足し、N2 の期待を理由の画面に直した。N15〜N20 はタスク15.3 で足し、
 //    N3〜N7 の期待を初回の前の画面・件数の画面に直した。N21〜N24 はタスク15.4 で足し、表示の形〔終わり方・低電力〕と
@@ -43,7 +44,8 @@
 //  - 限り：画面（SwiftUI の body）・説明の並び・設定画面の区画・「設定アプリを開く」で設定アプリが開くか・OS の許可の画面・
 //    記録の消去の確定の確認の窓・消去の失敗の窓・本物の OS の低電力の知らせは、このテストでは流れない（シミュレーターで見る）。
 //    off 以外の状態のうち、場面で通すのは idle・needsPermission（未決定・限定・拒否・制限）・readyForInitialScan・scanning・
-//    storeUnavailable（N19＝記録を消せなかった・N23＝記録が読めない）だけ（albumMissing は場面では流していない＝D9 の表だけ）。
+//    storeUnavailable（N19＝記録を消せなかった・N23＝記録が読めない）だけ（albumMissing はタスク15.8 の N26〜N28 で流す。
+//    今の N 場面の並びには入れていない）。
 //    needsPermission(全写真) は係が出さないので、P5 の表だけで見る（場面では流れない）。
 //    止まった回（D6・D7・D12）・組めなかった回（D2・D15）・温度の一時停止・空き容量の不足・許可の低下で止まった回は、
 //    場面では流していない（表だけ）。中断した回は N21・N22 で流す
@@ -53,6 +55,20 @@
 //    H21〜H23（appliedRows）。どちらも今の並びには入れない（今の壊した作りを流さないため）。結果の覚えが消える時機は係（P33〜P38）で見る。
 //    最初の画面が作ったときに係の結果の覚えを写すこと（確認の画面から戻った後・入り直した後に結果の文が出るかはここで決まる）と、
 //    消えたことを写すことには、場面も陽性対照も無い（検証済みとは言わない）
+//  - タスク15.8 で足したこと（どれも Claudeが決めた）：
+//    - D9 の期待を、仮の表示からアルバムが消えた画面に直した（最後の回・押した後の印は見ない）
+//    - H21・H22 の操作の期待に、追加済みの一覧への入口を足した（追加済みが 1 枚以上。先頭のスキャンの操作の後ろ）
+//    - 一覧への入口とアルバムが消えた画面の中身の H 行 H24〜H28（manageRows）。入口は追加済み・除外がそれぞれ 1 枚以上のときだけ、
+//      先頭のスキャンの操作（「新しい写真を判定」か「再開」）の後ろに、追加済み → 除外の順で出す
+//    - 作り直しの窓の表 A1〜A8（SkyAlbumHomeRecreateTable）：係の recreateAlbum の返り値のうち、窓に出すもの
+//      （許可の不足・作る口の失敗・取り消しだけ）
+//    - アルバムが消えた場面 N26〜N28（missingScenes）：記録に ID（a01）がある ON の端末で、a01 を写真アプリで作ってから消した形で開く。
+//      偽物はアルバムの番号を続きで振るので、作り直すと a02 になり、係の「作った」の分岐（記録と違う ID）を通る
+//      （作らずに消えた形にすると、作り直しで記録と同じ a01 ができ、その分岐を通らない）。
+//      項目に「作り直しの窓」を足した。この項目は今の N 場面でも比べる（今の場面は作り直さないので、nil どうしの比べ＝確かめになっていない）
+//    - 新しい並び（manageRows・A 行・missingScenes）は、今の並びに入れない（今の壊した作りを流さないため。陽性対照の慣例）
+//    - 限り：作り直しの間にボタンを押せないこと（isRecreating）・窓を閉じること（dismissRecreateFailure）・入口を押した後の画面の
+//      移り変わりは、このテストでは流れない（シミュレーターで見る）
 //
 
 import Foundation
@@ -94,6 +110,11 @@ protocol SkyAlbumHomeModelUnderTest: AnyObject {
     func resume(_ kind: SkyScanKind) -> Task<Void, Never>
     /// 係の最後の確定でアルバムに入っている写真の数（タスク15.7）
     var lastApplied: Int? { get }
+    /// 作り直しの失敗の窓に出す失敗（タスク15.8。nil なら窓を出さない）
+    var recreateFailure: SkyAlbumError? { get }
+    /// 「アルバムを作り直す」（タスク15.8。作り直しの間の 2 回目は、走っている Task を返すだけ）
+    @discardableResult
+    func recreateAlbum() -> Task<Void, Never>
 }
 
 extension SkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {}
@@ -141,6 +162,11 @@ enum SkyAlbumHomeAction: Equatable {
     case lowPower(Bool)
     /// 流し手が係の apply([:]) を直に呼ぶ（確認の画面で確定した形・タスク15.7。返るまで待つ）
     case applyAll
+    /// 「アルバムを作り直す」（タスク15.8。返った Task の終わりまで待つ）
+    case recreate
+    /// 「アルバムを作り直す」を、主スレッドを手放さずに続けて 2 回押す（タスク15.8。二度押し。返った 2 つの Task の終わりまで待つ。
+    /// 間で待つと 1 回目が終わって印が下り、本物でも係を 2 回呼ぶので、間に await を挟まない）
+    case recreateTwice
 }
 
 /// N 場面で見る項目（破れの文に出す名前）
@@ -158,6 +184,8 @@ enum SkyAlbumHomeItem: String, CaseIterable {
     case eraseFailure = "消去の失敗"
     /// 場面の後の ViewModel の確定の結果（結果の覚えの場面だけで見る・タスク15.7）
     case lastApplied = "結果の覚え"
+    /// 場面の後の作り直しの失敗の窓（タスク15.8。どの場面でも見る。作り直さない場面は nil どうしの比べ）
+    case recreateFailure = "作り直しの窓"
 }
 
 /// N 場面の結果（と期待）
@@ -187,6 +215,8 @@ struct SkyAlbumHomeOutcome: Equatable {
     var midScan: SkyAlbumHomeViewModel.Display?
     /// 場面の後の ViewModel の確定の結果（タスク15.7。既定は無し。結果の覚えの場面だけで見る）
     var lastApplied: Int?
+    /// 場面の後の作り直しの失敗の窓（タスク15.8。既定は無し）
+    var recreateFailure: SkyAlbumError?
 }
 
 /// N 場面の 1 つ
@@ -217,6 +247,11 @@ struct SkyAlbumHomeScene {
     var lowPowerAtStart = false
     /// 真なら、結果の覚えの項目も見る（結果の覚えの場面だけ・タスク15.7。今の N 場面は変わらない）
     var checksLastApplied = false
+    /// 真なら、albumTitle の名前でアルバム（a01）を写真アプリで作ってから消す（既定は消さない・タスク15.8。albumTitle が nil なら何もしない）。
+    /// 偽物はアルバムの番号を続きで振るので、作り直すと a02 になる（係の「作った」の分岐＝記録と違う ID を通す）
+    var albumDeleted = false
+    /// 真なら、偽物の写真ライブラリのアルバムを作る口が断る（createFailed(other)・既定は断らない・タスク15.8）
+    var createFails = false
     let expected: SkyAlbumHomeOutcome
 
     /// 破れの文に出す名前
@@ -551,6 +586,48 @@ enum SkyAlbumHomeScript {
         ),
     ]
 
+    /// アルバムが消えた場面（N26〜N28・タスク15.8）。今の N 場面の並び（allScenes）には入れない（今の壊した作りを流さないため）。
+    /// どれも、記録に ID（a01）がある ON・全写真・初回スキャン済みの端末で、a01 を写真アプリで作ってから消した形で開く
+    /// （開いたときの比べで消えたと分かり、アルバムを 1 回読む。記録は無いので件数は全部 0。名前は、開く前に消したので
+    /// 写真アプリでの名前を読まず、設定の決まった名前）。どれも Claudeが決めた
+    static let missingScenes: [SkyAlbumHomeScene] = [
+        // N26（要件8.8・8.22）開くとアルバムが消えた画面、「アルバムを作り直す」で作り直すと件数の画面（記録が無いので全部 0・
+        //   最後の回が無いので終わった印なし）。窓は出さない。アルバムは開いたときに 1 回・作り直しで記録の ID（a01）を 1 回読み、
+        //   無いので a02 を作る（係の「作った」の分岐）。名前は作ったアルバムの名前＝設定の決まった名前
+        SkyAlbumHomeScene(
+            code: "N26", title: "消えたアルバムを作り直す", authorization: .authorized, storeState: OpenScript.onState,
+            albumTitle: decidedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.recreate],
+            albumDeleted: true,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .albumMissing,
+                afterActions: [.overview(.zero, ending: nil)], albumName: decidedTitle, albumReads: 2, permissionRequests: 0
+            )
+        ),
+        // N27（要件8.9）「アルバムを作り直す」を続けて 2 回押す：係の作り直しは 1 回だけ（アルバムを読んだ回数で見る。
+        //   2 回呼ぶと、2 回目は作った a02 を読むので 3 回になる）。表示と窓は N26 と同じ
+        SkyAlbumHomeScene(
+            code: "N27", title: "作り直しを続けて 2 回押す", authorization: .authorized, storeState: OpenScript.onState,
+            albumTitle: decidedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.recreateTwice],
+            albumDeleted: true,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .albumMissing,
+                afterActions: [.overview(.zero, ending: nil)], albumName: decidedTitle, albumReads: 2, permissionRequests: 0
+            )
+        ),
+        // N28（要件8.9）作る口が断る：係はアルバムが消えた状態のまま（表示はアルバムが消えた画面のまま）で、作り直しの窓に
+        //   作る口の失敗（createFailed(other)）を出す。アルバムを読むのは N26 と同じ 2 回（作る前の読み）
+        SkyAlbumHomeScene(
+            code: "N28", title: "作る口が断る", authorization: .authorized, storeState: OpenScript.onState,
+            albumTitle: decidedTitle, preparation: .none, holdsAlbumRead: false, opens: 1, actions: [.recreate],
+            albumDeleted: true, createFails: true,
+            expected: SkyAlbumHomeOutcome(
+                premise: true, atOpen: .loading, midRead: nil, afterLoad: .albumMissing,
+                afterActions: [.albumMissing], albumName: decidedTitle, albumReads: 2, permissionRequests: 0,
+                recreateFailure: .createFailed(.other)
+            )
+        ),
+    ]
+
     /// 場面を順に流し、期待と違った項目の破れを、場面の順・項目の順に返す（空なら守れている）
     @MainActor
     static func problems(_ scenes: [SkyAlbumHomeScene], _ make: SkyAlbumHomeModelFactory) async -> [String] {
@@ -572,6 +649,7 @@ enum SkyAlbumHomeScript {
                 case .permissionRequests: outcome.permissionRequests != expected.permissionRequests
                 case .eraseFailure: outcome.eraseFailure != expected.eraseFailure
                 case .lastApplied: scene.checksLastApplied && outcome.lastApplied != expected.lastApplied
+                case .recreateFailure: outcome.recreateFailure != expected.recreateFailure
                 }
                 if differs {
                     found.append(line(scene, item))
@@ -593,7 +671,17 @@ enum SkyAlbumHomeScript {
         library.requestResult = scene.requestResult
         if let title = scene.albumTitle {
             // 最初に作るアルバムは a01（見本の状態の行のアルバムの ID と同じ）
-            library.makeAlbum(titled: title)
+            let made = library.makeAlbum(titled: title)
+            if scene.albumDeleted {
+                // 写真アプリで消した形（タスク15.8。番号は続きで振られるので、次に作るアルバムは a02 になる）
+                library.deleteAlbum(made)
+            }
+        }
+        if scene.createFails {
+            // アルバムを作る口が断る（タスク15.8。写真アプリの操作として作った上のアルバムには効かない）
+            var failures = library.failures
+            failures.createAlbum = .other
+            library.failures = failures
         }
         let store = FakeSkyRecordStore(state: scene.storeState)
         // 記録を消すときに投げるエラー（タスク15.3。開く・スキャンには効かない）
@@ -742,6 +830,16 @@ enum SkyAlbumHomeScript {
             case .applyAll:
                 // 確認の画面で確定した形（流し手が係を直に呼ぶ・タスク15.7）
                 _ = await coordinator.apply([:])
+            case .recreate:
+                // アルバムが消えた画面の「アルバムを作り直す」（タスク15.8）
+                let task = model.recreateAlbum()
+                await SkyAlbumCoordinatorScanScript.wait(task, upTo: Script.streamTimeoutSeconds)
+            case .recreateTwice:
+                // 二度押し（タスク15.8）。2 回目は主スレッドを手放さずに続けて押す（間で待つと 1 回目が終わり、本物でも係を 2 回呼ぶ）
+                let first = model.recreateAlbum()
+                let second = model.recreateAlbum()
+                await SkyAlbumCoordinatorScanScript.wait(first, upTo: Script.streamTimeoutSeconds)
+                await SkyAlbumCoordinatorScanScript.wait(second, upTo: Script.streamTimeoutSeconds)
             }
             afterActions.append(model.display)
         }
@@ -764,7 +862,8 @@ enum SkyAlbumHomeScript {
             eraseFailure: model.eraseFailure,
             atPress: atPress,
             midScan: midScan,
-            lastApplied: model.lastApplied
+            lastApplied: model.lastApplied,
+            recreateFailure: model.recreateFailure
         )
     }
 
@@ -983,7 +1082,8 @@ enum SkyAlbumHomePermissionTable {
 
 // MARK: - 件数の表（タスク15.3・タスク15.4）
 
-/// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身の決め方に渡すもの
+/// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面・アルバムが消えた画面の中身の決め方に渡すもの
+/// （アルバムが消えた画面はタスク15.8）
 enum SkyAlbumHomeScanInput: Equatable {
     /// 初回の前の画面（readyContent に最後の回の終わり方と低電力を渡す）
     case ready(ending: SkyAlbumHomeViewModel.ScanEnding?, lowPower: Bool)
@@ -993,9 +1093,11 @@ enum SkyAlbumHomeScanInput: Equatable {
     case scanning(SkyScanProgress)
     /// 記録が読めない画面（storeUnavailableContent に理由を渡す・タスク15.4）
     case storeUnavailable(SkyAlbumError)
+    /// アルバムが消えた画面（albumMissingContent は何も受け取らない・タスク15.8）
+    case albumMissing
 }
 
-/// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身の決め方の形
+/// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面・アルバムが消えた画面の中身の決め方の形（アルバムが消えた画面はタスク15.8）
 typealias SkyAlbumHomeScanContentDecider = @MainActor (_ input: SkyAlbumHomeScanInput)
     -> SkyAlbumHomeViewModel.ScanContent
 
@@ -1017,7 +1119,7 @@ struct SkyAlbumHomeOverviewDisplayRow {
     }
 }
 
-/// H 行：初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身
+/// H 行：初回の前の画面・件数の画面・スキャン中・記録が読めない画面・アルバムが消えた画面の中身（アルバムが消えた画面はタスク15.8）
 struct SkyAlbumHomeOverviewContentRow {
     let code: String
     let title: String
@@ -1048,6 +1150,8 @@ enum SkyAlbumHomeOverviewTable {
             SkyAlbumHomeViewModel.scanningContent(progress)
         case let .storeUnavailable(error):
             SkyAlbumHomeViewModel.storeUnavailableContent(error)
+        case .albumMissing:
+            SkyAlbumHomeViewModel.albumMissingContent()
         }
     }
 
@@ -1116,10 +1220,11 @@ enum SkyAlbumHomeOverviewTable {
             code: "D8", title: "スキャン中", state: .scanning(lastScan(.newPhotos, .running)), lastScan: nil,
             expected: .scanning(lastScan(.newPhotos, .running))
         ),
-        // D9（タスク15.8 で置き換える）アルバムが消えた（最後の回は回し終えた）→ 仮の表示（終わった印で件数の画面にしない）
+        // D9（要件8.8・タスク15.8 で期待を直した）アルバムが消えた（最後の回は回し終えた）→ アルバムが消えた画面
+        // （終わった印で件数の画面にしない。最後の回は見ない）
         SkyAlbumHomeOverviewDisplayRow(
             code: "D9", title: "アルバムが消えた・回し終えた", state: .albumMissing(someCounts),
-            lastScan: lastScan(.newPhotos, .completed), expected: .provisional
+            lastScan: lastScan(.newPhotos, .completed), expected: .albumMissing
         ),
         // D10（タスク15.4 で期待を直した）記録が読めない → 記録が読めない画面（理由をそのまま）
         SkyAlbumHomeOverviewDisplayRow(
@@ -1450,7 +1555,8 @@ enum SkyAlbumHomeOverviewTable {
     /// 確定の結果の行の H 行（H21〜H23・タスク15.7）。結果の文（数とアルバムの名前を含む文）は、行の一番先頭（止まった理由の文より前）。
     /// 今の H 行の並び（contentRows）には入れない（今の壊した作りを流さないため）
     static let appliedRows: [SkyAlbumHomeOverviewContentRow] = [
-        // H21 結果あり・終わった印なし：行の先頭に結果の文
+        // H21 結果あり・終わった印なし：行の先頭に結果の文。追加済み 2 枚なので「新しい写真を判定」の後ろに追加済みの一覧への入口
+        //   （タスク15.8 で操作の期待を直した）
         SkyAlbumHomeOverviewContentRow(
             code: "H21", title: "結果あり・終わった印なし", input: .overview(Tables.counts(sky: 2, added: 2), ending: nil, applied: 2),
             expected: SkyAlbumHomeViewModel.ScanContent(
@@ -1460,10 +1566,11 @@ enum SkyAlbumHomeOverviewTable {
                     .count(.skySectionTitle, 2), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
                     .count(.pendingLabel, 0), .albumNameText(.disableNote),
                 ],
-                actions: [.newPhotos, .disable, .erase]
+                actions: [.newPhotos, .addedList, .disable, .erase]
             )
         ),
-        // H22 結果あり・回し終えた・確かめていない写真あり：題「判定が終わりました」・行の先頭に結果の文・操作の先頭に入口
+        // H22 結果あり・回し終えた・確かめていない写真あり：題「判定が終わりました」・行の先頭に結果の文・操作の先頭に入口。
+        //   追加済み 1 枚なので「新しい写真を判定」の後ろに追加済みの一覧への入口（タスク15.8 で操作の期待を直した）
         SkyAlbumHomeOverviewContentRow(
             code: "H22", title: "結果あり・回し終えた・確かめていない写真あり",
             input: .overview(Tables.counts(sky: 2, awaitingReview: 1, added: 1), ending: .finished, applied: 1),
@@ -1474,7 +1581,7 @@ enum SkyAlbumHomeOverviewTable {
                     .count(.skySectionTitle, 2), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
                     .count(.pendingLabel, 0), .countText(.awaitingReviewCount, 1), .albumNameText(.disableNote),
                 ],
-                actions: [.review, .newPhotos, .disable, .erase]
+                actions: [.review, .newPhotos, .addedList, .disable, .erase]
             )
         ),
         // H23 結果あり・止まった回（理由あり）：結果の文が理由の文より前
@@ -1493,6 +1600,77 @@ enum SkyAlbumHomeOverviewTable {
         ),
     ]
 
+    /// 一覧への入口とアルバムが消えた画面の H 行（H24〜H28・タスク15.8・要件8.8・8.22・9.1・9.11）。入口は、追加済み（手でも自動でも）・
+    /// 除外がそれぞれ 1 枚以上のときだけ、先頭のスキャンの操作（「新しい写真を判定」か「再開」）の後ろに、追加済み → 除外の順で出す。
+    /// 候補の確認への入口はその前（操作の一番先頭）のまま。題と行は入口で変わらない。
+    /// 今の H 行の並び（contentRows・appliedRows）には入れない（今の壊した作りを流さないため）。どの行も Claudeが決めた
+    static let manageRows: [SkyAlbumHomeOverviewContentRow] = [
+        // H24（要件9.1）追加済み 1・除外 0：追加済みの一覧への入口だけ
+        SkyAlbumHomeOverviewContentRow(
+            code: "H24", title: "追加済み 1・除外 0", input: .overview(Tables.counts(sky: 1, added: 1), ending: nil, applied: nil),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil,
+                lines: [
+                    .count(.skySectionTitle, 1), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 0), .albumNameText(.disableNote),
+                ],
+                actions: [.newPhotos, .addedList, .disable, .erase]
+            )
+        ),
+        // H25（要件9.11）追加済み 0・除外 1：除外の一覧への入口だけ
+        SkyAlbumHomeOverviewContentRow(
+            code: "H25", title: "追加済み 0・除外 1", input: .overview(Tables.counts(sky: 1, excluded: 1), ending: nil, applied: nil),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil,
+                lines: [
+                    .count(.skySectionTitle, 1), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 0), .albumNameText(.disableNote),
+                ],
+                actions: [.newPhotos, .excludedList, .disable, .erase]
+            )
+        ),
+        // H26（要件5.12・9.1・9.11）両方 1 以上・確かめていない写真あり：先頭に候補の確認への入口、「新しい写真を判定」の後ろに
+        //   追加済み → 除外の順で 2 つの入口
+        SkyAlbumHomeOverviewContentRow(
+            code: "H26", title: "両方・確かめていない写真あり",
+            input: .overview(Tables.counts(sky: 3, awaitingReview: 1, added: 1, excluded: 1), ending: nil, applied: nil),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: nil,
+                lines: [
+                    .count(.skySectionTitle, 3), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 0), .countText(.awaitingReviewCount, 1), .albumNameText(.disableNote),
+                ],
+                actions: [.review, .newPhotos, .addedList, .excludedList, .disable, .erase]
+            )
+        ),
+        // H27（要件5.6・5.8・9.1・9.11）中断した直後・両方 1 以上：「再開」（新しい写真）の後ろに 2 つの入口
+        SkyAlbumHomeOverviewContentRow(
+            code: "H27", title: "中断・両方",
+            input: .overview(
+                Tables.counts(sky: 2, added: 1, excluded: 1, pending: [.interrupted: 1]),
+                ending: .paused(roundProgress(.newPhotos, total: 3, judged: 2, sky: 2, pending: [.interrupted: 1], .pausedByUser)),
+                applied: nil
+            ),
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .pausedTitle,
+                lines: [
+                    .count(.skySectionTitle, 2), .count(.holdSectionTitle, 0), .count(.nonSkyLabel, 0),
+                    .count(.pendingLabel, 1), .reasonCount(.pendingInterrupted, 1), .text(.pendingNote),
+                    .albumNameText(.disableNote), .text(.resumeHint),
+                ],
+                actions: [.resume(.newPhotos), .addedList, .excludedList, .disable, .erase]
+            )
+        ),
+        // H28（要件8.8・8.22）アルバムが消えた画面：題「「写真」アプリのアルバムが見つかりません」・作り直すと確かめ直せることの文。
+        //   操作は「アルバムを作り直す」・「オフにする」・「記録を消す」
+        SkyAlbumHomeOverviewContentRow(
+            code: "H28", title: "アルバムが消えた", input: .albumMissing,
+            expected: SkyAlbumHomeViewModel.ScanContent(
+                title: .albumMissingTitle, lines: [.text(.albumMissingMessage)], actions: [.recreate, .disable, .erase]
+            )
+        ),
+    ]
+
     /// 表の行の名前（holdProblems に渡す）
     static var labels: [String] {
         displayRows.map(\.code) + contentRows.map(\.code)
@@ -1503,6 +1681,27 @@ enum SkyAlbumHomeOverviewTable {
     static func appliedProblems(content: SkyAlbumHomeScanContentDecider) -> [String] {
         var found: [String] = []
         for row in appliedRows {
+            let actual = content(row.input)
+            for item in SkyAlbumHomeContentItem.allCases {
+                let differs = switch item {
+                case .title: actual.title != row.expected.title
+                case .lines: actual.lines != row.expected.lines
+                case .actions: actual.actions != row.expected.actions
+                }
+                if differs {
+                    found.append(contentLine(row, item))
+                }
+            }
+        }
+        return found
+    }
+
+    /// 一覧への入口とアルバムが消えた画面の行（H24〜H28）を流し、期待と違った行・項目の破れを、行の順・項目の順に返す
+    /// （空なら守れている・タスク15.8。appliedProblems と同じ形）
+    @MainActor
+    static func manageProblems(content: SkyAlbumHomeScanContentDecider) -> [String] {
+        var found: [String] = []
+        for row in manageRows {
             let actual = content(row.input)
             for item in SkyAlbumHomeContentItem.allCases {
                 let differs = switch item {
@@ -1552,6 +1751,74 @@ enum SkyAlbumHomeOverviewTable {
     /// H 行の破れの文
     static func contentLine(_ row: SkyAlbumHomeOverviewContentRow, _ item: SkyAlbumHomeContentItem) -> String {
         "\(row.label)・\(item.rawValue)：期待と違う"
+    }
+}
+
+// MARK: - 作り直しの窓の表（タスク15.8）
+
+/// 作り直しの窓に出す失敗の決め方の形（係の recreateAlbum の返り値を受け取り、窓に出す失敗を返す）
+typealias SkyAlbumHomeRecreateAlertDecider = @MainActor (_ failure: SkyAlbumError?) -> SkyAlbumError?
+
+/// A 行：係の recreateAlbum の返り値を、作り直しの窓に出すか
+struct SkyAlbumHomeRecreateAlertRow {
+    let code: String
+    let title: String
+    /// 係の recreateAlbum の返り値（nil＝作れた・もうあった・OFF で何もしなかった）
+    let failure: SkyAlbumError?
+    /// 窓に出す失敗（nil なら窓を出さない）
+    let expected: SkyAlbumError?
+
+    /// 破れの文に出す名前
+    var label: String {
+        "\(code) \(title)"
+    }
+}
+
+/// 作り直しの窓の表（A 行と流し手・タスク15.8）。窓に出すのは、許可の不足・作る口の失敗・取り消しだけ（係の recreateInQueue と
+/// 同じ分け方）。記録の失敗は係が storeUnavailable にして画面ごと替わり、記録に ID が無い（albumMissing）は失敗ではないので、
+/// どちらも窓を出さない。どの行も Claudeが決めた。期待は直に書く
+enum SkyAlbumHomeRecreateTable {
+    /// 本物の決め方
+    static let real: SkyAlbumHomeRecreateAlertDecider = { failure in
+        SkyAlbumHomeViewModel.recreateAlert(for: failure)
+    }
+
+    /// A 行（A1〜A8）
+    static let rows: [SkyAlbumHomeRecreateAlertRow] = [
+        // A1 作れた・もうあった・OFF（返り値なし）→ 窓なし
+        SkyAlbumHomeRecreateAlertRow(code: "A1", title: "返り値なし", failure: nil, expected: nil),
+        // A2（P9）状態の行が読めない → 窓なし（記録が読めない画面が理由を出す）
+        SkyAlbumHomeRecreateAlertRow(code: "A2", title: "記録が読めない", failure: .storeUnreadable, expected: nil),
+        // A3 作った後に記録に書けない → 窓なし（記録が読めない画面が理由を出す）
+        SkyAlbumHomeRecreateAlertRow(code: "A3", title: "記録に書けない", failure: .saveFailed, expected: nil),
+        // A4（要件12.7）記録の空き容量の不足 → 窓なし（記録が読めない画面が理由を出す）
+        SkyAlbumHomeRecreateAlertRow(code: "A4", title: "記録の空き容量の不足", failure: .storageFull, expected: nil),
+        // A5 記録にアルバムの ID が無い（準備を読み直す合図・失敗ではない）→ 窓なし
+        SkyAlbumHomeRecreateAlertRow(code: "A5", title: "記録に ID が無い", failure: .albumMissing, expected: nil),
+        // A6（要件4.14）許可の不足 → そのまま窓に出す
+        SkyAlbumHomeRecreateAlertRow(
+            code: "A6", title: "許可の不足", failure: .permissionInsufficient(.limited), expected: .permissionInsufficient(.limited)
+        ),
+        // A7（要件8.9）作る口の失敗 → そのまま窓に出す
+        SkyAlbumHomeRecreateAlertRow(code: "A7", title: "作る口の失敗", failure: .createFailed(.other), expected: .createFailed(.other)),
+        // A8 取り消し → そのまま窓に出す（文が無いので、画面は題だけを出す）
+        SkyAlbumHomeRecreateAlertRow(code: "A8", title: "取り消し", failure: .cancelled, expected: .cancelled),
+    ]
+
+    /// 表を流し、期待と違った行の破れを、行の順に返す（空なら守れている）
+    /// - Parameter alert: 窓に出す失敗の決め方
+    @MainActor
+    static func problems(alert: SkyAlbumHomeRecreateAlertDecider) -> [String] {
+        var found: [String] = []
+        for row in rows where alert(row.failure) != row.expected {
+            found.append(line(row))
+        }
+        return found
+    }
+
+    /// A 行の破れの文
+    static func line(_ row: SkyAlbumHomeRecreateAlertRow) -> String {
+        "\(row.label)・作り直しの窓：期待と違う"
     }
 }
 
@@ -1650,8 +1917,9 @@ final class SkyAlbumHomeViewModelTests: XCTestCase {
     }
 
     /// D1〜D16・H1〜H20（タスク15.3・タスク15.4）：係の状態と最後の回と低電力と押した後の印ごとの画面（終わり方の写し・
-    /// 低電力は初回の前だけ・押した後の印は初回の前と件数の画面だけ・アルバムが消えたは仮の表示）と、初回の前の画面・件数の画面・
-    /// スキャン中・記録が読めない画面の題・行・操作（4 つの区分とこの回の 6 つは 0 枚でも出す・理由は 1 枚以上だけを決まった順に・
+    /// 低電力は初回の前だけ・押した後の印は初回の前と件数の画面だけ・アルバムが消えたはアルバムが消えた画面〔タスク15.8 で直した〕）と、
+    /// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の題・行・操作（4 つの区分とこの回の 6 つは 0 枚でも出す・
+    /// 理由は 1 枚以上だけを決まった順に・
     /// 注と候補は 1 枚以上のときだけ・理由の文は先頭・低電力の行は「再開」の案内の前・「再開」はその回の種類・組めなかった回は
     /// 「再開」にしない・記録を消す操作は件数の画面と読めない記録の画面だけ）
     func testOverviewTableHolds() async {
@@ -1677,7 +1945,8 @@ final class SkyAlbumHomeViewModelTests: XCTestCase {
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
     }
 
-    /// H21〜H23（タスク15.7・要件8.20）：確定の結果があれば、件数の画面の行の一番先頭（止まった理由の文より前）に結果の文。
+    /// H21〜H23（タスク15.7・要件8.20）：確定の結果があれば、件数の画面の行の一番先頭（止まった理由の文より前）に結果の文
+    /// （H21・H22 の操作の、追加済みの一覧への入口はタスク15.8 で足した）。
     /// 場面の番号は今の N 場面とも H 行とも重ならない
     func testAppliedRowsHold() async {
         let rows = SkyAlbumHomeOverviewTable.appliedRows
@@ -1686,5 +1955,48 @@ final class SkyAlbumHomeViewModelTests: XCTestCase {
         let codes = (SkyAlbumHomeScript.allScenes + SkyAlbumHomeScript.appliedScenes).map(\.code)
             + (SkyAlbumHomeOverviewTable.contentRows + rows).map(\.code)
         XCTAssertEqual(Set(codes).count, codes.count)
+    }
+
+    /// N26〜N28（タスク15.8・要件8.8・8.9・8.22）：記録の ID のアルバムが消えた端末で開くとアルバムが消えた画面。作り直すと件数の画面で
+    /// 窓は出さない。続けて 2 回押しても係の作り直しは 1 回だけ。作る口が断るとアルバムが消えた画面のままで、窓に作る口の失敗を出す。
+    /// 場面の番号は今の N 場面・H 行・A 行と重ならない
+    func testHomeMissingScriptHolds() async {
+        let scenes = SkyAlbumHomeScript.missingScenes
+        let problems = await SkyAlbumHomeScript.problems(scenes, SkyAlbumHomeScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+        let codes = Self.numberedCodes
+        XCTAssertEqual(Set(codes).count, codes.count)
+    }
+
+    /// H24〜H28（タスク15.8・要件8.8・8.22・9.1・9.11）：追加済み・除外がそれぞれ 1 枚以上のときだけ、先頭のスキャンの操作の後ろに
+    /// 一覧への入口を追加済み → 除外の順で出す（候補の確認への入口は一番先頭のまま）。アルバムが消えた画面の題・文・操作。
+    /// 行の番号は N 場面・今の H 行・A 行と重ならない
+    func testManageRowsHold() async {
+        let rows = SkyAlbumHomeOverviewTable.manageRows
+        let problems = await SkyAlbumHomeOverviewTable.manageProblems(content: SkyAlbumHomeOverviewTable.realContent)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: rows.map(\.code), problems: problems), [])
+        let codes = Self.numberedCodes
+        XCTAssertEqual(Set(codes).count, codes.count)
+    }
+
+    /// A1〜A8（タスク15.8）：作り直しの窓に出すのは、許可の不足・作る口の失敗・取り消しだけ（記録の失敗・記録に ID が無い・
+    /// 返り値なしは出さない）。行の番号は N 場面・H 行と重ならない
+    func testRecreateAlertRowsHold() async {
+        let rows = SkyAlbumHomeRecreateTable.rows
+        let problems = await SkyAlbumHomeRecreateTable.problems(alert: SkyAlbumHomeRecreateTable.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: rows.map(\.code), problems: problems), [])
+        let codes = Self.numberedCodes
+        XCTAssertEqual(Set(codes).count, codes.count)
+    }
+
+    /// N 場面・H 行・A 行の番号の全部（番号の重なりの確かめに使う・タスク15.8。testAppliedRowsHold の形に、新しい並びを足した）
+    private static var numberedCodes: [String] {
+        // 型の確かめが長くならないよう、N・H・A を分けてからつなぐ
+        let scenes: [String] = (SkyAlbumHomeScript.allScenes + SkyAlbumHomeScript.appliedScenes + SkyAlbumHomeScript.missingScenes)
+            .map(\.code)
+        let rows: [String] = (SkyAlbumHomeOverviewTable.contentRows + SkyAlbumHomeOverviewTable.appliedRows
+            + SkyAlbumHomeOverviewTable.manageRows).map(\.code)
+        let alerts: [String] = SkyAlbumHomeRecreateTable.rows.map(\.code)
+        return scenes + rows + alerts
     }
 }

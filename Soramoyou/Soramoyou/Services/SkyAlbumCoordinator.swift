@@ -104,6 +104,13 @@
 //    許可は見ない（記録だけの操作・除外の取り消しと同じ）。利用者の操作なので、読めない・書けないときは送る
 //  - 縮小画像は、写真ライブラリを読む口をそのまま呼ぶ（thumbnail。列に並べない）
 //
+//  タスク15.8（追加済みと除外の一覧）で足したこと：
+//  - 一覧を読む口（manageLists）。候補を読む口と同じ読み方（スキャン中は列に並べずにすぐ返す・写真の並びで記録を引き直す・
+//    受け身の読みなので送らない）で、追加済み（手でも自動でも）と除外に分けて返す（案で利用者が承認した）
+//  - 確定の結果の覚え（lastApplied）を、アルバムが消えたと分かったとき（開いたときの比較の missing と、外す・確定の途中の
+//    albumMissing で消えた覚えを立てた回）と、作り直して新しいアルバムを作ったときにも消す（案で利用者が承認した。
+//    消す所と、もうあった回は消さないことは Claudeが決めた）。確定の中の準備で消えたと分かる所は、確定のはじめでもう消えているので足さない
+//
 
 import Combine
 import Foundation
@@ -273,12 +280,25 @@ enum SkyReviewChoiceOutcome: Equatable, Sendable {
     case failed(SkyAlbumError)
 }
 
+// MARK: - 追加済みと除外の一覧（タスク15.8）
+
+/// 追加済みと除外の一覧を読んだ結果（タスク15.8。一覧の画面はこの値で、一覧か読めない文かを決める）
+///
+/// - read：読めた。追加済み（手で加えた写真も自動で加えた写真も）と除外の写真。どちらもスキャンと同じ読みの並び（新しい順）で、
+///   ライブラリに無い写真（消した・非表示にした写真）は入らない
+/// - notRead：読まなかった。nil は何もしなかった（スキャン中・OFF）、エラーは読めなかった理由（画面が出す）
+enum SkyManageReadOutcome: Equatable, Sendable {
+    case read(added: [SkyPhotoID], excluded: [SkyPhotoID])
+    case notRead(SkyAlbumError?)
+}
+
 // MARK: - 係
 
 /// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰、
 /// タスク14.3 のスキャンの開始と画面を離れたとき、タスク14.4 の画面を開いたときの比較とアルバムが消えたとき、
 /// タスク14.5 の追加の確定とログの行・アルバムから外す・除外の取り消し・記録の消去、タスク15.6 の候補の確認の読み書き、
-/// タスク15.7 の確定を確認の画面と同じ写真・並びにすることと確定の結果の覚え）
+/// タスク15.7 の確定を確認の画面と同じ写真・並びにすることと確定の結果の覚え、タスク15.8 の追加済みと除外の一覧を読む口と
+/// 結果の覚えを消す時機）
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
     // MARK: - Properties
@@ -298,8 +318,9 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// 最後の確定でアルバムに入っている写真の数（タスク15.7・要件8.20。最初の画面が結果の文を出すため）。
     /// 渡した確定の分け方（SkyApplyVerdict.of）が成功のときだけ、表示を今に合わせる前に入れる（最初の画面に件数と結果がそろって届く）。
-    /// 次の確定の始め・スキャンを始めたとき・OFF を保存できたとき・記録を消せたときに消す。アルバムが消えた・作り直したときは消さない
-    /// （タスク15.8 への申し送り）。記録には残さない（アプリを閉じると消える＝最後の回と同じ置き方）
+    /// 次の確定の始め・スキャンを始めたとき・OFF を保存できたとき・記録を消せたときに消す。タスク15.8 で、アルバムが消えたと分かったとき
+    /// （開いたときの比較・外す・確定の途中で、消えた覚えを立てた回）と、作り直して新しいアルバムを作ったときも消すようにした
+    /// （案で利用者が承認した）。記録には残さない（アプリを閉じると消える＝最後の回と同じ置き方）
     @Published private(set) var lastApplied: Int?
 
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
@@ -558,7 +579,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - 出口の作り直し（recreate）を呼ぶ。作れた・もうあった：名前を写し、表示を今に合わせる（戻した写真は確認待ちに出る。
     ///   比べるのは次に開いたとき）。覚えた ID のアルバムが返ったときだけ、消えた覚えを外す（新しい ID は決め方が状態の行の ID と比べて外す）。
     ///   記録と違う ID が返った（作った）ときは、まだ送っていない作った ID として覚え、次に送れた確定の
-    ///   sky_album_applied を「作った」にする（タスク14.5）
+    ///   sky_album_applied を「作った」にする（タスク14.5）。確定の結果の覚え（lastApplied）も消す（タスク15.8）
     /// - 失敗の写し：記録に ID が無い（準備を読み直す合図）→ 表示を今に合わせ、送らない／途中の許可の不足・作る口の失敗 →
     ///   表示を今に合わせ、sky_album_error を送る／取り消し → 表示を今に合わせ、送らない／ほか（記録の失敗など） →
     ///   storeUnavailable にし、sky_album_error を送る
@@ -722,6 +743,29 @@ final class SkyAlbumCoordinator: ObservableObject {
         await reader.thumbnail(for: id, pixelSize: pixelSize)
     }
 
+    // MARK: - 追加済みと除外の一覧（タスク15.8）
+
+    /// 追加済みと除外の一覧の画面に出す写真を読む（要件9.1・9.11）。列に並べて、終わるまで待つ
+    ///
+    /// - 読み方は候補を読む口（reviewCandidates）と同じ（案で利用者が承認した）。スキャン中（並べてから走り終えるまで）は、
+    ///   列に並べずにすぐ notRead(nil) を返す（画面はスキャン中に入口を出さない前提）
+    /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして notRead(そのエラー)。OFF なら notRead(nil)、
+    ///   全写真でなければ notRead(許可の不足)（写真の並びを読まない。どちらも表示を今に合わせる）
+    /// - スキャンの範囲の写真の並び（scanTargets・新しい順）を読んでから、記録の全部を読む。並びが読めなければ表示を今に合わせて
+    ///   notRead(そのエラー)、記録が読めなければ storeUnavailable にして notRead(そのエラー)
+    /// - 記録を写真の並びで引き直し（ライブラリに無い記録は落ちる＝消した・非表示にした写真を出さない）、関係で追加済み（手でも自動でも）と
+    ///   除外に分けて返す。表示を今に合わせる
+    /// - 受け身の読みなので、何も書かず、読めなくても送らない（14.5 の決まり）
+    /// - Returns: 読んだ結果
+    func manageLists() async -> SkyManageReadOutcome {
+        guard !scanInFlight else {
+            return .notRead(nil)
+        }
+        return await enqueueReturning {
+            await self.readManageInQueue()
+        }
+    }
+
     // MARK: - Private Methods
 
     /// 画面を開いたときの本体（列の中で呼ぶ）
@@ -757,6 +801,8 @@ final class SkyAlbumCoordinator: ObservableObject {
             // sky_album_error は送らない（消えたことは、追加の失敗で数える・利用者の決定）
             missingAlbumID = recordedID
             albumTitle = nil
+            // 確定の結果の覚えも消す（タスク15.8。消えたアルバムに「N枚入れました」を残さない。表示を今に合わせる前に消す）
+            lastApplied = nil
             await refresh(stored: .success(stored))
             return
         case let .unavailable(error):
@@ -884,6 +930,9 @@ final class SkyAlbumCoordinator: ObservableObject {
             // 記録と違う ID が返った＝作った。次に送れた確定の sky_album_applied を「作った」にするため覚える（タスク14.5）
             if snapshot.id != stored.albumID {
                 unannouncedCreatedAlbumID = snapshot.id
+                // 確定の結果の覚えも消す（タスク15.8。作り直すと前の写真は確認待ちに戻るので「N枚入れました」が嘘になる。
+                // もうあった回は消えたと分かった所でもう消えている見込みなので、作った回だけ）
+                lastApplied = nil
             }
             albumTitle = snapshot.title
             // 新しい ID を書いた状態の行で表示を合わせる（戻した写真は確認待ちに出る）
@@ -1173,6 +1222,8 @@ final class SkyAlbumCoordinator: ObservableObject {
                 // 準備と渡すの間に消えた：開いたときと同じく ID を覚えて albumMissing にする
                 missingAlbumID = albumID
                 albumTitle = nil
+                // 確定の結果の覚えも消す（タスク15.8。開いたときと同じ。消えた覚えを立てた回だけ消す）
+                lastApplied = nil
             }
             await refresh(stored: readState())
             sendError(failure, count: count)
@@ -1355,6 +1406,64 @@ final class SkyAlbumCoordinator: ObservableObject {
             fail(failure, count: 1)
             return .failed(failure)
         }
+    }
+
+    /// 追加済みと除外の一覧を読む本体（列の中で呼ぶ・タスク15.8。候補を読む本体と同じ読み方）
+    /// - Returns: 読んだ結果
+    private func readManageInQueue() async -> SkyManageReadOutcome {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録では読まない（P9）。受け身の読みなので送らない
+            state = .storeUnavailable(error)
+            return .notRead(error)
+        }
+        guard stored.settings.isEnabled else {
+            await refresh(stored: .success(stored))
+            return .notRead(nil)
+        }
+        let authorization = permission.currentStatus()
+        guard authorization == .authorized else {
+            // 写真の並びを読めない許可（始める前から無い許可なので送らない）。表示を今の許可に合わせる
+            await refresh(stored: .success(stored))
+            return .notRead(.permissionInsufficient(authorization))
+        }
+        let library: [SkyPhotoID]
+        do {
+            library = try await reader.scanTargets(scope: scope)
+        } catch {
+            // 読む途中で許可が下がった（読む口は許可の不足だけを投げる約束）。表示を今の許可に合わせる
+            await refresh(stored: .success(stored))
+            return .notRead(Self.featureError(error, otherwise: .loadFailed(.other)))
+        }
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            // 読めない記録を空の一覧として出さない（P9）。受け身の読みなので送らない
+            let failure = Self.featureError(error, otherwise: .storeUnreadable)
+            state = .storeUnavailable(failure)
+            return .notRead(failure)
+        }
+        // 写真の並びで引き直してから分ける（並びは新しい順のまま。ライブラリに無い記録はここで落ちる）
+        var added: [SkyPhotoID] = []
+        var excluded: [SkyPhotoID] = []
+        for record in Self.inLibraryOrder(records, library: library) {
+            // default を書かない（関係が増えたら、ここが組めなくなる＝どちらの一覧に出すかを決める合図）
+            switch record.membership {
+            case .added:
+                // 手で加えた写真も、自動で加えた写真も追加済み（外せるのは同じ・要件9.1）
+                added.append(record.id)
+            case .excluded:
+                excluded.append(record.id)
+            case .none:
+                break
+            }
+        }
+        await refresh(stored: .success(stored))
+        return .read(added: added, excluded: excluded)
     }
 
     /// 記録の消去の本体（列の中で呼ぶ・タスク14.5）
