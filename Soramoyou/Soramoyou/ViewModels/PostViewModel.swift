@@ -392,13 +392,19 @@ class PostViewModel: ObservableObject {
     ///
     /// - 新規投稿: 「最初の1枚」カードのボタンから始めていれば true。印は 1 回読んだら下ろす
     /// - 再編集: 常に false。印は下ろさない（カードから始めた新規投稿の途中で、別の投稿を再編集することがあるため）
+    /// - カードを押した利用者と投稿した利用者が違う（同じ起動中にアカウントを切り替えた）: false
     /// - Parameters:
     ///   - isReedit: 再編集（上書き更新）か
+    ///   - userId: 投稿した利用者の uid
     ///   - attribution: カードのボタンから始めたかを覚えている係
     /// - Returns: 計装に載せる値
-    static func firstPostCardCompletionFlag(isReedit: Bool, attribution: FirstPostCardAttribution) -> Bool {
+    static func firstPostCardCompletionFlag(
+        isReedit: Bool,
+        userId: String,
+        attribution: FirstPostCardAttribution
+    ) -> Bool {
         guard !isReedit else { return false }
-        return attribution.consume()
+        return attribution.consume(userId: userId)
     }
 
     /// `post_completed` の `captured_at_source` に載せる値を、保存値（`Post.capturedAt`）を起点に決める。
@@ -677,6 +683,7 @@ class PostViewModel: ObservableObject {
             // 値の作り方は firstPostCardCompletionFlag に分け、単体テストで確かめる
             postCompletedParameters["from_first_post_card"] = Self.firstPostCardCompletionFlag(
                 isReedit: editingContext != nil,
+                userId: userId,
                 attribution: .shared
             )
             LoggingService.shared.logEvent("post_completed", parameters: postCompletedParameters)

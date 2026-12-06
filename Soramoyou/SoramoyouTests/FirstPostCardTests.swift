@@ -325,7 +325,7 @@ final class FirstPostCardViewModelTests: XCTestCase {
         viewModel.recordTapped(.camera)
         XCTAssertEqual(logger.events.last?.name, "first_post_card_tapped")
         XCTAssertEqual(logger.events.last?.parameters?["action"] as? String, "camera")
-        XCTAssertTrue(attribution.isActive)
+        XCTAssertEqual(attribution.activeUserId, "uid-a")
 
         viewModel.recordTapped(.library)
         XCTAssertEqual(logger.events.last?.parameters?["action"] as? String, "library")
@@ -339,24 +339,33 @@ final class FirstPostCardCompletionFlagTests: XCTestCase {
     /// カードから始めた新規投稿 → true。印は下りる（次の投稿は false）
     func testNewPostFromCardIsTrueOnce() {
         let attribution = FirstPostCardAttribution()
-        attribution.begin()
-        XCTAssertTrue(PostViewModel.firstPostCardCompletionFlag(isReedit: false, attribution: attribution))
-        XCTAssertFalse(PostViewModel.firstPostCardCompletionFlag(isReedit: false, attribution: attribution))
+        attribution.begin(userId: "uid-a")
+        XCTAssertTrue(PostViewModel.firstPostCardCompletionFlag(isReedit: false, userId: "uid-a", attribution: attribution))
+        XCTAssertFalse(PostViewModel.firstPostCardCompletionFlag(isReedit: false, userId: "uid-a", attribution: attribution))
     }
 
     /// カードを通らない新規投稿 → false
     func testNewPostWithoutCardIsFalse() {
         let attribution = FirstPostCardAttribution()
-        XCTAssertFalse(PostViewModel.firstPostCardCompletionFlag(isReedit: false, attribution: attribution))
+        XCTAssertFalse(PostViewModel.firstPostCardCompletionFlag(isReedit: false, userId: "uid-a", attribution: attribution))
     }
 
     /// 再編集 → false。印は下ろさない（後の新規投稿で true になる）
     func testReeditIsFalseAndKeepsAttribution() {
         let attribution = FirstPostCardAttribution()
-        attribution.begin()
-        XCTAssertFalse(PostViewModel.firstPostCardCompletionFlag(isReedit: true, attribution: attribution))
+        attribution.begin(userId: "uid-a")
+        XCTAssertFalse(PostViewModel.firstPostCardCompletionFlag(isReedit: true, userId: "uid-a", attribution: attribution))
         XCTAssertTrue(attribution.isActive)
-        XCTAssertTrue(PostViewModel.firstPostCardCompletionFlag(isReedit: false, attribution: attribution))
+        XCTAssertTrue(PostViewModel.firstPostCardCompletionFlag(isReedit: false, userId: "uid-a", attribution: attribution))
+    }
+
+    /// A がカードを押し、同じ起動中に B が投稿 → false。印は下りる（あとで A が投稿しても false）
+    func testDifferentUserIsFalseAndClearsAttribution() {
+        let attribution = FirstPostCardAttribution()
+        attribution.begin(userId: "uid-a")
+        XCTAssertFalse(PostViewModel.firstPostCardCompletionFlag(isReedit: false, userId: "uid-b", attribution: attribution))
+        XCTAssertFalse(attribution.isActive)
+        XCTAssertFalse(PostViewModel.firstPostCardCompletionFlag(isReedit: false, userId: "uid-a", attribution: attribution))
     }
 }
 

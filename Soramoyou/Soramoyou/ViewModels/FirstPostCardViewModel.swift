@@ -155,7 +155,10 @@ final class FirstPostCardViewModel: ObservableObject {
     /// カードはここでは消さない（投稿タブへ移るのでホームは作り直される。投稿をやめて戻ったらまた出す）。
     /// - Parameter action: 押されたボタン
     func recordTapped(_ action: PostEntryAction) {
-        attribution.begin()
+        // 押した利用者を覚える（別の利用者の投稿をカード経由と数えないため）
+        if let userId {
+            attribution.begin(userId: userId)
+        }
         logger.logEvent(Self.tappedEvent, parameters: ["action": action.analyticsValue])
     }
 

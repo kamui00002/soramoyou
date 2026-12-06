@@ -176,26 +176,34 @@ final class FirstPostCardStore {
 /// カードのボタンで立て、新規投稿の `post_completed` を送るときに 1 回だけ取り出して下ろす。
 /// アプリが生きている間だけ覚える（端末には残さない）。
 ///
-/// ⚠️ カードから投稿タブへ移ったあと、いったんやめて別の道（タブバーの「＋」など）から同じ起動中に投稿しても
+/// 立てた利用者（uid）も覚え、完了したのが同じ利用者のときだけ true を返す。
+/// 同じ起動中に A がカードを押してからサインアウトし、B がログインして投稿しても、B の投稿をカード経由と数えないため。
+///
+/// ⚠️ 同じ利用者がカードから投稿タブへ移ったあと、いったんやめて別の道（タブバーの「＋」など）から同じ起動中に投稿しても
 ///    true になる。「カードを押した起動のうちに投稿したか」と読む（PR に書いた確認点）。
 @MainActor
 final class FirstPostCardAttribution {
     static let shared = FirstPostCardAttribution()
 
-    /// カードのボタンから投稿を始めたか
-    private(set) var isActive = false
+    /// カードのボタンを押した利用者（押していなければ nil）
+    private(set) var activeUserId: String?
+
+    /// カードのボタンから投稿を始めたか（利用者を問わない）
+    var isActive: Bool { activeUserId != nil }
 
     init() {}
 
     /// カードのボタンが押された
-    func begin() {
-        isActive = true
+    /// - Parameter userId: 押した利用者の uid
+    func begin(userId: String) {
+        activeUserId = userId
     }
 
-    /// 新規投稿が完了したときに 1 回だけ読む（読んだら下ろす）
-    /// - Returns: カードのボタンから始めた投稿なら true
-    func consume() -> Bool {
-        defer { isActive = false }
-        return isActive
+    /// 新規投稿が完了したときに 1 回だけ読む（読んだら利用者を問わず下ろす）
+    /// - Parameter userId: 投稿した利用者の uid
+    /// - Returns: 同じ利用者がカードのボタンから始めた投稿なら true
+    func consume(userId: String) -> Bool {
+        defer { activeUserId = nil }
+        return activeUserId == userId
     }
 }
