@@ -85,8 +85,10 @@ struct FirstPostCardView: View {
         // 見た目の余白を詰める（押せる範囲は 44pt のまま、カードの右上の角に寄せる）
         .padding(.top, -DesignTokens.Spacing.sm)
         .padding(.trailing, -DesignTokens.Spacing.sm)
-        .accessibilityLabel("閉じる")
-        .accessibilityHint("最初の1枚の案内を今日は表示しません")
+        // 読み上げ名は「閉じる」だけにしない（What's New の「閉じる」と同じ名前になり、VoiceOver でどちらか分からない。
+        // UI テストの dismissWhatsNewIfShown も app.buttons["閉じる"] で探すので、同じ名前だとこのカードを閉じてしまう）
+        .accessibilityLabel("最初の1枚の案内を閉じる")
+        .accessibilityHint("今日は表示しません")
         .accessibilityIdentifier("FirstPostCardDismissButton")
     }
 
@@ -154,7 +156,8 @@ struct FirstPostCardView: View {
             .font(.subheadline.weight(.bold))
             .lineLimit(1)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .padding(.horizontal, DesignTokens.Spacing.md)
+            // 左右の余白は小さめ（iPhone SE の標準の文字サイズでも 2 つが横に並ぶように。入らなければ縦に積む）
+            .padding(.horizontal, DesignTokens.Spacing.sm)
             .contentShape(Rectangle())
     }
 }

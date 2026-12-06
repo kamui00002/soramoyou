@@ -160,8 +160,8 @@ final class FirstPostCardViewModelTests: XCTestCase {
     /// 2026-12-06 03:00 UTC（UTC で日を数える）
     private var currentDate = Date(timeIntervalSince1970: 1_796_526_000)
 
-    override func setUp() async throws {
-        try await super.setUp()
+    override func setUp() {
+        super.setUp()
         suiteName = "FirstPostCardViewModelTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
         store = FirstPostCardStore(defaults: defaults)
@@ -170,9 +170,9 @@ final class FirstPostCardViewModelTests: XCTestCase {
         currentDate = Date(timeIntervalSince1970: 1_796_526_000)
     }
 
-    override func tearDown() async throws {
+    override func tearDown() {
         defaults.removePersistentDomain(forName: suiteName)
-        try await super.tearDown()
+        super.tearDown()
     }
 
     /// テスト用の VM（投稿数と、投稿数を読んだ回数を差し替える）
