@@ -66,7 +66,7 @@
 | 2.1, 2.2, 2.7, 2.8, 2.9, 2.10, 2.11 | 4つの区分と版の記録・範囲・位置情報なし・Live Photo・スクリーンショット | SkyPhotoScanner・SkyPhotoLibraryReading.scanTargets・SkyScanScope | 1 |
 | 2.3, 2.4, 2.5, 2.6 | 出口の切り離し | SkyCandidateExit・PhotosAlbumExit | 1 |
 | 3.1, 3.2, 3.3, 3.4 | 入口・既定はOFF・説明が先 | SettingsView・SkyAlbumSettingsEntry・SkyAlbumIntroView・SkyAlbumCopy | 1 |
-| 3.5, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12 | ON・OFF・操作を並べる・記録の消去・退会とログアウト | SkyAlbumCoordinator.setEnabled・SkyAlbumHomeView・SkyAlbumRecordStoring.eraseAll・既存の退会の処理（D5） | 1・2 |
+| 3.5, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12 | ON・OFF・操作を並べる・記録の消去・退会とログアウト | SkyAlbumCoordinator.setEnabled・SkyAlbumHomeView・SkyAlbumRecordStoring.eraseAll・既存の退会の処理（D5）。追加済み・除外の一覧の入口は、件数の画面に 1 枚以上のときだけ出す（SkyAlbumHomeViewModel.overviewContent・3.8 からのずれ＝案で利用者が承認した・タスク15.8） | 1・2 |
 | 4.1, 4.2, 4.3, 4.4 | 理由の後で求める・ほかの時機で求めない | SkyAlbumPermissionView・SkyLibraryPermissionProviding・許可の門 | 1 |
 | 4.5, 4.6, 4.7, 4.8, 4.9, 4.10, 4.11 | 状態ごとの表示・復帰で確かめ直す | 許可の状態の表・SkyAlbumHomeViewModel・SkyAlbumCoordinator.handleBecameActive | 1 |
 | 4.12, 4.13, 4.14, 4.15 | 許可が下がったとき・ほかの機能 | SkyPhotoScanner・SkyAlbumRules.reconcile・既存に触れない | 1 |
@@ -77,12 +77,12 @@
 | 7.1, 7.2, 7.3, 7.4, 7.7, 7.8 | 候補・外す・採る・取り消し・枚数と追加先・選択を保つ | SkyAlbumReviewViewModel・SkyAlbumReviewView・SkyAlbumCoordinator.reviewCandidates・recordReviewChoice（D10。画面は記録を直接書かず、係の列を通す・タスク15.6）。枚数と追加先（7.7）は確認の画面の下の帯（SkyAlbumReviewViewModel.confirmBar・タスク15.7） | 1 |
 | 7.5, 7.6, 7.9, 7.10, 7.11 | 足さない区分・除外の記録・縮小画像を残さない | SkyAlbumRules.applyPlan・reviewList・SkyPhotoLibraryReading.thumbnail | 1 |
 | 8.1, 8.2, 8.3, 8.4, 8.5, 8.7, 8.21 | 作成とIDでの再利用・ほかに触れない・フォルダなし | PhotosAlbumExit・SkyAlbumAccessing（IDだけで操作） | 1 |
-| 8.6, 8.8, 8.9, 8.10, 8.11, 8.22 | 同じ名前・消えたとき・作り直し | PhotosAlbumExit.prepare・recreate（D7）・SkyAlbumRules.afterRecreate・SkyAlbumCoordinator.refreshOnOpen・recreateAlbum・SkyAlbumConflictSheet（同じ名前の選択。SkyApplyOutcome.needsAlbumChoice の一覧を、確認の画面が出す・タスク15.7） | 1 |
+| 8.6, 8.8, 8.9, 8.10, 8.11, 8.22 | 同じ名前・消えたとき・作り直し | PhotosAlbumExit.prepare・recreate（D7）・SkyAlbumRules.afterRecreate・SkyAlbumCoordinator.refreshOnOpen・recreateAlbum・SkyAlbumConflictSheet（同じ名前の選択。SkyApplyOutcome.needsAlbumChoice の一覧を、確認の画面が出す・タスク15.7）・SkyAlbumHomeViewModel（アルバムが消えた画面＝albumMissingContent・作り直し＝recreateAlbum・窓に出す失敗＝recreateAlert）・SkyAlbumHomeView・SkyAlbumOverviewView（タスク15.8） | 1 |
 | 8.12, 8.13, 8.14, 8.15, 8.16 | 改名・加えるだけ・重ねない | SkyAlbumAccessing.album・add・PhotosAlbumExit | 1 |
 | 8.17, 8.18, 8.19, 8.20 | 失敗・断られた・終わりの表示 | SkyDeliveryResult・SkyAlbumRules.applyResult・SkyApplyVerdict（成功・失敗の分け方）・SkyAlbumReviewView（失敗の件数と理由・もう一度。自動ではやり直さない）・SkyAlbumCoordinator.lastApplied・SkyAlbumOverviewView（終わりの表示は最初の画面の件数の画面の先頭・タスク15.7） | 1 |
-| 9.1, 9.2, 9.3, 9.4, 9.5 | アルバムから外す・削除の操作なし | SkyAlbumManageViewModel・SkyAlbumCoordinator.removeFromAlbum・PhotosAlbumExit.removeFromAlbum（SkyAlbumAccessing.remove を通す） | 1 |
+| 9.1, 9.2, 9.3, 9.4, 9.5 | アルバムから外す・削除の操作なし | SkyAlbumManageViewModel・SkyAlbumManageView（追加済みの一覧・外すの確認の吹き出し・タスク15.8）・SkyAlbumCoordinator.manageLists（読むだけ・タスク15.8）・removeFromAlbum・PhotosAlbumExit.removeFromAlbum（SkyAlbumAccessing.remove を通す） | 1 |
 | 9.6, 9.7, 9.10, 9.13, 9.14 | 中身を比べる・比べない条件 | SkyAlbumRules.reconcile・SkyAlbumCoordinator.refreshOnOpen | 1・2 |
-| 9.8, 9.9, 9.11, 9.12 | 入れ直さない・消えた写真・取り消し | SkyAlbumRules.reviewList・autoAddPlan・reconcile（D16）・restore・SkyAlbumCoordinator.refreshOnOpen | 1・2 |
+| 9.8, 9.9, 9.11, 9.12 | 入れ直さない・消えた写真・取り消し | SkyAlbumRules.reviewList・autoAddPlan・reconcile（D16）・restore・SkyAlbumCoordinator.refreshOnOpen・restoreExclusion・SkyAlbumManageViewModel・SkyAlbumManageView（除外の一覧と「候補に戻す」。確認なし・タスク15.8） | 1・2 |
 | 10.1, 10.2, 10.3, 10.4, 10.16 | 差分スキャン・確認待ち・起動を待たせない | SkyAlbumCoordinator・SkyAlbumRules.diffPlan | 2 |
 | 10.5, 10.6, 10.7, 10.8, 10.13, 10.14, 10.15 | 判定の版・再スキャン・端末の中だけ・約束しない | SkyClassifierVersion・SkyAlbumRules.rescanTargets・mergeJudgement・SkyAlbumRecordStore（バックアップから外す）・SkyAlbumCopy | 1 |
 | 10.9, 10.10, 10.11, 10.12 | 変更履歴・自分の書き込み・消えた写真 | SkyPhotoChangeHistoryReading・SkyAlbumRules.diffPlan（書き込みの窓） | 2 |
@@ -559,7 +559,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     @Published private(set) var state: SkyAlbumFeatureState
     @Published private(set) var lastScan: SkyScanProgress?             // 最後に走り終えた回の最後の進み具合（記録に残さない・タスク14.3。記録を消せたときも消す・タスク14.5）
     @Published private(set) var albumTitle: String?                     // 写真アプリでの今の名前（8.13）。読めたとき・作り直したとき・確定で決めたときに入れ、消えたと分かったとき・記録を消せたときにnil（タスク14.4・14.5）
-    @Published private(set) var lastApplied: Int?                       // 最後の確定でアルバムに入っている写真の数（8.20・SkyApplyVerdict.added）。記録に残さない。次の確定・スキャンの始め・OFFの保存・記録の消去で消す（タスク15.7）
+    @Published private(set) var lastApplied: Int?                       // 最後の確定でアルバムに入っている写真の数（8.20・SkyApplyVerdict.added）。記録に残さない。次の確定・スキャンの始め・OFFの保存・記録の消去で消す（タスク15.7）。アルバムが消えたと分かったとき（開いたときの比較・外す途中）と、作り直して新しいアルバムを作ったときも消す（タスク15.8）
     // init は各ポート・スキャン・出口（組み立てる側が設定の名前で作って渡す・タスク14.4）・時計・計測を送る口・ログの行の口（タスク14.5）を受け取る（テストで偽物に替える）
     func reloadState() async                                            // 記録と許可を読み直す（書かない・送らない。タスク14.1で足した）
     func setEnabled(_ enabled: Bool) async; func requestPermissionFromExplanation() async
@@ -576,6 +576,11 @@ final class SkyAlbumCoordinator: ObservableObject {
     func reviewCandidates() async -> SkyReviewReadOutcome               // 候補の確認の画面に出す写真（7.1・7.8）。スキャンと同じ読みの並びで、ライブラリに無い写真は出さない。読めなくても送らない（タスク15.6）
     func recordReviewChoice(_ choice: SkyReviewChoice, for id: SkyPhotoID) async -> SkyReviewChoiceOutcome   // 押すたびに 1 枚の選択を書く（7.2〜7.4・7.8）。候補だけ・許可は見ない（タスク15.6）
     func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage?   // 縮小画像（7.1・7.11）。読む口をそのまま呼ぶ・列に並べない（タスク15.6）
+    func manageLists() async -> SkyManageReadOutcome                     // 追加済み（手でも自動でも）と除外の一覧の画面に出す写真（9.1・9.11）。reviewCandidates と同じ読み方・並び。何も書かず、読めなくても送らない（タスク15.8）
+}
+enum SkyManageReadOutcome: Equatable, Sendable {                         // 一覧を読んだ結果（タスク15.8）
+    case read(added: [SkyPhotoID], excluded: [SkyPhotoID])   // 読めた（どちらも新しい順）
+    case notRead(SkyAlbumError?)                             // 読めなかった（nil は何もしなかった＝スキャン中・OFF）
 }
 enum SkyApplyOutcome: Equatable, Sendable {                              // 追加の確定の結果（タスク14.5）
     case applied(SkyDeliveryResult, attempted: Int)   // 渡した（failure が nil でなければ途中で止まった）。attempted＝計画の加える写真の数（失敗の件数を出すため・タスク15.7）
@@ -624,7 +629,8 @@ protocol SkyDeviceConditionsProviding: Sendable {
 - 判定を組めなかったとき（タスク15.1）：スキャンの開始で、判定の版を読むのを、初回の印を書く前へ動かした（案で利用者が承認した）。組めなかった回は、記録に何も書かず、始めない。`sky_album_error`（`unknown`）を送る（ここまでの2つは問1で利用者が決めた）。表示は今に合わせ、`storeUnavailable`にしない。止まった理由は最後の回に残す（この2つは案で利用者が承認した。文を出すのはタスク15.4）。Claudeが決めたのは次の4つ。最後の回の中身は、その種類・件数0・`stopped(classifierUnavailable)`。ログの行（件数0）も書く。始めていないので、`sky_album_scan_started`と`sky_album_scan_finished`は送らない。版を読む`await`の後も、止める知らせを見比べる（止める側が勝つ）。
 - 開いたときの置き場（タスク15.1の問7）：画面を開いたときの比較でも、置き場が無ければ開かずに`off`へ戻す（復帰の確かめ直しと同じ決め方。説明を見ただけの端末に置き場を作らない）。問7で利用者が決め、直し方の案も利用者が承認した。`reloadState`は今も、読むと置き場ができる（本番で呼ぶ所は無い）。
 - タスク15.7で、確定を確認の画面と同じ写真・並びにした（案で利用者が承認した）。`applyInQueue`は門の後で、スキャンの対象の並び（`scanTargets`）→記録の全部→`inLibraryOrder`の順に読み（`reviewCandidates`と同じ順）、引き直した記録から選択の保存・計画・計測の数を作る。非表示にした空の写真・消した写真は加えず、除外にもしない。加える並びは、14.5の「記録の並び（写真のIDの順）」から、新しい順に変わった。計測の`excluded_count`の「採らなかった保留」も、画面と同じ写真の保留だけになった（相談役の指摘でClaudeが決めた）。`scanTargets`が投げたら、表示を今に合わせて送り、ログの行は0件（Claudeが決めた）。
-- 結果の分け方（タスク15.7）：`SkyApplyVerdict.of`を係と確認の画面の両方が使う。入らなかった枚数（attempted − 加わった − もう入っていた）が1枚以上で失敗があれば失敗、ほかでアルバムに入っている数が1枚以上なら成功、どちらでもなければ何もしない（Claudeが決めた）。直後の印が読めず全部入っていた回と、入ったが記録に書けなかった回（出口は加わった写真を`delivered`に入れて返す）は成功に分かれる（Claudeが決めた）。8.20の枚数は「加わった＋もう入っていた」（案で利用者が承認した。計測の`added_count`は今のまま加わった写真だけ）。係は成功の回だけ`lastApplied`に覚え、最初の画面が件数の画面の先頭に結果の文を出す（終わったら最初の画面に戻して結果を出す＝問3で利用者が決めた。覚えの置き場と消える時機はClaudeが決めた）。アルバムが消えた・作り直したときは消さない（消すかはタスク15.8で決める）。
+- 結果の分け方（タスク15.7）：`SkyApplyVerdict.of`を係と確認の画面の両方が使う。入らなかった枚数（attempted − 加わった − もう入っていた）が1枚以上で失敗があれば失敗、ほかでアルバムに入っている数が1枚以上なら成功、どちらでもなければ何もしない（Claudeが決めた）。直後の印が読めず全部入っていた回と、入ったが記録に書けなかった回（出口は加わった写真を`delivered`に入れて返す）は成功に分かれる（Claudeが決めた）。8.20の枚数は「加わった＋もう入っていた」（案で利用者が承認した。計測の`added_count`は今のまま加わった写真だけ）。係は成功の回だけ`lastApplied`に覚え、最初の画面が件数の画面の先頭に結果の文を出す（終わったら最初の画面に戻して結果を出す＝問3で利用者が決めた。覚えの置き場と消える時機はClaudeが決めた）。アルバムが消えた・作り直したときに消すのはタスク15.8で足した（下の段）。
+- 一覧と結果の覚え（タスク15.8）：一覧の画面は係の`manageLists`で読む。読み方は`reviewCandidates`と同じ（状態の行→OFF・全写真の門→`scanTargets`→記録の全部→`inLibraryOrder`）で、関係で追加済み（手でも自動でも）と除外に分けて返す。何も書かず、読めなくても送らない（案で利用者が承認した）。結果の覚え（`lastApplied`）は、開いたときの比較でアルバムが消えたと分かったとき・外す途中で消えたと分かって消えた覚えを立てたとき・作り直して記録と違うアルバムを作ったときに、名前を消す所の隣で消す（作り直すと前の写真は確認待ちに戻り、「N枚…入れました」が嘘になるため。消す時機は案で利用者が承認した。置き場所はClaudeが決めた）。確定の途中の`decideAlbum`の消えたでは足さない（確定は列の中のはじめにもう消している）。
 - 端末の状態の本物は`SystemDeviceConditions`。作るときに、知らせの係と、温度・低電力を聞く口を受け取る（既定は既定の係と`ProcessInfo`。テストで差し替える）。温度はserious以上を「高い」にし、OSが知らない段もseriousとの大小で振り分ける（12.4）。
 - 温度と低電力は「高い／ふつう」「オン／オフ」が前と変わったときだけ流し、メモリの警告は来るたびに流す（12.3〜12.6）。知らせを受けたら中身は読まず、その場でOSへ聞き直す。
 - `events()`は呼ぶたびに別の流れを返す。登録の前に温度を読み（SDKのヘッダーの決まり）、登録の後で温度と低電力を読み直して前の値にする。読むのをやめる（読む`Task`を止める・流れを手放す）と、受け取りを外す。
@@ -824,8 +830,8 @@ enum SkyAlbumCopy {
 | `Services/SkyAlbumCoordinator.swift`・`Services/SkyAlbumConfiguration.swift` | 1 | 係と設定の値 |
 | `Services/SkyAlbumAnalytics.swift`・`Utils/SkyAlbumCopy.swift` | 1 | 計測の型と窓口・画面の文言 |
 | `Services/SkyAlbumAssembly.swift` | 1 | 本番の組み立て（`shared`と葉の部品。タスク15.1） |
-| `ViewModels/SkyAlbumHomeViewModel.swift`・`SkyAlbumReviewViewModel.swift`・`SkyAlbumManageViewModel.swift` | 1 | 画面の状態。`SkyAlbumHomeViewModel`はタスク15.1で、`SkyAlbumReviewViewModel`はタスク15.6で作った。タスク15.7で、`SkyAlbumReviewViewModel`に確定（帯・失敗の文・同じ名前の選択・閉じる印）を、`SkyAlbumHomeViewModel`に結果の覚え（`lastApplied`）を足した |
-| `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面。タスク15.1で、`SkyAlbumSettingsEntry`（設定の区画）・`SkyAlbumHomeView`（読み込み中・説明・仮の表示の出し分け）・`SkyAlbumIntroView`（説明）を作った。タスク15.6で、`SkyAlbumReviewView`（候補の確認）を作った。タスク15.7で、`SkyAlbumConflictSheet`（同じ名前のアルバムの選択）を作り、`SkyAlbumReviewView`に確定の帯・失敗の文・シート・成功で閉じる動きを、`SkyAlbumOverviewView`に結果の行を足した |
+| `ViewModels/SkyAlbumHomeViewModel.swift`・`SkyAlbumReviewViewModel.swift`・`SkyAlbumManageViewModel.swift` | 1 | 画面の状態。`SkyAlbumHomeViewModel`はタスク15.1で、`SkyAlbumReviewViewModel`はタスク15.6で作った。タスク15.7で、`SkyAlbumReviewViewModel`に確定（帯・失敗の文・同じ名前の選択・閉じる印）を、`SkyAlbumHomeViewModel`に結果の覚え（`lastApplied`）を足した。タスク15.8で、`SkyAlbumManageViewModel`（追加済み・除外の一覧・外す／戻す・閉じる印）を作り、`SkyAlbumHomeViewModel`にアルバムが消えた画面・作り直し・一覧の入口を足した |
+| `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面。タスク15.1で、`SkyAlbumSettingsEntry`（設定の区画）・`SkyAlbumHomeView`（読み込み中・説明・仮の表示の出し分け）・`SkyAlbumIntroView`（説明）を作った。タスク15.6で、`SkyAlbumReviewView`（候補の確認）を作った。タスク15.7で、`SkyAlbumConflictSheet`（同じ名前のアルバムの選択）を作り、`SkyAlbumReviewView`に確定の帯・失敗の文・シート・成功で閉じる動きを、`SkyAlbumOverviewView`に結果の行を足した。タスク15.8で、`SkyAlbumManageView`（3 列の格子・外すの確認の吹き出し・失敗の窓・自分で閉じる）を作り、`SkyAlbumOverviewView`に作り直しのボタンと一覧の入口 2 つを、`SkyAlbumHomeView`にアルバムが消えた画面と作り直しの失敗の窓を足した（仮の表示は needsPermission(全写真) だけに残る） |
 | `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumFakesTests.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物とその確かめ・規則・陽性対照 |
 | `SoramoyouTests/SkyAlbumRecordStoreTests.swift`・`SkyPhotoScannerTests.swift`・`SkyPhotoScannerPositiveControlTests.swift`・`PhotoKitSkyLibraryGateTests.swift` | 1 | 記録・スキャン（とその陽性対照）・門 |
 | `SoramoyouTests/SkyAlbumExitTests.swift`・`SkyAlbumExitPositiveControlTests.swift` | 1 | 出口とその陽性対照 |
