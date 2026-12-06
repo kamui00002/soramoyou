@@ -73,6 +73,18 @@
 //    本物と同じく判定の版を初回の印の前で読む形にした（Z1 だけが印の後で読む）。Z4〜Z11 は SkyAlbumAssemblyPositiveControlTests
 //  - J 場面の赤の無いマス（14 マス中 6）：J1 の一覧を読んだ回数／
 //    J2 の状態・記録・呼び出し・最後の回・一覧を読んだ回数（ここを変える作りを置いていない。陽性対照が無いので、検証済みとは言わない）
+//  - タスク15.6 の壊した作り（Z64〜Z83）は F・O 場面（SkyAlbumCoordinatorApplyTests の F1〜F8・O1〜O9。項目は後半の場面と同じ 8 つ）の
+//    全部に流す（読む口の作りを O 場面にも、書く口の作りを F 場面にも流し、壊していない側の破れが空であることも見る）。
+//    壊していない所は本物と同じ流れ（本物の saveChoices と同じ書き方を、壊した係の中に写した）
+//  - F 場面の赤の無いマス（64 マス中 48）：F1・F2・F8 の状態・記録・呼び出し・計測・名前・ログの行・最後の回／
+//    F3 の状態・記録・呼び出し・名前・最後の回／F4 の記録・呼び出し・名前・最後の回／
+//    F5〜F7 の状態・記録・計測・名前・ログの行・最後の回
+//  - O 場面の赤の無いマス（72 マス中 50）：O1・O2 の状態・呼び出し・計測・名前・返り値・ログの行・最後の回／
+//    O3・O7〜O9 の状態・呼び出し・計測・名前・ログの行・最後の回／O4 の呼び出し・名前・最後の回／O5 の記録・呼び出し・名前・最後の回／
+//    O6 の状態・記録・呼び出し・名前・最後の回
+//  - F・O の赤の無いマスも、どれも「書かない・呼ばない・送らない」か名前・最後の回・ほかの場面で同じ決め事が赤になる所で、
+//    ここを変える作りを置いていない（陽性対照が無いので、検証済みとは言わない）。読んだ後・書いた後に表示を今に合わせること
+//    （F1・F2・O1 の状態）にも作りを置いていない
 //
 
 import Foundation
@@ -1642,6 +1654,204 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
+    // MARK: - 候補の確認の読み書き（タスク15.6。F・O 場面だけに流す）
+
+    /// タスク15.6 の壊した係（Z64〜Z83）を、F・O 場面の全部に流した破れ（読む口の作りを O に、書く口の作りを F にも流し、
+    /// 壊していない側の破れが空であることも見る）
+    @MainActor
+    private static func reviewProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
+        await SkyAlbumCoordinatorApplyScript.problems(SkyAlbumCoordinatorApplyScript.reviewScenes, FlawedCoordinator.maker(flaw))
+    }
+
+    /// F・O 場面の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    private static func brokenReview(_ marks: (String, [ApplyItem])...) -> [String] {
+        let scenes = SkyAlbumCoordinatorApplyScript.reviewScenes
+        var lines: [String] = []
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in ApplyItem.allCases where items.contains(item) {
+                lines.append(SkyAlbumCoordinatorApplyScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 Z64（2026-12-06 の問2：スキャンと同じ読みで並べる）：記録の並び（識別子の順）のまま出す作りでは赤になる
+    func testPositiveControlZ64ReviewKeepsRecordOrderFails() async {
+        let problems = await Self.reviewProblems(.reviewKeepsRecordOrder)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("F1", [.returned])), "候補を並べない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z65（問2：ライブラリに無い候補は出さない）：消した・非表示にした写真の候補も出す作りでは赤になる
+    func testPositiveControlZ65ReviewKeepsVanishedFails() async {
+        let problems = await Self.reviewProblems(.reviewKeepsVanished)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("F2", [.returned])), "ライブラリに無い候補も出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z66（要件7.4：確定の前なら取り消せる）：外した写真を一覧から外す作りでは赤になる
+    func testPositiveControlZ66ReviewHidesDroppedFails() async {
+        let problems = await Self.reviewProblems(.reviewHidesDropped)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("F1", [.returned])), "外した写真を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z67（14.5 の決まり：受け身の読みは送らない）：候補が読めないときに送る作りでは赤になる
+    func testPositiveControlZ67ReviewSendsReadErrorFails() async {
+        let problems = await Self.reviewProblems(.reviewSendsReadError)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("F3", [.events, .lines]), ("F4", [.events, .lines])),
+            "読めないときに送る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z68（Claudeが決めた：スキャン中は列に並べない）：スキャン中の読みも列に並べる作りでは、スキャンの後に読むので赤になる
+    func testPositiveControlZ68QueuesReviewDuringScanFails() async {
+        let problems = await Self.reviewProblems(.queuesReviewDuringScan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("F7", [.calls, .returned])), "スキャン中の読みも並べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z69（要件3.6）：OFF の間も候補を読む作りでは赤になる
+    func testPositiveControlZ69ReviewsWhileOffFails() async {
+        let problems = await Self.reviewProblems(.reviewsWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("F5", [.calls, .returned])), "OFF の間も読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z70（要件4.4：全写真でなければ写真の並びを読まない）：許可を見ずに写真の並びを読む作りでは赤になる
+    func testPositiveControlZ70ReviewsWithoutPermissionFails() async {
+        let problems = await Self.reviewProblems(.reviewsWithoutPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("F6", [.calls])), "許可を見ずに読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z71（P9：読めない記録を空の一覧として出さない）：記録が読めないときに表示を変えない作りでは赤になる
+    func testPositiveControlZ71ReviewReadFailureKeepsStateFails() async {
+        let problems = await Self.reviewProblems(.reviewReadFailureKeepsState)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("F4", [.state])), "記録が読めないときに表示を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z72（相談役の指摘：画面は返り値で理由の文を出す）：読めなかった理由を返さない作りでは赤になる
+    func testPositiveControlZ72ReviewReturnsNilReasonFails() async {
+        let problems = await Self.reviewProblems(.reviewReturnsNilReason)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenReview(("F3", [.returned]), ("F4", [.returned]), ("F6", [.returned]), ("F8", [.returned])),
+            "読めなかった理由を返さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z73（R1：確認の候補は関係なしで判定が空か保留）：候補でない写真にも選択を書く作りでは赤になる
+    func testPositiveControlZ73WritesNonCandidateChoiceFails() async {
+        let problems = await Self.reviewProblems(.writesNonCandidateChoice)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O3", [.record, .returned])), "候補でない写真にも書く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z74（Claudeが決めた：スキャン中は列に並べない）：スキャン中の書き込みも列に並べる作りでは、スキャンの後に書くので赤になる
+    func testPositiveControlZ74QueuesChoiceDuringScanFails() async {
+        let problems = await Self.reviewProblems(.queuesChoiceDuringScan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O7", [.record, .returned])), "スキャン中の書き込みも並べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z75（要件3.6）：OFF の間も選択を書く作りでは赤になる
+    func testPositiveControlZ75ChoosesWhileOffFails() async {
+        let problems = await Self.reviewProblems(.choosesWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O8", [.record, .returned])), "OFF の間も書く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z76（Claudeが決めた：記録だけの操作なので許可を見ない）：書くときも許可を見る作りでは赤になる
+    func testPositiveControlZ76ChoiceChecksPermissionFails() async {
+        let problems = await Self.reviewProblems(.choiceChecksPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O9", [.record, .returned])), "書くときに許可を見る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z77（要件15・14.5 の決まり：利用者の操作の失敗は送る）：書くときの失敗を送らない作りでは赤になる
+    func testPositiveControlZ77ChoiceSkipsErrorFails() async {
+        let problems = await Self.reviewProblems(.choiceSkipsError)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenReview(("O4", [.events, .lines]), ("O5", [.events, .lines]), ("O6", [.events, .lines])),
+            "書くときの失敗を送らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z78（相談役の指摘で決めた：書けなかったら係は storeUnavailable にし、確認の画面は戻される見込み）：
+    /// その写真の記録の読みと保存の失敗で storeUnavailable にしない作りでは赤になる
+    func testPositiveControlZ78ChoiceFailureKeepsStateFails() async {
+        let problems = await Self.reviewProblems(.choiceFailureKeepsState)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O4", [.state]), ("O5", [.state])),
+            "書けなかったときに表示を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z79（相談役の指摘で決めた：何もしなかったときは、画面を記録の値に戻す）：何もしなかったときも recorded を返す作りでは赤になる
+    func testPositiveControlZ79ChoiceReportsSkipAsRecordedFails() async {
+        let problems = await Self.reviewProblems(.choiceReportsSkipAsRecorded)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O3", [.returned]), ("O7", [.returned]), ("O8", [.returned])),
+            "何もしなかったときも書いたと返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z80（Claudeが決めた：その写真の失敗のログの行の件数は 1 枚）：件数を 0 にする作りでは赤になる
+    func testPositiveControlZ80ChoiceLogCountZeroFails() async {
+        let problems = await Self.reviewProblems(.choiceLogCountZero)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O4", [.lines]), ("O5", [.lines])), "件数を 0 にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z81（確定と同じ書き方：変わったときだけ書く）：同じ選択でも書く作りでは赤になる
+    func testPositiveControlZ81WritesSameChoiceFails() async {
+        let problems = await Self.reviewProblems(.writesSameChoice)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O2", [.record])), "同じ選択でも書く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z82（2026-12-06 の問1：押すたびに書く・相談役の指摘で足した）：書かずに recorded を返す作りでは赤になる
+    func testPositiveControlZ82SkipsChoiceSaveFails() async {
+        let problems = await Self.reviewProblems(.skipsChoiceSave)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenReview(
+                ("O1", [.record]), ("O4", [.state, .record, .events, .returned, .lines]), ("O9", [.record])
+            ),
+            "書かずに書いたと返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z83（相談役の指摘で足した：画面は返り値で理由の文を出す）：書けなかった理由を返さない作りでは赤になる
+    func testPositiveControlZ83ChoiceReturnsSkipOnFailureFails() async {
+        let problems = await Self.reviewProblems(.choiceReturnsSkipOnFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenReview(("O4", [.returned]), ("O5", [.returned]), ("O6", [.returned])),
+            "書けなかった理由を返さない作りでは確かめが失敗するはず"
+        )
+    }
+
     // MARK: - 決め方の表
 
     /// 陽性対照 D1（要件4.10）：ON・制限を off にする決め方では赤になる
@@ -2340,6 +2550,47 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case skipsClassifierFailureError
         /// Z23（タスク15.1 の問7）：画面を開いたときに、置き場が無くても開く（読む。読んだ後は本物と同じ流れ）
         case opensStoreOnOpen
+        // ここからタスク15.6（F・O 場面だけに流す）
+        /// Z64：候補を写真の並びで並べない（記録の並び＝識別子の順のまま。ライブラリに無い記録は本物と同じく落とす）
+        case reviewKeepsRecordOrder
+        /// Z65：ライブラリに無い候補も出す（写真の並びで並べた後ろに、記録の並びで足す）
+        case reviewKeepsVanished
+        /// Z66：候補を選択で絞る（外した写真を出さない）
+        case reviewHidesDropped
+        /// Z67：候補が読めないとき（状態の行・記録の全部）も sky_album_error とログの行を送る（受け身の読みなのに）
+        case reviewSendsReadError
+        /// Z68：スキャン中の読みも列に並べる
+        case queuesReviewDuringScan
+        /// Z69：読むときに OFF かを見ない
+        case reviewsWhileOff
+        /// Z70：読むときに全写真の許可かを見ずに写真の並びを読む（投げたら本物と同じく表示を今に合わせて理由を返す）
+        case reviewsWithoutPermission
+        /// Z71：記録の全部が読めないとき、表示を storeUnavailable にしない（表示を今に合わせる）
+        case reviewReadFailureKeepsState
+        /// Z72：読めなかった理由を返さない（いつも notRead(nil)。表示と計測は本物と同じ）
+        case reviewReturnsNilReason
+        /// Z73：確認の候補でない写真（記録はある）にも選択を書く
+        case writesNonCandidateChoice
+        /// Z74：スキャン中の書き込みも列に並べる
+        case queuesChoiceDuringScan
+        /// Z75：書くときに OFF かを見ない
+        case choosesWhileOff
+        /// Z76：書くときも全写真の許可を見る（全写真でなければ書かずに skipped・送らない）
+        case choiceChecksPermission
+        /// Z77：書くときの失敗（状態の行・その写真の記録・保存）で sky_album_error とログの行を送らない（表示は本物と同じ）
+        case choiceSkipsError
+        /// Z78：その写真の記録の読みと保存の失敗で storeUnavailable にしない（表示を今に合わせて送る）
+        case choiceFailureKeepsState
+        /// Z79：何もしなかったとき（スキャン中・OFF・候補でない・記録が無い）も recorded を返す
+        case choiceReportsSkipAsRecorded
+        /// Z80：書く口のログの行の件数を、写真の数でなく 0 にする
+        case choiceLogCountZero
+        /// Z81：記録と同じ選択でも書く（時刻を今にして 1 回書く）
+        case writesSameChoice
+        /// Z82：書かずに recorded を返す（候補なら、書けたとして表示を合わせる）
+        case skipsChoiceSave
+        /// Z83：書けなかった理由を返さない（失敗も skipped。表示と計測は本物と同じ）
+        case choiceReturnsSkipOnFailure
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
@@ -3785,6 +4036,202 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             unannouncedCreatedAlbumID = nil
         }
         state = .off
+    }
+
+    // MARK: 候補の確認（タスク15.6。壊していない所は本物と同じ流れ）
+
+    func reviewCandidates() async -> SkyReviewReadOutcome {
+        // 本物と同じく、スキャン中は列に並べずにすぐ返す（Z68 は並べる）
+        if flaw != .queuesReviewDuringScan {
+            guard !scanInFlight else {
+                return .notRead(nil)
+            }
+        }
+        let result = await enqueueReturning {
+            await self.readReviewInQueue()
+        }
+        // Z72：読めなかった理由を返さない
+        if flaw == .reviewReturnsNilReason, case .notRead = result {
+            return .notRead(nil)
+        }
+        return result
+    }
+
+    func recordReviewChoice(_ choice: SkyReviewChoice, for id: SkyPhotoID) async -> SkyReviewChoiceOutcome {
+        // 本物と同じく、スキャン中は列に並べずにすぐ返す（Z74 は並べる）
+        if flaw != .queuesChoiceDuringScan {
+            guard !scanInFlight else {
+                // Z79：何もしなかったときも recorded を返す
+                return flaw == .choiceReportsSkipAsRecorded ? .recorded : .skipped
+            }
+        }
+        let result = await enqueueReturning {
+            await self.recordChoiceInQueue(choice, for: id)
+        }
+        switch result {
+        case .skipped where flaw == .choiceReportsSkipAsRecorded:
+            // Z79：何もしなかったときも recorded を返す
+            return .recorded
+        case .failed where flaw == .choiceReturnsSkipOnFailure:
+            // Z83：書けなかった理由を返さない
+            return .skipped
+        default:
+            return result
+        }
+    }
+
+    /// 本物と同じ、候補を読む本体（Z64〜Z67・Z69〜Z71 だけが変える）
+    private func readReviewInQueue() async -> SkyReviewReadOutcome {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            state = .storeUnavailable(error)
+            // Z67：受け身の読みなのに送る
+            if flaw == .reviewSendsReadError {
+                sendError(error)
+            }
+            return .notRead(error)
+        }
+        if flaw != .reviewsWhileOff {
+            guard stored.settings.isEnabled else {
+                await refresh(stored: .success(stored))
+                return .notRead(nil)
+            }
+        }
+        if flaw != .reviewsWithoutPermission {
+            let authorization = permission.currentStatus()
+            guard authorization == .authorized else {
+                await refresh(stored: .success(stored))
+                return .notRead(.permissionInsufficient(authorization))
+            }
+        }
+        let library: [SkyPhotoID]
+        do {
+            library = try await reader.scanTargets(scope: scope)
+        } catch {
+            await refresh(stored: .success(stored))
+            return .notRead((error as? SkyAlbumError) ?? .loadFailed(.other))
+        }
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .storeUnreadable
+            if flaw == .reviewReadFailureKeepsState {
+                // Z71：表示を storeUnavailable にせず、今に合わせる
+                await refresh(stored: .success(stored))
+            } else {
+                state = .storeUnavailable(failure)
+            }
+            if flaw == .reviewSendsReadError {
+                sendError(failure)
+            }
+            return .notRead(failure)
+        }
+        let inLibrary = Set(library)
+        var ordered: [SkyPhotoRecord]
+        if flaw == .reviewKeepsRecordOrder {
+            // Z64：記録の並び（識別子の順）のまま。ライブラリに無い記録は本物と同じく落とす
+            ordered = records.filter { inLibrary.contains($0.id) }
+        } else {
+            let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
+            ordered = library.compactMap { index[$0] }
+        }
+        if flaw == .reviewKeepsVanished {
+            // Z65：ライブラリに無い記録も、並べた後ろに記録の並びで足す
+            ordered += records.filter { !inLibrary.contains($0.id) }
+        }
+        var review = SkyAlbumRules.reviewList(ordered)
+        if flaw == .reviewHidesDropped {
+            // Z66：外した写真を出さない
+            review.sky.removeAll { $0.reviewChoice == .dropped }
+            review.hold.removeAll { $0.reviewChoice == .dropped }
+        }
+        await refresh(stored: .success(stored))
+        return .read(
+            sky: review.sky.map { SkyReviewCandidate(id: $0.id, choice: $0.reviewChoice) },
+            hold: review.hold.map { SkyReviewCandidate(id: $0.id, choice: $0.reviewChoice) }
+        )
+    }
+
+    /// 本物と同じ、1 枚の選択を書く本体（Z73・Z75〜Z78・Z80〜Z82 だけが変える。本物の saveChoices と同じ書き方を、ここに写した）
+    private func recordChoiceInQueue(_ choice: SkyReviewChoice, for id: SkyPhotoID) async -> SkyReviewChoiceOutcome {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            await failChoice(error, count: 0, stored: nil)
+            return .failed(error)
+        }
+        if flaw != .choosesWhileOff {
+            guard stored.settings.isEnabled else {
+                await refresh(stored: .success(stored))
+                return .skipped
+            }
+        }
+        if flaw == .choiceChecksPermission {
+            // Z76：書くときも全写真の許可を見る
+            guard permission.currentStatus() == .authorized else {
+                await refresh(stored: .success(stored))
+                return .skipped
+            }
+        }
+        // Z80：ログの行の件数を 0 にする
+        let count = flaw == .choiceLogCountZero ? 0 : 1
+        let record: SkyPhotoRecord?
+        do {
+            record = try await store.records(.ids([id])).first
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .storeUnreadable
+            await failChoice(failure, count: count, stored: stored)
+            return .failed(failure)
+        }
+        guard let record else {
+            await refresh(stored: .success(stored))
+            return .skipped
+        }
+        let review = SkyAlbumRules.reviewList([record])
+        // Z73：確認の候補でなくても書く
+        guard !review.sky.isEmpty || !review.hold.isEmpty || flaw == .writesNonCandidateChoice else {
+            await refresh(stored: .success(stored))
+            return .skipped
+        }
+        // 本物と同じく、変わったときだけ時刻つきで書く（Z81 は同じでも書く・Z82 は書かない）
+        if choice != record.reviewChoice || flaw == .writesSameChoice, flaw != .skipsChoiceSave {
+            var updated = record
+            updated.reviewChoice = choice
+            updated.updatedAt = now()
+            do {
+                try await store.commit(SkyRecordBatch(upserts: [updated]))
+            } catch {
+                let failure = (error as? SkyAlbumError) ?? .saveFailed
+                await failChoice(failure, count: count, stored: stored)
+                return .failed(failure)
+            }
+        }
+        await refresh(stored: .success(stored))
+        return .recorded
+    }
+
+    /// 書く口の失敗を写す（本物は storeUnavailable にして送る。Z77 は送らない。Z78 は、状態の行が読めた後の失敗だけ表示を今に合わせて送る）
+    /// - Parameters:
+    ///   - failure: 止まった理由
+    ///   - count: ログの行の件数
+    ///   - stored: 読めた状態の行（状態の行の読みの失敗では nil）
+    private func failChoice(_ failure: SkyAlbumError, count: Int, stored: SkyAlbumStoreState?) async {
+        if flaw == .choiceFailureKeepsState, let stored {
+            await refresh(stored: .success(stored))
+            sendError(failure, count: count)
+            return
+        }
+        if flaw == .choiceSkipsError {
+            state = .storeUnavailable(failure)
+            return
+        }
+        fail(failure, count: count)
     }
 
     /// 本物と同じ並べ方で、結果を返す

@@ -9,7 +9,8 @@
 //    本物の確かめ（破れが空）が XCTExpectFailure の中で赤になることを見る（SkyRuleTable.assertFlawCaught）。期待の破れ（赤のマス）は、
 //    書いた後・流す前に、壊した流れを場面ごとにたどって手で決めた。どの壊し方も、N 場面と 2 つの表と片付けの全部に流す
 //    （壊していない側の破れが空であることも見る）
-//  - 番号は Z14〜Z22（タスク15.1 の後半）と Z24〜Z30（タスク15.2）と Z31〜Z45（タスク15.3）と Z46〜Z63（タスク15.4）。
+//  - 番号は Z14〜Z22（タスク15.1 の後半）と Z24〜Z30（タスク15.2）と Z31〜Z45（タスク15.3）と Z46〜Z63（タスク15.4）と
+//    Z95〜Z96（タスク15.6。件数の画面の入口。Z64〜Z94 は係と確認の画面の陽性対照）。
 //    Z1〜Z13 は 15.1 の前半、Z23 は 15.1 の問7（係の陽性対照）。タスク15.4 で、表示の形（終わり方・低電力・押した後の準備・
 //    スキャン中・記録が読めない画面）と場面（N21〜N24）と項目（押した直後・スキャン中）が増えたので、Z14〜Z45 の赤のマスもたどり直した
 //  - 写しも本物と同じく、状態と最後の回を作ったときに係から写し、あとは購読で流れてきた値と読み終わりの印だけから決める
@@ -28,9 +29,9 @@
 //    N21 の読みの途中・名前・アルバムを読んだ回数・許可を求めた回数・消去の失敗／N22 の読みの途中・許可を求めた回数・消去の失敗
 //  - 赤の無いマス（許可の表の 17 マス中 9）：C1 の題・文／C2 の題・文・操作／C3 の題・操作／C4 の題・文。
 //    C 行が種類を全部覆うかの確かめにも、陽性対照は無い
-//  - 赤の無いマス（件数の表の 76 マス中 31）：D3・D9 の表示／H1 の題・行／H2 の題・操作／H3 の操作／H4 の題・操作／H5 の操作／
-//    H6 の題・操作／H7 の題・操作／H8 の題・操作／H9 の題／H11 の題・行／H12〜H14・H16・H17 の題／H18・H19 の題・行／
-//    H20 の題・行・操作
+//  - 赤の無いマス（件数の表の 76 マス中 26）：D3・D9 の表示／H1 の題・行／H2 の題／H4 の題／
+//    H6 の題／H7 の題・操作／H8 の題・操作／H9 の題／H11 の題・行／H12〜H14・H16・H17 の題／H18・H19 の題・行／
+//    H20 の題・行・操作（タスク15.6 の Z95・Z96 で、H2〜H6 の操作が全部赤になった。H2・H4・H6 の操作は Z95、H3・H5 の操作は Z96）
 //  - 赤の無い確かめ（片付け）：作った直後に流れが 1 本あるかの確かめ（壊し方を置いていない）
 //  - 赤の無いマスは、ほかの場面・行で同じ決め事が赤になるか、ここを変える作りを置いていない所（陽性対照が無いので、検証済みとは言わない）。
 //    このうち、読みを止めない場面（N1・N2・N5〜N24）の「読みの途中」と、スキャンを始めない場面（N1〜N15・N18〜N20・N23・N24）の
@@ -159,6 +160,10 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         case noResumeAfterPause
         /// Z63（タスク15.4）：低電力の知らせを読む Task が self を強く持つ（手放しても流れが外れない）
         case keepsSelfInLowPowerTask
+        /// Z95（タスク15.6・要件5.12）：まだ確かめていない写真が 0 枚でも、候補の確認への入口を出す
+        case alwaysOffersReview
+        /// Z96（タスク15.6・要件5.12）：まだ確かめていない写真があっても、候補の確認への入口を出さない
+        case neverOffersReview
     }
 
     private(set) var display: SkyAlbumHomeViewModel.Display
@@ -601,8 +606,20 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         return ScanContent(title: content.title, lines: content.lines, actions: content.actions + [.erase])
     }
 
-    /// 件数の画面の中身の決め方（Z39・Z42・Z43・Z50・Z51・Z52・Z62 と、行の写しの Z37・Z38 だけ壊す。ほかは本物の決め方と同じ形）
+    /// 件数の画面の中身の決め方（入口を足す所だけ。Z95・Z96 だけ壊す。ほかは本物の決め方と同じ形・タスク15.6）
     private static func overviewContent(_ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
+        let content = overviewContentWithoutEntry(flaw, counts, ending: ending)
+        // Z95 は 0 枚でも入口を出し、Z96 は入口を出さない
+        let offersReview = flaw == .alwaysOffersReview || (flaw != .neverOffersReview && counts.awaitingReview >= 1)
+        guard offersReview else {
+            return content
+        }
+        return ScanContent(title: content.title, lines: content.lines, actions: [.review] + content.actions)
+    }
+
+    /// 件数の画面の、入口を足す前の中身の決め方（Z39・Z42・Z43・Z50・Z51・Z52・Z62 と、行の写しの Z37・Z38 だけ壊す。
+    /// ほかは本物の決め方と同じ形）
+    private static func overviewContentWithoutEntry(_ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
         let pendingTotal = counts.pending.values.reduce(0, +)
         var lines: [ScanLine] = [
             .count(.skySectionTitle, counts.sky),
@@ -1540,6 +1557,29 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
             problems,
             expected: [SkyAlbumHomeCleanupCheck.lingeringLine],
             "Task が self を強く持つ作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z95（タスク15.6・要件5.12）：確かめていない写真が 0 枚でも入口を出す作りでは赤になる
+    /// （件数の画面のうち、確かめていない写真が 0 枚の H2・H4・H6・H16・H17 の操作だけ）
+    func testPositiveControlZ95AlwaysOffersReviewFails() async {
+        let problems = await Self.problems(.alwaysOffersReview)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(
+                content: [("H2", [.actions]), ("H4", [.actions]), ("H6", [.actions]), ("H16", [.actions]), ("H17", [.actions])]
+            ),
+            "0 枚でも入口を出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z96（タスク15.6・要件5.12）：確かめていない写真があっても入口を出さない作りでは赤になる（H3・H5・H15 の操作だけ）
+    func testPositiveControlZ96NeverOffersReviewFails() async {
+        let problems = await Self.problems(.neverOffersReview)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.overviewBroken(content: [("H3", [.actions]), ("H5", [.actions]), ("H15", [.actions])]),
+            "入口を出さない作りでは確かめが失敗するはず"
         )
     }
 }

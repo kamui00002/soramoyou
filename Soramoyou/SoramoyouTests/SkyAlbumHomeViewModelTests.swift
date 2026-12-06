@@ -19,6 +19,8 @@
 //    H 行（H1〜H20）は、初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身（題・行・操作）。N 場面は件数を
 //    表示の値として見るが、どの件数・理由・注・題・操作を並べるかはこの表でだけ確かめる（未処理の 4 つの理由・0 件の理由・
 //    iCloud の注・候補 0 枚・この回の件数・温度の一時停止・止まった理由・低電力の行・「再開」の種類・記録の消去を出すか）。期待は直に書く
+//    タスク15.6 で、まだ確かめていない写真が 1 枚以上の H3・H5・H15 の操作の先頭に、候補の確認への入口を足した
+//    （D 行と N 場面は表示の種類だけを見るので変わらない。入口を押した後の画面の移り変わりは、このテストでは流れない）
 //  - 片付け（タスク15.4）：ViewModel を手放した後、低電力の知らせの流れ（偽物の端末の状態の流れ）が上限つきで外れるか
 //  - 見るのは、表示（開いた直後・読みの途中・読み終えた後・押した直後・スキャン中・操作の後）と名前・アルバムを読んだ回数・
 //    許可を求めた回数・消去の失敗。
@@ -1150,7 +1152,8 @@ enum SkyAlbumHomeOverviewTable {
                 actions: [.newPhotos, .disable, .erase]
             )
         ),
-        // H3（要件5.12）終わった直後・候補あり・未処理なし：「判定が終わりました」・まだ確かめていない写真の文
+        // H3（要件5.12）終わった直後・候補あり・未処理なし：「判定が終わりました」・まだ確かめていない写真の文。
+        //   操作の先頭に候補の確認への入口（タスク15.6 で期待を直した）
         SkyAlbumHomeOverviewContentRow(
             code: "H3", title: "終わった直後・候補あり・未処理なし",
             input: .overview(Tables.counts(sky: 2, hold: 1, nonSky: 3, awaitingReview: 3), ending: .finished),
@@ -1160,7 +1163,7 @@ enum SkyAlbumHomeOverviewTable {
                     .count(.skySectionTitle, 2), .count(.holdSectionTitle, 1), .count(.nonSkyLabel, 3),
                     .count(.pendingLabel, 0), .countText(.awaitingReviewCount, 3), .albumNameText(.disableNote),
                 ],
-                actions: [.newPhotos, .disable, .erase]
+                actions: [.review, .newPhotos, .disable, .erase]
             )
         ),
         // H4（要件6.4）理由 4 つとも 1 枚以上・候補 0：合計と 4 つの理由をこの順に・次に試す文・iCloud の注
@@ -1184,7 +1187,7 @@ enum SkyAlbumHomeOverviewTable {
                 actions: [.newPhotos, .disable, .erase]
             )
         ),
-        // H5（要件5.12・6.4）読み込みと途中だけ・候補 1・終わった：iCloud の注は出さない
+        // H5（要件5.12・6.4）読み込みと途中だけ・候補 1・終わった：iCloud の注は出さない。候補 1 枚なので入口を出す（タスク15.6）
         SkyAlbumHomeOverviewContentRow(
             code: "H5", title: "読み込みと途中だけ・候補 1・終わった",
             input: .overview(
@@ -1198,7 +1201,7 @@ enum SkyAlbumHomeOverviewTable {
                     .reasonCount(.pendingLoadFailed, 2), .reasonCount(.pendingInterrupted, 1),
                     .text(.pendingNote), .countText(.awaitingReviewCount, 1), .albumNameText(.disableNote),
                 ],
-                actions: [.newPhotos, .disable, .erase]
+                actions: [.review, .newPhotos, .disable, .erase]
             )
         ),
         // H6（要件6.4）iCloud だけ・許可の鍵が値 0（件数の決め事では入らないが、来ても出さない）・候補 0
@@ -1338,7 +1341,7 @@ enum SkyAlbumHomeOverviewTable {
             )
         ),
         // H15（要件5.6・5.8）件数の画面・中断した直後：「中断しました」・記録の今の件数・最後に「再開」の案内。
-        // 「新しい写真を判定」を新しい写真の「再開」に替える
+        // 「新しい写真を判定」を新しい写真の「再開」に替える。候補 1 枚なので、先頭に入口を出す（タスク15.6 で期待を直した）
         SkyAlbumHomeOverviewContentRow(
             code: "H15", title: "件数の画面・中断",
             input: .overview(
@@ -1352,7 +1355,7 @@ enum SkyAlbumHomeOverviewTable {
                     .count(.pendingLabel, 1), .reasonCount(.pendingInterrupted, 1), .text(.pendingNote),
                     .countText(.awaitingReviewCount, 1), .albumNameText(.disableNote), .text(.resumeHint),
                 ],
-                actions: [.resume(.newPhotos), .disable, .erase]
+                actions: [.review, .resume(.newPhotos), .disable, .erase]
             )
         ),
         // H16（要件12.7）件数の画面・止まった直後（空き容量の不足）：「判定を止めました」・先頭に空き容量の文・最後に「再開」の案内

@@ -95,6 +95,15 @@
 //  - 画面を開いたときの比較（refreshOnOpen）も、置き場が無ければ置き場を開かず off にする（説明を見ただけの端末に
 //    置き場を作らない・2026-12-04 の利用者の決定。復帰の確かめ直しと同じ決め方）
 //
+//  タスク15.6（候補の確認の画面）で足したこと：
+//  - 候補を読む口（reviewCandidates）と、1 枚の選択を書く口（recordReviewChoice）。どちらも確定と同じく、スキャン中は列に並べずに
+//    すぐ返し、列の中で流す（画面が記録を直接書かない＝確定の「読む→渡す」の間に割り込ませない。案で利用者が承認した）
+//  - 読む口は、スキャンと同じ読みの写真の並び（scanTargets・新しい順）で記録を引き直し、ライブラリに無い記録を出さない
+//    （2026-12-06 の問2 で利用者が決めた）。受け身の読みなので、読めなくても送らない
+//  - 書く口は、押すたびに 1 枚ずつ書く（問1 で利用者が決めた）。その 1 枚の記録だけを読み、候補でなければ何もしない。
+//    許可は見ない（記録だけの操作・除外の取り消しと同じ）。利用者の操作なので、読めない・書けないときは送る
+//  - 縮小画像は、写真ライブラリを読む口をそのまま呼ぶ（thumbnail。列に並べない）
+//
 
 import Combine
 import Foundation
@@ -192,11 +201,41 @@ enum SkyApplyOutcome: Equatable, Sendable {
     case notApplied(SkyAlbumError?)
 }
 
+// MARK: - 候補の確認の結果（タスク15.6）
+
+/// 候補の確認の画面に出す 1 枚（タスク15.6）。写真と、その記録の今の選択だけを持つ（空か保留かは、入っている区画で分かる）
+struct SkyReviewCandidate: Equatable, Sendable {
+    /// 写真
+    let id: SkyPhotoID
+    /// 記録の今の選択（未決・外した・採った）
+    let choice: SkyReviewChoice
+}
+
+/// 候補を読んだ結果（タスク15.6。画面はこの値で、一覧か読めない文かを決める）
+///
+/// - read：読めた。空の候補と保留の写真（どちらもスキャンと同じ読みの並び＝新しい順。ライブラリに無い写真は入らない）
+/// - notRead：読まなかった。nil は何もしなかった（スキャン中・OFF）、エラーは読めなかった理由（画面が出す）
+enum SkyReviewReadOutcome: Equatable, Sendable {
+    case read(sky: [SkyReviewCandidate], hold: [SkyReviewCandidate])
+    case notRead(SkyAlbumError?)
+}
+
+/// 1 枚の選択を書いた結果（タスク15.6）
+///
+/// - recorded：記録がこの選択になった（同じ値で書かなかったときも）
+/// - skipped：何もしなかった（スキャン中・OFF・候補でない・記録が無い）。画面は記録の値に戻す（黙って捨てた選択を画面に残さない・7.8）
+/// - failed：書けなかった（理由）。画面は記録の値に戻し、理由の文を出す
+enum SkyReviewChoiceOutcome: Equatable, Sendable {
+    case recorded
+    case skipped
+    case failed(SkyAlbumError)
+}
+
 // MARK: - 係
 
 /// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰、
 /// タスク14.3 のスキャンの開始と画面を離れたとき、タスク14.4 の画面を開いたときの比較とアルバムが消えたとき、
-/// タスク14.5 の追加の確定とログの行・アルバムから外す・除外の取り消し・記録の消去）
+/// タスク14.5 の追加の確定とログの行・アルバムから外す・除外の取り消し・記録の消去、タスク15.6 の候補の確認の読み書き）
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
     // MARK: - Properties
@@ -576,6 +615,59 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
     }
 
+    // MARK: - 候補の確認（タスク15.6）
+
+    /// 候補の確認の画面に出す写真を読む（要件7.1・7.8）。列に並べて、終わるまで待つ
+    ///
+    /// - スキャン中（並べてから走り終えるまで）は、列に並べずにすぐ notRead(nil) を返す（確定と同じ。画面はスキャン中に入口を出さない前提）
+    /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして notRead(そのエラー)（受け身の読みなので送らない・14.5 の決まり）。
+    ///   OFF なら notRead(nil)、全写真でなければ notRead(許可の不足)（写真の並びを読まない。どちらも表示を今に合わせ、送らない）
+    /// - スキャンの範囲の写真の並び（scanTargets・新しい順）を読んでから、記録の全部を読む（スキャンと同じ順）。並びが読めなければ
+    ///   表示を今に合わせて notRead(そのエラー)、記録が読めなければ storeUnavailable にして notRead(そのエラー)（どちらも送らない）
+    /// - 記録を写真の並びで引き直し（ライブラリに無い記録は落ちる＝消した・非表示にした写真を出さない）、規則の reviewList で
+    ///   空と保留に分けて、それぞれの今の選択と返す（2026-12-06 の問2 で利用者が決めた）。表示を今に合わせる。何も書かない
+    /// - Returns: 読んだ結果
+    func reviewCandidates() async -> SkyReviewReadOutcome {
+        guard !scanInFlight else {
+            return .notRead(nil)
+        }
+        return await enqueueReturning {
+            await self.readReviewInQueue()
+        }
+    }
+
+    /// 確認の画面で選んだ 1 枚の選択を記録に書く（要件7.2〜7.4・7.8）。列に並べて、終わるまで待つ
+    ///
+    /// - スキャン中は、列に並べずにすぐ skipped を返す（画面はスキャン中に入口を出さない前提）
+    /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして送る（ログの行は 0 件）。OFF なら何もしない。
+    ///   許可は見ない（記録だけの操作のため。除外の取り消しと同じ）
+    /// - その写真の記録だけを読み（記録の全部を読まない）、記録が無い・確認の候補（関係なし・判定が空か保留）でないなら何もしない。
+    ///   候補なら、確定と同じ書き方（saveChoices）で、変わったときだけ時刻つきで 1 回で書く（2026-12-06 の問1 で利用者が決めた＝押すたびに書く）
+    /// - 読めない・書けないときは storeUnavailable にして送る（ログの行は 1 件）。計測のイベントは無い（計測の表に無い）
+    /// - Parameters:
+    ///   - choice: 書く選択（未決・外した・採った）
+    ///   - id: 選んだ写真
+    /// - Returns: 書いた結果（何もしなかった・書けなかったときは、画面が記録の値に戻す）
+    func recordReviewChoice(_ choice: SkyReviewChoice, for id: SkyPhotoID) async -> SkyReviewChoiceOutcome {
+        guard !scanInFlight else {
+            return .skipped
+        }
+        return await enqueueReturning {
+            await self.recordChoiceInQueue(choice, for: id)
+        }
+    }
+
+    /// 確認の画面の縮小画像を取り出す（要件7.1・7.11）。列に並べない（記録に触れないので、スキャンや書き込みの後ろで待たせない）
+    ///
+    /// 写真ライブラリを読む口の thumbnail をそのまま呼ぶ（通信しない・メモリの上だけ。取り出せない・全写真でなければ nil）
+    /// - Parameters:
+    ///   - id: 写真
+    ///   - pixelSize: 欲しい大きさ（ピクセル）
+    /// - Returns: 縮小画像（取り出せなければ nil）
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage? {
+        await reader.thumbnail(for: id, pixelSize: pixelSize)
+    }
+
     // MARK: - Private Methods
 
     /// 画面を開いたときの本体（列の中で呼ぶ）
@@ -793,7 +885,8 @@ final class SkyAlbumCoordinator: ObservableObject {
             await refresh(stored: .success(stored))
             return .notApplied(.permissionInsufficient(authorization))
         }
-        // 3. 記録を全部読む（写真の ID の順。加える並びはこの並び＝画面の並びに合わせるかはタスク15.6）
+        // 3. 記録を全部読む（写真の ID の順。確認の画面はスキャンと同じ読みの並びで、ライブラリに無い写真を出さない〔inLibraryOrder・
+        //    タスク15.6〕。加える写真と並びを画面に合わせるのはタスク15.7＝今は画面に出していない候補も加える写真に入る）
         let records: [SkyPhotoRecord]
         do {
             records = try await store.records(.all)
@@ -1089,6 +1182,96 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         await refresh(stored: .success(stored))
         return nil
+    }
+
+    /// 候補を読む本体（列の中で呼ぶ・タスク15.6）
+    /// - Returns: 読んだ結果
+    private func readReviewInQueue() async -> SkyReviewReadOutcome {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録では読まない（P9）。受け身の読みなので送らない（開いたときの比較と同じ）
+            state = .storeUnavailable(error)
+            return .notRead(error)
+        }
+        guard stored.settings.isEnabled else {
+            await refresh(stored: .success(stored))
+            return .notRead(nil)
+        }
+        let authorization = permission.currentStatus()
+        guard authorization == .authorized else {
+            // 写真の並びを読めない許可（始める前から無い許可なので送らない）。表示を今の許可に合わせる
+            await refresh(stored: .success(stored))
+            return .notRead(.permissionInsufficient(authorization))
+        }
+        let library: [SkyPhotoID]
+        do {
+            library = try await reader.scanTargets(scope: scope)
+        } catch {
+            // 読む途中で許可が下がった（読む口は許可の不足だけを投げる約束）。表示を今の許可に合わせる
+            await refresh(stored: .success(stored))
+            return .notRead(Self.featureError(error, otherwise: .loadFailed(.other)))
+        }
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            // 読めない記録を空の一覧として出さない（P9）。受け身の読みなので送らない
+            let failure = Self.featureError(error, otherwise: .storeUnreadable)
+            state = .storeUnavailable(failure)
+            return .notRead(failure)
+        }
+        // 写真の並びで引き直してから分ける（reviewList は渡した並びのまま返す。ライブラリに無い記録はここで落ちる）
+        let review = SkyAlbumRules.reviewList(Self.inLibraryOrder(records, library: library))
+        await refresh(stored: .success(stored))
+        return .read(sky: review.sky.map(Self.candidate), hold: review.hold.map(Self.candidate))
+    }
+
+    /// 1 枚の選択を書く本体（列の中で呼ぶ・タスク15.6）
+    /// - Parameters:
+    ///   - choice: 書く選択
+    ///   - id: 選んだ写真
+    /// - Returns: 書いた結果
+    private func recordChoiceInQueue(_ choice: SkyReviewChoice, for id: SkyPhotoID) async -> SkyReviewChoiceOutcome {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録では書かない（P9）。利用者の操作の失敗なので送る（写真に関係しない段なので、ログの行は 0 件＝確定と同じ）
+            fail(error)
+            return .failed(error)
+        }
+        guard stored.settings.isEnabled else {
+            await refresh(stored: .success(stored))
+            return .skipped
+        }
+        let record: SkyPhotoRecord?
+        do {
+            // その 1 枚だけを読む（記録の全部を読まない・除外の取り消しと同じ）
+            record = try await store.records(.ids([id])).first
+        } catch {
+            let failure = Self.featureError(error, otherwise: .storeUnreadable)
+            // その写真の記録の読みの失敗なので、ログの行は 1 件
+            fail(failure, count: 1)
+            return .failed(failure)
+        }
+        // 確認の候補だけに書く。記録が無い・候補でないなら何もしない（画面は記録の値に戻す）
+        guard let record, Self.isReviewCandidate(record) else {
+            await refresh(stored: .success(stored))
+            return .skipped
+        }
+        // 確定と同じ書き方（同じ値なら書かない・変わったら時刻も今にする）
+        switch await saveChoices([id: choice], onto: [record]) {
+        case .success:
+            await refresh(stored: .success(stored))
+            return .recorded
+        case let .failure(failure):
+            fail(failure, count: 1)
+            return .failed(failure)
+        }
     }
 
     /// 記録の消去の本体（列の中で呼ぶ・タスク14.5）
@@ -1623,5 +1806,29 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 本機能のエラーはそのまま、それ以外は決めた種類にする（スキャンと同じ写し方）
     private static func featureError(_ error: Error, otherwise fallback: SkyAlbumError) -> SkyAlbumError {
         (error as? SkyAlbumError) ?? fallback
+    }
+
+    /// 記録を、スキャンと同じ読みの写真の並び（新しい順）で引き直す（タスク15.6）
+    ///
+    /// ライブラリに無い記録（消した・非表示にした写真）は落ちる。確認の画面は、これで出す写真と並びを決める。
+    /// 追加の確定（apply）は、まだ記録の全部（写真の ID の順）で計画を作る。画面と同じ写真・並びにするのはタスク15.7（申し送り）
+    /// - Parameters:
+    ///   - records: 記録の全部
+    ///   - library: スキャンの範囲の写真（新しい順。SkyPhotoLibraryReading.scanTargets の結果）
+    /// - Returns: library の並びの記録（記録の無い写真は飛ばす）
+    private static func inLibraryOrder(_ records: [SkyPhotoRecord], library: [SkyPhotoID]) -> [SkyPhotoRecord] {
+        let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
+        return library.compactMap { index[$0] }
+    }
+
+    /// 確認の候補か（関係なし・判定が空か保留。規則の reviewList と同じ絞り方を 1 枚に当てる＝絞り方を 2 か所に書かない）
+    private static func isReviewCandidate(_ record: SkyPhotoRecord) -> Bool {
+        let review = SkyAlbumRules.reviewList([record])
+        return !review.sky.isEmpty || !review.hold.isEmpty
+    }
+
+    /// 記録を、確認の画面に出す 1 枚にする
+    private static func candidate(_ record: SkyPhotoRecord) -> SkyReviewCandidate {
+        SkyReviewCandidate(id: record.id, choice: record.reviewChoice)
     }
 }

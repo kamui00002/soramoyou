@@ -18,6 +18,9 @@
 //  - 消せなかったときの窓は、この画面でなく最初の画面が出す（失敗すると係は storeUnavailable になり、この画面ごと消えるため）
 //  - 「写真をスキャン」・「新しい写真を判定」・「再開」を目立つボタンにし、「中断」・「オフにする」は普通のボタン、
 //    「記録を消す」は普通のボタンに壊す操作の印（destructive）を付ける（タスク15.3・タスク15.4 で Claudeが決めた）
+//  - 「アルバムに入れる写真を確かめる」は、候補の確認の画面（SkyAlbumReviewView）へ進む NavigationLink にする（タスク15.6）。
+//    呼び手に返さない（Home の ViewModel は何もしない）。見た目は目立つボタン（Claudeが決めた）。行き先の画面の init は係に触らない
+//    （NavigationLink は行き先の init を描画のたびに呼ぶので、件数の画面を描いただけで本番の係に触らないため。設定の区画と同じ形）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
 //
 
@@ -126,11 +129,13 @@ struct SkyAlbumOverviewView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// 操作のボタン（「記録を消す」だけは、確定の確認をそのボタンに付ける）
+    /// 操作のボタン（「記録を消す」だけは、確定の確認をそのボタンに付ける。「アルバムに入れる写真を確かめる」は確認の画面への入口）
     @ViewBuilder
     private func actionButton(_ action: SkyAlbumHomeViewModel.ScanAction) -> some View {
         if action == .erase {
             eraseButton
+        } else if action == .review {
+            reviewLink
         } else {
             let button = Button {
                 perform(action)
@@ -165,6 +170,15 @@ struct SkyAlbumOverviewView: View {
         } message: {
             Text(SkyAlbumCopy.text(.eraseConfirmMessage, albumName: albumName))
         }
+    }
+
+    /// 「アルバムに入れる写真を確かめる」（候補の確認の画面への入口・タスク15.6）
+    private var reviewLink: some View {
+        // 行き先の画面の init は係に触らない（ViewModel は行き先の画面が出たときに作る）
+        NavigationLink(destination: SkyAlbumReviewView()) {
+            buttonLabel(.review)
+        }
+        .buttonStyle(.borderedProminent)
     }
 
     /// ボタンの文
@@ -209,14 +223,17 @@ struct SkyAlbumOverviewView: View {
         case .erase:
             // すぐ消さず、確定の確認を出す（消すのは確認の「記録を消す」から）
             confirmingErase = true
+        case .review:
+            // 入口は NavigationLink（reviewLink）なので、ボタンとしては来ない
+            break
         }
     }
 
-    /// 目立つボタンにするか（スキャンを始める 3 つだけ）
+    /// 目立つボタンにするか（スキャンを始める 3 つと、候補の確認への入口）
     private static func isPrimary(_ action: SkyAlbumHomeViewModel.ScanAction) -> Bool {
         // default を書かない（操作が増えたら、ここが組めなくなる）
         switch action {
-        case .scan, .newPhotos, .resume:
+        case .scan, .newPhotos, .resume, .review:
             true
         case .pause, .disable, .erase:
             false
@@ -239,6 +256,8 @@ struct SkyAlbumOverviewView: View {
             SkyAlbumCopy.text(.disableButton)
         case .erase:
             SkyAlbumCopy.text(.eraseRecordsButton)
+        case .review:
+            SkyAlbumCopy.text(.reviewTitle)
         }
     }
 }

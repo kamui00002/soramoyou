@@ -37,6 +37,9 @@
 //      判定できなかった（この 6 つは 0 枚でも出す）／判定できなかった理由ごとの件数（1 枚以上の理由だけ・件数の画面と同じ順）。
 //      行の並び（理由の文を先頭・低電力の行を「再開」の案内の前・「再開」の案内を最後）はタスク15.4 で Claudeが決めた
 //    - 候補の確認と除外の一覧への入口は、行き先の画面と一緒にタスク15.6・タスク15.8 で足す（2026-12-05 の問3 で利用者が決めた）。
+//      候補の確認への入口はタスク15.6 で足した：件数の画面で、まだ確かめていない写真が 1 枚以上のときだけ、どの終わり方でも
+//      操作の先頭に置く（案で利用者が承認した。先頭に置くこととボタンの見た目は Claudeが決めた）。押した後は画面が確認の画面へ進む
+//      （この ViewModel は何もしない）
 //      「もう一度ぜんぶ判定する」は、版が上がったときだけ知らせと一緒にタスク15.5 で出す（問1 で利用者が決めた）
 //  - 最後の回（係の lastScan）は、次の回を始めたとき・オフ・記録の消去で消え、記録には残らない（アプリを閉じると消える）。
 //    画面を開き直しても、消えるまでは出る。初回の途中で止めた後にアプリを開き直すと、初回の前の画面（案内と「写真をスキャン」）に
@@ -182,6 +185,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case disable
         /// 「この端末の判定の記録を消す」（確定の確認を挟む・要件3.8・3.9）
         case erase
+        /// 「アルバムに入れる写真を確かめる」（候補の確認の画面への入口・要件5.12・タスク15.6。画面は押すと確認の画面へ進む）
+        case review
     }
 
     /// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身（画面はこの順に並べる・タスク15.3・タスク15.4）
@@ -588,12 +593,23 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     ///   まだ確かめていない写真は 1 枚以上のときだけ（確かめる画面への入口はタスク15.6）。最後に、オフにしても残ることの文。
     ///   止まった回・組めなかった回は、理由の文を先頭に足す。中断・止まった回は「再開」の案内を最後に足す（タスク15.4）
     /// - 操作：「新しい写真を判定」・「オフにする」・「この端末の判定の記録を消す」（要件5.14・3.6・3.8）。
-    ///   中断・止まった回は「新しい写真を判定」を「再開」（その回の種類）に替える（タスク15.4）
+    ///   中断・止まった回は「新しい写真を判定」を「再開」（その回の種類）に替える（タスク15.4）。
+    ///   まだ確かめていない写真が 1 枚以上なら、どの終わり方でも先頭に「アルバムに入れる写真を確かめる」を足す（タスク15.6・要件5.12）
     /// - Parameters:
     ///   - counts: 記録の今の件数（この回の件数ではない）
     ///   - ending: 最後の回の終わり方（無ければ nil）
     /// - Returns: 題・行・操作
     static func overviewContent(_ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
+        let content = overviewContentWithoutEntry(counts, ending: ending)
+        // 確かめていない写真が無いときは入口を出さない（候補 0 枚の確認の画面に入らせない）
+        guard counts.awaitingReview >= 1 else {
+            return content
+        }
+        return ScanContent(title: content.title, lines: content.lines, actions: [.review] + content.actions)
+    }
+
+    /// 件数の画面の、入口を足す前の中身（overviewContent の題・行・操作。タスク15.6 で入口を足すために分けた）
+    private static func overviewContentWithoutEntry(_ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
         let pendingTotal = counts.pending.values.reduce(0, +)
         var lines: [ScanLine] = [
             .count(.skySectionTitle, counts.sky),

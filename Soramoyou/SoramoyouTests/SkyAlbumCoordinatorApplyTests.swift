@@ -28,6 +28,13 @@
 //    外す・取り消しの本物はすぐ返る。消去の本物はスキャンを止めてから列でスキャンの後ろに並ぶので、毎回 1 秒に当たる
 //    （止める知らせは操作のはじめに届くので、結果は時間によらない）
 //
+//  タスク15.6 で足したこと：
+//  - 候補の確認の場面（F＝候補を読む・O＝1 枚の選択を書く）を、同じ流し手で流す。P 場面の並びにも後半の並びにも入れず、
+//    別の並び（reviewScenes）にする（14.5 の陽性対照 C・M を流さないため。場面をまたいだ赤のたどりはしない）
+//  - F・O の場面は、後半の場面と同じ 8 項目を見る。返り値の項目で、読む口の返り値の並び（reviewed）と書く口の返り値の並び（chosen）も見る
+//  - スキャン中の読み書き（F7・O7）は、R9・U7 と同じく 1 枚目の取り出しの前の処理の中で呼び、返るか 1 秒たったら放す（本物はすぐ返る）
+//  - 「読む途中で許可が下がる」（F8）は、偽物の写真ライブラリのスキャンの範囲の読みの前に呼ぶ処理で作る（時間に頼らない）
+//
 
 import Foundation
 @testable import Soramoyou
@@ -76,6 +83,15 @@ enum SkyAlbumCoordinatorApplyStep: Equatable {
     /// 新しい写真のスキャンを始め、1 枚目の取り出しの前の処理の中で後半の操作をする（操作が返るか 1 秒たったら放す）。
     /// スキャンの終わりを待ってから、操作の終わりを待って返り値を覚える（タスク14.5 の後半）
     case operateDuringScan(SkyAlbumCoordinatorManageOperation)
+    /// 候補を読む（reviewCandidates）。返り値を覚える（タスク15.6）
+    case readReview
+    /// 1 枚の選択を書く（recordReviewChoice）。返り値を覚える（タスク15.6）
+    case choose(SkyPhotoID, SkyReviewChoice)
+    /// 新しい写真のスキャンを始め、1 枚目の取り出しの前の処理の中で候補を読む（読みが返るか 1 秒たったら放す）。
+    /// スキャンの終わりを待ってから、読みの終わりを待って返り値を覚える（タスク15.6）
+    case readReviewDuringScan
+    /// 同じく、スキャン中に 1 枚の選択を書く（タスク15.6）
+    case chooseDuringScan(SkyPhotoID, SkyReviewChoice)
 }
 
 /// 専用アルバムのはじめの様子（偽物の写真ライブラリに、並べた順に作る）
@@ -92,6 +108,8 @@ enum SkyAlbumCoordinatorApplyCallAction: Equatable, Sendable {
     case deleteAlbumBeforeAlbumRead(number: Int)
     /// number 回目の読みの前に、許可をこの状態に下げる
     case lowerBeforeAlbumRead(SkyLibraryAuthorization, number: Int)
+    /// 最初のスキャンの範囲の読み（scanTargets）の前に、許可をこの状態に下げる（タスク15.6）
+    case lowerBeforeScanTargets(SkyLibraryAuthorization)
 }
 
 /// P 場面の期待
@@ -110,6 +128,10 @@ struct SkyAlbumCoordinatorApplyExpectation {
     var operated: [SkyAlbumError?] = []
     /// 場面の後の最後の回（既定は無し・後半の場面だけで見る）
     var lastScan: SkyScanProgress?
+    /// 候補を読む口の返り値の並び（既定は無し・タスク15.6。返り値の項目で見る）
+    var reviewed: [SkyReviewReadOutcome] = []
+    /// 1 枚の選択を書く口の返り値の並び（既定は無し・タスク15.6。返り値の項目で見る）
+    var chosen: [SkyReviewChoiceOutcome] = []
 }
 
 /// P 場面
@@ -167,6 +189,10 @@ struct SkyAlbumCoordinatorApplyOutcome {
     let operated: [SkyAlbumError?]
     /// 場面の後の最後の回（タスク14.5 の後半）
     let lastScan: SkyScanProgress?
+    /// 候補を読む口の返り値の並び（タスク15.6）
+    let reviewed: [SkyReviewReadOutcome]
+    /// 1 枚の選択を書く口の返り値の並び（タスク15.6）
+    let chosen: [SkyReviewChoiceOutcome]
 }
 
 /// アルバムを ID で読んだ回数を数える（呼び出しの前に呼ぶ処理から数える）
@@ -226,6 +252,30 @@ private final class SkyAlbumCoordinatorManageTaskBox: @unchecked Sendable {
     }
 
     var value: SkyAlbumError?? {
+        lock.withLock { storedValue }
+    }
+}
+
+/// スキャン中の候補の読み書きの Task と、その返り値を覚える（取り出しの前の処理から書く・タスク15.6。返り値の型を問わない形）
+private final class SkyAlbumCoordinatorReviewTaskBox<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedTask: Task<Value, Never>?
+    private var storedValue: Value?
+
+    func set(_ task: Task<Value, Never>) {
+        lock.withLock { storedTask = task }
+    }
+
+    var task: Task<Value, Never>? {
+        lock.withLock { storedTask }
+    }
+
+    func setValue(_ value: Value) {
+        lock.withLock { storedValue = value }
+    }
+
+    /// 返り値（nil は「まだ返っていない」）
+    var value: Value? {
         lock.withLock { storedValue }
     }
 }
@@ -463,6 +513,33 @@ enum SkyAlbumCoordinatorApplyScript {
         .scanStarted(kind: .newPhotos, totalCount: 1),
         ScanScript.finished(.newPhotos, .completed, sky: 1, ms: ScanScript.ms(200)),
     ]
+
+    // MARK: 候補の確認の見本の値（タスク15.6）
+
+    /// 関係なしで採った保留（見本の時刻。確認待ち）
+    static func adoptedHold(_ number: Int) -> SkyPhotoRecord {
+        SkyFixture.record(number, SkyFixture.judged(.hold), reviewChoice: .adopted)
+    }
+
+    /// 読み込めずに未処理の写真（関係なし・未決・見本の時刻）
+    static func pendingRecord(_ number: Int) -> SkyPhotoRecord {
+        SkyFixture.record(number, .pending(.loadFailed))
+    }
+
+    /// 確認の画面に出す 1 枚（既定は未決）
+    static func candidate(_ number: Int, _ choice: SkyReviewChoice = .undecided) -> SkyReviewCandidate {
+        SkyReviewCandidate(id: SkyFixture.photo(number), choice: choice)
+    }
+
+    /// 候補の確認の 8 種の記録（F1）：空・保留・非該当・追加済み・除外・未処理・外した空・採った保留（識別子の順）
+    static let reviewMix: [SkyPhotoRecord] = [
+        plain(1), hold(2), nonSky(3), added(4), excluded(5), pendingRecord(6), droppedSky(7), adoptedHold(8),
+    ]
+
+    /// reviewMix の件数（空は p01・p04・p05・p07、保留は p02・p08。確認待ちは p01・p02・p07・p08）
+    static let reviewMixCounts = ScanScript.counts(
+        sky: 4, hold: 2, nonSky: 1, awaitingReview: 4, added: 1, excluded: 1, pending: [.loadFailed: 1]
+    )
 
     // MARK: 場面
 
@@ -1217,6 +1294,211 @@ enum SkyAlbumCoordinatorApplyScript {
         removeScenes + restoreScenes + eraseScenes
     }
 
+    // MARK: 候補の確認の場面（タスク15.6）
+
+    /// 候補を読む場面（F1〜F8）
+    static let reviewReadScenes: [SkyAlbumCoordinatorApplyScene] = [
+        // F1 8 種の記録から候補を読む：ライブラリは新しい順（識別子の逆）。空は p07（外した）・p01、保留は p08（採った）・p02 の順。
+        //   非該当・追加済み・除外・未処理は出さない。外した空も出す（7.4）。何も書かず・送らず、表示は件数の画面のまま
+        SkyAlbumCoordinatorApplyScene(
+            code: "F1", title: "候補を読む",
+            records: reviewMix, photos: photos(8, 7, 6, 5, 4, 3, 2, 1), checksLastScan: true,
+            steps: [.readReview],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(reviewMixCounts), record: trace([], attempts: 0, records: reviewMix),
+                calls: [ScanScript.scanTargetsCall], events: [], title: nil, returned: [],
+                reviewed: [.read(sky: [candidate(7, .dropped), candidate(1)], hold: [candidate(8, .adopted), candidate(2)])]
+            )
+        ),
+        // F2 ライブラリに無い候補は出さない：p02（空）は記録にあるがライブラリに無い（消した・非表示にした）。並びは識別子の順と同じ
+        SkyAlbumCoordinatorApplyScene(
+            code: "F2", title: "ライブラリに無い候補は出さない",
+            records: [plain(1), plain(2), hold(3)], photos: photos(1, 3), checksLastScan: true,
+            steps: [.readReview],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(ScanScript.counts(sky: 2, hold: 1, awaitingReview: 3)),
+                record: trace([], attempts: 0, records: [plain(1), plain(2), hold(3)]),
+                calls: [ScanScript.scanTargetsCall], events: [], title: nil, returned: [],
+                reviewed: [.read(sky: [candidate(1)], hold: [candidate(3)])]
+            )
+        ),
+        // F3 状態の行が読めない：読まず、storeUnavailable にして理由を返す。受け身の読みなので送らない
+        SkyAlbumCoordinatorApplyScene(
+            code: "F3", title: "候補を読むときに状態の行が読めない",
+            records: [plain(1)], errors: errors(loadState: .storeUnreadable), photos: photos(1), checksLastScan: true,
+            steps: [.readReview],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .storeUnavailable(.storeUnreadable), record: trace([], attempts: 0, records: [plain(1)]),
+                calls: [], events: [], title: nil, returned: [], reviewed: [.notRead(.storeUnreadable)]
+            )
+        ),
+        // F4 記録の全部が読めない：写真の並びは読んだ後。空の一覧にせず、storeUnavailable にして理由を返す（送らない）
+        SkyAlbumCoordinatorApplyScene(
+            code: "F4", title: "候補の記録が読めない",
+            records: [plain(1)], errors: errors(records: .storeUnreadable), photos: photos(1), checksLastScan: true,
+            steps: [.readReview],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .storeUnavailable(.storeUnreadable), record: trace([], attempts: 0, records: [plain(1)]),
+                calls: [ScanScript.scanTargetsCall], events: [], title: nil, returned: [], reviewed: [.notRead(.storeUnreadable)]
+            )
+        ),
+        // F5 OFF：読まずに nil（写真の並びも読まない）
+        SkyAlbumCoordinatorApplyScene(
+            code: "F5", title: "OFF のときに候補を読む",
+            storeState: offState, records: [plain(1)], photos: photos(1), checksLastScan: true,
+            steps: [.readReview],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .off, record: trace([], attempts: 0, state: offState, records: [plain(1)]),
+                calls: [], events: [], title: nil, returned: [], reviewed: [.notRead(nil)]
+            )
+        ),
+        // F6 限定：写真の並びを読まずに許可の不足を返す。表示は needsPermission（送らない）
+        SkyAlbumCoordinatorApplyScene(
+            code: "F6", title: "限定のときに候補を読む",
+            authorization: .limited, records: [plain(1)], photos: photos(1), checksLastScan: true,
+            steps: [.readReview],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .needsPermission(.limited), record: trace([], attempts: 0, records: [plain(1)]),
+                calls: [], events: [], title: nil, returned: [], reviewed: [.notRead(.permissionInsufficient(.limited))]
+            )
+        ),
+        // F7 新しい写真のスキャン中に読む：列に並べずにすぐ nil。スキャンは p02 だけを判定して回し終える
+        SkyAlbumCoordinatorApplyScene(
+            code: "F7", title: "スキャン中に候補を読む",
+            records: [plain(1)], photos: photos(1, 2), checksLastScan: true,
+            steps: [.readReviewDuringScan],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, awaitingReview: 2)),
+                record: trace([nil], attempts: 1, records: [plain(1), ScanScript.judged(2, .sky)]),
+                calls: [ScanScript.scanTargetsCall, ScanScript.fetch(2)], events: scannedOnePhoto, title: nil, returned: [],
+                lastScan: completedOnePhoto, reviewed: [.notRead(nil)]
+            )
+        ),
+        // F8 写真の並びを読む直前に許可が限定へ下がる：門で止まった呼び出しが残り、許可の不足を返す。表示は needsPermission（送らない）
+        SkyAlbumCoordinatorApplyScene(
+            code: "F8", title: "候補を読む途中で許可が下がる",
+            records: [plain(1)], photos: photos(1), callAction: .lowerBeforeScanTargets(.limited), checksLastScan: true,
+            steps: [.readReview],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .needsPermission(.limited), record: trace([], attempts: 0, records: [plain(1)]),
+                calls: [ScanScript.scanTargetsCall], events: [], title: nil, returned: [],
+                reviewed: [.notRead(.permissionInsufficient(.limited))]
+            )
+        ),
+    ]
+
+    /// 1 枚の選択を書く場面（O1〜O9）
+    static let reviewChoiceScenes: [SkyAlbumCoordinatorApplyScene] = [
+        // O1 空を外す・保留を採る・外した空を元に戻す：押すたびに、その 1 枚の選択と係の時刻を 1 回で書く（状態の行は書かない）
+        SkyAlbumCoordinatorApplyScene(
+            code: "O1", title: "外す・採る・元に戻す",
+            records: [plain(1), hold(2), droppedSky(3)], photos: photos(1, 2, 3), checksLastScan: true,
+            steps: [.choose(photo(1), .dropped), .choose(photo(2), .adopted), .choose(photo(3), .undecided)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(ScanScript.counts(sky: 2, hold: 1, awaitingReview: 3)),
+                record: trace(
+                    [nil, nil, nil], attempts: 3,
+                    records: [chosen(1, .sky, .dropped), chosen(2, .hold, .adopted), chosen(3, .sky, .undecided)]
+                ),
+                calls: [], events: [], title: nil, returned: [], chosen: [.recorded, .recorded, .recorded]
+            )
+        ),
+        // O2 記録と同じ選択：書かずに recorded（記録はもうその選択）
+        SkyAlbumCoordinatorApplyScene(
+            code: "O2", title: "記録と同じ選択を書く",
+            records: [droppedSky(1)], photos: photos(1), checksLastScan: true,
+            steps: [.choose(photo(1), .dropped)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 1, awaitingReview: 1)), record: trace([], attempts: 0, records: [droppedSky(1)]),
+                calls: [], events: [], title: nil, returned: [], chosen: [.recorded]
+            )
+        ),
+        // O3 確認の候補でない写真（非該当・追加済み・除外・未処理・記録の無い p09）：どれも書かずに skipped
+        SkyAlbumCoordinatorApplyScene(
+            code: "O3", title: "候補でない写真の選択を書く",
+            records: [nonSky(3), added(4), excluded(5), pendingRecord(6)], photos: photos(3, 4, 5, 6), checksLastScan: true,
+            steps: [
+                .choose(photo(3), .dropped), .choose(photo(4), .dropped), .choose(photo(5), .adopted),
+                .choose(photo(6), .dropped), .choose(photo(9), .dropped),
+            ],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(ScanScript.counts(sky: 2, nonSky: 1, added: 1, excluded: 1, pending: [.loadFailed: 1])),
+                record: trace([], attempts: 0, records: [nonSky(3), added(4), excluded(5), pendingRecord(6)]),
+                calls: [], events: [], title: nil, returned: [], chosen: [.skipped, .skipped, .skipped, .skipped, .skipped]
+            )
+        ),
+        // O4 書けない：storeUnavailable(保存の失敗)・error(unknown)・ログの行は 1 枚
+        SkyAlbumCoordinatorApplyScene(
+            code: "O4", title: "選択の保存の失敗",
+            records: [plain(1)], errors: errors(commit: .saveFailed), photos: photos(1), checksLastScan: true,
+            steps: [.choose(photo(1), .dropped)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .storeUnavailable(.saveFailed), record: trace([], attempts: 1, records: [plain(1)]),
+                calls: [], events: [.error(.unknown)], title: nil, returned: [], lines: [line(.saveFailed, 1)],
+                chosen: [.failed(.saveFailed)]
+            )
+        ),
+        // O5 その写真の記録が読めない：storeUnavailable・error(store_unreadable)・ログの行は 1 枚
+        SkyAlbumCoordinatorApplyScene(
+            code: "O5", title: "選ぶ写真の記録が読めない",
+            records: [plain(1)], errors: errors(records: .storeUnreadable), photos: photos(1), checksLastScan: true,
+            steps: [.choose(photo(1), .dropped)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .storeUnavailable(.storeUnreadable), record: trace([], attempts: 0, records: [plain(1)]),
+                calls: [], events: [.error(.storeUnreadable)], title: nil, returned: [], lines: [line(.storeUnreadable, 1)],
+                chosen: [.failed(.storeUnreadable)]
+            )
+        ),
+        // O6 状態の行が読めない：storeUnavailable・error(store_unreadable)・ログの行は 0 件（係が最初に読む段）
+        SkyAlbumCoordinatorApplyScene(
+            code: "O6", title: "選択を書くときに状態の行が読めない",
+            records: [plain(1)], errors: errors(loadState: .storeUnreadable), photos: photos(1), checksLastScan: true,
+            steps: [.choose(photo(1), .dropped)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .storeUnavailable(.storeUnreadable), record: trace([], attempts: 0, records: [plain(1)]),
+                calls: [], events: [.error(.storeUnreadable)], title: nil, returned: [], lines: [line(.storeUnreadable, 0)],
+                chosen: [.failed(.storeUnreadable)]
+            )
+        ),
+        // O7 新しい写真のスキャン中に書く：列に並べずにすぐ skipped。p01 は未決のまま、スキャンは p02 だけを判定して回し終える
+        SkyAlbumCoordinatorApplyScene(
+            code: "O7", title: "スキャン中に選択を書く",
+            records: [plain(1)], photos: photos(1, 2), checksLastScan: true,
+            steps: [.chooseDuringScan(photo(1), .dropped)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, awaitingReview: 2)),
+                record: trace([nil], attempts: 1, records: [plain(1), ScanScript.judged(2, .sky)]),
+                calls: [ScanScript.scanTargetsCall, ScanScript.fetch(2)], events: scannedOnePhoto, title: nil, returned: [],
+                lastScan: completedOnePhoto, chosen: [.skipped]
+            )
+        ),
+        // O8 OFF：何も書かずに skipped
+        SkyAlbumCoordinatorApplyScene(
+            code: "O8", title: "OFF のときに選択を書く",
+            storeState: offState, records: [plain(1)], photos: photos(1), checksLastScan: true,
+            steps: [.choose(photo(1), .dropped)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .off, record: trace([], attempts: 0, state: offState, records: [plain(1)]),
+                calls: [], events: [], title: nil, returned: [], chosen: [.skipped]
+            )
+        ),
+        // O9 ON・限定でも書く（記録だけの操作なので許可を見ない）。表示は needsPermission
+        SkyAlbumCoordinatorApplyScene(
+            code: "O9", title: "限定のときも選択を書く",
+            authorization: .limited, records: [plain(1)], photos: photos(1), checksLastScan: true,
+            steps: [.choose(photo(1), .dropped)],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .needsPermission(.limited), record: trace([nil], attempts: 1, records: [chosen(1, .sky, .dropped)]),
+                calls: [], events: [], title: nil, returned: [], chosen: [.recorded]
+            )
+        ),
+    ]
+
+    /// 候補の確認の全部の場面（読む → 書くの順。P 場面と後半の場面の並びには入れない・タスク15.6）
+    static var reviewScenes: [SkyAlbumCoordinatorApplyScene] {
+        reviewReadScenes + reviewChoiceScenes
+    }
+
     /// 全部の場面（番号の順）
     static var allScenes: [SkyAlbumCoordinatorApplyScene] {
         (deliverScenes + choiceScenes + stopScenes).sorted { order($0.code) < order($1.code) }
@@ -1251,8 +1533,10 @@ enum SkyAlbumCoordinatorApplyScript {
             if outcome.title != expected.title {
                 found.append(line(scene, .title))
             }
-            // 返り値は、確定の返り値と、後半の操作の返り値の両方を見る（タスク14.5 の後半）
-            if outcome.returned != expected.returned || outcome.operated != expected.operated {
+            // 返り値は、確定の返り値と、後半の操作の返り値（タスク14.5 の後半）と、候補の読み書きの返り値（タスク15.6）を全部見る
+            if outcome.returned != expected.returned || outcome.operated != expected.operated
+                || outcome.reviewed != expected.reviewed || outcome.chosen != expected.chosen
+            {
                 found.append(line(scene, .returned))
             }
             if outcome.lines != expected.lines {
@@ -1315,6 +1599,8 @@ enum SkyAlbumCoordinatorApplyScript {
         installCallHook(scene.callAction, library: library)
         var returned: [SkyApplyOutcome] = []
         var operated: [SkyAlbumError?] = []
+        var reviewed: [SkyReviewReadOutcome] = []
+        var chosen: [SkyReviewChoiceOutcome] = []
 
         for step in scene.steps {
             switch step {
@@ -1338,6 +1624,21 @@ enum SkyAlbumCoordinatorApplyScript {
                 if let outcome = await operateDuringScan(operation, coordinator: coordinator, library: library) {
                     operated.append(outcome)
                 }
+            case .readReview:
+                await reviewed.append(coordinator.reviewCandidates())
+            case let .choose(id, choice):
+                await chosen.append(coordinator.recordReviewChoice(choice, for: id))
+            case .readReviewDuringScan:
+                if let outcome = await duringScan(coordinator: coordinator, library: library, { await $0.reviewCandidates() }) {
+                    reviewed.append(outcome)
+                }
+            case let .chooseDuringScan(id, choice):
+                let write: @Sendable @MainActor (any SkyAlbumCoordinatorUnderTest) async -> SkyReviewChoiceOutcome = {
+                    await $0.recordReviewChoice(choice, for: id)
+                }
+                if let outcome = await duringScan(coordinator: coordinator, library: library, write) {
+                    chosen.append(outcome)
+                }
             }
         }
         await settle(conditions)
@@ -1352,8 +1653,50 @@ enum SkyAlbumCoordinatorApplyScript {
             returned: returned,
             lines: log.lines,
             operated: operated,
-            lastScan: coordinator.lastScan
+            lastScan: coordinator.lastScan,
+            reviewed: reviewed,
+            chosen: chosen
         )
+    }
+
+    /// 新しい写真のスキャンを始め、1 枚目の取り出しの前の処理の中で候補の読み書きをする。読み書きが返るか 1 秒たったら放す。
+    /// スキャンの終わりを待ってから、読み書きの終わりを待って返り値を返す（終わらなければ nil・タスク15.6。operateDuringScan と同じ形）
+    @MainActor
+    private static func duringScan<Value: Sendable>(
+        coordinator: any SkyAlbumCoordinatorUnderTest,
+        library: FakeSkyLibrary,
+        _ operation: @escaping @Sendable @MainActor (any SkyAlbumCoordinatorUnderTest) async -> Value
+    ) async -> Value? {
+        let box = SkyAlbumCoordinatorReviewTaskBox<Value>()
+        library.setImageFetchHook { _, fetchNumber in
+            guard fetchNumber == 1 else {
+                return
+            }
+            let task = Task { @MainActor in
+                await operation(coordinator)
+            }
+            box.set(task)
+            await waitReviewValue(task, into: box, upTo: Script.waitSeconds)
+        }
+        await ScanScript.wait(coordinator.startScan(.newPhotos), upTo: Script.streamTimeoutSeconds)
+        guard let task = box.task else {
+            return nil
+        }
+        await waitReviewValue(task, into: box, upTo: Script.streamTimeoutSeconds)
+        return box.value
+    }
+
+    /// 候補の読み書きの Task が終わるか、seconds たつまで待つ。終わっていれば返り値を覚える（タスク15.6）
+    private static func waitReviewValue<Value: Sendable>(
+        _ task: Task<Value, Never>, into box: SkyAlbumCoordinatorReviewTaskBox<Value>, upTo seconds: TimeInterval
+    ) async {
+        let finished = SkyAlbumCoordinatorSignal()
+        let watcher = Task {
+            await box.setValue(task.value)
+            finished.fire()
+        }
+        await finished.wait(upTo: seconds)
+        watcher.cancel()
     }
 
     /// 後半の操作を 1 つ流し、返り値を返す（タスク14.5 の後半）
@@ -1417,6 +1760,16 @@ enum SkyAlbumCoordinatorApplyScript {
             return
         }
         let counter = SkyAlbumCoordinatorApplyCounter()
+        if case let .lowerBeforeScanTargets(authorization) = action {
+            // 最初のスキャンの範囲の読みの前に 1 回だけ下げる（タスク15.6。数えるのはスキャンの範囲の読みだけ）
+            library.setCallHook { call in
+                guard case .scanTargets = call, counter.next() == 1 else {
+                    return
+                }
+                library.authorization = authorization
+            }
+            return
+        }
         library.setCallHook { call in
             guard case let .album(id) = call else {
                 return
@@ -1431,6 +1784,9 @@ enum SkyAlbumCoordinatorApplyScript {
                 if number == target {
                     library.authorization = authorization
                 }
+            case .lowerBeforeScanTargets:
+                // 上で別の処理を置いて戻るので、ここには来ない
+                break
             }
         }
     }
@@ -1486,7 +1842,8 @@ enum SkyAlbumCoordinatorApplyScript {
 
 // MARK: - 本物のテスト
 
-/// 係の追加の確定のテスト（タスク14.5 の前半）と、外す・取り消し・消去のテスト（タスク14.5 の後半）
+/// 係の追加の確定のテスト（タスク14.5 の前半）と、外す・取り消し・消去のテスト（タスク14.5 の後半）と、
+/// 候補の読み書きのテスト（タスク15.6）
 ///
 /// 本物の係を台本に流し、どの場面のどの項目も期待どおりかを見る。場面の番号の重なりと空の表も破れにする
 final class SkyAlbumCoordinatorApplyTests: XCTestCase {
@@ -1547,6 +1904,29 @@ final class SkyAlbumCoordinatorApplyTests: XCTestCase {
     /// 後半の場面の番号が、後半どうしでも P 場面とも重ならない（陽性対照の赤のマスが場面を見分けられるように）
     func testManageSceneCodesAreUnique() {
         let codes = (SkyAlbumCoordinatorApplyScript.allScenes + SkyAlbumCoordinatorApplyScript.manageScenes).map(\.code)
+        XCTAssertEqual(Set(codes).count, codes.count)
+    }
+
+    /// 候補を読む台本（F1〜F8・タスク15.6）
+    @MainActor
+    func testReviewReadScriptHolds() async {
+        let scenes = SkyAlbumCoordinatorApplyScript.reviewReadScenes
+        let problems = await SkyAlbumCoordinatorApplyScript.problems(scenes, SkyAlbumCoordinatorScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// 1 枚の選択を書く台本（O1〜O9・タスク15.6）
+    @MainActor
+    func testReviewChoiceScriptHolds() async {
+        let scenes = SkyAlbumCoordinatorApplyScript.reviewChoiceScenes
+        let problems = await SkyAlbumCoordinatorApplyScript.problems(scenes, SkyAlbumCoordinatorScript.real)
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// 候補の確認の場面の番号が、候補の確認どうしでも、P 場面とも後半の場面とも重ならない（タスク15.6）
+    func testReviewSceneCodesAreUnique() {
+        let script = SkyAlbumCoordinatorApplyScript.self
+        let codes = (script.allScenes + script.manageScenes + script.reviewScenes).map(\.code)
         XCTAssertEqual(Set(codes).count, codes.count)
     }
 }
