@@ -74,7 +74,7 @@
 | 5.1, 5.2, 5.3, 5.8, 5.9, 5.11, 5.12, 5.13, 5.14, 5.15 | 利用者が始める・続きだけ・画面を離れたとき・終わりの表示・上限なし・新しい写真の判定 | SkyAlbumHomeView・SkyAlbumCoordinator.startScan（D11）・SkyAlbumRules.scanTargets・SkyScanKind.newPhotos（D9） | 1 |
 | 5.4, 5.5, 5.6, 5.7, 5.10 | 進み具合・中断・強制終了・書き込まない | SkyPhotoScanner・SkyAlbumRecordStoring.commit | 1 |
 | 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7 | iCloud・失敗・理由ごとの件数・再試行・通信なし・足さない | SkyPhotoLibraryReading.classificationImage・SkyPendingReason・SkyAlbumRules.scanTargets・diffPlan・applyPlan | 1・2 |
-| 7.1, 7.2, 7.3, 7.4, 7.7, 7.8 | 候補・外す・採る・取り消し・枚数と追加先・選択を保つ | SkyAlbumReviewViewModel・SkyAlbumReviewView・SkyAlbumRecordStoring（D10） | 1 |
+| 7.1, 7.2, 7.3, 7.4, 7.7, 7.8 | 候補・外す・採る・取り消し・枚数と追加先・選択を保つ | SkyAlbumReviewViewModel・SkyAlbumReviewView・SkyAlbumCoordinator.reviewCandidates・recordReviewChoice（D10。画面は記録を直接書かず、係の列を通す・タスク15.6） | 1 |
 | 7.5, 7.6, 7.9, 7.10, 7.11 | 足さない区分・除外の記録・縮小画像を残さない | SkyAlbumRules.applyPlan・reviewList・SkyPhotoLibraryReading.thumbnail | 1 |
 | 8.1, 8.2, 8.3, 8.4, 8.5, 8.7, 8.21 | 作成とIDでの再利用・ほかに触れない・フォルダなし | PhotosAlbumExit・SkyAlbumAccessing（IDだけで操作） | 1 |
 | 8.6, 8.8, 8.9, 8.10, 8.11, 8.22 | 同じ名前・消えたとき・作り直し | PhotosAlbumExit.prepare・recreate（D7）・SkyAlbumRules.afterRecreate・SkyAlbumCoordinator.refreshOnOpen・recreateAlbum・SkyAlbumConflictSheet | 1 |
@@ -572,11 +572,24 @@ final class SkyAlbumCoordinator: ObservableObject {
     func removeFromAlbum(_ id: SkyPhotoID) async -> SkyAlbumError?      // アルバムから外す（9.2・9.3）。画面が出す失敗を返す（タスク14.5）
     func restoreExclusion(_ id: SkyPhotoID) async -> SkyAlbumError?     // 除外の取り消し（9.12）。判定によらず戻す（タスク14.5）
     func eraseRecords() async -> SkyAlbumError?                         // 記録の消去（3.9）。スキャンを止めてから消し、OFFに戻る（タスク14.5）
+    func reviewCandidates() async -> SkyReviewReadOutcome               // 候補の確認の画面に出す写真（7.1・7.8）。スキャンと同じ読みの並びで、ライブラリに無い写真は出さない。読めなくても送らない（タスク15.6）
+    func recordReviewChoice(_ choice: SkyReviewChoice, for id: SkyPhotoID) async -> SkyReviewChoiceOutcome   // 押すたびに 1 枚の選択を書く（7.2〜7.4・7.8）。候補だけ・許可は見ない（タスク15.6）
+    func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage?   // 縮小画像（7.1・7.11）。読む口をそのまま呼ぶ・列に並べない（タスク15.6）
 }
 enum SkyApplyOutcome: Equatable, Sendable {                              // 追加の確定の結果（タスク14.5）
     case applied(SkyDeliveryResult)            // 渡した（failure が nil でなければ途中で止まった）
     case needsAlbumChoice([SkyAlbumSummary])   // 記録にIDが無く同じ名前がある。選ばせて albumChoice を付けて呼び直す（8.6）
     case notApplied(SkyAlbumError?)            // 渡さなかった（nil＝何もしなかった。エラー＝止まった理由）
+}
+struct SkyReviewCandidate: Equatable, Sendable { let id: SkyPhotoID; let choice: SkyReviewChoice }   // 確認の画面の 1 枚（タスク15.6）
+enum SkyReviewReadOutcome: Equatable, Sendable {                         // 候補を読んだ結果（タスク15.6）
+    case read(sky: [SkyReviewCandidate], hold: [SkyReviewCandidate])   // 読めた（どちらも新しい順）
+    case notRead(SkyAlbumError?)                                       // 読まなかった（nil＝スキャン中・OFF。エラー＝読めなかった理由）
+}
+enum SkyReviewChoiceOutcome: Equatable, Sendable {                       // 1 枚の選択を書いた結果（タスク15.6）
+    case recorded               // 記録がこの選択になった（同じ値で書かなかったときも）
+    case skipped                // 何もしなかった（スキャン中・OFF・候補でない・記録が無い）。画面は記録の値に戻す
+    case failed(SkyAlbumError)  // 書けなかった。画面は記録の値に戻し、理由の文を出す
 }
 enum SkyThermalLevel: Equatable, Sendable { case normal, high }
 enum SkyDeviceConditionEvent: Equatable, Sendable { case thermalChanged(SkyThermalLevel), lowPowerChanged(Bool), memoryWarning }
@@ -801,8 +814,8 @@ enum SkyAlbumCopy {
 | `Services/SkyAlbumCoordinator.swift`・`Services/SkyAlbumConfiguration.swift` | 1 | 係と設定の値 |
 | `Services/SkyAlbumAnalytics.swift`・`Utils/SkyAlbumCopy.swift` | 1 | 計測の型と窓口・画面の文言 |
 | `Services/SkyAlbumAssembly.swift` | 1 | 本番の組み立て（`shared`と葉の部品。タスク15.1） |
-| `ViewModels/SkyAlbumHomeViewModel.swift`・`SkyAlbumReviewViewModel.swift`・`SkyAlbumManageViewModel.swift` | 1 | 画面の状態。`SkyAlbumHomeViewModel`はタスク15.1で作った |
-| `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面。タスク15.1で、`SkyAlbumSettingsEntry`（設定の区画）・`SkyAlbumHomeView`（読み込み中・説明・仮の表示の出し分け）・`SkyAlbumIntroView`（説明）を作った |
+| `ViewModels/SkyAlbumHomeViewModel.swift`・`SkyAlbumReviewViewModel.swift`・`SkyAlbumManageViewModel.swift` | 1 | 画面の状態。`SkyAlbumHomeViewModel`はタスク15.1で、`SkyAlbumReviewViewModel`はタスク15.6で作った |
+| `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面。タスク15.1で、`SkyAlbumSettingsEntry`（設定の区画）・`SkyAlbumHomeView`（読み込み中・説明・仮の表示の出し分け）・`SkyAlbumIntroView`（説明）を作った。タスク15.6で、`SkyAlbumReviewView`（候補の確認）を作った |
 | `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumFakesTests.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物とその確かめ・規則・陽性対照 |
 | `SoramoyouTests/SkyAlbumRecordStoreTests.swift`・`SkyPhotoScannerTests.swift`・`SkyPhotoScannerPositiveControlTests.swift`・`PhotoKitSkyLibraryGateTests.swift` | 1 | 記録・スキャン（とその陽性対照）・門 |
 | `SoramoyouTests/SkyAlbumExitTests.swift`・`SkyAlbumExitPositiveControlTests.swift` | 1 | 出口とその陽性対照 |
