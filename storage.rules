@@ -184,6 +184,14 @@ service firebase.storage {
       allow delete: if isOwner(userId);
     }
 
+    // 投稿に付ける曲（30 秒の切り出し。music/{trackId}.m4a） ⭐️
+    // - 読むのは誰でも（公開の投稿は未ログインでも見られ、その曲を聴けるようにするため）
+    // - 書くのは管理用スクリプト（scripts/music-admin.js・Admin SDK）だけ。クライアントからは置けない・消せない
+    match /music/{fileName} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // Living Sky job assets (source photo + masks uploaded by client,
     // output.mp4 written server-side by Cloud Functions via Admin SDK).
     // DEBUG-only E2E feature; client only ever writes the 3 input images.
