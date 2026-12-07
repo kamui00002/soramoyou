@@ -10,7 +10,8 @@
 // ⚠️ package.json の test に登録してある（functions で npm test）。
 //
 // ■ 陽性対照（2026-12-08・一時フォルダの写しを壊して実施。壊していない写しは赤 0）。かっこは赤になった本数（単体／エミュレーター）
-//   --dry-run の分かれ道を消す（1／1）・公開中の判定を常に通す（2／1）・音声を上げる前の公開中の確かめだけ消す（1／1）
+//   --dry-run の分かれ道を消す（1／1）・公開中の判定を常に通す（3／1）
+//   書いてよい ID かの確かめを 1 か所だけ消す: 加工の前（1／0）・音声を上げる直前（2／0）・トランザクションの中（1／0）
 //   エミュレーターの柵を消す（1／0）・-map_metadata -1 を足す（1／0）・-ss と -t を -i の後ろに置く（1／0）
 //   長さの下の端を見ない（1／0）・大きさの上限を見ない（2／0）・控えの置き場所を見ない（1／0）
 //   上書きで addedAt を入れ直す（0／1）・cacheControl を付けない（3／7）・登録した直後から公開する（0／4）
@@ -391,14 +392,27 @@ test("add: 公開中の ID は、加工も音声の差し替えもせずに断�
   assert.equal(fs.existsSync(deps.ledgerPath), false);
 });
 
-test("add: 加工の間に公開された ID は、一覧を書く直前にも断る", async () => {
+test("add: 加工の間に公開された ID は、音声を上げる前に断る", async () => {
   const cloud = fakeCloud({ docs: { "sora-001": { ...activeTrack(), isActive: false } } });
   const makeClip = async () => {
     cloud.docs["sora-001"].isActive = true;
     return GOOD_CLIP;
   };
   await assert.rejects(runArgs(depsOf(cloud, { makeClip }), addArgs("--id", "sora-001")), /sora-001 は公開中/);
-  assert.equal(cloud.docs["sora-001"].title, "公開中の曲");
+  assert.deepEqual(cloud.writes, []);
+});
+
+test("add: 音声を上げる間に公開された ID でも、一覧は書き換えない（トランザクションの中の確かめ）", async () => {
+  const cloud = fakeCloud({ docs: { "sora-001": { ...activeTrack(), isActive: false } } });
+  const { file } = cloud.bucket;
+  cloud.bucket.file = (name) => ({
+    ...file(name),
+    save: async () => {
+      cloud.docs["sora-001"].isActive = true;
+    },
+  });
+  await assert.rejects(runArgs(depsOf(cloud), addArgs("--id", "sora-001")), /sora-001 は公開中/);
+  assert.deepEqual(cloud.writes, []);
 });
 
 test("add: 自動で振った番号が、加工の間に使われたら、上書きせずに止める", async () => {
@@ -408,7 +422,7 @@ test("add: 自動で振った番号が、加工の間に使われたら、上書
     return GOOD_CLIP;
   };
   await assert.rejects(runArgs(depsOf(cloud, { makeClip }), addArgs()), /ほかの登録で使われた/);
-  assert.equal(cloud.docs["sora-001"].title, "先に入った曲");
+  assert.deepEqual(cloud.writes, []);
 });
 
 test("add: 出来たファイルが検査に落ちたら、何も書かない", async () => {

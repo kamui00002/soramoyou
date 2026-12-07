@@ -17,7 +17,7 @@
  *      断ったのに公開中の曲の音が変わってしまう）
  *   3. ffmpeg で 30 秒を切り出し、フェード・音量そろえ・m4a への変換をする（一時フォルダ。終わったら消す）
  *   4. 出来たファイルの大きさと長さを確かめる。外れたら登録しない
- *   5. Storage の music/{ID}.m4a に上げる → 6. Firestore の musicTracks/{ID} に下書き（isActive=false）で書く
+ *   5. 公開中でないことをもう一度見て、Storage の music/{ID}.m4a に上げる → 6. Firestore の musicTracks/{ID} に下書き（isActive=false）で書く
  *   7. 両方を読み戻して比べる → 8. 手元の控え（CSV）に 1 行足す
  *   --dry-run は 4 まで行い、Storage・Firestore・控えのどれにも書かない（次の番号を決めるために一覧は読む）。
  *
@@ -361,10 +361,16 @@ function storagePathOf(trackId) {
   return `music/${trackId}.m4a`;
 }
 
-/** 公開中の曲なら投げる（音の差し替えは、新しい ID で足して古い方を取り下げる）。 */
-function assertNotActive(snap, trackId) {
-  if (snap.exists && snap.get("isActive") === true) {
-    throw new MusicAdminError(`${trackId} は公開中なので上書きしない。新しい ID で足して、古い方を unpublish する`);
+/**
+ * その ID に書いてよいか確かめる。だめなら投げる。
+ * - 公開中の曲には書かない（音の差し替えは、新しい ID で足して古い方を取り下げる）
+ * - 番号を自動で振った曲（mustBeNew）は、まだ無い ID にだけ書く
+ */
+function assertWritable(snap, { mustBeNew }) {
+  if (!snap.exists) return;
+  if (mustBeNew) throw new MusicAdminError(`${snap.id} は、ほかの登録で使われた。もう一度実行する`);
+  if (snap.get("isActive") === true) {
+    throw new MusicAdminError(`${snap.id} は公開中なので上書きしない。新しい ID で足して、古い方を unpublish する`);
   }
 }
 
@@ -378,15 +384,14 @@ async function uploadClip(bucket, storagePath, data) {
 
 /**
  * musicTracks に書く。addedAt は新しい曲のときだけ入れ、上書きでは前の値を残す（「新着」の印が付き直さないように）。
- * トランザクションの中でもう一度、公開中でないか・番号を自動で振った曲なら本当に空いているかを見る。
+ * 書いてよい ID かは、トランザクションの中でも見る（確かめてから書くまでの間に変わっても、一覧を壊さない）。
  * @returns {Promise<boolean>} 上書きだったか
  */
-async function writeTrack({ db, serverTimestamp }, fields, { mustBeNew }) {
+async function writeTrack({ db, serverTimestamp }, fields, rule) {
   const ref = db.collection(TRACKS).doc(fields.trackId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
-    if (snap.exists && mustBeNew) throw new MusicAdminError(`${fields.trackId} は、ほかの登録で使われた。もう一度実行する`);
-    assertNotActive(snap, fields.trackId);
+    assertWritable(snap, rule);
     if (snap.exists) tx.update(ref, fields);
     else tx.create(ref, { ...fields, addedAt: serverTimestamp() });
     return snap.exists;
@@ -444,7 +449,8 @@ async function cmdAdd(deps, args) {
 
   const tracks = deps.db.collection(TRACKS);
   const trackId = args.trackId ?? nextTrackId((await tracks.get()).docs.map((doc) => doc.id));
-  assertNotActive(await tracks.doc(trackId).get(), trackId);
+  const rule = { mustBeNew: args.trackId === null };
+  assertWritable(await tracks.doc(trackId).get(), rule);
 
   const clip = await deps.makeClip({ source, start: args.start });
   assertClip(clip);
@@ -462,8 +468,10 @@ async function cmdAdd(deps, args) {
   if (args.dryRun) return { lines: [summary, "--dry-run: Storage・Firestore・控えのどれにも書いていない"], exitCode: 0 };
 
   prepareLedger(deps.ledgerPath);
+  // 加工の数秒の間に公開された曲の音を差し替えないよう、上げる直前にもう一度見る
+  assertWritable(await tracks.doc(trackId).get(), rule);
   await uploadClip(deps.bucket, fields.storagePath, clip.data);
-  const overwritten = await writeTrack(deps, fields, { mustBeNew: args.trackId === null });
+  const overwritten = await writeTrack(deps, fields, rule);
   const mismatches = await findMismatches(deps, fields);
   if (mismatches.length > 0) {
     throw new MusicAdminError(`読み戻した値が、書いたものと違う: ${mismatches.join("・")}。--id ${trackId} を付けてやり直す`);
