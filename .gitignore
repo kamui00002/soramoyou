@@ -163,3 +163,11 @@ Soramoyou/marketing/
 .firebase/
 # Python のコンパイル済みキャッシュ（screenshots/ のスクリプト由来）
 __pycache__/
+
+# 音声のファイル（投稿に付ける曲の元の音源と切り出し。公開リポジトリに入れない）
+# 曲は scripts/music-admin.js で Storage に置く。手順は docs/music-ops.md
+*.m4a
+*.wav
+*.mp3
+*.aac
+*.flac
