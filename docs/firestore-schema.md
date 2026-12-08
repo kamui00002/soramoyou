@@ -387,7 +387,7 @@
   "durationSec": "number",           // 秒。初版は 30
   "storagePath": "string",           // Storage のパス "music/{trackId}.m4a"
   "bytes": "number",                 // 音声ファイルの大きさ（600,000 以下）
-  "order": "number",                 // 一覧の並び順（小さい順）
+  "order": "number",                 // 並びを手で固定したいときの整数。大きいほど上（既定 0）。一覧は 気分が合う曲 → order の大きい順 → 新しい順
   "isActive": "boolean",             // false = 取り下げ。一覧に出さず、付いている投稿では「曲なし」として表示する
   "addedAt": "timestamp"
 }
