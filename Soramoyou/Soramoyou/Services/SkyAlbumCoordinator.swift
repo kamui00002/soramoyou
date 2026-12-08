@@ -111,6 +111,12 @@
 //    albumMissing で消えた覚えを立てた回）と、作り直して新しいアルバムを作ったときにも消す（案で利用者が承認した。
 //    消す所と、もうあった回は消さないことは Claudeが決めた）。確定の中の準備で消えたと分かる所は、確定のはじめでもう消えているので足さない
 //
+//  タスク15.8 の後の画面の直し（2026-12-08）で足したこと：
+//  - 確定の結果の覚え（lastApplied）を、入れた写真が減ったときにも消す。アプリでアルバムから外せた回（1 枚でも外したら消す・
+//    利用者が決めた）と、開いたときの比較で、写真アプリで外した・消したと分かって記録に書けた回（案で利用者が承認した）。
+//    追加済みでなかった回・外せなかった回・書けなかった回・消えた除外だけの回は消さない。外せたのに記録に書けなかった回は、
+//    次に開いたときの比較で消える
+//
 
 import Combine
 import Foundation
@@ -320,7 +326,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 渡した確定の分け方（SkyApplyVerdict.of）が成功のときだけ、表示を今に合わせる前に入れる（最初の画面に件数と結果がそろって届く）。
     /// 次の確定の始め・スキャンを始めたとき・OFF を保存できたとき・記録を消せたときに消す。タスク15.8 で、アルバムが消えたと分かったとき
     /// （開いたときの比較・外す・確定の途中で、消えた覚えを立てた回）と、作り直して新しいアルバムを作ったときも消すようにした
-    /// （案で利用者が承認した）。記録には残さない（アプリを閉じると消える＝最後の回と同じ置き方）
+    /// （案で利用者が承認した）。タスク15.8 の後の画面の直しで、入れた写真が減ったとき（アプリで外せた・開いたときの比較で、
+    /// 写真アプリで外した・消したと分かって書けた）も消すようにした。記録には残さない（アプリを閉じると消える＝最後の回と同じ置き方）
     @Published private(set) var lastApplied: Int?
 
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
@@ -562,6 +569,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   読めなければ比べず書かない（空を渡さない）
     /// - 規則（reconcile）で新しい除外と消えた追加済みを出し、消えた除外（今もある写真にも、読んだアルバムにも無い除外）を足して、
     ///   1 回の保存で書く。保存できて新しい除外が 1 枚以上なら sky_album_removed（source=photos_app）を送る。
+    ///   保存できて新しい除外か消えた追加済みが 1 枚以上なら、確定の結果の覚え（lastApplied）も消す（消えた除外だけなら残す）。
     ///   保存に失敗したら storeUnavailable にし、sky_album_error を送る
     /// - Returns: 並べた比べる操作の Task（本番は待たない。テストはこれで終わりを待つ）
     @discardableResult
@@ -634,8 +642,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - スキャン中（並べてから走り終えるまで）は、列に並べずにすぐ nil を返す（確定と同じ。画面はスキャン中にボタンを出さない前提）
     /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして送る（ログの行は 0 件）。OFF なら何もしない。
     ///   全写真でないなら外さない（始める前から無い許可なので送らない）
-    /// - 出口の外す口（removeFromAlbum）を呼ぶ。外して記録に書けたら sky_album_removed（count=1・source=in_app）を送る。
-    ///   追加済みでなかったら何もしない
+    /// - 出口の外す口（removeFromAlbum）を呼ぶ。外して記録に書けたら sky_album_removed（count=1・source=in_app）を送り、
+    ///   確定の結果の覚え（lastApplied）を消す。追加済みでなかったら何もしない
     /// - 失敗は確定と同じ写し方（記録の失敗は storeUnavailable にして送る／記録のアルバムが消えた → 覚えて albumMissing にして送る／
     ///   写真ライブラリの側の失敗 → 表示を今に合わせて送る／取り消し → 送らない）。ログの行の件数は 1（その写真）
     /// - Parameter id: 外す写真
@@ -894,6 +902,11 @@ final class SkyAlbumCoordinator: ObservableObject {
             if !result.newlyExcluded.isEmpty {
                 // 写真アプリで外した写真の数だけを送る（ライブラリから消えて取り除いた写真は数えない）
                 logEvent(.removed(count: result.newlyExcluded.count, source: .photosApp))
+            }
+            if !result.newlyExcluded.isEmpty || !result.vanished.isEmpty {
+                // 追加済みが減った（写真アプリで外した・消した）ので、確定の結果の覚えも消す（「N枚入れました」を残さない。
+                // 表示を今に合わせる前に消す）。消えた除外だけの回は、入っている写真が減っていないので残す
+                lastApplied = nil
             }
         }
         await refresh(stored: .success(stored))
@@ -1268,6 +1281,9 @@ final class SkyAlbumCoordinator: ObservableObject {
                 return nil
             }
             logEvent(.removed(count: 1, source: .inApp))
+            // 1 枚でも外したら、確定の結果の覚えも消す（「N枚入れました」を残さない。表示を今に合わせる前に消す）。
+            // 追加済みでなかった回と、外せなかった回は残す
+            lastApplied = nil
             await refresh(stored: readState())
             return nil
         } catch {

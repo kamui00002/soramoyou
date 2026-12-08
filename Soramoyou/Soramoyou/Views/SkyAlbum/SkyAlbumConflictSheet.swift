@@ -10,6 +10,8 @@
 //    最後に「新しいアルバムを作る」。2 つ以上あっても枚数で見分けて選べる。並びは係が返した順のまま（準備が名前で探した順・要件8.7）
 //  - 「やめる」のボタンは置かない（文のキーが無い。下へ引いて閉じる＝選ばずに閉じたら何もしない。VoiceOver は 2 本指でなぞる取り消し）
 //  - 選んだら呼び手の onChoose に渡すだけ（閉じるのは、ViewModel が一覧を下ろしたとき）
+//  - 字の色は OS の色で替わる .primary（下地が OS の既定なので、ライト表示では白っぽい。白の textPrimary だと読めなかった・
+//    2026-12-08 の案で利用者が承認した）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
 //  - この画面はテストで流れない（シミュレーターで見る）
 //
@@ -35,11 +37,11 @@ struct SkyAlbumConflictSheet: View {
                 // 題と説明
                 Text(SkyAlbumCopy.text(.conflictTitle))
                     .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .foregroundColor(DesignTokens.Colors.textPrimary)
+                    .foregroundColor(.primary)
                     .accessibilityAddTraits(.isHeader)
                 Text(SkyAlbumCopy.text(.conflictMessage, albumName: albumName))
                     .font(.system(size: 15, weight: .regular, design: .rounded))
-                    .foregroundColor(DesignTokens.Colors.textPrimary)
+                    .foregroundColor(.primary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 // 同じ名前のアルバムごとに、名前と枚数と「今あるアルバムを使う」
@@ -78,7 +80,7 @@ struct SkyAlbumConflictSheet: View {
                     .font(.system(size: 15, weight: .regular, design: .rounded))
                     .monospacedDigit()
             }
-            .foregroundColor(DesignTokens.Colors.textPrimary)
+            .foregroundColor(.primary)
             .accessibilityElement(children: .combine)
 
             Button {

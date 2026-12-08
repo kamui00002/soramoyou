@@ -197,17 +197,26 @@ struct SkyAlbumReviewView: View {
     }
 
     /// 文の行
-    private func sentence(_ text: String) -> some View {
+    /// - Parameters:
+    ///   - text: 出す文
+    ///   - color: 字の色（既定は空色の下地に置く白。下地が OS の色で替わる帯だけ .primary を渡す）
+    private func sentence(_ text: String, color: Color = DesignTokens.Colors.textPrimary) -> some View {
         Text(text)
             .font(.system(size: 15, weight: .regular, design: .rounded))
-            .foregroundColor(DesignTokens.Colors.textPrimary)
+            .foregroundColor(color)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     /// 下の帯（入れる枚数とアルバムの名前の文・確定のボタン・タスク15.7・要件7.7）
+    ///
+    /// 下地（regularMaterial）はライト表示で白っぽくなるので、文の字も OS の色で替わる .primary にする
+    /// （白のままだとライト表示で読めなかった・2026-12-08 の案で利用者が承認した）
     private func confirmBarView(_ bar: SkyAlbumReviewViewModel.ConfirmBar) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            sentence(SkyAlbumCopy.text(.confirmAddSummary, count: bar.count, albumName: viewModel.albumName))
+            sentence(
+                SkyAlbumCopy.text(.confirmAddSummary, count: bar.count, albumName: viewModel.albumName),
+                color: .primary
+            )
             Button {
                 viewModel.confirm()
             } label: {

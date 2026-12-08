@@ -212,7 +212,9 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
 ///   （範囲で絞るのは本物の窓口の仕事で、タスク 8.2 で確かめた）
 /// - 非表示の写真（タスク15.7）は、スキャンの対象に出ないが、今もある写真・加える・アルバムの中身では「ライブラリにある」とする
 ///   （本物は、今もある写真・加える写真の引き・アルバムの中身を、どれも非表示を含む条件〔existenceFetchOptions〕で引く。
-///   スキャンの対象だけが範囲に従う）。判定用の画像・縮小画像では見ない（ライブラリに無い写真と同じ）
+///   スキャンの対象だけが範囲に従う）。判定用の画像・縮小画像では見ない（ライブラリに無い写真と同じ）。
+///   この偽物は、非表示のアルバムの認証をオフにした端末の形。オンの端末（初期設定）では、本物は非表示の写真をどれにも返さない
+///   （公式の PHAsset.isHidden の頁。その形は、deletePhotos で消した写真と同じに見える）
 /// - 判定用の画像は写真ごとに別の画像を作って覚える。FakeSkyClassifier が画像から写真を引き当てる（呼ばれた順に頼らない）
 /// - アルバムは通常のアルバムだけで、どれも編集できる。名前は文字列の == で比べる（合成済みと分解済みは同じ）
 /// - 変更履歴の印は、ライブラリが変わるたびに 1 つ進む（本機能の書き込みと、テストが手で変えたとき）
@@ -434,7 +436,7 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
 
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
         await beforeCall(.existingIDs(ids))
-        // 非表示の写真も「今もある」（本物と同じ・タスク15.7）
+        // 非表示の写真も「今もある」（認証をオフにした端末の本物と同じ・タスク15.7）
         return try gated(.existingIDs(ids)) { ids.intersection(libraryIDs) }
     }
 
@@ -580,7 +582,7 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         let before = Self.token(tokenNumber)
         guard var target = albumsByID[album] else { throw SkyAlbumError.albumMissing }
         let requested = Set(ids)
-        // 非表示の写真も、ライブラリにある写真として書ける（本物と同じ・タスク15.7）
+        // 非表示の写真も、ライブラリにある写真として書ける（認証をオフにした端末の本物と同じ引き方・タスク15.7）
         let chosen = try choose(requested, requested.intersection(libraryIDs))
         if !chosen.isEmpty {
             if let failure {

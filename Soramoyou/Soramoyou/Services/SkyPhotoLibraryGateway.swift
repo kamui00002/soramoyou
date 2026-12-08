@@ -96,7 +96,8 @@ protocol SkyPhotoLibraryReading: Sendable {
     /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)
     func scanTargets(scope: SkyScanScope) async throws -> [SkyPhotoID]
     /// 渡した識別子のうち、今もライブラリにある写真だけを返す（9.9・10.12）。スキャンの範囲は掛けない
-    /// （非表示にしただけ・バーストの残りの写真を「消えた」にしない）
+    /// （バーストの残りの写真を「消えた」にしない。非表示の写真も頼むが、非表示のアルバムの認証がオンの間〔初期設定〕は
+    /// OS が返さないので、「消えた」と同じ扱いになる＝SkyScanFetchRules.existenceFetchOptions の説明）
     /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。空の集合に直さない
     ///   （空の集合は「全部消えた」の意味になり、記録から取り除かれてしまうため）
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID>
@@ -168,7 +169,7 @@ struct SkyPhotoLibraryReader<Backend: SkyPhotoKitReadingBackend>: SkyPhotoLibrar
 
 /// 専用アルバムの今の様子（8.3・8.13・8.16）。名前は写真アプリで変えられた今の名前（8.12）
 ///
-/// - memberIDs は、アルバムに入っている写真の識別子（非表示にしただけの写真も入れる）
+/// - memberIDs は、アルバムに入っている写真の識別子（非表示の写真も頼むが、初期設定の端末では OS が返さない＝入らない）
 /// - 名前は伏せない（14.6 の一覧に名前は無い）。ログに補間しないのは呼び手の決まり（設計の Monitoring の行）
 struct SkyAlbumSnapshot: Equatable, Sendable {
     let id: SkyAlbumID

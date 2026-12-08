@@ -107,6 +107,12 @@
 //    作り直しで「もうあった」回（覚えを消さない）には場面も作りも無い
 //  - 写しの消す 3 か所：開いたときは markMissing の名前を消す隣（K9 の早い戻りより前＝K の作りは覚えを変えない）、外す・確定の途中は
 //    reportApplyFailure の消えた覚えを立てる所、作り直しは「作った」の分岐（C2 の作りとは分けて置く＝C2 は覚えを変えない）
+//  - タスク15.8 の後の画面の直し（入れた写真が減ったら結果の覚えを消す）の壊した作り（Z151〜Z154）も、P 場面の全部（P1〜P46）に流す。
+//    結果の覚えの壊した作り（Z105〜Z111・Z133〜Z135）も P42〜P46 に流れ、赤になるのは Z105 だけ（ほかは P42〜P46 に、その時機の手が無い）。
+//    P42〜P46 の結果の覚え以外の 7 項目（35 マス）には、ここを変える作りを置いていない（検証済みとは言わない）
+//  - 入れた写真が減ったときの、作りも場面も無い所（検証済みとは言わない）：比べて書けなかった回に残すこと／外せたが記録に書けなかった回に
+//    残すこと／表示を今に合わせる前に消す順番。作りだけが無い所：外した（newlyExcluded）と消した（vanished）の片方だけを見る作り
+//    （Z153 は両方を見ない）／追加済みでない回と外せなかった回の片方だけで消す作り（Z152 は両方で消す）
 //
 
 import Foundation
@@ -1522,16 +1528,16 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
-    // MARK: - 確定の結果の覚え（タスク15.7。P 場面の全部〔P1〜P38、タスク15.8 から P39〜P41 も〕に流す）
+    // MARK: - 確定の結果の覚え（タスク15.7。P 場面の全部〔P1〜P38、タスク15.8 から P39〜P41、その後の画面の直しから P42〜P46 も〕に流す）
 
-    /// 結果の覚えの壊した係を、P 場面の全部（P1〜P32 と P33〜P41）に流した破れ
+    /// 結果の覚えの壊した係を、P 場面の全部（P1〜P32 と P33〜P46）に流した破れ
     @MainActor
     private static func appliedProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
         let script = SkyAlbumCoordinatorApplyScript.self
         return await script.problems(script.allScenes + script.appliedScenes, FlawedCoordinator.maker(flaw))
     }
 
-    /// P1〜P41 の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    /// P1〜P46 の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
     private static func brokenApplied(_ marks: (String, [ApplyItem])...) -> [String] {
         let scenes = SkyAlbumCoordinatorApplyScript.allScenes + SkyAlbumCoordinatorApplyScript.appliedScenes
         var lines: [String] = []
@@ -1548,14 +1554,16 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 Z105（タスク15.7・問3 で利用者が決めた：結果は最初の画面に出す＝係が覚える）：覚えない作りでは赤になる
-    /// （タスク15.8 で足した P39〜P41 も、1 回目の確定の後の覚えが無くて赤になる）
+    /// （タスク15.8 で足した P39〜P41 と、その後の画面の直しで足した P42〜P46 も、1 回目の確定の後の覚えが無くて赤になる）
     func testPositiveControlZ105ForgetsAppliedFails() async {
         let problems = await Self.appliedProblems(.forgetsApplied)
         SkyRuleTable.assertFlawCaught(
             problems,
             expected: Self.brokenApplied(
                 ("P33", [.lastApplied]), ("P35", [.lastApplied]), ("P36", [.lastApplied]), ("P37", [.lastApplied]),
-                ("P38", [.lastApplied]), ("P39", [.lastApplied]), ("P40", [.lastApplied]), ("P41", [.lastApplied])
+                ("P38", [.lastApplied]), ("P39", [.lastApplied]), ("P40", [.lastApplied]), ("P41", [.lastApplied]),
+                ("P42", [.lastApplied]), ("P43", [.lastApplied]), ("P44", [.lastApplied]), ("P45", [.lastApplied]),
+                ("P46", [.lastApplied])
             ),
             "確定の結果を覚えない作りでは確かめが失敗するはず"
         )
@@ -1631,6 +1639,42 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         let problems = await Self.appliedProblems(.keepsAppliedOnRecreate)
         SkyRuleTable.assertFlawCaught(
             problems, expected: Self.brokenApplied(("P41", [.lastApplied])), "作り直しても消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z151（2026-12-08 の画面の直し・利用者が決めた：1 枚でも外したら結果の覚えを消す）：
+    /// アプリで外しても消さない作りでは赤になる（P42 だけ）
+    func testPositiveControlZ151KeepsAppliedOnRemoveFails() async {
+        let problems = await Self.appliedProblems(.keepsAppliedOnRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenApplied(("P42", [.lastApplied])), "外しても消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z152（同じ・案で利用者が承認した：外せなかった回は残す）：外せたかを見ずに消す作りでは赤になる（P43 だけ。
+    /// P40 は本物も消す回なので変わらない）
+    func testPositiveControlZ152ClearsAppliedBeforeRemoveFails() async {
+        let problems = await Self.appliedProblems(.clearsAppliedBeforeRemove)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenApplied(("P43", [.lastApplied])), "外せなくても消す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z153（同じ・案で利用者が承認した：写真アプリで外した・消したと開いたときに分かったら消す）：
+    /// 比べても消さない作りでは赤になる（外した P44 と、消した P46）
+    func testPositiveControlZ153KeepsAppliedOnCompareFails() async {
+        let problems = await Self.appliedProblems(.keepsAppliedOnCompare)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenApplied(("P44", [.lastApplied]), ("P46", [.lastApplied])),
+            "写真アプリで減っても消さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z154（同じ・案で利用者が承認した：消えた除外だけなら残す）：除外だけの回も消す作りでは赤になる（P45 だけ）
+    func testPositiveControlZ154ClearsAppliedOnVanishedExclusionsFails() async {
+        let problems = await Self.appliedProblems(.clearsAppliedOnVanishedExclusions)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenApplied(("P45", [.lastApplied])), "消えた除外だけでも消す作りでは確かめが失敗するはず"
         )
     }
 
@@ -3009,13 +3053,23 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case keepsAppliedOnDeliverMissing
         /// Z135：作り直して新しいアルバムを作っても、結果の覚えを消さない
         case keepsAppliedOnRecreate
+        // ここからタスク15.8 の後の画面の直し（入れた写真が減ったら結果の覚えを消す。P 場面の全部〔P1〜P46〕に流す）
+        /// Z151：アプリでアルバムから外しても、結果の覚えを消さない
+        case keepsAppliedOnRemove
+        /// Z152：外せたかを見ずに、外す口を呼ぶ前に結果の覚えを消す（追加済みでない回も、外せなかった回も消える）
+        case clearsAppliedBeforeRemove
+        /// Z153：開いたときの比較で、追加済みが減った（写真アプリで外した・消した）と分かっても、結果の覚えを消さない
+        case keepsAppliedOnCompare
+        /// Z154：開いたときの比較で書いたら、消えた除外だけの回も、結果の覚えを消す
+        case clearsAppliedOnVanishedExclusions
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
     private(set) var lastScan: SkyScanProgress?
     /// 写真アプリでの今の名前（タスク14.4。本物と同じく、読めたとき・作り直したときに入れ、消えたときに nil）
     private(set) var albumTitle: String?
-    /// 最後の確定でアルバムに入っている写真の数（タスク15.7。本物と同じ時機に入れ・消す。Z105〜Z111・Z133〜Z135 だけが変える）
+    /// 最後の確定でアルバムに入っている写真の数（タスク15.7。本物と同じ時機に入れ・消す。
+    /// Z105〜Z111・Z133〜Z135・Z151〜Z154 だけが変える）
     private(set) var lastApplied: Int?
 
     private let flaw: Flaw
@@ -3923,6 +3977,12 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             if count > 0 {
                 sendEvent(.removed(count: count, source: .photosApp))
             }
+            // 本物と同じく、追加済みが減ったら確定の結果の覚えも消す（Z153 は消さない。Z154 は消えた除外だけの回も消す。
+            // K の作りで変わる vanishedAdded でなく、規則の結果を見る＝K の作りは覚えを変えない）
+            let shrank = !result.newlyExcluded.isEmpty || !result.vanished.isEmpty
+            if shrank ? flaw != .keepsAppliedOnCompare : flaw == .clearsAppliedOnVanishedExclusions {
+                lastApplied = nil
+            }
         }
         await refresh(stored: .success(stored))
     }
@@ -4366,7 +4426,7 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         return flaw == .manageReturnsNil ? nil : result
     }
 
-    /// 本物と同じ、外す本体（M2〜M5・M11 だけが変える）
+    /// 本物と同じ、外す本体（M2〜M5・M11・Z151・Z152 だけが変える）
     private func removeInQueue(_ id: SkyPhotoID) async -> SkyAlbumError? {
         let stored: SkyAlbumStoreState
         switch await readState() {
@@ -4390,6 +4450,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             }
         }
         let count = flaw == .manageLogCountZero ? 0 : 1
+        if flaw == .clearsAppliedBeforeRemove {
+            // Z152：外せたかを見ずに消す
+            lastApplied = nil
+        }
         do {
             guard try await exit.removeFromAlbum(id) else {
                 await refresh(stored: .success(stored))
@@ -4397,6 +4461,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             }
             if flaw != .skipsRemovedEvent {
                 sendEvent(.removed(count: 1, source: .inApp))
+            }
+            if flaw != .keepsAppliedOnRemove {
+                // 本物と同じく、外せたら確定の結果の覚えも消す（Z151 は消さない）
+                lastApplied = nil
             }
             await refresh(stored: readState())
             return nil

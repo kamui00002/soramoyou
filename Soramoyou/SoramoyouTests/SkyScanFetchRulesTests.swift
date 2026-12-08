@@ -134,6 +134,8 @@ final class SkyScanFetchRulesTests: XCTestCase {
     private func existenceViolations(_ rules: RulesUnderTest) -> [String] {
         var problems: [String] = []
         let options = rules.existenceFetchOptions()
+        // 見ているのは条件の値だけ。非表示のアルバムの認証がオンの端末（初期設定）では、true でも OS は非表示の写真を返さない
+        // （公式の PHAsset.isHidden の頁）。この確かめが緑でも、非表示の写真が「消えた」にならないとは言えない
         if !options.includeHiddenAssets { problems.append("非表示にしただけの写真を消えたにする") }
         if !options.includeAllBurstAssets { problems.append("バーストの残りを消えたにする") }
         if options.includeAssetSourceTypes != [.typeUserLibrary, .typeCloudShared, .typeiTunesSynced] {

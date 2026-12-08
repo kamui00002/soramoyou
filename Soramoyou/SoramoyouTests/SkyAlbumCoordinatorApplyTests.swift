@@ -54,6 +54,11 @@
 //    写真アプリで消し（呼ぶ処理の .deleteAlbumBeforeAlbumRead(number: 3)）、比較も確定も挟まずに次の手を打つ
 //    （消す 3 か所の陽性対照が、ほかの 2 か所に先回りされないため・相談役の指摘で決めた）
 //
+//  タスク15.8 の後の画面の直し（2026-12-08）で足したこと：
+//  - 結果の覚えの場面に P42〜P46（入れた写真が減ったら消す）を足した。P42 はアプリで外す、P43 は外せない（追加済みでない・外す口が断る）、
+//    P44 は開いたときに写真アプリで外したのが分かる、P45 は消えた除外だけ、P46 は開いたときに写真アプリで消したのが分かる。
+//    P44〜P46 の減った写真は、はじめの記録とアルバムの食い違いで作る（確定は比べないので、開くまで気づかない。偽物の口を足さない）
+//
 
 import Foundation
 @testable import Soramoyou
@@ -533,6 +538,11 @@ enum SkyAlbumCoordinatorApplyScript {
     /// アルバムから外して除外にした写真（関係と時刻だけを書き換えたもの。選択は採ったのまま）
     static func removedNow(_ number: Int) -> SkyPhotoRecord {
         OpenScript.newlyExcluded(number)
+    }
+
+    /// 未決のまま確定で入れた後、アルバムから外して除外にした空（選択は未決のまま・係と出口の時刻・P42）
+    static func takenOutNow(_ number: Int) -> SkyPhotoRecord {
+        SkyFixture.record(number, SkyFixture.judged(.sky), membership: .excluded, updatedAt: Script.openClock)
     }
 
     /// 除外を取り消して確認待ちに戻した写真（関係なし・未決・係の時刻。判定はそのまま）
@@ -1090,7 +1100,8 @@ enum SkyAlbumCoordinatorApplyScript {
         ),
     ]
 
-    /// 確定の結果の覚えの場面（P33〜P38・タスク15.7）。7 つの項目に「結果の覚え」（手ごとの lastApplied）を足した 8 つを見る。
+    /// 確定の結果の覚えの場面（P33〜P38・タスク15.7。P39〜P41 はタスク15.8、P42〜P46 はその後の画面の直し）。
+    /// 7 つの項目に「結果の覚え」（手ごとの lastApplied）を足した 8 つを見る。
     /// P 場面の並び（allScenes）には入れない（14.5 の陽性対照 C・15.7 の Z97〜Z100 を流さないため）
     static let appliedScenes: [SkyAlbumCoordinatorApplyScene] = [
         // P33 入ったら覚え、次の確定の始めで消す：1 回目は p02・p01 を新しい順に加えて 2 を覚える。2 回目は加える写真も除外も無く
@@ -1253,6 +1264,117 @@ enum SkyAlbumCoordinatorApplyScript {
                 calls: [
                     targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1),
                     existingCall(1, 2), createCall,
+                ],
+                events: [applied(2, 0, 0, .reused)], title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2)],
+                appliedAfterSteps: [2, nil]
+            )
+        ),
+        // P42〜P46 はタスク15.8 の後の画面の直し（入れた写真が減ったら消す）。どれも P33 の 1 回目の確定（2 を覚える）の後に次の手を打つ
+        // P42 アプリでアルバムから外すと消す：R1 と同じ道（除外と、外した窓 t2→t3 を 1 回で書く）。選択は未決のまま
+        SkyAlbumCoordinatorApplyScene(
+            code: "P42", title: "アルバムから外すと消す",
+            records: [plain(1), plain(2)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .operate(.remove(photo(1)))],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, added: 1, excluded: 1)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2)), appending(onState, window(1, 2, 1, 2), window(2, 3, 1))], attempts: 2,
+                    state: appending(onState, window(1, 2, 1, 2), window(2, 3, 1)), records: [takenOutNow(1), addedNow(2)]
+                ),
+                calls: [
+                    targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1),
+                    removeCall([1], from: 1),
+                ],
+                events: [applied(2, 0, 0, .reused), removedInApp], title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2)], operated: [nil],
+                appliedAfterSteps: [2, nil]
+            )
+        ),
+        // P43 外せなかった回は残す：記録の無い p09 を外す（追加済みでない＝何もしない・R2 と同じ道）→ 外す口が断る中で p01 を外す
+        //   （書かない・error(unknown)・ログの行は 1 枚・R4 と同じ道）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P43", title: "外せなかった回は残す",
+            records: [plain(1), plain(2)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
+            removeFailure: .other, checksLastApplied: true,
+            steps: [.apply([:], nil), .operate(.remove(photo(9))), .operate(.remove(photo(1)))],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, added: 2)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2))], attempts: 1, state: appending(onState, window(1, 2, 1, 2)),
+                    records: [addedNow(1), addedNow(2)]
+                ),
+                calls: [
+                    targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1),
+                    removeCall([1], from: 1),
+                ],
+                events: [applied(2, 0, 0, .reused), .error(.unknown)], title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2)], lines: [line(.removeFailed(.other), 1)],
+                operated: [nil, .removeFailed(.other)],
+                appliedAfterSteps: [2, 2, 2]
+            )
+        ),
+        // P44 開いたときに写真アプリで外したのが分かると消す：前に入れた p03 はライブラリにあって、はじめからアルバムに無い
+        //   （確定は比べないので 2 を覚える）。開くと V2 と同じ道で p03 を除外にして removed(1, photos_app)
+        SkyAlbumCoordinatorApplyScene(
+            code: "P44", title: "開いたときに写真アプリで外したのが分かると消す",
+            records: [plain(1), plain(2), added(3)], photos: photos(3, 2, 1), albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .open],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 3, added: 2, excluded: 1)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2)), nil], attempts: 2, state: appending(onState, window(1, 2, 1, 2)),
+                    records: [addedNow(1), addedNow(2), removedNow(3)]
+                ),
+                calls: [
+                    targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1),
+                    existingCall(1, 2, 3),
+                ],
+                events: [applied(2, 0, 0, .reused), OpenScript.removed(1)], title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2)],
+                appliedAfterSteps: [2, nil]
+            )
+        ),
+        // P45 消えた除外だけなら残す：除外の p04 はライブラリに無い。開くと V5 と同じ道で p04 の記録だけを取り除く（送らない）。
+        //   入れた p01・p02 は減っていない
+        SkyAlbumCoordinatorApplyScene(
+            code: "P45", title: "消えた除外だけなら残す",
+            records: [plain(1), plain(2), excluded(4)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .open],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, added: 2)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2)), nil], attempts: 2, state: appending(onState, window(1, 2, 1, 2)),
+                    records: [addedNow(1), addedNow(2)]
+                ),
+                calls: [
+                    targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1),
+                    existingCall(1, 2, 4),
+                ],
+                events: [applied(2, 0, 0, .reused)], title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2)],
+                appliedAfterSteps: [2, 2]
+            )
+        ),
+        // P46 開いたときに写真アプリで消したのが分かると消す：前に入れた p03 はライブラリにもアルバムにも無い。
+        //   開くと V3 と同じ道で p03 の記録を取り除く（除外は増えないので送らない）
+        SkyAlbumCoordinatorApplyScene(
+            code: "P46", title: "開いたときに写真アプリで消したのが分かると消す",
+            records: [plain(1), plain(2), added(3)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .open],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 2, added: 2)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2)), nil], attempts: 2, state: appending(onState, window(1, 2, 1, 2)),
+                    records: [addedNow(1), addedNow(2)]
+                ),
+                calls: [
+                    targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1),
+                    existingCall(1, 2, 3),
                 ],
                 events: [applied(2, 0, 0, .reused)], title: decidedTitle,
                 returned: [delivered([1, 2], attempted: 2)],
@@ -2484,7 +2606,7 @@ final class SkyAlbumCoordinatorApplyTests: XCTestCase {
         XCTAssertEqual(Set(codes).count, codes.count)
     }
 
-    /// 確定の結果の覚えの台本（P33〜P38・タスク15.7。P39〜P41 はタスク15.8 で足した）
+    /// 確定の結果の覚えの台本（P33〜P38・タスク15.7。P39〜P41 はタスク15.8、P42〜P46 はその後の画面の直しで足した）
     @MainActor
     func testApplyResultScriptHolds() async {
         let scenes = SkyAlbumCoordinatorApplyScript.appliedScenes
