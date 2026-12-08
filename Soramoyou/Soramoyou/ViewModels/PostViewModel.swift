@@ -77,6 +77,9 @@ class PostViewModel: ObservableObject {
     private var editingContext: PostEditingContext?
     /// 上書き更新する既存投稿 ID（再編集モードのときのみ非nil）。
     var editingPostId: String? { editingContext?.postId }
+    /// 再編集で引き継ぐ、元の投稿の曲の ID（新規投稿と、曲の無い投稿の再編集では nil）。
+    /// 曲の一覧には問い合わせず ID をそのまま持つので、取り下げ済みの曲でも消えない。
+    private(set) var preservedMusicTrackId: String?
 
     private var uploadedImageURLs: [String] = []
     private var uploadedThumbnailURLs: [String] = []
@@ -181,6 +184,7 @@ class PostViewModel: ObservableObject {
         visibility = context.visibility
         hashtags = context.hashtags
         location = context.location
+        preservedMusicTrackId = context.musicTrackId
     }
 
     /// キャプションを設定
@@ -1039,6 +1043,8 @@ class PostViewModel: ObservableObject {
             // 文字色・フォントは mood 選択時のみ保存（おまかせ/既定は nil＝焼き込み側の自動解決へ委ねる）。
             frameTextColorHex: selectedMood != nil ? frameTextColorHex : nil,
             frameFontStyle: selectedMood != nil ? frameFontStyle : nil,
+            // 曲は mood の有無に関係なく残す。updatePost は全体の上書きなので、ここで渡さないと再編集で黙って消える。
+            musicTrackId: preservedMusicTrackId,
             // 投稿種別: .single は nil 保存（旧投稿とドキュメント形状を一致＝後方互換）。
             postKind: postKind == .single ? nil : postKind,
             collageLayout: isCollage ? collageLayout : nil,
@@ -1203,6 +1209,7 @@ class PostViewModel: ObservableObject {
         collageLayout = .grid2x2
         panelLabels = ["", "", "", ""]
         editingContext = nil
+        preservedMusicTrackId = nil
         hashtags = []
         location = nil
         visibility = .public
