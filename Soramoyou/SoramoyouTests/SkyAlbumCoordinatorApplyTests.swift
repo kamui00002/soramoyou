@@ -1562,13 +1562,14 @@ enum SkyAlbumCoordinatorApplyScript {
                 calls: [], events: [], title: nil, returned: [], operated: [nil, nil, nil]
             )
         ),
-        // U3 非該当に判定し直された除外も戻す（問3：判定によらず戻す）。戻すと確認の一覧に出ない（確認待ち 0）
+        // U3 非該当に判定し直された除外も戻す（問3：判定によらず戻す）。保留の候補として戻り、確認の一覧に出る（確認待ち 1・
+        //   15.5 の問2 で利用者が決めた）
         SkyAlbumCoordinatorApplyScene(
             code: "U3", title: "非該当になった除外も戻す",
             records: [excludedNonSky(1)], photos: photos(1), checksLastScan: true,
             steps: [.operate(.restore(photo(1)))],
             expected: SkyAlbumCoordinatorApplyExpectation(
-                state: .idle(counts(nonSky: 1)), record: trace([nil], attempts: 1, records: [restoredNow(1, .nonSky)]),
+                state: .idle(counts(hold: 1, awaitingReview: 1)), record: trace([nil], attempts: 1, records: [restoredNow(1, .hold)]),
                 calls: [], events: [], title: nil, returned: [], operated: [nil]
             )
         ),

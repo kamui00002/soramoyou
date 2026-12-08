@@ -33,7 +33,8 @@
 //  - 作るときは何も読まない・開かない（要件10.16。記録の係も置き場を開かずに作れる）。作った直後の state は off
 //    （読む前のちらつきの扱いは、画面のタスク15.1 で決める）
 //  - 本番の組み立て（shared）は SkyAlbumAssembly.swift（タスク15.1）。判定の部品は作るときに Vision のラベル一覧を読むので、
-//    判定はスキャンが初めて要るときに組む（14.5 の案の問1 で利用者が決めた）
+//    判定は初めて要るときに、スキャンの中で組む（14.5 の案の問1 で利用者が決めた。要るのは、スキャンを始めるときと、
+//    タスク15.5 から、件数の画面の添え物を読むとき）
 //  - ログの行は、sky_album_error を送るときだけ、エラーの種類と件数だけを書く（写真やアルバムの識別子を補間しない・要件14.6・タスク14.5）
 //
 //  タスク14.3（スキャンの開始と、画面を離れたとき）で足したこと：
@@ -116,6 +117,13 @@
 //    利用者が決めた）と、開いたときの比較で、写真アプリで外した・消したと分かって記録に書けた回（案で利用者が承認した）。
 //    追加済みでなかった回・外せなかった回・書けなかった回・消えた除外だけの回は消さない。外せたのに記録に書けなかった回は、
 //    次に開いたときの比較で消える
+//
+//  タスク15.5（前半＝判定と記録の側）で足したこと：
+//  - 件数の画面の添え物を読む口（overviewDetails）。記録の大きさと、ほかの版で判定した写真があるかを返す。スキャン中も断らずに
+//    列に並べ、書かず・送らず・状態も最後の回も変えない。いつ読むかは最初の画面が決める（起動と復帰では読まない・要件10.16）
+//  - 判定は、初回スキャン済みの端末で本機能の画面を開いたときにも組む（2026-12-08 の 15.5 の問1 で利用者が決めた。
+//    ほかの場合は、今までどおり初めてのスキャンまで組まない）
+//  - 非該当に判定し直された写真は、除外の取り消しと作り直しで、保留の候補として戻る（規則の側の直し・問2 で利用者が決めた）
 //
 
 import Combine
@@ -298,13 +306,24 @@ enum SkyManageReadOutcome: Equatable, Sendable {
     case notRead(SkyAlbumError?)
 }
 
+// MARK: - 件数の画面の添え物（タスク15.5）
+
+/// 件数の画面に、件数の後から足すもの（タスク15.5。係の overviewDetails が読む）
+struct SkyOverviewDetails: Equatable, Sendable {
+    /// 端末の記録の大きさ（バイト。置き場のファイルの合計で、目安・要件12.9）
+    let storageBytes: Int64
+    /// スキャンの範囲に、今の判定と違う版で判定した写真が 1 枚以上あるか（再スキャンできる知らせの元・要件10.7）。
+    /// 判定を組めない・記録や写真の並びが読めないときは false（分からないときは知らせない）
+    let hasOtherVersion: Bool
+}
+
 // MARK: - 係
 
 /// 本機能の係（状態を持ち、流れを組み立てる。タスク14.1 の状態と ON・OFF、タスク14.2 の許可を求める流れと復帰、
 /// タスク14.3 のスキャンの開始と画面を離れたとき、タスク14.4 の画面を開いたときの比較とアルバムが消えたとき、
 /// タスク14.5 の追加の確定とログの行・アルバムから外す・除外の取り消し・記録の消去、タスク15.6 の候補の確認の読み書き、
 /// タスク15.7 の確定を確認の画面と同じ写真・並びにすることと確定の結果の覚え、タスク15.8 の追加済みと除外の一覧を読む口と
-/// 結果の覚えを消す時機）
+/// 結果の覚えを消す時機、タスク15.5 の件数の画面の添え物を読む口）
 @MainActor
 final class SkyAlbumCoordinator: ObservableObject {
     // MARK: - Properties
@@ -662,9 +681,10 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - スキャン中は、列に並べずにすぐ nil を返す
     /// - 列の中では状態の行を読む。読めなければ storeUnavailable にして送る（ログの行は 0 件）。OFF なら何もしない。
     ///   許可は見ない（記録だけの操作のため）
-    /// - その写真の記録を読み、除外なら判定によらず戻して 1 回で書く（14.5 の案の問3 で利用者が決めた。非該当や未処理に
-    ///   判定し直された除外は、戻すとどの一覧にも出なくなる。取り消しの前に一言は出さない＝タスク15.8 の問2 で利用者が決めた。
-    ///   版を上げるタスク15.5 で見直す）。除外でない・記録が無いなら何もしない
+    /// - その写真の記録を読み、除外なら判定によらず戻して 1 回で書く（14.5 の案の問3 で利用者が決めた。取り消しの前に一言は
+    ///   出さない＝タスク15.8 の問2 で利用者が決めた）。非該当に判定し直された除外は、保留の候補として戻る（規則の restore・
+    ///   2026-12-08 の 15.5 の問2 で利用者が決めた）。未処理の除外は、次に判定できるまで、どの一覧にも出ない。
+    ///   除外でない・記録が無いなら何もしない
     /// - 読めない・書けないときは storeUnavailable にして送る（ログの行は 1 件）。計測のイベントは無い（計測の表に無い）
     /// - Parameter id: 取り消す写真
     /// - Returns: 画面が失敗を出すためのエラー（nil＝戻した・何もしなかった）
@@ -772,6 +792,29 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         return await enqueueReturning {
             await self.readManageInQueue()
+        }
+    }
+
+    // MARK: - 件数の画面の添え物（タスク15.5）
+
+    /// 件数の画面の添え物（記録の大きさと、ほかの版で判定した写真があるか）を読む（要件10.7・12.9）。列に並べて、終わるまで待つ
+    ///
+    /// - スキャン中も断らずに列に並べる（一覧を読む口と違う所）。係は状態を件数に替えてから「始めている」の印を下ろすので、
+    ///   印で断ると、スキャンの直後の読みが空振りするため
+    /// - 置き場が無ければ開かずに nil。状態の行が読めない・OFF・全写真でない・初回スキャンの前も nil（判定を組まない・
+    ///   写真の並びを読まない）。アルバムの ID は見ない（まだ 1 回も確定していない人にも、版の知らせを出すため）
+    /// - 記録の大きさを読んでから、判定の版を聞く。まだ組んでいなければ、ここで組む（スキャンの上・主スレッドの外）。
+    ///   「判定は初めてのスキャンまで組まない」（タスク15.1）を、初回スキャン済みの端末で本機能の画面を開いたときだけ緩める
+    ///   （2026-12-08 の 15.5 の問1 で利用者が決めた）
+    /// - 記録の全部を読み、ほかの版の記録が 1 件も無ければ、写真の並びを読まずに終える（ふだんはここで終わる）。
+    ///   あるときだけ写真の並びを読み、スキャンの範囲にある写真で決める（規則の hasOtherVersion）
+    /// - 判定を組めない・記録や写真の並びが読めないときは「ほかの版なし」にし、大きさだけを返す
+    /// - 受け身の読みなので、何も書かず、読めなくても送らない。状態も最後の回も変えない（件数の画面が呼ぶ口なので、
+    ///   状態を流すと、画面がまた読む）
+    /// - Returns: 添え物（読まなかったときは nil）
+    func overviewDetails() async -> SkyOverviewDetails? {
+        await enqueueReturning {
+            await self.readDetailsInQueue()
         }
     }
 
@@ -1481,6 +1524,44 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         await refresh(stored: .success(stored))
         return .read(added: added, excluded: excluded)
+    }
+
+    /// 件数の画面の添え物を読む本体（列の中で呼ぶ・タスク15.5）。どの道でも状態を変えない（refresh も fail も通さない）
+    /// - Returns: 添え物（読まなかったときは nil）
+    private func readDetailsInQueue() async -> SkyOverviewDetails? {
+        // 使ったことのない端末では開かない（読むだけでも置き場ができるため。開いたときの比較と同じ決め方）
+        guard await store.storeExists() else {
+            return nil
+        }
+        // 初回スキャンの前・OFF・全写真でない間は、判定を組まない（件数の画面が出ていないので、添え物も要らない）
+        guard case let .success(stored) = await readState(), stored.settings.isEnabled, stored.initialScanCompleted,
+              permission.currentStatus() == .authorized
+        else {
+            return nil
+        }
+        let storageBytes = await store.storageBytes()
+        let hasOtherVersion = await readHasOtherVersion()
+        return SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: hasOtherVersion)
+    }
+
+    /// スキャンの範囲に、ほかの版で判定した写真があるかを読む（列の中で呼ぶ・タスク15.5）
+    /// - Returns: 1 枚以上あれば true（判定を組めない・読めないときは false＝知らせを出さないだけ）
+    private func readHasOtherVersion() async -> Bool {
+        do {
+            let version = try await scanner.classifierVersion()
+            let records = try await store.records(.all)
+            let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
+            // 先に記録だけで見る（版が変わっていないふだんは、写真の並びを読まずに終える）。比べ方は同じ規則
+            guard SkyAlbumRules.hasOtherVersion(library: records.map(\.id), records: index, version: version) else {
+                return false
+            }
+            // 消した・非表示にした写真の古い記録は残るので、スキャンの範囲の写真に絞って決める
+            let library = try await reader.scanTargets(scope: scope)
+            return SkyAlbumRules.hasOtherVersion(library: library, records: index, version: version)
+        } catch {
+            // 受け身の読みなので送らない。組めなかったことはスキャンが覚えないので、次に聞いたら組み直す
+            return false
+        }
     }
 
     /// 記録の消去の本体（列の中で呼ぶ・タスク14.5）

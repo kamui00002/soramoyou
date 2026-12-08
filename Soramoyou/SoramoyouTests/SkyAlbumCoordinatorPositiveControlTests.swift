@@ -113,6 +113,17 @@
 //  - 入れた写真が減ったときの、作りも場面も無い所（検証済みとは言わない）：比べて書けなかった回に残すこと／外せたが記録に書けなかった回に
 //    残すこと／表示を今に合わせる前に消す順番。作りだけが無い所：外した（newlyExcluded）と消した（vanished）の片方だけを見る作り
 //    （Z153 は両方を見ない）／追加済みでない回と外せなかった回の片方だけで消す作り（Z152 は両方で消す）
+//  - タスク15.5 の件数の画面の添え物を読む口の壊した作り（Z155〜Z171）は EX 場面（SkyAlbumCoordinatorDetailsTests の EX1〜EX15・
+//    項目は 8 つ）だけに流す。今の作りは EX 場面に流さない。壊していない所は本物と同じ流れ
+//  - EX 場面の赤の無いマス（120 マス中 73）：EX1 の呼び出し・計測・ログの行・最後の回・組んだ回数／
+//    EX2 の記録・計測・ログの行・最後の回・組んだ回数／EX3 の記録・呼び出し・計測・ログの行・最後の回・組んだ回数／
+//    EX4 の計測・ログの行・最後の回／EX5 の記録・呼び出し・組んだ回数／EX6 の状態・記録・計測・ログの行・最後の回／
+//    EX7・EX8 の記録・計測・ログの行・最後の回／EX9 の返り値・状態・呼び出し・計測・ログの行・最後の回・組んだ回数／
+//    EX10 の返り値・記録・呼び出し・最後の回・組んだ回数／EX11・EX12 の記録・呼び出し・最後の回・組んだ回数／
+//    EX13 の状態・記録・計測・ログの行・最後の回・組んだ回数／EX14・EX15 の状態・呼び出し・計測・ログの行・最後の回・組んだ回数
+//    （どれも「書かない・呼ばない・送らない」か、ほかの場面で同じ決め事が赤になる所で、ここを変える作りを置いていない。
+//    陽性対照が無いので、検証済みとは言わない）。スキャンの後の読みが最後の回を変えないこと（EX14・EX15）にも作りが無い
+//  - タスク15.5 で規則の restore が非該当を保留にするので、U3 の期待が変わった（U3 で赤になる作りは M6 だけで、赤のマスは同じ）
 //
 
 import Foundation
@@ -1776,6 +1787,199 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
+    // MARK: - 件数の画面の添え物を読む口（タスク15.5。EX 場面だけに流す）
+
+    private typealias DetailsItem = SkyOverviewDetailsItem
+
+    /// タスク15.5 の添え物を読む口の壊した係（Z155〜Z171）を、EX 場面の全部に流した破れ
+    @MainActor
+    private static func detailsProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
+        await SkyOverviewDetailsScript.problems(SkyOverviewDetailsScript.allScenes, FlawedCoordinator.maker(flaw))
+    }
+
+    /// EX 場面の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    private static func brokenDetails(_ marks: (String, [DetailsItem])...) -> [String] {
+        let scenes = SkyOverviewDetailsScript.allScenes
+        var lines: [String] = []
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in DetailsItem.allCases where items.contains(item) {
+                lines.append(SkyOverviewDetailsScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 Z155（案の罠2）：スキャンの範囲で絞らない作りでは、消した・非表示の写真の古い記録で「ある」になるので赤になる
+    func testPositiveControlZ155DetailsSkipsLibraryFilterFails() async {
+        let problems = await Self.detailsProblems(.detailsSkipsLibraryFilter)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX3", [.returned]), ("EX14", [.returned])),
+            "スキャンの範囲で絞らない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z156（案の罠1）：再スキャンの対象があるかで決める作りでは、新しい写真・未処理・編集された写真で「ある」になるので赤になる
+    /// （写真の並びもいつも読むので、ほかの版の記録が無い EX2・EX13 の呼び出しも赤）
+    func testPositiveControlZ156DetailsUsesRescanTargetsFails() async {
+        let problems = await Self.detailsProblems(.detailsUsesRescanTargets)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX2", [.returned, .calls]), ("EX13", [.calls])),
+            "再スキャンの対象があるかで決める作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z157（Claudeが決めた：ふだんは写真の並びを読まない）：ほかの版の記録が無くても写真の並びを読む作りでは赤になる
+    func testPositiveControlZ157DetailsAlwaysReadsLibraryFails() async {
+        let problems = await Self.detailsProblems(.detailsAlwaysReadsLibrary)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX2", [.calls]), ("EX13", [.calls])),
+            "写真の並びをいつも読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z158（Claudeが決めた：列に並べる）：列に並べずに読む作りでは、再スキャンの途中の記録で答えるので赤になる
+    func testPositiveControlZ158DetailsBypassesQueueFails() async {
+        let problems = await Self.detailsProblems(.detailsBypassesQueue)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX13", [.returned, .calls])), "列に並べない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z159（案の罠6）：スキャン中の印で断る作り（一覧を読む口と同じ形）では赤になる
+    func testPositiveControlZ159DetailsRejectsDuringScanFails() async {
+        let problems = await Self.detailsProblems(.detailsRejectsDuringScan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX13", [.returned])), "スキャン中の印で断る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z160（Claudeが決めた：状態を流さない）：読んだ後に表示を今に合わせる作りでは、状態が off から動く場面の全部で赤になる
+    /// （EX6 は OFF なので off のまま。EX9・EX10 は状態の行を読めないので合わせない。EX13〜EX15 はスキャンの後で、もう今に合っている）
+    func testPositiveControlZ160DetailsRefreshesStateFails() async {
+        let problems = await Self.detailsProblems(.detailsRefreshesState)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenDetails(
+                ("EX1", [.state]), ("EX2", [.state]), ("EX3", [.state]), ("EX4", [.state]), ("EX5", [.state]),
+                ("EX7", [.state]), ("EX8", [.state]), ("EX11", [.state]), ("EX12", [.state])
+            ),
+            "読んだ後に表示を合わせる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z161（Claudeが決めた：状態を変えない）：記録が読めないときに storeUnavailable にする作りでは赤になる
+    func testPositiveControlZ161DetailsFailsStateFails() async {
+        let problems = await Self.detailsProblems(.detailsFailsState)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX10", [.state]), ("EX11", [.state])),
+            "読めないときに storeUnavailable にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z162（14.5 の決まり：受け身の読みは送らない）：組めない・読めないときに送る作りでは赤になる
+    func testPositiveControlZ162DetailsSendsErrorFails() async {
+        let problems = await Self.detailsProblems(.detailsSendsError)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenDetails(
+                ("EX5", [.events, .lines]), ("EX10", [.events, .lines]), ("EX11", [.events, .lines]), ("EX12", [.events, .lines])
+            ),
+            "読めないときに送る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z163（要件3.6）：OFF の間も読む作りでは、判定を組んでしまうので赤になる
+    func testPositiveControlZ163DetailsWhileOffFails() async {
+        let problems = await Self.detailsProblems(.detailsWhileOff)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX6", [.returned, .calls, .makeCount])),
+            "OFF の間も読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z164（要件4.4）：全写真の許可かを見ずに読む作りでは赤になる（写真の並びは門で止まるので、大きさだけが返る）
+    func testPositiveControlZ164DetailsWithoutPermissionFails() async {
+        let problems = await Self.detailsProblems(.detailsWithoutPermission)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX7", [.returned, .calls, .makeCount])),
+            "許可を見ずに読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z165（15.5 の問1 の裏・利用者が決めた：組むのは初回スキャン済みの端末だけ）：初回スキャンの前にも読む作りでは、
+    /// 判定を組んでしまうので赤になる
+    func testPositiveControlZ165DetailsBeforeInitialScanFails() async {
+        let problems = await Self.detailsProblems(.detailsBeforeInitialScan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX8", [.returned, .calls, .makeCount])),
+            "初回スキャンの前にも読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z166（15.1 の問7 と同じ決め方）：置き場が無くても状態の行を読む作りでは、置き場ができるので赤になる
+    func testPositiveControlZ166DetailsOpensStoreFails() async {
+        let problems = await Self.detailsProblems(.detailsOpensStore)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX9", [.record])), "置き場を作ってしまう作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z167（Claudeが決めた：版が分からなくても、大きさは出す）：組めない・読めないときに大きさも返さない作りでは赤になる
+    func testPositiveControlZ167DetailsReturnsNilOnFailureFails() async {
+        let problems = await Self.detailsProblems(.detailsReturnsNilOnFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX5", [.returned]), ("EX11", [.returned]), ("EX12", [.returned])),
+            "読めないときに大きさも返さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z168（案の罠4）：アルバムの ID が無い端末では版を確かめない作りでは赤になる
+    func testPositiveControlZ168DetailsRequiresAlbumIDFails() async {
+        let problems = await Self.detailsProblems(.detailsRequiresAlbumID)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX4", [.returned, .calls, .makeCount])),
+            "アルバムの ID が無いと確かめない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z169（要件12.9）：記録の大きさを読まない作りでは、添え物を返す場面の全部で赤になる
+    func testPositiveControlZ169DetailsSkipsStorageBytesFails() async {
+        let problems = await Self.detailsProblems(.detailsSkipsStorageBytes)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenDetails(
+                ("EX1", [.returned]), ("EX2", [.returned]), ("EX3", [.returned]), ("EX4", [.returned]), ("EX5", [.returned]),
+                ("EX11", [.returned]), ("EX12", [.returned]), ("EX13", [.returned]), ("EX14", [.returned]), ("EX15", [.returned])
+            ),
+            "大きさを読まない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z170（Claudeが決めた：知らせを出さないだけ）：判定を組めないときに、スキャンを始められなかった回と同じ知らせ方をする
+    /// 作りでは赤になる（画面を開いただけで「判定を止めた」ことになる）
+    func testPositiveControlZ170DetailsReportsClassifierFailureFails() async {
+        let problems = await Self.detailsProblems(.detailsReportsClassifierFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenDetails(("EX5", [.state, .events, .lines, .lastScan])),
+            "スキャンの失敗と同じ知らせ方をする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z171（Claudeが決めた：書かない。10.6 の裏）：ほかの版の写真に判定し直しの印を付けて書く作りでは、
+    /// 「ある」と答えた場面の全部で赤になる
+    func testPositiveControlZ171DetailsMarksOtherVersionFails() async {
+        let problems = await Self.detailsProblems(.detailsMarksOtherVersion)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenDetails(("EX1", [.record]), ("EX4", [.record]), ("EX14", [.record]), ("EX15", [.record])),
+            "読むだけの口で書く作りでは確かめが失敗するはず"
+        )
+    }
+
     // MARK: - 外す・除外の取り消し・記録の消去（タスク14.5 の後半。R・U・X 場面だけに流す）
 
     /// タスク14.5 の後半の壊した係（M1〜M23）を、R・U・X 場面に流した破れ
@@ -3062,6 +3266,41 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case keepsAppliedOnCompare
         /// Z154：開いたときの比較で書いたら、消えた除外だけの回も、結果の覚えを消す
         case clearsAppliedOnVanishedExclusions
+        // ここからタスク15.5 の件数の画面の添え物を読む口（EX 場面だけに流す）
+        /// Z155：写真の並びは読むが絞らず、記録だけで「ほかの版がある」を決める
+        case detailsSkipsLibraryFilter
+        /// Z156：「ほかの版がある」を、再スキャンの対象があるかで決める（写真の並びをいつも読む）
+        case detailsUsesRescanTargets
+        /// Z157：ほかの版の記録が無くても、写真の並びを読む
+        case detailsAlwaysReadsLibrary
+        /// Z158：列に並べずに読む
+        case detailsBypassesQueue
+        /// Z159：スキャン中（始めている印が立っている間）は、読まずにすぐ nil を返す（一覧を読む口と同じ形）
+        case detailsRejectsDuringScan
+        /// Z160：読んだ後（読まなかった後も）、表示を今に合わせる（一覧を読む口と同じ形）
+        case detailsRefreshesState
+        /// Z161：状態の行・記録の全部が読めないとき、storeUnavailable にする
+        case detailsFailsState
+        /// Z162：読めない・組めないときに、sky_album_error とログの行を送る（受け身の読みなのに）
+        case detailsSendsError
+        /// Z163：OFF かを見ない
+        case detailsWhileOff
+        /// Z164：全写真の許可かを見ない
+        case detailsWithoutPermission
+        /// Z165：初回スキャン済みかを見ない
+        case detailsBeforeInitialScan
+        /// Z166：置き場があるかを見ずに、状態の行を読む
+        case detailsOpensStore
+        /// Z167：判定を組めない・記録や写真の並びが読めないとき、大きさも返さない（nil にする）
+        case detailsReturnsNilOnFailure
+        /// Z168：アルバムの ID が無ければ、版を確かめない（開いたときの比較と同じ所で戻る形）
+        case detailsRequiresAlbumID
+        /// Z169：記録の大きさを読まない（0 を返す）
+        case detailsSkipsStorageBytes
+        /// Z170：判定を組めないとき、スキャンを始められなかった回と同じ知らせ方をする（最後の回に残し、送り、表示を今に合わせる）
+        case detailsReportsClassifierFailure
+        /// Z171：ほかの版の写真に、判定し直しの印を付けて書く
+        case detailsMarksOtherVersion
     }
 
     private(set) var state: SkyAlbumFeatureState = .off
@@ -4831,6 +5070,148 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         }
         await refresh(stored: .success(stored))
         return .read(added: added, excluded: excluded)
+    }
+
+    // MARK: 件数の画面の添え物（タスク15.5。壊していない所は本物と同じ流れ）
+
+    func overviewDetails() async -> SkyOverviewDetails? {
+        // Z159：始めている印で断る
+        if flaw == .detailsRejectsDuringScan, scanInFlight {
+            return nil
+        }
+        // Z158：列に並べない
+        if flaw == .detailsBypassesQueue {
+            return await readDetailsInQueue()
+        }
+        return await enqueueReturning {
+            await self.readDetailsInQueue()
+        }
+    }
+
+    /// 本物と同じ、添え物を読む本体（Z155〜Z157・Z160〜Z171 だけが変える）
+    private func readDetailsInQueue() async -> SkyOverviewDetails? {
+        // Z166：置き場があるかを見ない
+        if flaw != .detailsOpensStore {
+            guard await store.storeExists() else {
+                return nil
+            }
+        }
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            reportDetailsFailure(error, isStoreFailure: true)
+            return nil
+        }
+        let details = await readDetails(stored: stored)
+        // Z160：どの道でも、表示を今に合わせる
+        if flaw == .detailsRefreshesState {
+            await refresh(stored: .success(stored))
+        }
+        return details
+    }
+
+    /// 状態の行を読めた後の、門と読み（本物と同じ順）
+    private func readDetails(stored: SkyAlbumStoreState) async -> SkyOverviewDetails? {
+        // Z163・Z165・Z164：門の 1 つを見ない
+        guard stored.settings.isEnabled || flaw == .detailsWhileOff,
+              stored.initialScanCompleted || flaw == .detailsBeforeInitialScan,
+              permission.currentStatus() == .authorized || flaw == .detailsWithoutPermission
+        else {
+            return nil
+        }
+        // Z169：大きさを読まない
+        let storageBytes = flaw == .detailsSkipsStorageBytes ? 0 : await store.storageBytes()
+        // Z168：アルバムの ID が無ければ、版を確かめない
+        if flaw == .detailsRequiresAlbumID, stored.albumID == nil {
+            return SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false)
+        }
+        guard let hasOtherVersion = await readHasOtherVersion(stored: stored) else {
+            // Z167：読めなかったら、大きさも返さない
+            return flaw == .detailsReturnsNilOnFailure
+                ? nil : SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false)
+        }
+        return SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: hasOtherVersion)
+    }
+
+    /// ほかの版の写真があるかを読む（本物と同じ順。判定を組めない・読めないときは nil）
+    private func readHasOtherVersion(stored: SkyAlbumStoreState) async -> Bool? {
+        let version: SkyClassifierVersion
+        do {
+            version = try await scanner.classifierVersion()
+        } catch {
+            let failure = (error as? SkyAlbumError) ?? .classifierUnavailable
+            reportDetailsFailure(failure, isStoreFailure: false)
+            // Z170：スキャンを始められなかった回と同じ知らせ方をする
+            if flaw == .detailsReportsClassifierFailure {
+                lastScan = SkyScanProgress(
+                    kind: .rescan, total: 0, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: .stopped(failure)
+                )
+                sendError(failure)
+                await refresh(stored: .success(stored))
+            }
+            return nil
+        }
+        let records: [SkyPhotoRecord]
+        do {
+            records = try await store.records(.all)
+        } catch {
+            reportDetailsFailure((error as? SkyAlbumError) ?? .storeUnreadable, isStoreFailure: true)
+            return nil
+        }
+        let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
+        // 本物と同じく、ほかの版の記録が無ければ写真の並びを読まない（Z156・Z157 は、いつも読む）
+        if flaw != .detailsUsesRescanTargets, flaw != .detailsAlwaysReadsLibrary {
+            guard SkyAlbumRules.hasOtherVersion(library: records.map(\.id), records: index, version: version) else {
+                return false
+            }
+        }
+        let library: [SkyPhotoID]
+        do {
+            library = try await reader.scanTargets(scope: scope)
+        } catch {
+            reportDetailsFailure((error as? SkyAlbumError) ?? .loadFailed(.other), isStoreFailure: false)
+            return nil
+        }
+        switch flaw {
+        case .detailsSkipsLibraryFilter:
+            // Z155：読んだ並びで絞らない
+            return true
+        case .detailsUsesRescanTargets:
+            // Z156：再スキャンの対象があるかで決める
+            return !SkyAlbumRules.rescanTargets(library: library, records: index, version: version).isEmpty
+        default:
+            break
+        }
+        // Z171：ほかの版の写真に印を付けて書く
+        if flaw == .detailsMarksOtherVersion {
+            let marked = library.compactMap { index[$0] }
+                .filter { SkyAlbumRules.hasOtherVersion(library: [$0.id], records: index, version: version) }
+                .map { record -> SkyPhotoRecord in
+                    var changed = record
+                    changed.needsRejudge = true
+                    changed.updatedAt = now()
+                    return changed
+                }
+            if !marked.isEmpty {
+                try? await store.commit(SkyRecordBatch(upserts: marked))
+            }
+        }
+        return SkyAlbumRules.hasOtherVersion(library: library, records: index, version: version)
+    }
+
+    /// 添え物を読めなかったときの知らせ（本物は何もしない。Z161 は記録の失敗で storeUnavailable にし、Z162 は送る）
+    /// - Parameters:
+    ///   - error: 読めなかった理由
+    ///   - isStoreFailure: 記録の読みの失敗か（状態の行・記録の全部）
+    private func reportDetailsFailure(_ error: SkyAlbumError, isStoreFailure: Bool) {
+        if flaw == .detailsFailsState, isStoreFailure {
+            state = .storeUnavailable(error)
+        }
+        if flaw == .detailsSendsError {
+            sendError(error)
+        }
     }
 
     /// 本物と同じ、1 枚の選択を書く本体（Z73・Z75〜Z78・Z80〜Z82 だけが変える。本物の saveChoices と同じ書き方を、ここに写した）

@@ -14,9 +14,11 @@
 //    SkyAlbumCoordinatorPositiveControlTests にある
 //  - 赤の無いマス（Y の 25 マス中 11）：Y1 の版・流れ・記録の版／Y2 の流れ／Y3 の流れ・記録の版／Y4 の版／
 //    Y5 の組んだ回数・版・流れ・記録の版
-//  - 赤の無いマス（B の 15 マス中 9）：B1 の記録の版・名前の呼び出し・アルバムの名前／
-//    B2 の一覧を読んだ回数・記録の版・名前の呼び出し・アルバムの名前／B3 の一覧を読んだ回数・記録の版。
-//    B2 の「一覧を読むのは 1 回だけ」は、組み立ての段では赤になる作りを置いていない（同じ仕組みの赤は Y2 の Z5）
+//  - 赤の無いマス（B の 25 マス中 16。B4・B5 はタスク15.5 で足した）：B1 の記録の版・名前の呼び出し・アルバムの名前／
+//    B2 の一覧を読んだ回数・記録の版・名前の呼び出し・アルバムの名前／B3 の一覧を読んだ回数・記録の版／
+//    B4 の一覧を読んだ回数・記録の版・名前の呼び出し・アルバムの名前／B5 の記録の版・名前の呼び出し・アルバムの名前。
+//    B2・B4 の「一覧を読むのは 1 回だけ」は、組み立ての段では赤になる作りを置いていない（同じ仕組みの赤は Y2 の Z5）。
+//    添え物を読むときに「組まない」場面の、係の側の赤は EX 場面（SkyAlbumCoordinatorPositiveControlTests の Z163〜Z165）
 //  - 赤の無いマスは、ほかの場面で同じ決め事が赤になるか、ここを変える作りを置いていない所（陽性対照が無いので、検証済みとは言わない）
 //
 
@@ -162,7 +164,9 @@ final class SkyAlbumAssemblyPositiveControlTests: XCTestCase {
             expected: Self.brokenAssembly(
                 ("B1", [.listReads, .readOnMainThread]),
                 ("B2", [.readOnMainThread]),
-                ("B3", [.readOnMainThread])
+                ("B3", [.readOnMainThread]),
+                ("B4", [.readOnMainThread]),
+                ("B5", [.listReads, .readOnMainThread])
             ),
             "組み立てるときに判定を組む作りでは確かめが失敗するはず"
         )

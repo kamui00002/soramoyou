@@ -12,6 +12,8 @@
 //    アルバムを読めないとき・見つからないときの照合（タスク 10.7・R2）と、アルバムを読めたときの比べ方（タスク 10.8・R3・R4）と、
 //    作り直した後に確認待ちへ戻す写真の決め方（タスク 10.9・R11）。差分で判定する写真の規則（タスク 19.2・R8）と、
 //    自動で加える写真の規則（タスク 21.1・21.2・R9）は、その段で足す
+//  - タスク15.5 で、ほかの版で判定した写真があるか（hasOtherVersion・10.7）を足し、確認待ちに戻すとき（R10・R11）に
+//    非該当を保留に書き換えるようにした（2026-12-08 の 15.5 の問2 で利用者が決めた）
 //
 
 import Foundation
@@ -101,6 +103,28 @@ enum SkyAlbumRules {
             }
             // 今の版で判定済みで、編集もされていない写真だけを外す
             return judgedVersion != version || record.needsRejudge
+        }
+    }
+
+    /// スキャンの範囲の写真に、ほかの版で判定したものが 1 枚以上あるかを決める（10.7 の知らせを出すかの元・タスク15.5）
+    ///
+    /// - 見るのは、library にあって判定済みの写真の版だけ。版は等しいかだけを見る（scanTargets・rescanTargets と同じ）
+    /// - rescanTargets が空かどうかでは決めない。記録に無い写真・未処理の写真・判定し直しの印の付いた写真も対象に入るので、
+    ///   版が変わっていないのに知らせが出る
+    /// - 記録にあってもライブラリに無い写真（消した・非表示にした写真）は数えない。再スキャンでは判定し直せないので、
+    ///   数えると、再スキャンの後も知らせが消えない
+    /// - 区分とアルバムとの関係（除外・追加済み）は見ない（再スキャンはどれも判定し直す・10.8）
+    /// - Parameters:
+    ///   - library: スキャンの範囲の写真（並びは見ない）
+    ///   - records: 端末の記録
+    ///   - version: いま組んでいる判定の版
+    /// - Returns: ほかの版で判定した写真が 1 枚以上あれば true
+    static func hasOtherVersion(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> Bool {
+        library.contains { id in
+            guard let record = records[id], case let .judged(_, judgedVersion) = record.outcome else {
+                return false
+            }
+            return judgedVersion != version
         }
     }
 
@@ -331,8 +355,10 @@ enum SkyAlbumRules {
     /// 除外を取り消し、その写真を確認待ちの候補に戻す（R10・9.12）
     ///
     /// - 除外の記録：アルバムと関係なしにし、確認の選択を未決に戻し（選び直してもらう。2026-11-28 の利用者の決定）、
-    ///   書き換えた時刻を date にする。判定の結果・版・判定し直しの印は変えない
-    /// - 除外でない記録（関係なし・追加済み）：何も変えずにそのまま返す（時刻も変えない）
+    ///   書き換えた時刻を date にする。判定が非該当なら保留にする（returnedOutcome。非該当のままだと確認の一覧に出ず、
+    ///   候補に戻らない・9.12。2026-12-08 の 15.5 の問2 で利用者が決めた）。ほかの判定の結果・版・判定し直しの印は変えない
+    /// - 未処理の除外は、未処理のまま関係なしに戻る（確認の一覧には、次に判定できてから出る）
+    /// - 除外でない記録（関係なし・追加済み）：何も変えずにそのまま返す（時刻も判定も変えない）
     /// - Parameters:
     ///   - record: 取り消す写真の記録
     ///   - date: 記録を書き換える時刻
@@ -346,6 +372,7 @@ enum SkyAlbumRules {
         restored.membership = .none
         // 選択を残すと、外した空は次の確定でまた除外になる（取り消しが黙って戻る）ので、未決にする
         restored.reviewChoice = .undecided
+        restored.outcome = returnedOutcome(record.outcome)
         restored.updatedAt = date
         return restored
     }
@@ -354,9 +381,10 @@ enum SkyAlbumRules {
     ///
     /// - 戻す：追加済み（手で加えたか自動かは問わない）のうち、existing にある写真。アルバムと関係なしにし、
     ///   確認の選択を未決に戻し（候補の確認で選び直してもらう・8.22 の補足。除外の取り消しと同じ。2026-11-30 の利用者の決定）、
-    ///   書き換えた時刻を date にする。判定の結果・版・判定し直しの印は変えない
-    /// - 判定によらず戻す：非該当や未処理に判定し直された追加済みも戻す。追加済みのまま残すと、新しいアルバム（中身は空）と
-    ///   比べたときに「写真アプリで外した」とみなされて除外になるため（9.7）。戻しても確認の一覧には出ない（R1）
+    ///   書き換えた時刻を date にする。判定が非該当なら保留にする（returnedOutcome。除外の取り消しと同じ扱い。
+    ///   2026-12-08 の 15.5 の問2 で利用者が決めた）。ほかの判定の結果・版・判定し直しの印は変えない
+    /// - 判定によらず戻す：非該当に判定し直された追加済みも、未処理の追加済みも戻す。追加済みのまま残すと、新しいアルバム（中身は空）と
+    ///   比べたときに「写真アプリで外した」とみなされて除外になるため（9.7）。未処理は、戻しても確認の一覧には出ない（R1）
     /// - 書かない：除外の写真（除外のまま残す・8.22 の補足）・アルバムと関係なしの写真・existing に無い追加済み
     ///   （記録は追加済みのまま残り、新しいアルバムと比べたときに、ライブラリから消えた写真として取り除かれる・R4・9.9）
     /// - 作り直したアルバムには入れない。戻した写真は、利用者が確認の画面で確定したときだけ入る（8.11）
@@ -377,8 +405,23 @@ enum SkyAlbumRules {
             returned.membership = .none
             // 前の選択を残すと、採った保留が確定 1 回でそのまま入り直るので、未決にして選び直してもらう
             returned.reviewChoice = .undecided
+            returned.outcome = returnedOutcome(record.outcome)
             returned.updatedAt = date
             return returned
         }
+    }
+
+    /// 確認待ちに戻す写真（除外の取り消し・作り直し）の判定を決める（タスク15.5・2026-12-08 の問2 で利用者が決めた）
+    ///
+    /// - 判定済みの非該当だけを、保留にする。非該当のままだと確認の一覧に出ない（R1）。アプリは空と見ていないので、空にはせず、
+    ///   利用者が採ったときだけ入る保留にする（高信頼度は付けない）
+    /// - 版は変えない（次の再スキャンで判定し直すかの決め方を変えないため）。空・保留・未処理はそのまま
+    /// - Parameter outcome: 戻す写真の、今の記録の判定
+    /// - Returns: 戻した記録に書く判定
+    private static func returnedOutcome(_ outcome: SkyJudgeOutcome) -> SkyJudgeOutcome {
+        guard case let .judged(classification, version) = outcome, classification.verdict == .nonSky else {
+            return outcome
+        }
+        return .judged(SkyClassification(verdict: .hold, isHighConfidence: false), version)
     }
 }

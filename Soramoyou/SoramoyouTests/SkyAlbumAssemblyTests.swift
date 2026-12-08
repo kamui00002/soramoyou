@@ -13,7 +13,8 @@
 //  - B 場面（組み立ての段・B1〜B3）：本番の組み立ての口（SkyAlbumAssembly.coordinator＝shared と同じ口）に、
 //    Vision の段の偽物と偽物の写真ライブラリ・記録を渡して流す。本物の判定の組み方（設定の makeClassifier）と
 //    スキャンのエラーの写し方まで流れる。A1（読み直し・復帰・開いたとき・ON・OFF では Vision の一覧を読まない）・
-//    A2（初めてのスキャンで 1 回だけ読む）・A5（出口は設定の名前で作る）と、どの場面も A6（主スレッドで読まない）を見る
+//    A2（初めてのスキャンで 1 回だけ読む）・A5（出口は設定の名前で作る）と、どの場面も A6（主スレッドで読まない）を見る。
+//    タスク15.5 で B4・B5 を足した（件数の画面の添え物を読むと、初回スキャン済みの端末でだけ 1 回読む・2026-12-08 の問1）
 //  - J 場面（係の段・J1〜J2）：係と本物のスキャン（組む口は、設定の makeClassifier に Vision の段の偽物を渡したもの）で、
 //    判定を組めなかった回を流す。A3（組めなかった回は記録に何も書かない・表示は storeUnavailable にしない・
 //    止まった理由を最後の回に残す・送るのは sky_album_error だけ）・A4（もう一度始めると組み直してスキャンする）を見る。
@@ -451,6 +452,8 @@ enum SkyAssemblyStep: Equatable {
     case scan(SkyScanKind)
     /// 選択なしで確定する（空の写真を渡す）
     case apply
+    /// 件数の画面の添え物を読む（タスク15.5。返り値は係の台本 EX 場面で見る）
+    case readDetails
 }
 
 /// B 場面で見る項目（破れの文に出す名前）
@@ -480,6 +483,10 @@ struct SkyAssemblyOutcome: Equatable {
 struct SkyAssemblyScene {
     let code: String
     let title: String
+    /// はじめの状態の行（既定は、本機能を使ったことのない端末・タスク15.5）
+    var storeState: SkyAlbumStoreState = .initial
+    /// はじめの写真の記録（既定は無し・タスク15.5）
+    var records: [SkyPhotoRecord] = []
     let steps: [SkyAssemblyStep]
     let expected: SkyAssemblyOutcome
 
@@ -498,7 +505,7 @@ enum SkyAssemblyScript {
 
     private static let built = SkyAlbumAssemblyFixture.builtVersion
 
-    /// 全部の場面（B1〜B3）
+    /// 全部の場面（B1〜B3。B4・B5 はタスク15.5 で足した）
     static let allScenes: [SkyAssemblyScene] = [
         // B1（A1）作って、読み直し・復帰・開いたとき・ON・OFF：Vision の一覧を読まない
         SkyAssemblyScene(
@@ -522,6 +529,22 @@ enum SkyAssemblyScript {
                 listReads: 1, readOnMainThread: false, recordVersions: [built, built],
                 titleCalls: [.albums(titled: "見本の名前"), .createAlbum(titled: "見本の名前")], albumTitle: "見本の名前"
             )
+        ),
+        // B4（15.5 の問1）起動し直した、初回スキャン済みの端末で添え物を 2 回読む：スキャンをしなくても一覧を 1 回だけ、
+        //   主スレッドの外で読む（版を知るために判定を組む）。記録は書き換えない
+        SkyAssemblyScene(
+            code: "B4", title: "初回スキャン済みで添え物を読む",
+            storeState: SkyAlbumCoordinatorOpenScript.onState, records: [SkyFixture.record(1, SkyFixture.judged(.sky))],
+            steps: [.readDetails, .readDetails],
+            expected: SkyAssemblyOutcome(
+                listReads: 1, readOnMainThread: false, recordVersions: [SkyFixture.currentVersion], titleCalls: [], albumTitle: nil
+            )
+        ),
+        // B5（A1・15.5 の問1 の裏）使ったことのない端末・初回スキャンの前・OFF で添え物を読む：一覧を読まない
+        SkyAssemblyScene(
+            code: "B5", title: "初回スキャンの前は添え物でも読まない",
+            steps: [.readDetails, .setEnabled(true), .readDetails, .setEnabled(false), .readDetails],
+            expected: SkyAssemblyOutcome(listReads: 0, readOnMainThread: false, recordVersions: [], titleCalls: [], albumTitle: nil)
         ),
     ]
 
@@ -557,7 +580,7 @@ enum SkyAssemblyScript {
     @MainActor
     private static func run(_ scene: SkyAssemblyScene, _ make: SkyAssemblyFactory) async -> SkyAssemblyOutcome {
         let library = FakeSkyLibrary(photos: SkyAlbumAssemblyFixture.photos)
-        let store = FakeSkyRecordStore()
+        let store = FakeSkyRecordStore(records: scene.records, state: scene.storeState)
         let vision = SkyAlbumAssemblyVision()
         let log = SkyAlbumCoordinatorEventLog()
         let parts = SkyAlbumAssemblyParts(
@@ -580,6 +603,8 @@ enum SkyAssemblyScript {
                 await coordinator.startScan(kind).value
             case .apply:
                 _ = await coordinator.apply([:], albumChoice: nil)
+            case .readDetails:
+                _ = await coordinator.overviewDetails()
             }
         }
         let records = await (try? store.records(.all)) ?? []
@@ -806,7 +831,8 @@ final class SkyAlbumAssemblyTests: XCTestCase {
     }
 
     /// B1〜B3：本番の組み立ての口は、作るときも読み直し・復帰・開いたとき・ON・OFF でも Vision の一覧を読まず、
-    /// 初めてのスキャンで 1 回だけ主スレッドの外で読む。出口は設定の名前で作る（要件8.2・要件10.16）
+    /// 初めてのスキャンで 1 回だけ主スレッドの外で読む。出口は設定の名前で作る（要件8.2・要件10.16）。
+    /// B4・B5（タスク15.5）：件数の画面の添え物を読むときは、初回スキャン済みの端末でだけ、主スレッドの外で 1 回だけ読む
     func testAssemblyScriptHolds() async {
         let scenes = SkyAssemblyScript.allScenes
         let problems = await SkyAssemblyScript.problems(scenes, SkyAssemblyScript.real)

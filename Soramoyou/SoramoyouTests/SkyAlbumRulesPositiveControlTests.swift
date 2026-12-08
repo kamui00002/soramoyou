@@ -351,6 +351,123 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         )
     }
 
+    // MARK: - ほかの版で判定した写真があるか（タスク15.5・10.7）
+
+    /// ほかの版で判定した写真があるかの表を、壊した作りに流した破れ
+    private func otherVersionProblems(_ flawed: (SkyScanTargetsInput) -> Bool) -> [String] {
+        SkyRuleTable.problems(SkyOtherVersionTable.rows, flawed)
+    }
+
+    /// 1 枚の記録が、今と違う版で判定したものか（記録が無い・未処理は違う。本物の規則と同じ見方）
+    private static func isOtherVersion(_ record: SkyPhotoRecord?, _ input: SkyScanTargetsInput) -> Bool {
+        guard let record, case let .judged(_, version) = record.outcome else {
+            return false
+        }
+        return version != input.version
+    }
+
+    /// 陽性対照（案の罠2）：ライブラリを見ずに記録の全部で決める作りでは赤になる
+    /// （消した・非表示にした写真の古い記録で、再スキャンの後も知らせが消えない）
+    func testHasOtherVersionPositiveControlAllRecordsCountedFails() {
+        let problems = otherVersionProblems { input in
+            input.records.values.contains { Self.isOtherVersion($0, input) }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ライブラリに無い古い版", "空のライブラリ"),
+            "記録の全部で決める作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（案の罠1）：再スキャンの対象があるかで決める作りでは赤になる（新しい写真・未処理・印のある写真でも知らせが出る）
+    func testHasOtherVersionPositiveControlRescanTargetsUsedFails() {
+        let problems = otherVersionProblems { input in
+            !SkyRescanTargetsTable.rule(input).isEmpty
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("記録なし", "未処理（4 つの理由）", "同じ版・印あり"),
+            "再スキャンの対象があるかで決める作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：版を比べず、判定済みの写真があれば知らせる作りでは赤になる
+    func testHasOtherVersionPositiveControlVersionIgnoredFails() {
+        let problems = otherVersionProblems { input in
+            input.library.contains { id in
+                if case .judged? = input.records[id]?.outcome {
+                    return true
+                }
+                return false
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("同じ版・印なし", "同じ版・印あり", "ライブラリに無い古い版"),
+            "版を比べない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：版のうち規則の版だけを比べる作りでは赤になる（iOS を上げて Vision の版だけ変わったときに気づかない）
+    func testHasOtherVersionPositiveControlRulesVersionOnlyComparedFails() {
+        let problems = otherVersionProblems { input in
+            input.library.contains { id in
+                guard case let .judged(_, version)? = input.records[id]?.outcome else {
+                    return false
+                }
+                return version.rulesVersion != input.version.rulesVersion
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("方式だけ違う版", "Vision の版だけ違う版"),
+            "規則の版だけを比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：全部の写真がほかの版のときだけ知らせる作りでは赤になる（新しい版で 1 枚判定すると、知らせが消える）
+    func testHasOtherVersionPositiveControlAllPhotosRequiredFails() {
+        let problems = otherVersionProblems { input in
+            !input.library.isEmpty && input.library.allSatisfy { Self.isOtherVersion(input.records[$0], input) }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版が混ざる", "最後の 1 枚だけ古い版"),
+            "全部がほかの版のときだけ知らせる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（10.8 の裏）：除外と追加済みの写真を数えない作りでは赤になる
+    func testHasOtherVersionPositiveControlAlbumMembersIgnoredFails() {
+        let problems = otherVersionProblems { input in
+            input.library.contains { id in
+                input.records[id]?.membership == SkyAlbumMembership.none && Self.isOtherVersion(input.records[id], input)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の古い版", "追加済みの古い版"),
+            "除外と追加済みの写真を数えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：非該当の写真を数えない作りでは赤になる（新しい版で空になりうる写真に気づかない）
+    func testHasOtherVersionPositiveControlNonSkyIgnoredFails() {
+        let problems = otherVersionProblems { input in
+            input.library.contains { id in
+                guard case let .judged(classification, _)? = input.records[id]?.outcome, classification.verdict != .nonSky else {
+                    return false
+                }
+                return Self.isOtherVersion(input.records[id], input)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("古い版の非該当"),
+            "非該当の写真を数えない作りでは確かめが失敗するはず"
+        )
+    }
+
     // MARK: - 判定の結果を記録に合わせる（タスク 10.3・R6）
 
     /// 判定の結果を記録に合わせる表を、壊した作りに流した破れ
@@ -776,6 +893,12 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
     }
 
+    /// 本物が除外を戻す行（表の 1〜6 行目）。戻した記録の関係や時刻を変える作りは、どれもここで赤になる
+    private static let restoredRows = broken(
+        "除外の空・外した", "除外の保留・採った", "除外の古い版・印あり", "除外の非該当",
+        "除外の非該当・高信頼度・古い版・印あり", "除外の未処理"
+    )
+
     /// 陽性対照（タスクの指定・R10）：取り消しても除外のまま残す作りでは赤になる
     func testRestorePositiveControlExclusionKeptFails() {
         let problems = restoreChangedProblems { record, _ in
@@ -783,7 +906,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("除外の空・外した", "除外の保留・採った", "除外の古い版・印あり", "除外の非該当", "除外の未処理"),
+            expected: Self.restoredRows,
             "取り消しても除外のまま残す作りでは確かめが失敗するはず"
         )
     }
@@ -807,23 +930,28 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("除外の空・外した", "除外の保留・採った", "除外の古い版・印あり", "除外の非該当", "除外の未処理"),
+            expected: Self.restoredRows,
             "書き換えた時刻を変えない作りでは確かめが失敗するはず"
         )
     }
 
     /// 陽性対照：除外でない記録も、関係なし・未決に戻す作りでは赤になる
+    /// （除外の記録は本物に任せる。自分で組むと、非該当を保留にする所まで抜けて、壊した所が 2 つになる・タスク15.5）
     func testRestorePositiveControlNonExcludedResetFails() {
         let problems = restoreProblems { input in
-            var record = input.record
-            record.membership = .none
-            record.reviewChoice = .undecided
-            record.updatedAt = input.date
+            var record = SkyRestoreTable.rule(input)
+            if input.record.membership != .excluded {
+                record.membership = .none
+                record.reviewChoice = .undecided
+                record.updatedAt = input.date
+            }
             return record
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("関係なし・外した", "追加済み（手）・採った", "追加済み（自動）・印あり"),
+            expected: Self.broken(
+                "関係なし・外した", "追加済み（手）・採った", "追加済み（自動）・印あり", "関係なしの非該当", "追加済みの非該当"
+            ),
             "除外でない記録も戻す作りでは確かめが失敗するはず"
         )
     }
@@ -835,7 +963,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("除外の古い版・印あり"),
+            expected: Self.broken("除外の古い版・印あり", "除外の非該当・高信頼度・古い版・印あり"),
             "取り消すときに印を下ろす作りでは確かめが失敗するはず"
         )
     }
@@ -852,6 +980,96 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             expected: Self.broken("除外の空・外した", "除外の古い版・印あり"),
             "取り消すときに高信頼度を落とす作りでは確かめが失敗するはず"
         )
+    }
+
+    /// 陽性対照（15.5 の問2 の裏・9.12）：非該当の除外を、非該当のまま戻す作り（15.5 の前の形）では赤になる
+    func testRestorePositiveControlNonSkyKeptFails() {
+        let problems = restoreChangedProblems { record, input in
+            record.outcome = input.record.outcome
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の非該当", "除外の非該当・高信頼度・古い版・印あり"),
+            "非該当のまま戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク15.5）：未処理の除外も保留にする作り（判定できていない写真を候補に出す）では赤になる
+    func testRestorePositiveControlPendingMadeHoldFails() {
+        let problems = restoreChangedProblems { record, _ in
+            if case .pending = record.outcome {
+                record.outcome = SkyFixture.judged(.hold)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の未処理"),
+            "未処理も保留にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク15.5）：保留にした写真に、前の高信頼度を残す作りでは赤になる
+    func testRestorePositiveControlNonSkyHighConfidenceKeptFails() {
+        let problems = restoreChangedProblems { record, input in
+            record.outcome = Self.holdKeepingHighConfidence(record.outcome, before: input.record.outcome)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の非該当・高信頼度・古い版・印あり"),
+            "保留に高信頼度を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク15.5）：保留にした写真の版を、今の版に書き換える作り（次の再スキャンで判定し直さない）では赤になる
+    func testRestorePositiveControlNonSkyVersionReplacedFails() {
+        let problems = restoreChangedProblems { record, input in
+            record.outcome = Self.holdWithCurrentVersion(record.outcome, before: input.record.outcome)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外の非該当・高信頼度・古い版・印あり"),
+            "保留の版を今の版にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク15.5）：除外でない非該当も保留にする作りでは赤になる
+    func testRestorePositiveControlNonExcludedNonSkyMadeHoldFails() {
+        let problems = restoreProblems { input in
+            var record = SkyRestoreTable.rule(input)
+            if input.record.membership != .excluded, Self.isNonSky(record.outcome) {
+                record.outcome = SkyFixture.judged(.hold)
+            }
+            return record
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("関係なしの非該当", "追加済みの非該当"),
+            "除外でない非該当も保留にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 判定済みの非該当か
+    private static func isNonSky(_ outcome: SkyJudgeOutcome) -> Bool {
+        if case let .judged(classification, _) = outcome {
+            return classification.verdict == .nonSky
+        }
+        return false
+    }
+
+    /// 戻した判定のうち、非該当から保留にしたものだけ、前の高信頼度を残す（取り消しと作り直しの陽性対照で使う・タスク15.5）
+    private static func holdKeepingHighConfidence(_ returned: SkyJudgeOutcome, before: SkyJudgeOutcome) -> SkyJudgeOutcome {
+        guard isNonSky(before), case let .judged(old, _) = before, case let .judged(new, version) = returned else {
+            return returned
+        }
+        return .judged(SkyClassification(verdict: new.verdict, isHighConfidence: old.isHighConfidence), version)
+    }
+
+    /// 戻した判定のうち、非該当から保留にしたものだけ、版を今の版にする（取り消しと作り直しの陽性対照で使う・タスク15.5）
+    private static func holdWithCurrentVersion(_ returned: SkyJudgeOutcome, before: SkyJudgeOutcome) -> SkyJudgeOutcome {
+        guard isNonSky(before), case let .judged(new, _) = returned else {
+            return returned
+        }
+        return .judged(new, SkyFixture.currentVersion)
     }
 
     // MARK: - 追加する写真（タスク 10.5・R7 の前半）
@@ -1809,10 +2027,11 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
     }
 
-    /// 本物が記録を書く行（表の 1〜8 行目）。書く記録の中身を変える作りは、どれもここで赤になる
+    /// 本物が記録を書く行（表の 1〜10 行目）。書く記録の中身を変える作りは、どれもここで赤になる
     private static let afterRecreateWrittenRows = broken(
         "追加済みが全部残る", "ライブラリから消えた追加済み", "ライブラリに残る除外", "ライブラリから消えた除外",
-        "関係なしの写真", "古い版・印あり", "判定し直された追加済み", "今もある写真に記録の無い写真"
+        "関係なしの写真", "古い版・印あり", "判定し直された追加済み",
+        "非該当の追加済み（自動）・高信頼度・古い版・印あり", "戻さない非該当", "今もある写真に記録の無い写真"
     )
 
     /// 陽性対照（タスクの指定・8.22 の補足）：除外も、追加済みと同じくライブラリに残れば確認待ちに戻す作りでは赤になる
@@ -1830,7 +2049,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("ライブラリに残る除外"),
+            expected: Self.broken("ライブラリに残る除外", "戻さない非該当"),
             "ライブラリに残る除外も戻す作りでは確かめが失敗するはず"
         )
     }
@@ -1845,7 +2064,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("ライブラリに残る除外", "ライブラリから消えた除外"),
+            expected: Self.broken("ライブラリに残る除外", "ライブラリから消えた除外", "戻さない非該当"),
             "除外を全部戻す作りでは確かめが失敗するはず"
         )
     }
@@ -1857,7 +2076,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("ライブラリから消えた追加済み", "追加済みがライブラリに 1 枚も無い"),
+            expected: Self.broken("ライブラリから消えた追加済み", "戻さない非該当", "追加済みがライブラリに 1 枚も無い"),
             "ライブラリの有無を見ない作りでは確かめが失敗するはず"
         )
     }
@@ -1872,7 +2091,10 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("追加済みが全部残る", "関係なしの写真", "古い版・印あり", "判定し直された追加済み"),
+            expected: Self.broken(
+                "追加済みが全部残る", "関係なしの写真", "古い版・印あり", "判定し直された追加済み",
+                "非該当の追加済み（自動）・高信頼度・古い版・印あり"
+            ),
             "自動の追加済みを残す作りでは確かめが失敗するはず"
         )
     }
@@ -1890,7 +2112,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             problems,
             expected: Self.broken(
                 "追加済みが全部残る", "ライブラリから消えた追加済み", "ライブラリに残る除外", "ライブラリから消えた除外",
-                "古い版・印あり", "判定し直された追加済み", "今もある写真に記録の無い写真"
+                "古い版・印あり", "判定し直された追加済み", "戻さない非該当", "今もある写真に記録の無い写真"
             ),
             "手の追加済みを残す作りでは確かめが失敗するはず"
         )
@@ -1911,7 +2133,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("関係なしの写真"),
+            expected: Self.broken("関係なしの写真", "戻さない非該当"),
             "関係なしの記録も書く作りでは確かめが失敗するはず"
         )
     }
@@ -1959,7 +2181,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("古い版・印あり"),
+            expected: Self.broken("古い版・印あり", "非該当の追加済み（自動）・高信頼度・古い版・印あり"),
             "戻すときに印を下ろす作りでは確かめが失敗するはず"
         )
     }
@@ -1979,10 +2201,12 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照（9.7）：空と保留の追加済みだけを戻し、非該当・未処理の追加済みを残す作りでは赤になる
+    /// （前の記録の判定で絞る。タスク15.5 から非該当は保留で返るので、返った記録の判定で絞ると、非該当を残す作りにならない）
     func testAfterRecreatePositiveControlNonCandidateKeptFails() {
         let problems = afterRecreateProblems { input in
-            Self.realRecreated(input).filter { record in
-                guard case let .judged(classification, _) = record.outcome else {
+            let previous = SkyFixture.index(input.records)
+            return Self.realRecreated(input).filter { record in
+                guard case let .judged(classification, _)? = previous[record.id]?.outcome else {
                     return false
                 }
                 return classification.verdict != .nonSky
@@ -1990,8 +2214,78 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("判定し直された追加済み"),
+            expected: Self.broken("判定し直された追加済み", "非該当の追加済み（自動）・高信頼度・古い版・印あり"),
             "非該当・未処理の追加済みを残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（15.5 の問2 の裏）：非該当の追加済みを、非該当のまま戻す作り（15.5 の前の形）では赤になる
+    func testAfterRecreatePositiveControlNonSkyKeptFails() {
+        let problems = afterRecreateChangedProblems { record, before in
+            record.outcome = before.outcome
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("判定し直された追加済み", "非該当の追加済み（自動）・高信頼度・古い版・印あり"),
+            "非該当のまま戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク15.5）：未処理の追加済みも保留にする作り（判定できていない写真を候補に出す）では赤になる
+    func testAfterRecreatePositiveControlPendingMadeHoldFails() {
+        let problems = afterRecreateChangedProblems { record, _ in
+            if case .pending = record.outcome {
+                record.outcome = SkyFixture.judged(.hold)
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("判定し直された追加済み"),
+            "未処理も保留にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク15.5）：保留にした写真に、前の高信頼度を残す作りでは赤になる
+    func testAfterRecreatePositiveControlNonSkyHighConfidenceKeptFails() {
+        let problems = afterRecreateChangedProblems { record, before in
+            record.outcome = Self.holdKeepingHighConfidence(record.outcome, before: before.outcome)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("非該当の追加済み（自動）・高信頼度・古い版・印あり"),
+            "保留に高信頼度を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク15.5）：保留にした写真の版を、今の版に書き換える作り（次の再スキャンで判定し直さない）では赤になる
+    func testAfterRecreatePositiveControlNonSkyVersionReplacedFails() {
+        let problems = afterRecreateChangedProblems { record, before in
+            record.outcome = Self.holdWithCurrentVersion(record.outcome, before: before.outcome)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("非該当の追加済み（自動）・高信頼度・古い版・印あり"),
+            "保留の版を今の版にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク15.5）：アルバムと関係なしの非該当も、保留にして書く作り（外れの写真が全部候補に出る）では赤になる
+    func testAfterRecreatePositiveControlUnrelatedNonSkyMadeHoldFails() {
+        let problems = afterRecreateProblems { input in
+            let unrelated = input.records
+                .filter { $0.membership == .none && Self.isNonSky($0.outcome) }
+                .map { record -> SkyPhotoRecord in
+                    var rewritten = record
+                    rewritten.outcome = SkyFixture.judged(.hold)
+                    rewritten.updatedAt = input.date
+                    return rewritten
+                }
+            return Self.realRecreated(input) + unrelated
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("戻さない非該当"),
+            "関係なしの非該当も保留にする作りでは確かめが失敗するはず"
         )
     }
 

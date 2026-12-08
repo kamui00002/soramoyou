@@ -81,6 +81,8 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     var lastApplied: Int? { get }
     /// 追加済みと除外の一覧の画面に出す写真を読む（タスク15.8）
     func manageLists() async -> SkyManageReadOutcome
+    /// 件数の画面の添え物（記録の大きさと、ほかの版で判定した写真があるか）を読む（タスク15.5）
+    func overviewDetails() async -> SkyOverviewDetails?
 }
 
 extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {}

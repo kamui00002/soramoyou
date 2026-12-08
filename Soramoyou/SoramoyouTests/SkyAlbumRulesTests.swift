@@ -212,6 +212,94 @@ enum SkyRescanTargetsTable {
     ]
 }
 
+// MARK: - ほかの版で判定した写真があるか（タスク15.5・10.7）
+
+/// ほかの版で判定した写真があるかの規則の表。入力はスキャンの対象と同じ形（SkyScanTargetsInput）で、
+/// 版は SkyFixture.currentVersion を今の版として渡す
+enum SkyOtherVersionTable {
+    typealias Row = SkyRuleRow<SkyScanTargetsInput, Bool>
+
+    /// 本物の規則を、表の入力の形で呼ぶ
+    static func rule(_ input: SkyScanTargetsInput) -> Bool {
+        SkyAlbumRules.hasOtherVersion(library: input.library, records: input.records, version: input.version)
+    }
+
+    /// 表の 1 行。ライブラリは写真の番号で書く
+    private static func row(_ label: String, library: [Int], records: [SkyPhotoRecord], expected: Bool) -> Row {
+        Row(
+            label: label,
+            input: SkyScanTargetsInput(
+                library: library.map(SkyFixture.photo),
+                records: SkyFixture.index(records),
+                version: SkyFixture.currentVersion
+            ),
+            expected: expected
+        )
+    }
+
+    /// 表。行の名前は陽性対照の期待の破れにそのまま出る
+    static let rows: [Row] = [
+        // 記録に無い写真は「新しい写真」で、版が変わったのではない（再スキャンの対象には入るので、対象の有無では決められない）
+        row("記録なし", library: [2, 1], records: [], expected: false),
+        // 未処理の写真も同じ（版を持たない）
+        row("未処理（4 つの理由）", library: [4, 2, 3, 1], records: [
+            SkyFixture.record(1, .pending(.iCloudOnly)),
+            SkyFixture.record(2, .pending(.loadFailed)),
+            SkyFixture.record(3, .pending(.permissionChanged)),
+            SkyFixture.record(4, .pending(.interrupted)),
+        ], expected: false),
+        // 今の版で判定済みなら、どの区分でも知らせない
+        row("同じ版・印なし", library: [3, 1, 2], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky)),
+            SkyFixture.record(2, SkyFixture.judged(.hold)),
+            SkyFixture.record(3, SkyFixture.judged(.nonSky)),
+        ], expected: false),
+        // 判定し直しの印（編集された）は、版とは別の話
+        row("同じ版・印あり", library: [1], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky), needsRejudge: true),
+        ], expected: false),
+        // 今の版の写真に、古い版が 1 枚混ざる
+        row("古い版が混ざる", library: [2, 1], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky)),
+            SkyFixture.record(2, SkyFixture.judged(.sky, version: SkyFixture.olderVersion)),
+        ], expected: true),
+        // 混ざるのが並びの最後でも気づく
+        row("最後の 1 枚だけ古い版", library: [3, 1, 2], records: [
+            SkyFixture.record(1, SkyFixture.judged(.hold)),
+            SkyFixture.record(2, SkyFixture.judged(.hold, version: SkyFixture.olderVersion)),
+            SkyFixture.record(3, SkyFixture.judged(.sky)),
+        ], expected: true),
+        // 区分は見ない（古い版の「空ではない」が、新しい版で空になりうる）
+        row("古い版の非該当", library: [1], records: [
+            SkyFixture.record(1, SkyFixture.judged(.nonSky, version: SkyFixture.olderVersion)),
+        ], expected: true),
+        // 版は全部の項目で比べる：方式だけ違っても「ほかの版」
+        row("方式だけ違う版", library: [1], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky, version: SkyScanTargetsTable.methodOnlyVersion)),
+        ], expected: true),
+        // 版は全部の項目で比べる：Vision の版だけ違っても「ほかの版」（iOS を上げたときに起きる形）
+        row("Vision の版だけ違う版", library: [1], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky, version: SkyScanTargetsTable.revisionOnlyVersion)),
+        ], expected: true),
+        // アルバムとの関係は見ない（再スキャンは、除外も追加済みも判定し直す・10.8）
+        row("除外の古い版", library: [1], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky, version: SkyFixture.olderVersion), membership: .excluded),
+        ], expected: true),
+        row("追加済みの古い版", library: [1], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky, version: SkyFixture.olderVersion), membership: .added(automatically: false)),
+        ], expected: true),
+        // 消した・非表示にした写真（2）の古い記録は数えない（再スキャンしても消えず、知らせが出続けるため）
+        row("ライブラリに無い古い版", library: [1], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky)),
+            SkyFixture.record(2, SkyFixture.judged(.sky, version: SkyFixture.olderVersion)),
+        ], expected: false),
+        // 範囲の写真が 1 枚も無ければ、古い記録があっても知らせない
+        row("空のライブラリ", library: [], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky, version: SkyFixture.olderVersion)),
+        ], expected: false),
+    ]
+}
+
 // MARK: - 判定の結果を記録に合わせる（タスク 10.3・R6）
 
 /// 判定の結果を記録に合わせる規則の入力（SkyAlbumRules.mergeJudgement の引数をまとめたもの）
@@ -510,13 +598,24 @@ enum SkyRestoreTable {
                 needsRejudge: true, updatedAt: restoredAt
             )
         ),
-        // 除外の後に非該当と判定し直された写真も、関係なしに戻る（一覧には出ない・限りとして結果の行に書く）
+        // 除外の後に非該当と判定し直された写真は、保留の候補として戻る（非該当のままだと一覧に出ない。15.5 の問2 で利用者が決めた）
         row(
             "除外の非該当",
             record: SkyFixture.record(1, SkyFixture.judged(.nonSky), membership: .excluded, reviewChoice: .dropped),
-            expected: SkyFixture.record(1, SkyFixture.judged(.nonSky), updatedAt: restoredAt)
+            expected: SkyFixture.record(1, SkyFixture.judged(.hold), updatedAt: restoredAt)
         ),
-        // 未処理の除外も、関係なしに戻る
+        // 保留にしても、版と印は変えず、高信頼度は付けない（非該当に高信頼度は付かない見込みだが、来ても落とす）
+        row(
+            "除外の非該当・高信頼度・古い版・印あり",
+            record: SkyFixture.record(
+                1, SkyFixture.judged(.nonSky, highConfidence: true, version: SkyFixture.olderVersion),
+                membership: .excluded, needsRejudge: true
+            ),
+            expected: SkyFixture.record(
+                1, SkyFixture.judged(.hold, version: SkyFixture.olderVersion), needsRejudge: true, updatedAt: restoredAt
+            )
+        ),
+        // 未処理の除外は、未処理のまま関係なしに戻る（保留にしない。判定できていないため）
         row(
             "除外の未処理",
             record: SkyFixture.record(1, .pending(.iCloudOnly), membership: .excluded),
@@ -545,6 +644,17 @@ enum SkyRestoreTable {
             expected: SkyFixture.record(
                 1, SkyFixture.judged(.sky, highConfidence: true), membership: .added(automatically: true), needsRejudge: true
             )
+        ),
+        // 除外でない非該当は、保留にしない（取り消していない写真を候補に出さない・タスク15.5）
+        row(
+            "関係なしの非該当",
+            record: SkyFixture.record(1, SkyFixture.judged(.nonSky)),
+            expected: SkyFixture.record(1, SkyFixture.judged(.nonSky))
+        ),
+        row(
+            "追加済みの非該当",
+            record: SkyFixture.record(1, SkyFixture.judged(.nonSky), membership: .added(automatically: false)),
+            expected: SkyFixture.record(1, SkyFixture.judged(.nonSky), membership: .added(automatically: false))
         ),
     ]
 }
@@ -1125,8 +1235,8 @@ enum SkyAfterRecreateTable {
                 ),
             ]
         ),
-        // 非該当・未処理に判定し直された追加済みも戻す（追加済みのまま残すと、新しいアルバムと比べたときに除外になる・9.7。
-        // 戻しても確認の一覧には出ない＝限りとして結果の行に書く）
+        // 非該当に判定し直された追加済みと、未処理の追加済みも戻す（追加済みのまま残すと、新しいアルバムと比べたときに除外になる・9.7）。
+        // 非該当は保留の候補として戻り（除外の取り消しと同じ。15.5 の問2 で利用者が決めた）、未処理は未処理のまま戻る（一覧に出ない）
         row(
             "判定し直された追加済み",
             records: [
@@ -1137,8 +1247,38 @@ enum SkyAfterRecreateTable {
             ],
             existing: [1, 2],
             expected: [
-                SkyFixture.record(2, SkyFixture.judged(.nonSky), updatedAt: recreatedAt),
+                SkyFixture.record(2, SkyFixture.judged(.hold), updatedAt: recreatedAt),
                 SkyFixture.record(1, .pending(.iCloudOnly), updatedAt: recreatedAt),
+            ]
+        ),
+        // 保留にしても、版と印は変えず、高信頼度は付けない（タスク15.5）
+        row(
+            "非該当の追加済み（自動）・高信頼度・古い版・印あり",
+            records: [
+                SkyFixture.record(
+                    1, SkyFixture.judged(.nonSky, highConfidence: true, version: SkyFixture.olderVersion),
+                    membership: .added(automatically: true), needsRejudge: true
+                ),
+            ],
+            existing: [1],
+            expected: [
+                SkyFixture.record(
+                    1, SkyFixture.judged(.hold, version: SkyFixture.olderVersion), needsRejudge: true, updatedAt: recreatedAt
+                ),
+            ]
+        ),
+        // 戻さない写真（除外の 3・関係なしの 2・ライブラリから消えた追加済みの 4）は、非該当でも保留にして書かない（タスク15.5）
+        row(
+            "戻さない非該当",
+            records: [
+                SkyFixture.record(3, SkyFixture.judged(.nonSky), membership: .excluded, reviewChoice: .dropped),
+                SkyFixture.record(1, SkyFixture.judged(.sky), membership: .added(automatically: false)),
+                SkyFixture.record(4, SkyFixture.judged(.nonSky), membership: .added(automatically: false)),
+                SkyFixture.record(2, SkyFixture.judged(.nonSky)),
+            ],
+            existing: [1, 2, 3],
+            expected: [
+                SkyFixture.record(1, SkyFixture.judged(.sky), updatedAt: recreatedAt),
             ]
         ),
         // 今もある写真に記録の無い写真（5）が混ざっても、記録を作らない（見るのは記録の追加済みだけ）
@@ -1180,6 +1320,14 @@ final class SkyAlbumRulesTests: XCTestCase {
         SkyRuleTable.assertHolds(SkyRescanTargetsTable.rows, SkyRescanTargetsTable.rule)
     }
 
+    // MARK: - ほかの版で判定した写真があるか（タスク15.5・10.7）
+
+    /// スキャンの範囲に、今と違う版で判定した写真が 1 枚以上あるときだけ true
+    /// （新しい写真・未処理・判定し直しの印・ライブラリに無い写真の古い記録では true にならない）
+    func testHasOtherVersionHolds() {
+        SkyRuleTable.assertHolds(SkyOtherVersionTable.rows, SkyOtherVersionTable.rule)
+    }
+
     // MARK: - 判定の結果を記録に合わせる（タスク 10.3・R6）
 
     /// アルバムとの関係と確認の選択を変えず、判定済みの写真に未処理が来たら前の判定を残す
@@ -1196,7 +1344,7 @@ final class SkyAlbumRulesTests: XCTestCase {
 
     // MARK: - 除外の取り消し（タスク 10.4・R10）
 
-    /// 除外だけが関係なし・未決に戻り、ほかの記録は何も変わらない
+    /// 除外だけが関係なし・未決に戻り（非該当は保留になる・タスク15.5）、ほかの記録は何も変わらない
     func testRestoreHolds() {
         SkyRuleTable.assertHolds(SkyRestoreTable.rows, SkyRestoreTable.rule)
     }
@@ -1228,7 +1376,8 @@ final class SkyAlbumRulesTests: XCTestCase {
     // MARK: - 作り直した後に確認待ちへ戻す（タスク 10.9・R11）
 
     /// 追加済み（手も自動も・判定によらず）のうちライブラリに残る写真だけが、関係なし・未決・渡した時刻になり、
-    /// 判定・版・印は変わらない（除外・関係なし・ライブラリから消えた写真・記録の無い写真は書かない）
+    /// 非該当だけが保留になり（タスク15.5）、ほかの判定・版・印は変わらない
+    /// （除外・関係なし・ライブラリから消えた写真・記録の無い写真は書かない）
     func testAfterRecreateHolds() {
         SkyRuleTable.assertHolds(SkyAfterRecreateTable.rows, SkyAfterRecreateTable.rule)
     }
