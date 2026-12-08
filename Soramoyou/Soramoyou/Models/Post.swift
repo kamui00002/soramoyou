@@ -31,6 +31,9 @@ struct Post: Identifiable, Codable {
     let frameTextColorHex: String?
     /// 機能1: フレーム文字フォント。ユーザー未選択・旧投稿は nil＝mood 既定フォント。
     let frameFontStyle: FrameFontStyle?
+    /// 投稿に付けた曲の ID（Firestore `musicTracks/{trackId}`）。曲なし・旧投稿は nil。
+    /// 曲名などは写さず ID だけを持つ（曲名の変更や取り下げを、曲の一覧の側だけで済ませるため）。
+    let musicTrackId: String?
     /// 投稿種別（single/collage/panorama）。nil=旧投稿・通常投稿＝single 相当。
     let postKind: PostKind?
     /// 配置写真のレイアウト（postKind==.collage のときのみ）。
@@ -63,6 +66,7 @@ struct Post: Identifiable, Codable {
         frameCaption: String? = nil,
         frameTextColorHex: String? = nil,
         frameFontStyle: FrameFontStyle? = nil,
+        musicTrackId: String? = nil,
         postKind: PostKind? = nil,
         collageLayout: CollageLayout? = nil,
         panelLabels: [String]? = nil,
@@ -91,6 +95,7 @@ struct Post: Identifiable, Codable {
         self.frameCaption = frameCaption
         self.frameTextColorHex = frameTextColorHex
         self.frameFontStyle = frameFontStyle
+        self.musicTrackId = musicTrackId
         self.postKind = postKind
         self.collageLayout = collageLayout
         self.panelLabels = panelLabels
@@ -150,6 +155,11 @@ struct Post: Identifiable, Codable {
 
         if let frameFontStyle {
             data["frameFontStyle"] = frameFontStyle.rawValue
+        }
+
+        // 曲なしのときはキーごと書かない（"" や null は書かない）
+        if let musicTrackId {
+            data["musicTrackId"] = musicTrackId
         }
 
         if let postKind {
@@ -266,6 +276,12 @@ struct Post: Identifiable, Codable {
             self.frameFontStyle = FrameFontStyle(rawValue: fontRaw)
         } else {
             self.frameFontStyle = nil
+        }
+        // 曲の ID: 文字列で、形が正しいときだけ読む。それ以外（無い・数値・空・形の違う値）は曲なしとして扱い、投稿は捨てない
+        if let trackIdRaw = documentData["musicTrackId"] as? String, MusicTrack.isValidID(trackIdRaw) {
+            self.musicTrackId = trackIdRaw
+        } else {
+            self.musicTrackId = nil
         }
 
         // 投稿種別/配置レイアウト（後方互換: 旧データ・未知値は nil＝single 相当）
