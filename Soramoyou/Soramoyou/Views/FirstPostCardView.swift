@@ -32,7 +32,7 @@ struct FirstPostCardView: View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
             HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                    // 見出し（文言は仮）
+                    // 見出し
                     Label {
                         Text("最初の1枚を投稿しよう")
                     } icon: {
@@ -41,7 +41,7 @@ struct FirstPostCardView: View {
                     .font(.headline.weight(.bold))
                     .accessibilityAddTraits(.isHeader)
 
-                    // 本文（文言は仮）
+                    // 本文
                     Text("今見えている空でも、前に撮った空でもOK")
                         .font(.subheadline)
                         // 大きな文字の設定でも切らずに折り返す
@@ -154,7 +154,11 @@ struct FirstPostCardView: View {
     private func buttonLabel(title: String, systemImage: String) -> some View {
         Label(title, systemImage: systemImage)
             .font(.subheadline.weight(.bold))
-            .lineLimit(1)
+            // 文字を最大にすると 1 行に入らないので、切らずに折り返す（1 行に決めると「写真から…」になる）。
+            // 横に並べるかは ViewThatFits が折り返さない幅で選ぶので、標準の文字で 2 行になることはない
+            .fixedSize(horizontal: false, vertical: true)
+            // 折り返したときに文字が枠に付かないための余白（標準の文字では 44pt に収まり、高さは変わらない）
+            .padding(.vertical, DesignTokens.Spacing.xs)
             .frame(maxWidth: .infinity, minHeight: 44)
             // 左右の余白は小さめ（iPhone SE の標準の文字サイズでも 2 つが横に並ぶように。入らなければ縦に積む）
             .padding(.horizontal, DesignTokens.Spacing.sm)
