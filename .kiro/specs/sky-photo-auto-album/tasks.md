@@ -615,7 +615,7 @@
 
 - [ ] 16. 既存のファイルへつなぐ
 
-- [ ] 16.1 写真の利用目的の文と、`Info.plist`を直す
+- [x] 16.1 写真の利用目的の文と、`Info.plist`を直す
   - 前提: 15.2
   - `NSPhotoLibraryUsageDescription`を、投稿の写真選びに加えて、空の写真の解析と専用アルバムへの整理も含む文にする（4.16）。
   - 直すのは`Soramoyou.xcodeproj/project.pbxproj`の`:631`（Debug）と`:680`（Release）だけにする（4.17）。
@@ -623,6 +623,7 @@
   - `Info.plist`に、限定アクセスの選び直しの表示を自動で出さないキー（`PHPhotoLibraryPreventAutomaticLimitedAccessAlert`を`true`）を足す（4.19）。
   - 組んだDebugとReleaseのアプリで、新しい文とキーが入ったことを確かめる。
   - _Requirements: 4.16, 4.17, 4.18, 4.19_
+  - 結果（2026-12-09 20:0x）: 利用目的の文を、`project.pbxproj:631`（Debug）と`:680`（Release）で書き換えた（4.16・4.17）。新しい文は、投稿の写真選びで使うことと、「空の写真を写真アプリのアルバムへ」をオンにしたとき、このiPhoneの中だけで写真が空かを判定して「写真」アプリのアルバムへまとめることを述べる。全文は`project.pbxproj`と`docs/build-deploy.md`にある。保存用の文（`:630`・`:679`）は変えていない。`.addOnly`の許可を求める3か所もSwiftを変えていないので元のまま（4.18）。`Info.plist`に`PHPhotoLibraryPreventAutomaticLimitedAccessAlert`を`true`で足し、理由のコメントを付けた（4.19）。キーの名前と値は、Appleの資料を検索した結果の要約で確かめた（ページの本文を開いていない）。資料は、PhotoKitの「Delivering an Enhanced Privacy Experience in Your Photos App」と、WWDC20の「Handle the Limited Photos Library in your app」。利用者が決めたのは次の4つ。文は、Claudeが作った3つの案から案B（推し）を選んだ。コミットには文の2行だけを入れ、Xcodeが行の並びを入れ替えた前からの差分は作業中のまま残す。Releaseは、本番のCrashlyticsへ送らない引数2つで1回組む。`docs/build-deploy.md`の「現行の実文言」の見本も新しい文に直す。Claudeが決めたのは次の。3つの案の文。キーの置き場所（`GADApplicationIdentifier`の後）とコメントの中身。コードと書類のコミットを分けたこと。確かめ：組んだアプリの`Info.plist`を読んだ。Debugは`build_sim`（エラー0・警告0）。Releaseは送らない引数2つで組み、最後の段だけ「dSYM folder not found」で失敗した（正常）。ログの`Uploading:`は0行、エラーはその1つだけで、向け先のフォルダは作られていない。どちらの成果物も、新しい文が入り、保存用の文は元のまま、キーは`true`だった。組む前の成果物（Debug・Releaseとも前の回のもの）では、古い文とキーが無いことを読んでいた（読み方が違いを拾える証拠）。Releaseの警告22件は、Swiftを変えていないので今回の変更から出たものではない見立て（前のReleaseの警告の数とは比べていない）。テストは流していない（Swiftを変えていない）。限り：OSの許可の画面に新しい文がどう出るか（長さ・折り返し）は、シミュレーターと実機のどちらでも見ていない。限定アクセスのときに選び直しの表示が出ないこと（4.19の動き）も見ていない。英語の端末の文は足していない（`InfoPlist`の翻訳のファイルが無いのは前からで、4.17の範囲の外）。申し送り：タスク17.10の審査メモの案の試し方は、タスク17.7か提出の前に、この文と本物の許可の画面で確かめ直す。コミットはa4ff78df（pushしていない）。
 
 - [ ] 16.2 復帰の処理に、本機能の確かめ直しを1行足す
   - 前提: 14.2, 15.1
