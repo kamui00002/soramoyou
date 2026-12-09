@@ -3,8 +3,8 @@
 //  Soramoyou
 //
 //  空写真の自動アルバムの初回の前の画面・件数の画面・スキャン中・記録が読めない画面・アルバムが消えた画面
-//  （Kiro sky-photo-auto-album タスク15.3・タスク15.4・タスク15.8・要件3.6・3.8・3.9・4.5・5.1・5.4〜5.6・5.8・5.12・5.14・6.4・
-//  8.8・8.22・9.1・9.11・12.4・12.5・12.7）
+//  （Kiro sky-photo-auto-album タスク15.3・タスク15.4・タスク15.5・タスク15.8・要件3.6・3.8・3.9・4.5・5.1・5.4〜5.6・5.8・5.12・
+//  5.14・6.4・8.8・8.13・8.22・9.1・9.11・10.7・12.4・12.5・12.7・12.9）
 //
 //  - 係が readyForInitialScan（初回の前）・idle（初回済み）・scanning（スキャン中）・storeUnavailable（記録が読めない）・
 //    albumMissing（アルバムが消えた）のときに、最初の画面（SkyAlbumHomeView）から出す（スキャン中と記録が読めない画面は
@@ -28,6 +28,8 @@
 //  - 「アルバムに入れる写真を確かめる」は、候補の確認の画面（SkyAlbumReviewView）へ進む NavigationLink にする（タスク15.6）。
 //    呼び手に返さない（Home の ViewModel は何もしない）。見た目は目立つボタン（Claudeが決めた）。行き先の画面の init は係に触らない
 //    （NavigationLink は行き先の init を描画のたびに呼ぶので、件数の画面を描いただけで本番の係に触らないため。設定の区画と同じ形）
+//  - 「もう一度ぜんぶ判定する」も呼び手に返す（タスク15.5）。見た目は普通のボタンで、確認の窓は挟まない（「中断」で止められる・
+//    Claudeが決めた）。アルバムの今の名前と記録の大きさは、見出しを上、値を下の 2 段の行で出す（利用者が決めた）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
 //
 
@@ -46,6 +48,8 @@ struct SkyAlbumOverviewView: View {
     let onScan: () -> Void
     /// 「新しい写真を判定」を押したとき
     let onNewPhotos: () -> Void
+    /// 「もう一度ぜんぶ判定する」を押したとき（タスク15.5。既定値を付けない＝渡し忘れると組めなくなる）
+    let onRescan: () -> Void
     /// 「中断」を押したとき（タスク15.4）
     let onPause: () -> Void
     /// 「再開」を押したとき（渡すのは、ボタンが持つ止まった回の種類・タスク15.4）
@@ -114,6 +118,9 @@ struct SkyAlbumOverviewView: View {
         case let .countAlbumText(key, count):
             // 数とアルバムの名前を含む文（確定の結果・タスク15.7）
             sentence(SkyAlbumCopy.text(key, count: count, albumName: albumName))
+        case let .labeledValue(key, value):
+            // 見出しと値（アルバムの今の名前・記録の大きさ・タスク15.5）
+            labeledRow(label: SkyAlbumCopy.text(key), value: value)
         }
     }
 
@@ -142,6 +149,26 @@ struct SkyAlbumOverviewView: View {
         .foregroundColor(isReason ? DesignTokens.Colors.textSecondary : DesignTokens.Colors.textPrimary)
         .padding(.leading, isReason ? DesignTokens.Spacing.lg : 0)
         // VoiceOver では名前と枚数を 1 つにまとめて読む
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 見出しと値の行（見出しを上、値を下の 2 段・タスク15.5。見出しが長く、アルバムの名前も利用者が自由に変えられるので、
+    /// 横に並べると幅の狭い端末で折り返しが重なるため。2 段にすることは利用者が決めた）
+    /// - Parameters:
+    ///   - label: 見出し
+    ///   - value: 値の文
+    private func labeledRow(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            Text(label)
+                .font(.system(size: 14, weight: .regular, design: .rounded))
+                .foregroundColor(DesignTokens.Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(value)
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .foregroundColor(DesignTokens.Colors.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        // VoiceOver では見出しと値を 1 つにまとめて読む
         .accessibilityElement(children: .combine)
     }
 
@@ -247,6 +274,8 @@ struct SkyAlbumOverviewView: View {
             onScan()
         case .newPhotos:
             onNewPhotos()
+        case .rescan:
+            onRescan()
         case .pause:
             onPause()
         case let .resume(kind):
@@ -264,13 +293,14 @@ struct SkyAlbumOverviewView: View {
         }
     }
 
-    /// 目立つボタンにするか（スキャンを始める 3 つと、候補の確認への入口と、作り直し）
+    /// 目立つボタンにするか（スキャンを始める 3 つと、候補の確認への入口と、作り直し。「もう一度ぜんぶ判定する」は重い操作なので
+    /// 目立たせない・タスク15.5）
     private static func isPrimary(_ action: SkyAlbumHomeViewModel.ScanAction) -> Bool {
         // default を書かない（操作が増えたら、ここが組めなくなる）
         switch action {
         case .scan, .newPhotos, .resume, .review, .recreate:
             true
-        case .pause, .disable, .erase, .addedList, .excludedList:
+        case .rescan, .pause, .disable, .erase, .addedList, .excludedList:
             false
         }
     }
@@ -283,6 +313,8 @@ struct SkyAlbumOverviewView: View {
             SkyAlbumCopy.text(.scanButton)
         case .newPhotos:
             SkyAlbumCopy.text(.newPhotosButton)
+        case .rescan:
+            SkyAlbumCopy.text(.rescanButton)
         case .pause:
             SkyAlbumCopy.text(.pauseButton)
         case .resume:

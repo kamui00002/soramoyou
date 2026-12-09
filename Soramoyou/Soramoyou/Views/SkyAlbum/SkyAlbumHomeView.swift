@@ -3,7 +3,8 @@
 //  Soramoyou
 //
 //  空写真の自動アルバムの最初の画面（Kiro sky-photo-auto-album タスク15.1 の後半・タスク15.2・タスク15.3・タスク15.4・
-//  タスク15.8・要件3.2・3.3・3.5・3.6・3.8・3.9・4.1・4.2・4.5・5.1・5.4〜5.6・5.8・5.12・5.14・6.4・8.8・8.22・12.4・12.5・12.7）
+//  タスク15.5・タスク15.8・要件3.2・3.3・3.5・3.6・3.8・3.9・4.1・4.2・4.5・5.1・5.4〜5.6・5.8・5.12・5.14・6.4・8.8・8.13・8.22・
+//  10.7・12.4・12.5・12.7・12.9）
 //
 //  - 設定画面の区画（SkyAlbumSettingsEntry）から開く。出すものは ViewModel の display で決める
 //    - 読み込み中：文なしの ProgressView（読み込み中の文のキーは無いので、文を足さない）
@@ -11,7 +12,8 @@
 //    - 許可の画面：SkyAlbumPermissionView（タスク15.2。中身は ViewModel の permissionContent。
 //      「続ける」で係の requestPermissionFromExplanation、「オフにする」で係の setEnabled(false)）
 //    - 初回の前の画面・件数の画面：SkyAlbumOverviewView（タスク15.3。中身は ViewModel の readyContent・overviewContent。
-//      「写真をスキャン」・「新しい写真を判定」・「再開」で係の startScan、「記録を消す」は確定の確認の後に係の eraseRecords）
+//      「写真をスキャン」・「新しい写真を判定」・「再開」で係の startScan、「記録を消す」は確定の確認の後に係の eraseRecords。
+//      タスク15.5 で、件数の画面に足すもの〔ViewModel の overviewExtras〕と「もう一度ぜんぶ判定する」を足した）
 //    - スキャン中・記録が読めない画面：同じ SkyAlbumOverviewView（タスク15.4。中身は ViewModel の scanningContent・
 //      storeUnavailableContent。「中断」で係の pauseScan）
 //    - 押した後の準備：題「写真を判定しています」と回る印だけ（タスク15.4。ボタンを出さない＝2 回目を押させない。文言は足さない）
@@ -117,8 +119,15 @@ struct SkyAlbumHomeView: View {
         case let .readyToScan(ending, lowPower):
             overviewView(SkyAlbumHomeViewModel.readyContent(ending: ending, lowPower: lowPower))
         case let .overview(counts, ending):
-            // 確定の結果（タスク15.7）も渡す。結果の文は行の一番先頭に出る
-            overviewView(SkyAlbumHomeViewModel.overviewContent(counts, ending: ending, applied: viewModel.lastApplied))
+            // 確定の結果（タスク15.7）と、件数の画面に足すもの（タスク15.5）も渡す。結果の文は行の一番先頭に出る
+            overviewView(
+                SkyAlbumHomeViewModel.overviewContent(
+                    counts,
+                    ending: ending,
+                    applied: viewModel.lastApplied,
+                    extras: viewModel.overviewExtras
+                )
+            )
         case .starting:
             startingView
         case let .scanning(progress):
@@ -149,6 +158,10 @@ struct SkyAlbumHomeView: View {
             },
             onNewPhotos: {
                 viewModel.judgeNewPhotos()
+            },
+            onRescan: {
+                // 係はすぐ戻る（新しい写真を判定と同じく待たない・タスク15.5）
+                viewModel.rescan()
             },
             onPause: {
                 Task {

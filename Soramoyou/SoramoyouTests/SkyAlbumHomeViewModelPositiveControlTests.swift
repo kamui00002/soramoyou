@@ -65,6 +65,19 @@
 //    許可を求めた回数・消去の失敗と、N26・N28 のアルバムを読んだ回数と、N26・N27 の操作の後・作り直しの窓）。
 //    このうち、読みの途中・押した直後・スキャン中・消去の失敗と、N26・N27 の作り直しの窓は空どうしの比べ。
 //    限り：作り直しの間のボタン（isRecreating）・窓を閉じる（dismissRecreateFailure）には、場面も壊し方も無い（検証済みとは言わない）
+//  - タスク15.5 の壊した作り（Z172〜Z193。どれも Claudeが決めた。Z142〜Z171 は一覧の画面・規則・係の陽性対照）は、今の確かめの全部
+//    （managedProblems と同じ）と、新しい N29〜N38（extrasScenes）・H29〜H37（extrasRows）・V1〜V13（再スキャンの知らせの表）に、
+//    この順につないで流す（extrasProblems）。今の作り（Z14〜Z141）は、新しい並びに流さない（今の慣例）。
+//    写しにも本物のタスク15.5 の変更（足すもの・添え物の読み・オンにした後の見比べ・もう一度ぜんぶ判定する）を入れた。
+//    今の作りの赤のマスは変わらない見込み：今の H 行は足すものなしで渡し、今の N 場面は足すものを比べない。添え物の読みはアルバムを
+//    読まず・許可を求めず・状態を流さない。今の N 場面のオンは、どれも件数の画面にならないので見比べない
+//  - 赤の無いマス（タスク15.5 の新しい行・場面。宣言した赤のマスを数えた）：
+//    H29〜H37 の 27 マス中 15（9 行の題と、H32〜H37 の操作）／V1〜V13 の 13 マス中 1（V3）／
+//    N29〜N38 の 150 マス中 122（結果の覚えは見ないので数えない）。赤になるのは、読み終えた後の足すもの（10 場面とも）・操作の後の足すもの
+//    （操作のある N29・N30・N32〜N36・N38）・写真の並びを読んだ回数（N29〜N31・N33・N37・N38）と、N35 の操作の後・名前・
+//    アルバムを読んだ回数と、N36 の操作の後だけ。N31・N37 の操作の後の足すものは空どうしの比べ
+//  - 限り（タスク15.5）：添え物の読みの間に画面を閉じる・答えが件数でなくなった後に届く・名前だけが変わったときの決め直しには、
+//    場面も壊し方も無い（検証済みとは言わない）
 //
 
 import Combine
@@ -82,6 +95,7 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
     private typealias ScanContent = SkyAlbumHomeViewModel.ScanContent
     private typealias ScanLine = SkyAlbumHomeViewModel.ScanLine
     private typealias ScanAction = SkyAlbumHomeViewModel.ScanAction
+    private typealias OverviewExtras = SkyAlbumHomeViewModel.OverviewExtras
 
     /// 壊し方
     enum Flaw {
@@ -203,6 +217,50 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         case dropsRecreateAlert
         /// Z141（タスク15.8）：作り直しの間でも、2 回目の押下で係の作り直しをもう一度呼ぶ（走っている Task を返さない）
         case recreatesOnEveryPress
+        /// Z172（タスク15.5）：開いたときの読みが終わっても、添え物を読まない
+        case skipsDetailsOnOpen
+        /// Z173（タスク15.5）：件数でない状態から件数に替わっても、添え物を読まない
+        case skipsDetailsOnReturn
+        /// Z174（タスク15.5）：件数のまま件数が変わっただけでも、添え物を読み直す
+        case readsDetailsOnEveryCount
+        /// Z175（タスク15.5）：件数でなくなっても、前の答えを捨てない
+        case keepsDetailsOffOverview
+        /// Z176（タスク15.5・案の穴2）：開いたときの読みが終わる前の替わりでも、添え物を読む（初めて開いた端末で 2 回読む）
+        case readsDetailsBeforeLoaded
+        /// Z177（タスク15.5・要件8.13）：「オンにする」の後に、アルバムと見比べない
+        case skipsComparisonOnEnable
+        /// Z178（タスク15.5・案の穴3）：「オンにする」の保存に失敗しても見比べる
+        case comparesAfterFailedEnable
+        /// Z179（タスク15.5・要件10.7）：ほかの版の写真があれば、最後の回を見ずに知らせとボタンを出す
+        case ignoresLastScanForRescan
+        /// Z180（タスク15.5・案の穴4）：最後の回が再スキャンなら、判定を組めなかった回でも知らせとボタンを出さない
+        case neverOffersAfterAnyRescan
+        /// Z181（タスク15.5・案の穴1）：回し終えた回の後は、種類によらず知らせとボタンを出さない
+        case neverOffersAfterFinished
+        /// Z182（タスク15.5）：「再開」が出る回（中断・止まった）の後は、種類によらず知らせとボタンを出さない
+        case neverOffersWithResume
+        /// Z183（タスク15.5・要件10.7）：ほかの版の写真が無くても（まだ読めていなくても）、知らせとボタンを出す
+        case offersWithoutOtherVersion
+        /// Z184（タスク15.5・要件10.7）：知らせの文だけを出し、「もう一度ぜんぶ判定する」のボタンを出さない
+        case rescanMessageWithoutButton
+        /// Z185（タスク15.5・要件10.7）：「もう一度ぜんぶ判定する」のボタンだけを出し、知らせの文を出さない
+        case rescanButtonWithoutMessage
+        /// Z186（タスク15.5）：「もう一度ぜんぶ判定する」を、一覧の入口の後ろに置く
+        case rescanButtonAfterLists
+        /// Z187（タスク15.5・要件12.5）：再スキャンを始められる操作が無くても、低電力なら低電力の文を出す
+        case alwaysShowsRescanLowPower
+        /// Z188（タスク15.5・要件12.5）：再スキャンの「再開」のときに、低電力の文を出さない
+        case dropsLowPowerOnRescanResume
+        /// Z189（タスク15.5・要件8.13）：アルバムの今の名前の行を出さない
+        case dropsAlbumNameLine
+        /// Z190（タスク15.5・要件12.9）：記録の大きさの行を出さない
+        case dropsStorageLine
+        /// Z191（タスク15.5・要件10.7）：「もう一度ぜんぶ判定する」で、新しい写真のスキャンを始める（押した後の印は立てる）
+        case rescanStartsNewPhotos
+        /// Z192（タスク15.5・要件8.13）：係が名前を読んでいなくても、設定の決まった名前を今の名前として足す
+        case configuredNameInExtras
+        /// Z193（タスク15.5・要件12.5）：低電力の切り替えの知らせで、表示だけを決め直し、足すものを決め直さない
+        case skipsExtrasOnLowPower
     }
 
     private(set) var display: SkyAlbumHomeViewModel.Display
@@ -213,12 +271,19 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
     private(set) var recreateFailure: SkyAlbumError?
     /// 作り直しの間か（本物と同じ・タスク15.8。この確かめでは読まない）
     private(set) var isRecreating = false
+    /// 件数の画面に足すもの（本物と同じ・タスク15.5）
+    private(set) var overviewExtras: SkyAlbumHomeViewModel.OverviewExtras
+    /// 最後に始めた添え物の読みの Task（本物と同じ・タスク15.5）
+    private(set) var detailsTask: Task<Void, Never>?
 
     private let flaw: Flaw
     private let coordinator: SkyAlbumCoordinator
     private let configuredAlbumTitle: String
     private var followedState: SkyAlbumFeatureState
     private var followedLastScan: SkyScanProgress?
+    /// 係の今の名前の写し・係が読んだ添え物（本物と同じ・タスク15.5）
+    private var followedAlbumTitle: String?
+    private var details: SkyOverviewDetails?
     private var hasLoaded = false
     private var awaitingScanStart = false
     private var openTask: Task<Void, Never>?
@@ -245,6 +310,12 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         albumName = Self.decideAlbumName(flaw, current: coordinator.albumTitle, configured: configuredAlbumTitle)
         // 本物と同じく、確定の結果を作ったときに写す（タスク15.7）
         lastApplied = coordinator.lastApplied
+        // 本物と同じく、足すものも作ったときに決める（添え物はまだ読んでいない・タスク15.5）
+        followedAlbumTitle = coordinator.albumTitle
+        overviewExtras = Self.decideExtras(
+            flaw, details: nil, lastScan: firstLastScan, lowPower: coordinator.needsLowPowerNotice(before: .rescan),
+            albumTitle: coordinator.albumTitle, configured: configuredAlbumTitle
+        )
 
         // Z16 は状態の変化を購読しない
         if flaw != .ignoresStateChanges {
@@ -346,8 +417,8 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             switch input {
             case let .ready(ending, lowPower):
                 FlawedSkyAlbumHomeViewModel.readyContent(flaw, ending: ending, lowPower: lowPower)
-            case let .overview(counts, ending, applied):
-                FlawedSkyAlbumHomeViewModel.overviewContent(flaw, counts, ending: ending, applied: applied)
+            case let .overview(counts, ending, applied, extras):
+                FlawedSkyAlbumHomeViewModel.overviewContent(flaw, counts, ending: ending, applied: applied, extras: extras)
             case let .scanning(progress):
                 FlawedSkyAlbumHomeViewModel.scanningContent(flaw, progress)
             case let .storeUnavailable(error):
@@ -362,6 +433,13 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
     nonisolated static func tableRecreateAlert(_ flaw: Flaw) -> SkyAlbumHomeRecreateAlertDecider {
         { failure in
             FlawedSkyAlbumHomeViewModel.recreateAlert(flaw, for: failure)
+        }
+    }
+
+    /// 壊した、知らせとボタンを出すかの決め方（再スキャンの知らせの表に渡す・タスク15.5）
+    nonisolated static func tableRescanOffer(_ flaw: Flaw) -> SkyAlbumHomeRescanOfferDecider {
+        { lastScan, hasOtherVersion in
+            FlawedSkyAlbumHomeViewModel.offersRescan(flaw, lastScan: lastScan, hasOtherVersion: hasOtherVersion)
         }
     }
 
@@ -396,6 +474,11 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             // Z20 はオンにした後に許可も求める
             await coordinator.requestPermissionFromExplanation()
         }
+        // 本物と同じく、件数の画面になったときだけ見比べる（タスク15.5）。Z177 は見比べず、Z178 は件数でなくても見比べる
+        guard flaw != .skipsComparisonOnEnable, flaw == .comparesAfterFailedEnable || Self.isOverview(followedState) else {
+            return
+        }
+        await coordinator.refreshOnOpen().value
     }
 
     func continueToPermission() async {
@@ -430,6 +513,14 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         markScanRequested()
         // Z33 は押した後の印を立てた後で、初回のスキャンを呼ぶ
         return coordinator.startScan(flaw == .newPhotosStartsInitial ? .initial : .newPhotos)
+    }
+
+    /// 「もう一度ぜんぶ判定する」（Z191 だけ壊す・タスク15.5）
+    @discardableResult
+    func rescan() -> Task<Void, Never> {
+        markScanRequested()
+        // Z191 は押した後の印を立てた後で、新しい写真のスキャンを呼ぶ
+        return coordinator.startScan(flaw == .rescanStartsNewPhotos ? .newPhotos : .rescan)
     }
 
     func pause() async {
@@ -489,8 +580,35 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         if flaw != .neverClearsPressMark {
             awaitingScanStart = false
         }
+        let wasOverview = Self.isOverview(followedState)
         followedState = state
+        if !Self.isOverview(state) {
+            // 本物と同じく、件数でなくなったら前の答えを捨てる（タスク15.5）。Z175 は捨てない
+            if flaw != .keepsDetailsOffOverview {
+                details = nil
+            }
+        } else if readsDetails(wasOverview: wasOverview) {
+            readDetails()
+        }
         redecide()
+    }
+
+    /// 係の状態が件数になったときに、添え物を読むか（Z173・Z174・Z176 だけ壊す。ほかは本物と同じ形・タスク15.5）
+    /// - Parameter wasOverview: 前の状態も件数だったか
+    private func readsDetails(wasOverview: Bool) -> Bool {
+        switch flaw {
+        case .skipsDetailsOnReturn:
+            // Z173 は替わっても読まない
+            false
+        case .readsDetailsOnEveryCount:
+            // Z174 は件数のままでも読む
+            hasLoaded
+        case .readsDetailsBeforeLoaded:
+            // Z176 は開いたときの読みの終わりを待たない
+            !wasOverview
+        default:
+            !wasOverview && hasLoaded
+        }
     }
 
     private func follow(lastScan: SkyScanProgress?) {
@@ -500,11 +618,18 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
 
     private func follow(albumTitle: String?) {
         albumName = Self.decideAlbumName(flaw, current: albumTitle, configured: configuredAlbumTitle)
+        // 本物と同じく、足すものだけを決め直す（タスク15.5）
+        followedAlbumTitle = albumTitle
+        redecideExtras()
     }
 
-    /// 低電力の切り替えの知らせを受けた（Z56 は決め直さない）
+    /// 低電力の切り替えの知らせを受けた（Z56 は決め直さない。Z193 は表示だけを決め直す）
     private func followLowPower() {
         if flaw == .ignoresLowPowerEvents {
+            return
+        }
+        if flaw == .skipsExtrasOnLowPower {
+            redecideDisplay()
             return
         }
         redecide()
@@ -516,7 +641,37 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             return
         }
         hasLoaded = true
+        // 本物と同じく、件数なら添え物を 1 回読む（タスク15.5）。Z172 は読まない
+        if flaw != .skipsDetailsOnOpen, Self.isOverview(followedState) {
+            readDetails()
+        }
         redecide()
+    }
+
+    /// 添え物を係に読ませる（本物と同じ形・タスク15.5）
+    private func readDetails() {
+        let coordinator = coordinator
+        detailsTask = Task { [weak self] in
+            let answer = await coordinator.overviewDetails()
+            self?.finishDetails(answer)
+        }
+    }
+
+    /// 添え物の読みが返った（本物と同じ形・タスク15.5）
+    private func finishDetails(_ answer: SkyOverviewDetails?) {
+        guard Self.isOverview(followedState) else {
+            return
+        }
+        details = answer
+        redecideExtras()
+    }
+
+    /// 係の状態が件数か（本物と同じ・タスク15.5）
+    private static func isOverview(_ state: SkyAlbumFeatureState) -> Bool {
+        if case .idle = state {
+            return true
+        }
+        return false
     }
 
     private func markScanRequested() {
@@ -532,10 +687,68 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
     }
 
     private func redecide() {
+        redecideDisplay()
+        redecideExtras()
+    }
+
+    /// 表示だけを決め直す（本物の redecide の前半。Z193 のために分けた・タスク15.5）
+    private func redecideDisplay() {
         display = Self.decideDisplay(
             flaw, state: followedState, lastScan: followedLastScan, hasLoaded: hasLoaded,
             lowPower: coordinator.needsLowPowerNotice(before: .initial), awaitingStart: awaitingScanStart
         )
+    }
+
+    /// 件数の画面に足すものを決め直す（本物と同じ形・タスク15.5）
+    private func redecideExtras() {
+        overviewExtras = Self.decideExtras(
+            flaw, details: details, lastScan: followedLastScan, lowPower: coordinator.needsLowPowerNotice(before: .rescan),
+            albumTitle: followedAlbumTitle, configured: configuredAlbumTitle
+        )
+    }
+
+    /// 件数の画面に足すものの決め方（Z192 と、出すかの決め方の Z179〜Z183 だけ壊す。ほかは本物の決め方と同じ形・タスク15.5）
+    private static func decideExtras(
+        _ flaw: Flaw, details: SkyOverviewDetails?, lastScan: SkyScanProgress?, lowPower: Bool, albumTitle: String?,
+        configured: String
+    ) -> OverviewExtras {
+        OverviewExtras(
+            offersRescan: offersRescan(flaw, lastScan: lastScan, hasOtherVersion: details?.hasOtherVersion),
+            lowPower: lowPower,
+            // Z192 は、読んだ名前が無ければ設定の決まった名前を足す
+            albumTitle: flaw == .configuredNameInExtras ? albumTitle ?? configured : albumTitle,
+            storageBytes: details?.storageBytes
+        )
+    }
+
+    /// 知らせとボタンを出すかの決め方（Z179〜Z183 だけ壊す。ほかは本物の決め方・タスク15.5）。
+    /// 足すものを決めるとき（decideExtras）と、再スキャンの知らせの表の両方がここを通る
+    private static func offersRescan(_ flaw: Flaw, lastScan: SkyScanProgress?, hasOtherVersion: Bool?) -> Bool {
+        let real = SkyAlbumHomeViewModel.offersRescan(lastScan: lastScan, hasOtherVersion: hasOtherVersion)
+        switch flaw {
+        case .ignoresLastScanForRescan:
+            // Z179 は最後の回を見ない
+            return hasOtherVersion == true
+        case .neverOffersAfterAnyRescan:
+            // Z180 は、最後の回が再スキャンなら、組めなかった回でも出さない
+            return real && lastScan?.kind != .rescan
+        case .neverOffersAfterFinished:
+            // Z181 は、回し終えた回なら種類によらず出さない
+            return real && lastScan?.phase != .completed
+        case .neverOffersWithResume:
+            // Z182 は、「再開」が出る回（中断・止まった）なら種類によらず出さない
+            switch SkyAlbumHomeViewModel.scanEnding(of: lastScan) {
+            case .paused?, .stopped?:
+                return false
+            case nil, .finished?, .classifierUnavailable?:
+                return real
+            }
+        case .offersWithoutOtherVersion:
+            // Z183 は、ほかの版の有無を見ない（いつもあるとして決める）
+            return SkyAlbumHomeViewModel.offersRescan(lastScan: lastScan, hasOtherVersion: true)
+        default:
+            return real
+        }
     }
 
     /// 出すものの決め方（Z14・Z15・Z24・Z25・Z27・Z31・Z34・Z35・Z46・Z55・Z57・Z58・Z61・Z138 だけ壊す。ほかは本物の決め方と同じ形）
@@ -706,12 +919,12 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         return ScanContent(title: content.title, lines: content.lines, actions: content.actions + [.erase])
     }
 
-    /// 件数の画面の中身の決め方（入口と確定の結果の行を足す所だけ。Z95・Z96・Z124・Z136・Z137 だけ壊す。ほかは本物の決め方と同じ形・
-    /// タスク15.6・タスク15.7・タスク15.8）
+    /// 件数の画面の中身の決め方（入口と確定の結果の行と「もう一度ぜんぶ判定する」を足す所だけ。Z95・Z96・Z124・Z136・Z137・Z184・Z186
+    /// だけ壊す。ほかは本物の決め方と同じ形・タスク15.5・タスク15.6・タスク15.7・タスク15.8）
     private static func overviewContent(
-        _ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?, applied: Int?
+        _ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?, applied: Int?, extras: OverviewExtras
     ) -> ScanContent {
-        let content = overviewContentWithoutEntry(flaw, counts, ending: ending)
+        let content = overviewContentWithoutEntry(flaw, counts, ending: ending, extras: extras)
         // Z124 は確定の結果の行を出さない
         var resultLines: [ScanLine] = []
         if flaw != .skipsAppliedLine, let applied, applied >= 1 {
@@ -728,8 +941,11 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         default:
             realEntries
         }
+        // 「もう一度ぜんぶ判定する」は、本物と同じく一覧の入口の前（タスク15.5）。Z184 はボタンを出さず、Z186 は一覧の後ろに置く
+        let rescanActions: [ScanAction] = extras.offersRescan && flaw != .rescanMessageWithoutButton ? [.rescan] : []
+        let inserted = flaw == .rescanButtonAfterLists ? listEntries + rescanActions : rescanActions + listEntries
         var scanActions = content.actions
-        scanActions.insert(contentsOf: listEntries, at: min(1, scanActions.count))
+        scanActions.insert(contentsOf: inserted, at: min(1, scanActions.count))
         // Z95 は 0 枚でも入口を出し、Z96 は入口を出さない
         let offersReview = flaw == .alwaysOffersReview || (flaw != .neverOffersReview && counts.awaitingReview >= 1)
         let actions = offersReview ? [.review] + scanActions : scanActions
@@ -756,11 +972,14 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         }
     }
 
-    /// 件数の画面の、入口を足す前の中身の決め方（Z39・Z42・Z43・Z50・Z51・Z52・Z62 と、行の写しの Z37・Z38 だけ壊す。
-    /// ほかは本物の決め方と同じ形）
-    private static func overviewContentWithoutEntry(_ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
+    /// 件数の画面の、入口を足す前の中身の決め方（Z39・Z42・Z43・Z50・Z51・Z52・Z62・Z189・Z190 と、行の写しの Z37・Z38 と、
+    /// 知らせの行の Z185・Z187・Z188 だけ壊す。ほかは本物の決め方と同じ形）
+    private static func overviewContentWithoutEntry(
+        _ flaw: Flaw, _ counts: SkyRecordCounts, ending: ScanEnding?, extras: OverviewExtras
+    ) -> ScanContent {
         let pendingTotal = counts.pending.values.reduce(0, +)
-        var lines: [ScanLine] = [
+        var lines: [ScanLine] = rescanLines(flaw, ending: ending, extras: extras)
+        lines += [
             .count(.skySectionTitle, counts.sky),
             .count(.holdSectionTitle, counts.hold),
             .count(.nonSkyLabel, counts.nonSky),
@@ -777,6 +996,13 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         // Z42 はまだ確かめていない写真の文をいつも出す
         if flaw == .alwaysShowsAwaitingReview || counts.awaitingReview >= 1 {
             lines.append(.countText(.awaitingReviewCount, counts.awaitingReview))
+        }
+        // 本物と同じく、名前と大きさは値があるものだけ（タスク15.5）。Z189 は名前を、Z190 は大きさを出さない
+        if flaw != .dropsAlbumNameLine, let albumTitle = extras.albumTitle {
+            lines.append(.labeledValue(.albumNameLabel, albumTitle))
+        }
+        if flaw != .dropsStorageLine, let storageBytes = extras.storageBytes {
+            lines.append(.labeledValue(.storageUsageLabel, SkyAlbumCopy.storageSizeText(bytes: storageBytes)))
         }
         lines.append(.albumNameText(.disableNote))
         switch ending {
@@ -807,6 +1033,27 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
                 actions: [first, .disable, .erase]
             )
         }
+    }
+
+    /// 件数の前に足す、再スキャンの知らせと低電力の知らせの行（Z185・Z187・Z188 だけ壊す。ほかは本物の作り方と同じ形・タスク15.5）
+    private static func rescanLines(_ flaw: Flaw, ending: ScanEnding?, extras: OverviewExtras) -> [ScanLine] {
+        let resumesRescan = switch ending {
+        case let .paused(progress)?, let .stopped(progress)?:
+            // Z188 は再スキャンの「再開」を数えない
+            flaw != .dropsLowPowerOnRescanResume && progress.kind == .rescan
+        case nil, .finished?, .classifierUnavailable?:
+            false
+        }
+        var lines: [ScanLine] = []
+        // Z185 は知らせの文を出さない
+        if extras.offersRescan, flaw != .rescanButtonWithoutMessage {
+            lines.append(.text(.rescanAvailableMessage))
+        }
+        // Z187 は、再スキャンを始められる操作が無くても出す（低電力かは見る）
+        if extras.lowPower, flaw == .alwaysShowsRescanLowPower || extras.offersRescan || resumesRescan {
+            lines.append(.text(.lowPowerNotice))
+        }
+        return lines
     }
 
     /// スキャン中の中身の決め方（Z47 と、行の写しの Z37・Z38 だけ壊す。ほかは本物の決め方と同じ形）
@@ -1902,6 +2149,311 @@ final class SkyAlbumHomeViewModelPositiveControlTests: XCTestCase {
             problems,
             expected: Self.managedBroken(scenes: [("N27", [.albumReads])]),
             "作り直しの二度押しで係を 2 回呼ぶ作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 件数の画面に足すもの（タスク15.5。今の確かめの全部に加え、N29〜N38・H29〜H37・V1〜V13 に流す）
+
+    /// タスク15.5 の壊した作りを、今の確かめの全部（managedProblems と同じ）と、N29〜N38・H29〜H37・V1〜V13 に流した破れ（この順につなぐ）
+    private static func extrasProblems(_ flaw: FlawedSkyAlbumHomeViewModel.Flaw) async -> [String] {
+        let current = await managedProblems(flaw)
+        let scenes = await SkyAlbumHomeScript.problems(SkyAlbumHomeScript.extrasScenes, FlawedSkyAlbumHomeViewModel.maker(flaw))
+        let rows = await OverviewTable.extrasProblems(content: FlawedSkyAlbumHomeViewModel.tableScanContent(flaw))
+        let offers = await SkyAlbumHomeRescanOfferTable.problems(offer: FlawedSkyAlbumHomeViewModel.tableRescanOffer(flaw))
+        return current + scenes + rows + offers
+    }
+
+    /// N29〜N38・H29〜H37・V1〜V13 の赤のマスを、流し手の破れの文の形にし、場面・行の順・項目の順に並べる（今の確かめには赤を置かない＝
+    /// 空であることを見る。無い番号は、その番号の文を足す）
+    /// - Parameters:
+    ///   - marks: 赤になる N29〜N38 の番号と項目
+    ///   - rows: 赤になる H29〜H37 の番号と項目
+    ///   - offers: 赤になる V 行の番号
+    private static func extrasBroken(
+        scenes marks: [(String, [Item])] = [], rows: [(String, [ContentItem])] = [], offers: [String] = []
+    ) -> [String] {
+        var lines: [String] = []
+        let scenes = SkyAlbumHomeScript.extrasScenes
+        for scene in scenes {
+            let items = marks.filter { $0.0 == scene.code }.flatMap(\.1)
+            for item in Item.allCases where items.contains(item) {
+                lines.append(SkyAlbumHomeScript.line(scene, item))
+            }
+        }
+        for (code, _) in marks where !scenes.contains(where: { $0.code == code }) {
+            lines.append("台本に無い場面：\(code)")
+        }
+        for row in OverviewTable.extrasRows {
+            let items = rows.filter { $0.0 == row.code }.flatMap(\.1)
+            for item in ContentItem.allCases where items.contains(item) {
+                lines.append(OverviewTable.contentLine(row, item))
+            }
+        }
+        for (code, _) in rows where !OverviewTable.extrasRows.contains(where: { $0.code == code }) {
+            lines.append("表に無い行：\(code)")
+        }
+        for row in SkyAlbumHomeRescanOfferTable.rows where offers.contains(row.code) {
+            lines.append(SkyAlbumHomeRescanOfferTable.line(row))
+        }
+        for code in offers where !SkyAlbumHomeRescanOfferTable.rows.contains(where: { $0.code == code }) {
+            lines.append("表に無い行：\(code)")
+        }
+        return lines
+    }
+
+    /// 陽性対照 Z172（タスク15.5）：開いたときに添え物を読まない作りでは赤になる（開いたときに件数の画面になる N29〜N33・N37・N38 の
+    /// 読み終えた後。件数のまま続ける N32・N38 は操作の後も。ほかの版の記録がある場面は、写真の並びを読んだ回数が 1 回減る。
+    /// N32 の記録は今の版だけなので、回数は本物と同じ。開いたときに件数でない N34〜N36 は、替わったときに読むので本物と同じ）
+    func testPositiveControlZ172SkipsDetailsOnOpenFails() async {
+        let problems = await Self.extrasProblems(.skipsDetailsOnOpen)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(
+                scenes: [
+                    ("N29", [.extrasAfterLoad, .libraryReads]), ("N30", [.extrasAfterLoad, .libraryReads]),
+                    ("N31", [.extrasAfterLoad, .libraryReads]), ("N32", [.extrasAfterLoad, .extrasAfterActions]),
+                    ("N33", [.extrasAfterLoad, .libraryReads]), ("N37", [.extrasAfterLoad, .libraryReads]),
+                    ("N38", [.extrasAfterLoad, .extrasAfterActions, .libraryReads]),
+                ]
+            ),
+            "開いたときに添え物を読まない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z173（タスク15.5）：件数に替わっても添え物を読まない作りでは赤になる（スキャンの後の N29・N30・N34 と、オンにした後の N35 の
+    /// 操作の後。スキャンの後もほかの版の記録が残る N30 は、写真の並びを読んだ回数も 2 回減る。N29 は残らないので回数は本物と同じ）
+    func testPositiveControlZ173SkipsDetailsOnReturnFails() async {
+        let problems = await Self.extrasProblems(.skipsDetailsOnReturn)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(
+                scenes: [
+                    ("N29", [.extrasAfterActions]), ("N30", [.extrasAfterActions, .libraryReads]), ("N34", [.extrasAfterActions]),
+                    ("N35", [.extrasAfterActions]),
+                ]
+            ),
+            "件数に替わっても添え物を読まない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z174（タスク15.5）：件数のままでも読み直す作りでは赤になる（確定で件数だけが変わる N32 の操作の後の大きさが、新しい値になる。
+    /// オンにした後に 2 回読む N35 は、同じ手の中なので大きさが同じで、記録も今の版だけなので回数も同じ）
+    func testPositiveControlZ174ReadsDetailsOnEveryCountFails() async {
+        let problems = await Self.extrasProblems(.readsDetailsOnEveryCount)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(scenes: [("N32", [.extrasAfterActions])]),
+            "件数のままでも添え物を読み直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z175（タスク15.5）：件数でなくなっても前の答えを捨てない作りでは赤になる（オフにした N33 の操作の後に、知らせと大きさが残る。
+    /// スキャンの場面は、件数に戻ったときに読み直すので本物と同じ）
+    func testPositiveControlZ175KeepsDetailsOffOverviewFails() async {
+        let problems = await Self.extrasProblems(.keepsDetailsOffOverview)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(scenes: [("N33", [.extrasAfterActions])]),
+            "前の答えを捨てない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z176（タスク15.5・案の穴2）：開いたときの読みが終わる前の替わりでも読む作りでは赤になる（開いたときに off から件数に替わり、
+    /// ほかの版の記録がある N29・N30・N33・N37・N38 の、写真の並びを読んだ回数が 1 回増える。値は同じなので、足すものは本物と同じ。
+    /// もう件数のときに開く N31・N32 は替わりが無い）
+    func testPositiveControlZ176ReadsDetailsBeforeLoadedFails() async {
+        let problems = await Self.extrasProblems(.readsDetailsBeforeLoaded)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(
+                scenes: [
+                    ("N29", [.libraryReads]), ("N30", [.libraryReads]), ("N33", [.libraryReads]), ("N37", [.libraryReads]),
+                    ("N38", [.libraryReads]),
+                ]
+            ),
+            "初めて開いたときに添え物を 2 回読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z177（タスク15.5・要件8.13）：オンにした後に見比べない作りでは赤になる（N35 だけ。外した p01 が追加済みのまま・名前は設定の
+    /// 決まった名前・アルバムを読まない・足すものの名前が無い。今の N 場面でオンにするのは初回の前の端末だけなので、本物と同じ）
+    func testPositiveControlZ177SkipsComparisonOnEnableFails() async {
+        let problems = await Self.extrasProblems(.skipsComparisonOnEnable)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(scenes: [("N35", [.afterActions, .albumName, .albumReads, .extrasAfterActions])]),
+            "オンにした後に見比べない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z178（タスク15.5・案の穴3）：オンの保存に失敗しても見比べる作りでは赤になる（N36 の操作の後が、記録に書けない画面でなく説明に
+    /// 戻る。今の N 場面のオンは、見比べても同じ状態に合わせ直すだけなので本物と同じ）
+    func testPositiveControlZ178ComparesAfterFailedEnableFails() async {
+        let problems = await Self.extrasProblems(.comparesAfterFailedEnable)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(scenes: [("N36", [.afterActions])]),
+            "オンの保存に失敗しても見比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z179（タスク15.5・要件10.7）：最後の回を見ない作りでは赤になる（再スキャンを始めた V9〜V12 と、判定し直せない写真が残る N30 の
+    /// 再スキャンの直後。N29 はほかの版が残らないので本物と同じ）
+    func testPositiveControlZ179IgnoresLastScanForRescanFails() async {
+        let problems = await Self.extrasProblems(.ignoresLastScanForRescan)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(scenes: [("N30", [.extrasAfterActions])], offers: ["V9", "V10", "V11", "V12"]),
+            "最後の回を見ずに知らせを出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z180（タスク15.5・案の穴4）：再スキャンの判定を組めなかった回でも出さない作りでは赤になる（V13 だけ。場面では流れない）
+    func testPositiveControlZ180NeverOffersAfterAnyRescanFails() async {
+        let problems = await Self.extrasProblems(.neverOffersAfterAnyRescan)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(offers: ["V13"]), "組めなかった再スキャンの後に知らせを出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z181（タスク15.5・案の穴1）：回し終えた回なら種類によらず出さない作りでは赤になる（V4・V5 と、新しい写真を回し終えた N30 の
+    /// 2 つ目の操作の後・N31 の読み終えた後）
+    func testPositiveControlZ181NeverOffersAfterFinishedFails() async {
+        let problems = await Self.extrasProblems(.neverOffersAfterFinished)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(
+                scenes: [("N30", [.extrasAfterActions]), ("N31", [.extrasAfterLoad])], offers: ["V4", "V5"]
+            ),
+            "回し終えた回の後に知らせを出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z182（タスク15.5）：「再開」が出る回なら種類によらず出さない作りでは赤になる（新しい写真の V6〜V8 だけ。
+    /// ほかの版が残ったまま新しい写真を中断する場面は置いていない）
+    func testPositiveControlZ182NeverOffersWithResumeFails() async {
+        let problems = await Self.extrasProblems(.neverOffersWithResume)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(offers: ["V6", "V7", "V8"]), "新しい写真の再開だけで知らせを出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z183（タスク15.5・要件10.7）：ほかの版の有無を見ない作りでは赤になる（V1・V2 と、ほかの版の無い N32・N34〜N36 の読み終えた後・
+    /// 操作の後と、答えを捨てた N33 の操作の後。N29 の再スキャンの直後は、最後の回で出さないので本物と同じ）
+    func testPositiveControlZ183OffersWithoutOtherVersionFails() async {
+        let problems = await Self.extrasProblems(.offersWithoutOtherVersion)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(
+                scenes: [
+                    ("N32", [.extrasAfterLoad, .extrasAfterActions]), ("N33", [.extrasAfterActions]),
+                    ("N34", [.extrasAfterLoad, .extrasAfterActions]), ("N35", [.extrasAfterLoad, .extrasAfterActions]),
+                    ("N36", [.extrasAfterLoad, .extrasAfterActions]),
+                ],
+                offers: ["V1", "V2"]
+            ),
+            "ほかの版が無くても知らせを出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z184（タスク15.5・要件10.7）：知らせの文だけでボタンを出さない作りでは赤になる（知らせのある H29〜H31 の操作だけ）
+    func testPositiveControlZ184RescanMessageWithoutButtonFails() async {
+        let problems = await Self.extrasProblems(.rescanMessageWithoutButton)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(rows: [("H29", [.actions]), ("H30", [.actions]), ("H31", [.actions])]),
+            "もう一度ぜんぶ判定するのボタンを出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z185（タスク15.5・要件10.7）：ボタンだけで知らせの文を出さない作りでは赤になる（知らせのある H29〜H31 の行だけ）
+    func testPositiveControlZ185RescanButtonWithoutMessageFails() async {
+        let problems = await Self.extrasProblems(.rescanButtonWithoutMessage)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(rows: [("H29", [.lines]), ("H30", [.lines]), ("H31", [.lines])]),
+            "知らせの文を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z186（タスク15.5）：「もう一度ぜんぶ判定する」を一覧の後ろに置く作りでは赤になる（知らせと一覧の入口が両方ある H30 の
+    /// 操作だけ。一覧の無い H29・H31 は同じ並びになる）
+    func testPositiveControlZ186RescanButtonAfterListsFails() async {
+        let problems = await Self.extrasProblems(.rescanButtonAfterLists)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(rows: [("H30", [.actions])]), "ボタンを一覧の後ろに置く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z187（タスク15.5・要件12.5）：再スキャンを始められる操作が無くても低電力の文を出す作りでは赤になる（H33・H34 の行だけ）
+    func testPositiveControlZ187AlwaysShowsRescanLowPowerFails() async {
+        let problems = await Self.extrasProblems(.alwaysShowsRescanLowPower)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(rows: [("H33", [.lines]), ("H34", [.lines])]),
+            "低電力の文をいつも出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z188（タスク15.5・要件12.5）：再スキャンの「再開」で低電力の文を出さない作りでは赤になる（中断の H32 と、止まった H37 の行だけ。
+    /// H30 は「もう一度ぜんぶ判定する」があるので本物と同じ）
+    func testPositiveControlZ188DropsLowPowerOnRescanResumeFails() async {
+        let problems = await Self.extrasProblems(.dropsLowPowerOnRescanResume)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(rows: [("H32", [.lines]), ("H37", [.lines])]),
+            "再スキャンの再開で低電力の文を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z189（タスク15.5・要件8.13）：名前の行を出さない作りでは赤になる（名前のある H30・H35 の行だけ）
+    func testPositiveControlZ189DropsAlbumNameLineFails() async {
+        let problems = await Self.extrasProblems(.dropsAlbumNameLine)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(rows: [("H30", [.lines]), ("H35", [.lines])]),
+            "アルバムの名前の行を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z190（タスク15.5・要件12.9）：大きさの行を出さない作りでは赤になる（大きさのある H30・H36 の行だけ）
+    func testPositiveControlZ190DropsStorageLineFails() async {
+        let problems = await Self.extrasProblems(.dropsStorageLine)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(rows: [("H30", [.lines]), ("H36", [.lines])]),
+            "記録の大きさの行を出さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z191（タスク15.5・要件10.7）：「もう一度ぜんぶ判定する」で新しい写真のスキャンを始める作りでは赤になる（対象が 0 枚で回し終え、
+    /// 件数も終わり方も本物と同じだが、ほかの版が残るので N29・N30 の操作の後に知らせが出たままになる。N29 は、後の添え物が写真の並びを
+    /// 読むので回数も 1 回増える。N30 は本物でも後の添え物が読むので、回数は同じ）
+    func testPositiveControlZ191RescanStartsNewPhotosFails() async {
+        let problems = await Self.extrasProblems(.rescanStartsNewPhotos)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(
+                scenes: [("N29", [.extrasAfterActions, .libraryReads]), ("N30", [.extrasAfterActions])]
+            ),
+            "再スキャンのボタンで新しい写真を判定する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z192（タスク15.5・要件8.13）：係が名前を読んでいなくても決まった名前を足す作りでは赤になる（アルバムの無い N34・N37 と、
+    /// オフで開いてまだ読んでいない N35・N36 の読み終えた後。N34・N36 は操作の後も無いまま。N35 は操作の後に今の名前を読む）
+    func testPositiveControlZ192ConfiguredNameInExtrasFails() async {
+        let problems = await Self.extrasProblems(.configuredNameInExtras)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.extrasBroken(
+                scenes: [
+                    ("N34", [.extrasAfterLoad, .extrasAfterActions]), ("N35", [.extrasAfterLoad]),
+                    ("N36", [.extrasAfterLoad, .extrasAfterActions]), ("N37", [.extrasAfterLoad]),
+                ]
+            ),
+            "決まった名前を今の名前として足す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z193（タスク15.5・要件12.5）：低電力の切り替えで足すものを決め直さない作りでは赤になる（N38 の操作の後だけ。
+    /// 初回の前の画面の N24 は、表示を決め直すので本物と同じ）
+    func testPositiveControlZ193SkipsExtrasOnLowPowerFails() async {
+        let problems = await Self.extrasProblems(.skipsExtrasOnLowPower)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.extrasBroken(scenes: [("N38", [.extrasAfterActions])]),
+            "低電力の切り替えを足すものに写さない作りでは確かめが失敗するはず"
         )
     }
 }

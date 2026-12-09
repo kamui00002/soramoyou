@@ -3,8 +3,8 @@
 //  Soramoyou
 //
 //  空写真の自動アルバムの最初の画面の状態（Kiro sky-photo-auto-album タスク15.1 の後半・タスク15.2・タスク15.3・タスク15.4・
-//  タスク15.8・要件3.2・3.3・3.6〜3.9・4.1・4.2・4.5・4.6・4.7・4.9・4.10・4.12・5.1・5.4〜5.6・5.8・5.11・5.12・5.14・6.4・
-//  8.8・8.22・9.1・9.11・12.4・12.5・12.7）
+//  タスク15.5・タスク15.8・要件3.2・3.3・3.6〜3.9・4.1・4.2・4.5・4.6・4.7・4.9・4.10・4.12・5.1・5.4〜5.6・5.8・5.11・5.12・
+//  5.14・6.4・8.8・8.13・8.22・9.1・9.11・10.7・12.4・12.5・12.7・12.9）
 //
 //  - 画面に出すものは 10 こ：読み込み中・説明の画面・許可の画面・初回の前の画面・件数の画面・押した後の準備・スキャン中・
 //    記録が読めない画面・アルバムが消えた画面・仮の表示（Display）
@@ -48,7 +48,16 @@
 //      追加済みと除外の一覧への入口はタスク15.8 で足した：件数の画面で、追加済み（手でも自動でも）が 1 枚以上なら「アルバムに入れた写真」、
 //      除外が 1 枚以上なら「アルバムに入れない写真」を、先頭のスキャンの操作（「新しい写真を判定」か「再開」）の後ろに置く
 //      （0 枚の一覧に入らせない。置き場所と出す条件は Claudeが決めた）。押した後は画面が一覧の画面へ進む（この ViewModel は何もしない）
-//      「もう一度ぜんぶ判定する」は、版が上がったときだけ知らせと一緒にタスク15.5 で出す（問1 で利用者が決めた）
+//      「もう一度ぜんぶ判定する」は、版が上がったときだけ知らせと一緒に出す（問1 で利用者が決めた・タスク15.5 で足した）
+//  - 件数の画面に足すもの（overviewExtras・タスク15.5・要件8.13・10.7・12.5・12.9）：判定のしかたが新しくなった知らせと
+//    「もう一度ぜんぶ判定する」・低電力の知らせ・アルバムの今の名前・記録の大きさ。表示（Display）の形は変えず、@Published の
+//    別の持ち物にする。名前は係が読んだ名前だけ（アルバムの無い端末に、設定の決まった名前を「今の名前」として出さない）
+//    - 添え物（記録の大きさと、ほかの版で判定した写真があるか）は、係の overviewDetails で読む。時機は、開いたときの読みが終わった所で
+//      件数なら 1 回、その後は、係の状態が件数でない状態から件数に替わったとき（スキャンの後・オンにした後など）だけ。
+//      開いたときの読みが終わるまでは替わっても読まず、件数のまま件数が変わっただけでも読まない。件数でなくなったら前の答えを捨てる
+//      （時機と捨てることは Claudeが決めた）
+//    - 限り：判定し直せなかった写真が残ると、開き直した後・新しい写真を判定した後・オフにしてオンに戻した後に、また知らせが出る。
+//      許可を求め直して件数の画面に戻ったときは、開き直すまで名前の行が出ない
 //  - 最後の回（係の lastScan）は、次の回を始めたとき・オフ・記録の消去で消え、記録には残らない（アプリを閉じると消える）。
 //    画面を開き直しても、消えるまでは出る。初回の途中で止めた後にアプリを開き直すと、初回の前の画面（案内と「写真をスキャン」）に
 //    戻る（係は初回スキャン済みの印で分けるので、初回の途中では件数の画面にならない・2026-12-05 夜の問1 で利用者が決めた）
@@ -57,8 +66,9 @@
 //  - 押した後の印は、係の状態が次に流れてきたときに下ろす（最後の回の流れでは下ろさない。係は始める直前に最後の回を消して流すので、
 //    それで下ろすとスキャン中の前に「写真をスキャン」が戻る）。係の出口はどれも状態を流す（読んだだけ・タスク15.4）。
 //    係の列に先の操作（開いたときの比較など）が並んでいると、その操作の状態で印が下り、スキャンが始まる前に画面が戻ることがある（限り）
-//  - 低電力モードの値は、係の needsLowPowerNotice(before: .initial) を決め直すたびに読む（初回の前の画面にだけ出す。再スキャンの前の
-//    知らせはタスク15.5・2026-12-05 夜の問2 で利用者が決めた）。切り替えは端末の状態の部品の知らせ（events）で受けて決め直す
+//  - 低電力モードの値は、係の needsLowPowerNotice を決め直すたびに読む（初回の前の画面は before: .initial。件数の画面は
+//    before: .rescan で、再スキャンを始められる操作があるときだけ行に出す＝タスク15.5。画面に 1 行で出すことは 2026-12-05 夜の
+//    問2 で利用者が決めた）。切り替えは端末の状態の部品の知らせ（events）で受けて決め直す
 //    - OS の低電力の知らせは global queue で届く（SDK の NSProcessInfo.h）。係の購読のように MainActor.assumeIsolated で受けると、
 //      メインの外で落ちる。部品の流れ（AsyncStream）を、この ViewModel の init で作った Task（メインアクターを継ぐ）で読むので、
 //      送り手のスレッドに左右されない
@@ -183,6 +193,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case countText(SkyAlbumCopy.CountKey, Int)
         /// 数とアルバムの名前を含む文（SkyAlbumCopy.text(_:count:albumName:)。名前は画面が ViewModel の albumName を渡す・タスク15.7）
         case countAlbumText(SkyAlbumCopy.CountAlbumKey, Int)
+        /// 見出しと値の行（見出しは SkyAlbumCopy.text(_ key:)、値はそのまま出す文。アルバムの今の名前と記録の大きさ・タスク15.5）
+        case labeledValue(SkyAlbumCopy.Key, String)
     }
 
     /// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の操作（タスク15.3・タスク15.4）
@@ -207,6 +219,23 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case addedList
         /// 「アルバムに入れない写真」（除外の一覧の画面への入口・要件9.11・タスク15.8。画面は押すと一覧の画面へ進む）
         case excludedList
+        /// 「もう一度ぜんぶ判定する」（再スキャン・要件10.7・タスク15.5。知らせの文と必ず一緒に出す）
+        case rescan
+    }
+
+    /// 件数の画面に、件数の後から足すもの（タスク15.5・要件8.13・10.7・12.5・12.9）。表示（Display）の形は変えず、確定の結果と同じく
+    /// 別の持ち物で渡す
+    struct OverviewExtras: Equatable {
+        /// 判定のしかたが新しくなった知らせと「もう一度ぜんぶ判定する」を出すか（offersRescan が決める。文がボタンを名指しするので、
+        /// 1 つの値で一緒に出し入れする）
+        let offersRescan: Bool
+        /// 再スキャンの前の低電力の知らせが要るか（係の needsLowPowerNotice(before: .rescan)。行に出すのは、再スキャンを始められる
+        /// 操作があるときだけ＝overviewContent が決める）
+        let lowPower: Bool
+        /// 「写真」アプリでのアルバムの今の名前（係が読んだ名前。無ければ nil で、行を出さない。設定の決まった名前は入れない）
+        let albumTitle: String?
+        /// 端末の記録の大きさ（バイト。読めるまでは nil で、行を出さない）
+        let storageBytes: Int64?
     }
 
     /// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身（画面はこの順に並べる・タスク15.3・タスク15.4）
@@ -231,6 +260,9 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 作ったときに係から写し、あとは係の $lastApplied の購読で流れてきた値で書き直す（最後の回と同じ写し方）
     @Published private(set) var lastApplied: Int?
 
+    /// 件数の画面に足すもの（知らせとボタン・低電力・アルバムの今の名前・記録の大きさ・タスク15.5）。決める口は redecideExtras の 1 つ
+    @Published private(set) var overviewExtras: OverviewExtras
+
     /// 記録の消去の失敗（画面が失敗の窓を出す。nil なら出さない・タスク15.3）。
     /// 失敗すると係は storeUnavailable になって件数の画面ごと消えるので、表示と別に持つ
     @Published private(set) var eraseFailure: SkyAlbumError?
@@ -249,6 +281,12 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private var followedState: SkyAlbumFeatureState
     /// 係の最後の回の写し（followedState と同じ写し方・タスク15.3）
     private var followedLastScan: SkyScanProgress?
+    /// 係の今の名前の写し（設定の決まった名前と混ぜる前の値。無ければ nil。followedState と同じ写し方・タスク15.5）
+    private var followedAlbumTitle: String?
+    /// 係が読んだ添え物（記録の大きさと、ほかの版で判定した写真があるか）。まだ読めていない・件数の画面でないときは nil（タスク15.5）
+    private var details: SkyOverviewDetails?
+    /// 最後に始めた添え物の読みの Task（画面は待たない。テストはこれで終わりを待つ・タスク15.5）
+    private(set) var detailsTask: Task<Void, Never>?
     /// 開いたときの読みが終わったか
     private var hasLoaded = false
     /// 押した後の印（スキャンを始める操作で立て、係の状態が次に流れてきたときに下ろす・タスク15.4）
@@ -298,6 +336,14 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         albumName = Self.decideAlbumName(current: coordinator.albumTitle, configured: configuredAlbumTitle)
         // 確定の結果の覚えも、ここで 1 回だけ係から写す（確認の画面から戻った後・入り直した後に結果の文を出すため・タスク15.7）
         lastApplied = coordinator.lastApplied
+        // 件数の画面に足すもの（タスク15.5）。添え物はまだ読んでいないので、知らせと大きさは無し。名前は係がもう読んでいれば出す
+        followedAlbumTitle = coordinator.albumTitle
+        overviewExtras = Self.decideExtras(
+            details: nil,
+            lastScan: coordinator.lastScan,
+            lowPower: coordinator.needsLowPowerNotice(before: .rescan),
+            albumTitle: coordinator.albumTitle
+        )
 
         // 係の変化を追う。@Published は値が入る「前」に流れるので、中で coordinator.state を読み直さず、
         // 流れてきた値を使う（読み直すと古い値になる）。receive(on:) を付けないのは、変更と同じ流れで直ちに書き直すため
@@ -380,8 +426,17 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     }
 
     /// 説明の画面の「オンにする」（要件3.5。許可は求めない。未決定なら、係が needsPermission になって理由の画面が出る）
+    ///
+    /// オンにして件数の画面になったら、開いたときと同じ比較（係の refreshOnOpen）をもう 1 回呼んで待つ（タスク15.5・要件8.13。
+    /// 開いたときの比較はオフのまま済んでいるので、呼ばないとアルバムの今の名前が読まれない・案で利用者が承認した）。
+    /// オフの間に写真アプリで外した写真は、このとき除外になる。件数の画面にならなかったとき（オンを保存できなかった・許可が足りない・
+    /// 初回の前）は呼ばない。保存できなかったときに呼ぶと、比較が状態の行を読み直し、記録に書けない画面が説明の画面に戻るため
     func enable() async {
         await coordinator.setEnabled(true)
+        guard Self.isOverview(followedState) else {
+            return
+        }
+        await coordinator.refreshOnOpen().value
     }
 
     /// 許可の理由の画面の「続ける」（要件4.2・タスク15.2）
@@ -418,6 +473,17 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     func judgeNewPhotos() -> Task<Void, Never> {
         markScanRequested()
         return coordinator.startScan(.newPhotos)
+    }
+
+    /// 件数の画面の「もう一度ぜんぶ判定する」（要件10.7・10.8・タスク15.5）。すぐ戻る
+    ///
+    /// 押した後の印を立ててから、係の startScan(.rescan) を呼ぶ（確認の窓は挟まない。「中断」で止められる）。対象を決めるのは係の規則
+    /// （SkyAlbumRules の rescanTargets＝ほかの版で判定した写真も判定し直す）
+    /// - Returns: 係が返した、列の操作を待つだけの Task（画面は待たない。テストはこれで終わりを待つ）
+    @discardableResult
+    func rescan() -> Task<Void, Never> {
+        markScanRequested()
+        return coordinator.startScan(.rescan)
     }
 
     /// スキャン中の「中断」（要件5.5・5.6・タスク15.4）
@@ -559,6 +625,49 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         }
     }
 
+    /// 判定のしかたが新しくなった知らせと「もう一度ぜんぶ判定する」を出すかを決める（タスク15.5・要件10.7）
+    ///
+    /// - ほかの版で判定した写真が無い・まだ読めていない：出さない
+    /// - 最後の回が無い・初回か新しい写真の回（回し終えた・中断・止まった）：出す
+    /// - 再スキャンを中断・止まった：出さない（「再開」が同じことをする・案で利用者が承認した）
+    /// - 再スキャンを回し終えた：出さない（残ったのは判定し直せなかった写真。終わった直後に「新しくなりました」と出さない・
+    ///   案で利用者が承認した）
+    /// - 再スキャンの判定を組めなかった：出す（始めていないので、最後の回が無いときと同じ・Claudeが決めた）
+    /// - Parameters:
+    ///   - lastScan: 係の最後の回（種類と段階を見る。画面の終わり方 ScanEnding の「回し終えた」は種類を持たないので、使わない）
+    ///   - hasOtherVersion: ほかの版で判定した写真があるか（まだ読めていなければ nil）
+    /// - Returns: 出すなら true
+    static func offersRescan(lastScan: SkyScanProgress?, hasOtherVersion: Bool?) -> Bool {
+        guard hasOtherVersion == true else {
+            return false
+        }
+        guard let lastScan, lastScan.kind == .rescan else {
+            return true
+        }
+        return scanEnding(of: lastScan) == .classifierUnavailable
+    }
+
+    /// 件数の画面に足すものを決める（タスク15.5）
+    /// - Parameters:
+    ///   - details: 係が読んだ添え物（まだ読めていなければ nil）
+    ///   - lastScan: 係の最後の回
+    ///   - lowPower: 再スキャンの前の低電力の知らせが要るか（係の needsLowPowerNotice(before: .rescan)）
+    ///   - albumTitle: 係が読んだアルバムの今の名前（無ければ nil。設定の決まった名前を渡さない）
+    /// - Returns: 件数の画面に足すもの
+    static func decideExtras(
+        details: SkyOverviewDetails?,
+        lastScan: SkyScanProgress?,
+        lowPower: Bool,
+        albumTitle: String?
+    ) -> OverviewExtras {
+        OverviewExtras(
+            offersRescan: offersRescan(lastScan: lastScan, hasOtherVersion: details?.hasOtherVersion),
+            lowPower: lowPower,
+            albumTitle: albumTitle,
+            storageBytes: details?.storageBytes
+        )
+    }
+
     /// 許可の状態から、許可の画面の種類を決める（タスク15.2）
     /// - Parameter authorization: 全写真（読み書き）の許可の今の状態
     /// - Returns: 許可の画面の種類。全写真は nil（許可の画面を出さない）
@@ -672,14 +781,25 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     ///   先頭のスキャンの操作（「新しい写真を判定」か「再開」）の後ろに、この順で足す（タスク15.8・要件9.1・9.11）
     /// - 確定の結果（係の lastApplied）が 1 枚以上なら、行の一番先頭（止まった理由の文より前）に「N枚の写真を…入れました。…」を足す
     ///   （タスク15.7・要件8.20・問3。確認の画面は成功したら閉じるので、結果はここに出す）
+    /// - 足すもの（タスク15.5。行の順と、ボタンを一覧の入口の前に置くことは利用者が決めた）
+    ///   - 判定のしかたが新しくなった知らせ：止まった理由の文の後・件数の前。「もう一度ぜんぶ判定する」は、先頭のスキャンの操作の後ろで、
+    ///     一覧の入口の前。文とボタンは必ず一緒に出す（要件10.7）
+    ///   - 低電力の知らせ：その次。再スキャンを始められる操作（「もう一度ぜんぶ判定する」か、再スキャンの「再開」）があるときだけ（要件12.5）
+    ///   - アルバムの今の名前と記録の大きさ：件数の行の後・オフにしても残ることの文の前。値があるものだけ（要件8.13・12.9）
     /// - Parameters:
     ///   - counts: 記録の今の件数（この回の件数ではない）
     ///   - ending: 最後の回の終わり方（無ければ nil）
     ///   - applied: 最後の確定でアルバムに入っている写真の数（無ければ nil）。既定値を付けない（画面が渡し忘れると、組めてしまい
     ///     テストも緑のまま結果の行が出ないため・相談役の指摘）
+    ///   - extras: 件数の画面に足すもの（タスク15.5。同じ理由で既定値を付けない）
     /// - Returns: 題・行・操作
-    static func overviewContent(_ counts: SkyRecordCounts, ending: ScanEnding?, applied: Int?) -> ScanContent {
-        let content = overviewContentWithoutEntry(counts, ending: ending)
+    static func overviewContent(
+        _ counts: SkyRecordCounts,
+        ending: ScanEnding?,
+        applied: Int?,
+        extras: OverviewExtras
+    ) -> ScanContent {
+        let content = overviewContentWithoutEntry(counts, ending: ending, extras: extras)
         // 確定の結果の文は、行の一番先頭に置く
         let resultLines: [ScanLine] = if let applied, applied >= 1 {
             [.countAlbumText(.addedSummary, applied)]
@@ -690,8 +810,10 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         // 先頭のスキャンの操作（overviewContentWithoutEntry の操作の先頭は、いつも「新しい写真を判定」か「再開」）の後ろに置く
         // （目立つボタンを上にまとめ、見る入口 → 止める操作の順にする・Claudeが決めた）
         let listEntries: [ScanAction] = (counts.added >= 1 ? [.addedList] : []) + (counts.excluded >= 1 ? [.excludedList] : [])
+        // 「もう一度ぜんぶ判定する」は、一覧の入口の前に置く（スキャンの操作を上にまとめる・タスク15.5）
+        let rescanActions: [ScanAction] = extras.offersRescan ? [.rescan] : []
         var scanActions = content.actions
-        scanActions.insert(contentsOf: listEntries, at: min(1, scanActions.count))
+        scanActions.insert(contentsOf: rescanActions + listEntries, at: min(1, scanActions.count))
         // 確かめていない写真が無いときは入口を出さない（候補 0 枚の確認の画面に入らせない）
         let actions = counts.awaitingReview >= 1 ? [.review] + scanActions : scanActions
         return ScanContent(title: content.title, lines: resultLines + content.lines, actions: actions)
@@ -727,10 +849,17 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         }
     }
 
-    /// 件数の画面の、入口を足す前の中身（overviewContent の題・行・操作。タスク15.6 で入口を足すために分けた）
-    private static func overviewContentWithoutEntry(_ counts: SkyRecordCounts, ending: ScanEnding?) -> ScanContent {
+    /// 件数の画面の、入口を足す前の中身（overviewContent の題・行・操作。タスク15.6 で入口を足すために分けた。
+    /// 「もう一度ぜんぶ判定する」のボタンも overviewContent が足す・タスク15.5）
+    private static func overviewContentWithoutEntry(
+        _ counts: SkyRecordCounts,
+        ending: ScanEnding?,
+        extras: OverviewExtras
+    ) -> ScanContent {
         let pendingTotal = counts.pending.values.reduce(0, +)
-        var lines: [ScanLine] = [
+        // 知らせと低電力の文は件数の前（止まった理由の文は、下でさらにその前に足す・タスク15.5）
+        var lines: [ScanLine] = rescanLines(ending: ending, extras: extras)
+        lines += [
             .count(.skySectionTitle, counts.sky),
             .count(.holdSectionTitle, counts.hold),
             .count(.nonSkyLabel, counts.nonSky),
@@ -745,6 +874,13 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         }
         if counts.awaitingReview >= 1 {
             lines.append(.countText(.awaitingReviewCount, counts.awaitingReview))
+        }
+        // アルバムの今の名前と記録の大きさ（値があるものだけ・タスク15.5）
+        if let albumTitle = extras.albumTitle {
+            lines.append(.labeledValue(.albumNameLabel, albumTitle))
+        }
+        if let storageBytes = extras.storageBytes {
+            lines.append(.labeledValue(.storageUsageLabel, SkyAlbumCopy.storageSizeText(bytes: storageBytes)))
         }
         lines.append(.albumNameText(.disableNote))
         switch ending {
@@ -835,6 +971,27 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         current ?? configured
     }
 
+    /// 件数の前に足す、再スキャンの知らせと低電力の知らせの行（タスク15.5・要件10.7・12.5）
+    ///
+    /// 低電力の文は、再スキャンを始められる操作があるときだけ出す（「もう一度ぜんぶ判定する」が出ているか、「再開」が再スキャンのとき。
+    /// 「新しい写真を判定」だけのときは出さない・Claudeが決めた）
+    private static func rescanLines(ending: ScanEnding?, extras: OverviewExtras) -> [ScanLine] {
+        let resumesRescan = switch ending {
+        case let .paused(progress)?, let .stopped(progress)?:
+            progress.kind == .rescan
+        case nil, .finished?, .classifierUnavailable?:
+            false
+        }
+        var lines: [ScanLine] = []
+        if extras.offersRescan {
+            lines.append(.text(.rescanAvailableMessage))
+        }
+        if extras.lowPower, extras.offersRescan || resumesRescan {
+            lines.append(.text(.lowPowerNotice))
+        }
+        return lines
+    }
+
     /// 判定できなかった理由ごとの件数の行（1 枚以上の理由だけを SkyPendingReason.allCases の順に・タスク15.3 の行を共通にした）
     private static func pendingReasonLines(_ pending: [SkyPendingReason: Int]) -> [ScanLine] {
         var lines: [ScanLine] = []
@@ -870,7 +1027,17 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private func follow(state: SkyAlbumFeatureState) {
         // 係の出口はどれも状態を流すので、押した後の印はここで必ず下りる（タスク15.4）
         awaitingScanStart = false
+        // 前の写しと流れてきた値だけで、件数の画面に替わったかを見る（係を読み直すと古い値になる・タスク15.5）
+        let wasOverview = Self.isOverview(followedState)
         followedState = state
+        if !Self.isOverview(state) {
+            // 件数の画面でなくなったら、前の答えを捨てる（消した後・オフの後に戻ったとき、古い大きさや知らせを一瞬出さないため）
+            details = nil
+        } else if !wasOverview, hasLoaded {
+            // 開いたときの読みが終わるまでは読まない（終わった所で finishLoading が 1 回読む）。件数のまま件数が変わっただけでも
+            // 読まない（係は、確認の画面で 1 枚選ぶたびに件数を流す）
+            readDetails()
+        }
         redecide()
     }
 
@@ -883,12 +1050,50 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 係の今の名前が変わった（流れてきた値で書き直す）
     private func follow(albumTitle: String?) {
         albumName = Self.decideAlbumName(current: albumTitle, configured: configuredAlbumTitle)
+        // 件数の画面の名前の行は、決まった名前と混ぜない（タスク15.5）。表示は名前で変わらないので、足すものだけを決め直す
+        followedAlbumTitle = albumTitle
+        redecideExtras()
     }
 
-    /// 開いたときの読みが終わった（読み込み中を外す。写しは購読で今に合っているので、係を読み直さない）
+    /// 開いたときの読みが終わった（読み込み中を外す。写しは購読で今に合っているので、係を読み直さない）。
+    /// 件数の画面なら、添え物を 1 回読む（タスク15.5。アプリの起動と復帰では読まない・要件10.16）
     private func finishLoading() {
         hasLoaded = true
+        if Self.isOverview(followedState) {
+            readDetails()
+        }
         redecide()
+    }
+
+    /// 件数の画面の添え物（記録の大きさと、ほかの版で判定した写真があるか）を係に読ませる（タスク15.5）。すぐ戻る
+    ///
+    /// 係は強く持ち、自分は弱く持つ（作り直しと同じ形。読みの間に画面を閉じたら、写す先が無いので写さない）
+    private func readDetails() {
+        let coordinator = coordinator
+        detailsTask = Task { [weak self] in
+            let answer = await coordinator.overviewDetails()
+            self?.finishDetails(answer)
+        }
+    }
+
+    /// 添え物の読みが返った（係の状態が件数のときだけ写す・タスク15.5）
+    /// - Parameter answer: 係の overviewDetails の返り値（nil＝読まなかった）
+    private func finishDetails(_ answer: SkyOverviewDetails?) {
+        // 待つ間にスキャンやオフで件数の画面でなくなっていたら写さない（戻ったときに読み直す）
+        guard Self.isOverview(followedState) else {
+            return
+        }
+        details = answer
+        redecideExtras()
+    }
+
+    /// 係の状態が件数（idle）か（添え物を読む時機に使う。画面の表示では見ない＝押した後の準備の間も係の状態は件数のままで、
+    /// 始められずに戻っただけでは読み直さないため・タスク15.5）
+    private static func isOverview(_ state: SkyAlbumFeatureState) -> Bool {
+        if case .idle = state {
+            return true
+        }
+        return false
     }
 
     /// 作り直しが返った（窓に出す失敗だけを持ち、印を下ろす・タスク15.8）
@@ -905,7 +1110,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         redecide()
     }
 
-    /// 写し（状態・最後の回）と読み終わりの印と押した後の印と今の低電力から、出すものを決め直す（決める口はここ 1 つ・タスク15.3）
+    /// 写し（状態・最後の回）と読み終わりの印と押した後の印と今の低電力から、出すものを決め直す（決める口はここ 1 つ・タスク15.3）。
+    /// 件数の画面に足すものも一緒に決め直す（最後の回と低電力でも変わるため・タスク15.5）
     private func redecide() {
         display = Self.decideDisplay(
             state: followedState,
@@ -913,6 +1119,17 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             hasLoaded: hasLoaded,
             lowPower: coordinator.needsLowPowerNotice(before: .initial),
             awaitingStart: awaitingScanStart
+        )
+        redecideExtras()
+    }
+
+    /// 添え物と写し（最後の回・名前）と今の低電力から、件数の画面に足すものを決め直す（決める口はここ 1 つ・タスク15.5）
+    private func redecideExtras() {
+        overviewExtras = Self.decideExtras(
+            details: details,
+            lastScan: followedLastScan,
+            lowPower: coordinator.needsLowPowerNotice(before: .rescan),
+            albumTitle: followedAlbumTitle
         )
     }
 }
