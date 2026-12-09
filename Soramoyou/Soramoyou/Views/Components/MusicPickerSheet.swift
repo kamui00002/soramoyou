@@ -60,6 +60,9 @@ struct MusicPickerSheet: View {
                         .padding(.vertical, 12)
                         .background(.bar)
                 }
+                // ⚠️ 外さない。半分の高さのシートは、新しい iOS では半透明になる。
+                //    後ろの投稿画面の青空が透けて、青い ▶ や赤い失敗の文が読めなくなる
+                .background(Color(.systemBackground))
                 .navigationTitle("曲をえらぶ")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -123,6 +126,7 @@ struct MusicPickerSheet: View {
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
             Text("曲なし")
+            Spacer(minLength: 0)
         }
     }
 
@@ -150,12 +154,16 @@ struct MusicPickerSheet: View {
                 Text(Self.failureMessage)
                     .font(.caption)
                     .foregroundStyle(.red)
+                    // 曲名の左端にそろえる（▶ の幅 44 ＋ 間 12）
+                    .padding(.leading, 56)
                     .padding(.bottom, 4)
             }
         }
     }
 
     /// 選ぶボタン（右端に ✓）
+    /// - Parameter label: 行の中身。右へ寄せる `Spacer` は中身の側に 1 つだけ入れる
+    ///   （ここにも足すと、空きを半分ずつ分け合って、札が行の真ん中に浮く）
     private func selectButton(
         isSelected: Bool,
         action: @escaping () -> Void,
@@ -164,7 +172,6 @@ struct MusicPickerSheet: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 label()
-                Spacer(minLength: 0)
                 Image(systemName: "checkmark")
                     .fontWeight(.semibold)
                     .foregroundStyle(.tint)
