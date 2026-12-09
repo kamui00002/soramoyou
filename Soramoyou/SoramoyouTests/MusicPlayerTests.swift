@@ -40,7 +40,10 @@ final class MusicPlayerTests: XCTestCase {
         events = []
     }
 
-    private func makePlayer(failureDuration: Duration = .seconds(60)) -> MusicPlayer {
+    /// - Parameters:
+    ///   - failureDuration: 失敗の表示を出しておく長さ（既定は長くして、試験の途中で消えないように）
+    ///   - loadTimeout: 音声の用意を待つ長さ（既定は長くして、時間切れの試験以外では起きないように）
+    private func makePlayer(failureDuration: Duration = .seconds(60), loadTimeout: Duration = .seconds(60)) -> MusicPlayer {
         MusicPlayer(
             session: session,
             makePlayer: { [unowned self] url in
@@ -50,6 +53,7 @@ final class MusicPlayerTests: XCTestCase {
             },
             notificationCenter: notificationCenter,
             failureDuration: failureDuration,
+            loadTimeout: loadTimeout,
             logEvent: { [unowned self] in events.append(($0, $1)) }
         )
     }
@@ -251,6 +255,32 @@ final class MusicPlayerTests: XCTestCase {
         XCTAssertEqual(session.calls, [.activate, .deactivate])
     }
 
+    /// 割り込みの通知がメイン以外のスレッドで届いても、落ちずに止まること（メインへ送り直して止める）
+    func testInterruptionFromBackgroundThreadStops() async throws {
+        let player = makePlayer()
+        try await startPlaying(track("sora-001"), on: player)
+
+        let center = notificationCenter!
+        let typeValue = AVAudioSession.InterruptionType.began.rawValue
+        await Task.detached {
+            XCTAssertFalse(Thread.isMainThread, "前提: メイン以外から送る")
+            center.post(
+                name: AVAudioSession.interruptionNotification,
+                object: nil,
+                userInfo: [AVAudioSessionInterruptionTypeKey: NSNumber(value: typeValue)]
+            )
+        }.value
+
+        // メインへ送り直した分を待つ（止まらないときに試験ごと止まらないよう、5 秒で見切る）
+        let deadline = ContinuousClock.now + .seconds(5)
+        while player.state != .idle, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertEqual(players.map(\.isPlaying), [false])
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+    }
+
     private func postInterruption(_ type: AVAudioSession.InterruptionType) {
         // OS が入れるのと同じく、数（NSNumber）で渡す
         notificationCenter.post(
@@ -295,6 +325,59 @@ final class MusicPlayerTests: XCTestCase {
 
         XCTAssertEqual(player.state, .failed(trackId: "sora-001"))
         assertFailureEvent(reason: "size_mismatch")
+    }
+
+    /// 音声の用意が決めた長さを過ぎても終わらなければ failed になること（圏外で ▶ を押したとき）。
+    /// 遅れて音声が届いても鳴らさないこと
+    func testLoadTimeoutFails() async throws {
+        let player = makePlayer(loadTimeout: .milliseconds(50))
+        let track = try track("sora-001")
+        let task = await press(track, on: player)
+
+        // 時間切れを待つ（時間切れが起きないときに試験ごと止まらないよう、5 秒で見切る）
+        let deadline = ContinuousClock.now + .seconds(5)
+        while player.state == .loading(trackId: "sora-001"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(player.state, .failed(trackId: "sora-001"))
+        XCTAssertEqual(session.calls, [], "失敗しても音声セッションは取らない")
+        assertFailureEvent(reason: "network")
+
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+        XCTAssertEqual(player.state, .failed(trackId: "sora-001"), "遅れて届いた音声で鳴り出した")
+        XCTAssertTrue(players.isEmpty)
+    }
+
+    /// 時間内に用意できて鳴り始めたら、決めた長さが過ぎても失敗にしないこと（見張りを取り消している）
+    func testPlayingIsNotFailedByLoadTimeout() async throws {
+        // 用意を返すまでに時間切れが来ないよう、上の試験より長めにする
+        let player = makePlayer(loadTimeout: .milliseconds(200))
+        let track = try track("sora-001")
+        await startPlaying(track, on: player)
+
+        try await Task.sleep(for: .milliseconds(600))
+
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"))
+        XCTAssertTrue(events.isEmpty, "鳴っているのに失敗を送った")
+    }
+
+    /// 読み込み中に止めたら（別の曲を押した・シートを閉じた）、決めた長さが過ぎても失敗にしないこと
+    func testStopWhileLoadingIsNotFailedByLoadTimeout() async throws {
+        let player = makePlayer(loadTimeout: .milliseconds(50))
+        let track = try track("sora-001")
+        let task = await press(track, on: player)
+
+        player.stop()
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertTrue(events.isEmpty, "止めた曲の失敗を送った")
+
+        // 待たせたままの用意を終わらせておく
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+        XCTAssertEqual(player.state, .idle)
     }
 
     /// 鳴らし始められなければ failed になり、取った音声セッションを手放すこと

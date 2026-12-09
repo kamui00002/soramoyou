@@ -63,6 +63,7 @@ final class MusicPlayer: ObservableObject {
     private let session: any AudioSessionControlling
     private let makePlayer: @MainActor (URL) throws -> any AudioPlaying
     private let failureDuration: Duration
+    private let loadTimeout: Duration
     private let logEvent: (String, [String: Any]) -> Void
 
     private var player: (any AudioPlaying)?
@@ -78,12 +79,14 @@ final class MusicPlayer: ObservableObject {
     ///   - makePlayer: 端末のファイルから、鳴らすものを作る
     ///   - notificationCenter: 割り込みと、アプリを閉じた合図を受け取る先
     ///   - failureDuration: 失敗の表示を出しておく長さ
+    ///   - loadTimeout: 音声の用意を待つ長さ。過ぎたら失敗にする
     ///   - logEvent: 解析イベントの送り口（名前と項目）
     init(
         session: any AudioSessionControlling = SystemAudioSession(),
         makePlayer: @escaping @MainActor (URL) throws -> any AudioPlaying = { try SystemAudioPlayer(url: $0) },
         notificationCenter: NotificationCenter = .default,
         failureDuration: Duration = .seconds(3),
+        loadTimeout: Duration = .seconds(30),
         logEvent: @escaping (String, [String: Any]) -> Void = { name, parameters in
             LoggingService.shared.logEvent(name, parameters: parameters)
         }
@@ -91,6 +94,7 @@ final class MusicPlayer: ObservableObject {
         self.session = session
         self.makePlayer = makePlayer
         self.failureDuration = failureDuration
+        self.loadTimeout = loadTimeout
         self.logEvent = logEvent
 
         // 電話などの割り込みが「始まった」ときと、アプリを閉じたときに止める（バックグラウンド再生はしない）。
@@ -103,8 +107,15 @@ final class MusicPlayer: ObservableObject {
         notificationCenter.publisher(for: UIApplication.didEnterBackgroundNotification)
             .merge(with: interruptionBegan)
             .sink { [weak self] _ in
-                // どちらの通知も、OS がメインスレッドで送る
-                MainActor.assumeIsolated { self?.stop() }
+                // どちらの通知も、ふだんは OS がメインスレッドで送る。そのときは、その場で止める
+                // （試験も同期で止まったことを見ている）。
+                // ⚠️ メイン以外で届いたときに assumeIsolated を呼ぶと、製品版でも落ちる。
+                //    手元の SDK のヘッダーにはどのスレッドで届くかの記述が無いので、メインへ送り直して止める
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { self?.stop() }
+                } else {
+                    Task { @MainActor in self?.stop() }
+                }
             }
             .store(in: &cancellables)
     }
@@ -125,13 +136,28 @@ final class MusicPlayer: ObservableObject {
 
         state = .loading(trackId: track.id)
         let operation = operationNumber
+        // 見張り: 圏外などでは、音声の用意がなかなか返ってこない（アプリ側に待つ長さの上限が無い）。
+        // `loadTimeout` を過ぎても同じ操作のままなら、番号を進めてから失敗にする。
+        // 番号が変わるので、後から遅れて届いた用意の結果は、下の確かめで捨てられる（鳴り出さない）。
+        let watchdog = Task { [weak self, loadTimeout] in
+            do {
+                try await Task.sleep(for: loadTimeout)
+            } catch {
+                // 用意が間に合って取り消された
+                return
+            }
+            guard let self, operation == operationNumber else { return }
+            operationNumber += 1
+            fail(track, reason: "network", error: LoadError.timedOut)
+        }
         let result: Result<URL, Error>
         do {
             result = try await .success(catalog.localAudioURL(for: track))
         } catch {
             result = .failure(error)
         }
-        // ⚠️ 待っている間に、別の曲が押された・止められた（シートを閉じたなど）なら、何もしない。
+        watchdog.cancel()
+        // ⚠️ 待っている間に、別の曲が押された・止められた（シートを閉じたなど）・時間切れになったなら、何もしない。
         //    この確かめが無いと、閉じた後に鳴り出したり、2 曲が重なったりする。
         guard operation == operationNumber else { return }
 
@@ -201,6 +227,11 @@ final class MusicPlayer: ObservableObject {
 
     private enum PlaybackError: Error {
         case couldNotStart
+    }
+
+    private enum LoadError: Error {
+        /// 音声の用意が `loadTimeout` までに終わらなかった
+        case timedOut
     }
 }
 
