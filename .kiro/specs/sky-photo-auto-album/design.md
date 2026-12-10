@@ -857,7 +857,7 @@ enum SkyAlbumCopy {
 | `Info.plist` | 1 | `PHPhotoLibraryPreventAutomaticLimitedAccessAlert`を`true`で足す（4.19） |
 | `Views/SettingsView.swift:49-66` | 0・1 | 段階0は`#if DEBUG`の試作の入口。段階1は本機能の区画（3.1）。区画は通知の次に挟み、`SkyAlbumSettingsEntry()`の呼び出しを足すだけにした（今の6つの並びと中身は変えない。置き場は問5で利用者が決め、形は案で利用者が承認した。タスク15.1） |
 | `SoramoyouApp.swift:113-125` | 1 | `.active`で`SkyAlbumCoordinator.shared.handleBecameActive()`を呼ぶ（4.11・10.1） |
-| `ViewModels/SettingsViewModel.swift:263-266`・`:305-308` | 1 | 退会で本機能の記録を消し、OFFに戻す（D5・3.12） |
+| `ViewModels/SettingsViewModel.swift:263-266`・`:305-308`（と、口の宣言・初期化の引数） | 1 | 退会で本機能の記録を消し、OFFに戻す（D5・3.12）。呼ぶのは差し替えのできる口で、既定は本番の係の`eraseRecords`（既存の退会のテストが本物の記録を消さないため。案で利用者が承認した・タスク14.6） |
 | `Services/WhatsNewContent.swift` | 1 | 新機能の案内（`docs/pre-release-checklist.md`の§4） |
 | `Views/OnboardingView.swift` | 1 | 新規の利用者への案内が要るかを判断し、要るときだけ足す（同§4） |
 
