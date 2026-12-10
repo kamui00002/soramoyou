@@ -72,6 +72,7 @@
   "timeOfDay": "string",             // morning, afternoon, evening, night（capturedAt から導出）
   "skyType": "string",               // clear, cloudy, sunset, sunrise, storm
   "colorTemperature": "number",      // K表示
+  "musicTrackId": "string",          // 投稿に付けた曲の ID（musicTracks のドキュメントID）。曲なしならキーごと無し（2026-12 追加）
   "visibility": "string",            // public, followers, private
   "likesCount": "number",
   "commentsCount": "number",
@@ -86,6 +87,11 @@
 - 持ち主の update は `isValidPostUpdate`（カウント 2 つは据え置き）。
 - 退会処理の段 B（`FirestoreService.deleteUserData`）は、いいね/コメントの削除とカウントの -1 を 1 つの batch で書く。カウントの update の rules を変えるときは、段 B も一緒に確かめること。
 - ただし**いいね**（`FirestoreService.setLike`・#145 から）は、書き込み後の likesCount を返すためにトランザクションの中で投稿も読む。そのため posts の**読み取り権限（公開範囲）も要る**。読めない投稿（フォローを外した後のフォロワー限定投稿など）へのいいね・取り消しは permission-denied になる。
+
+- **`musicTrackId`（2026-12）は「無い」か、小文字の英数字とハイフンの 1〜64 字**（`isValidMusicTrackId`）。作成・持ち主の update の両方で確かめる。
+  曲が `musicTracks` に在るかは rules では確かめない（読み取りを 1 回増やさないため。無い ID・取り下げた曲は、アプリが「曲なし」として表示する）。
+  足す・変える・消すのは持ち主だけ（他人の update は上の `isCountOnlyUpdate` で止まる）。
+  ⚠️ iOS の再編集は投稿を丸ごと書き直す（`FirestoreService.updatePost` の `setData`）ので、**`musicTrackId` を知らない旧版の iOS で曲つきの投稿を再編集すると、曲が外れる**。壊れはしない（曲なしの投稿になるだけ）。Android には投稿を編集する経路が無い。
 
 ## drafts コレクション
 ```json
@@ -368,6 +374,32 @@
   `expireAt` に **TTL ポリシー**を設定して自動削除する（未設定だと消えない）:
   `gcloud firestore fields ttls update expireAt --collection-group=recommendationNotices --enable-ttl --project=soramoyou-ios`
   印が消えた後に同じ組がまた入ると、印を作り直して通知の対象になる（期限は作成から 365 日・`recommendationCore.NOTICE_RETENTION_DAYS`）。
+
+## musicTracks コレクション（投稿に付ける曲の一覧）⭐️（2026-12）
+
+投稿に付けられる曲の一覧。曲は運営が用意したものだけで、利用者が曲を足すことは無い。設計は `docs/design-music.md`。
+
+```json
+{
+  "trackId": "string (ドキュメントID。小文字の英数字とハイフンの 1〜64 字。例 sora-001)",
+  "title": "string",                 // 画面に出す曲名
+  "mood": "string",                  // 気分(calm/uplifted/wistful/dignified/dreamy)。posts.mood と同じ語彙
+  "durationSec": "number",           // 秒。初版は 30
+  "storagePath": "string",           // Storage のパス "music/{trackId}.m4a"
+  "bytes": "number",                 // 音声ファイルの大きさ（600,000 以下）
+  "order": "number",                 // 並びを手で固定したいときの整数。大きいほど上（既定 0）。一覧は 気分が合う曲 → order の大きい順 → 新しい順
+  "isActive": "boolean",             // false = 取り下げ。一覧に出さず、付いている投稿では「曲なし」として表示する
+  "addedAt": "timestamp"
+}
+```
+
+- **読むのは誰でも（未ログインでも）・クライアントからは書けない**（`allow read: if true` / `allow write: if false`）。
+  足す・取り下げるのは Admin SDK のスクリプト（`scripts/music-admin.js`）だけ。
+- 音声は Storage の `music/{trackId}.m4a`。こちらも読むのは誰でも・クライアントからは書けない（`storage.rules`）。
+  アプリは SDK でバイト列を取る（ダウンロード URL を文書に持たせない）。
+- 一覧のクエリは全件取得（曲は数十件の想定）で、`isActive` と `order` はアプリ側で絞る・並べる。**複合インデックスは要らない**。
+- 文書を消さずに `isActive=false` にする（消すと、その曲を付けた投稿がどの曲だったか分からなくなる）。
+- rules のテスト: `functions/musicRules.emulator.test.js`。
 
 ## dailyPicks / dailyPickLog / dailyPickConfig コレクション（今日のおすすめのそらもよう）⭐️（2026-10-24）
 

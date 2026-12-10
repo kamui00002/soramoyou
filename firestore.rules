@@ -51,6 +51,14 @@ service cloud.firestore {
       return hashtags == null || hashtags.size() <= 30;
     }
 
+    // 投稿に付ける曲の ID（musicTracks のドキュメント ID）の検証 ⭐️
+    // - 曲なしの投稿はキーごと無い（null）。それ以外は、小文字の英数字とハイフンだけの 1〜64 字
+    // - 同じ式を iOS（MusicTrack.isValidID）・Android（MusicTrackId.isValid）・scripts/music-admin.js でも使う
+    function isValidMusicTrackId(value) {
+      return value == null
+             || (value is string && value.matches('[a-z0-9-]{1,64}'));
+    }
+
     // 可視性の検証
     function isValidVisibility(visibility) {
       return visibility in ['public', 'followers', 'private'];
@@ -164,6 +172,7 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'images', 'visibility', 'createdAt'])
              && isValidCaption(data.get('caption', null))
              && isValidHashtags(data.get('hashtags', null))
+             && isValidMusicTrackId(data.get('musicTrackId', null))
              && isValidVisibility(data.visibility)
              && data.images.size() >= 1
              && data.images.size() <= 10;
@@ -391,6 +400,17 @@ service cloud.firestore {
     // 運営・テスト用 UID の除外一覧などを持つので非公開。Functions（Admin SDK）だけが読む
     match /dailyPickConfig/{docId} {
       allow read, write: if false;
+    }
+
+    // ============================================
+    // Music tracks（投稿に付ける曲の一覧） ⭐️
+    // ============================================
+    // - 読むのは誰でも（公開の投稿は未ログインでも見られ、その曲を聴けるようにするため）
+    // - 書くのは管理用スクリプト（scripts/music-admin.js・Admin SDK）だけ。Admin SDK はルールを通らないので、
+    //   クライアントからの書き込みは一律に断ってよい
+    match /musicTracks/{trackId} {
+      allow read: if true;
+      allow write: if false;
     }
 
     // ============================================
