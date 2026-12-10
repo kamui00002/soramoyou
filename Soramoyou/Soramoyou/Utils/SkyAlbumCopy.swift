@@ -35,6 +35,9 @@
 //    すぐに追加・バックグラウンド・閉じていても）を、どの文にも書かない。時機の文は「いつ判定するか」だけを肯定で書く
 //  - 「削除」を書くのは Explanation.explainNoChange の 1 行だけ。要件13.6 が、説明に「アプリは写真を一切削除しない」と
 //    書くことを求めるため（外す周りの文ではないので、要件13.5 の決まりに当たらない）
+//  - タスク17.1 で足したもの（2026-12-10）：Key に 3（オンボーディングの 1 枚の本文・What's New の 1 枚の題と本文）。
+//    読むのは本機能の画面の外（OnboardingView・WhatsNewContent）だが、同じ言葉の決まりとテストに乗せるため、
+//    ここに置いた（置き場は 2026-12-10 に利用者が決めた）
 //  - import は Foundation だけ（SwiftUI を入れない。文言はただの文字列で、画面の部品に頼らない）
 //
 
@@ -245,6 +248,16 @@ enum SkyAlbumCopy {
         case errorDeclined
         /// そのほかの失敗（もう一度試してもらう）
         case errorTryAgain
+
+        // MARK: 新機能の案内（タスク17.1。本機能の画面の外＝OnboardingView・WhatsNewContent から読む）
+
+        /// オンボーディングの 1 枚の本文（2026-12-05 に利用者が承認した案）。
+        /// 題は settingsSectionTitle、印は Symbol.settingsSection をそのまま使う（設定の区画と同じ言葉と印にするため）
+        case onboardingDescription
+        /// What's New の 1 枚の題（2026-12-10 に利用者が承認した案）。写真アプリの言葉は本文が持つ
+        case whatsNewTitle
+        /// What's New の 1 枚の本文（2026-12-10 に利用者が承認した案）
+        case whatsNewDescription
     }
 
     // MARK: - キー（アルバムの名前を含む文）
@@ -424,6 +437,11 @@ enum SkyAlbumCopy {
         case .errorStoreUnreadable: "この端末の判定の記録を読めませんでした。記録を消すと、最初から判定し直せます。「写真」アプリのアルバムと写真は残ります。"
         case .errorDeclined: "確認の表示で取りやめたため、そのままにしています。"
         case .errorTryAgain: "うまくいきませんでした。もう一度お試しください。"
+        // 新機能の案内（改行の位置も承認した案のとおり。言葉の途中で折れないよう、意味の切れ目で改行する）
+        case .onboardingDescription: "iPhoneの空の写真を見つけて\n写真アプリのアルバムに入れます\nプロフィールの設定から始めよう"
+        case .whatsNewTitle: "空の写真を\nアルバムにまとめる"
+        case .whatsNewDescription:
+            "空の写真をこのiPhoneの中で探し\n「写真」アプリのアルバムに入れます\n入れる前に確かめられます\nプロフィールの「設定」から"
         }
     }
 

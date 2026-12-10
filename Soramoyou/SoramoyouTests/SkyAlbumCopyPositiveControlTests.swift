@@ -29,16 +29,18 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         "fullAccessOptionName", "fullAccessOptionLegacyName",
     ]
 
-    /// 写：写真アプリの言葉を含むべき行（19 行）
+    /// 写：写真アプリの言葉を含むべき行（21 行）
     private static let photosAppRows: Set<String> = [
         "settingsSectionTitle", "featureName", "albumNameLabel", "confirmAddButton", "albumMissingTitle",
         "featureSubtitle", "distinction", "disableNote", "eraseConfirmMessage", "conflictMessage", "removeConfirmTitle",
         // タスク13.3
         "limitedReason", "createFailedTitle", "errorStoreUnreadable", "createdButNotRecorded",
         "explainOneAlbum", "explainFullAccess", "confirmAddSummary", "addedSummary",
+        // タスク17.1（2026-12-10 の承認済みの案から写した）
+        "onboardingDescription", "whatsNewDescription",
     ]
 
-    /// ア：「アルバム」を含むべき行（36 行）
+    /// ア：「アルバム」を含むべき行（39 行）
     private static let albumRows: Set<String> = [
         "settingsSectionTitle", "featureName", "reviewTitle", "addedListTitle", "excludedListTitle", "albumNameLabel",
         "dropHint", "confirmAddButton", "conflictTitle", "conflictUseButton", "conflictCreateButton", "removeButton",
@@ -48,6 +50,8 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         "limitedReason", "checkBeforeAddingNote", "rescanAvailableMessage", "retryAddButton", "createFailedTitle",
         "removeFailedTitle", "albumMissingMessage", "errorStoreUnreadable", "createdButNotRecorded",
         "explainOneAlbum", "explainFullAccess", "explainMayBeWrong", "addFailedCount", "confirmAddSummary", "addedSummary",
+        // タスク17.1（2026-12-10 の承認済みの案から写した）
+        "onboardingDescription", "whatsNewTitle", "whatsNewDescription",
     ]
 
     /// 削：削除の語を含んではいけない行（19 行）
@@ -116,7 +120,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 壊した作り
 
-    /// 本物の文（97 行すべて。名前・数・大きさを含む文は入れた後の文）を変えた作り。印と写しはそのまま
+    /// 本物の文（100 行すべて。名前・数・大きさを含む文は入れた後の文）を変えた作り。印と写しはそのまま
     private static func mappingTexts(_ transform: @escaping (String) -> String) -> SkyAlbumCopyRender {
         let real = SkyAlbumCopyRender.real
         var render = real
@@ -171,7 +175,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 禁止語（要件13.2・要件13.3）
 
-    /// 陽性対照：全行に「フォルダ」を足した作りでは、97 行の禁止語と、要の 8 行と、引の 6 行が赤になる
+    /// 陽性対照：全行に「フォルダ」を足した作りでは、100 行の禁止語と、要の 8 行と、引の 6 行が赤になる
     func testTextPositiveControlFolderFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("フォルダ")),
@@ -254,7 +258,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 約束の語（要件13.7・要件10.15・タスク13.3）
 
-    /// 陽性対照：全行に「必ず」を足した作りでは、97 行の約束の語と、要の 8 行と、引の 6 行が赤になる（精度の約束）
+    /// 陽性対照：全行に「必ず」を足した作りでは、100 行の約束の語と、要の 8 行と、引の 6 行が赤になる（精度の約束）
     func testTextPositiveControlPromiseSurelyFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("必ず")),
@@ -359,7 +363,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 写・ア（要件13.1）
 
-    /// 陽性対照：写真アプリの 2 つの書き方を消した作りでは、写の 19 行が赤になる
+    /// 陽性対照：写真アプリの 2 つの書き方を消した作りでは、写の 21 行が赤になる
     /// （差し込む文には写真アプリの語が無いので、引は揃ったまま）
     func testTextPositiveControlPhotosAppRemovedFails() {
         SkyRuleTable.assertFlawCaught(
@@ -369,7 +373,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照：「アルバム」を消した作りでは、アの 36 行と、removeButton の要が赤になる
+    /// 陽性対照：「アルバム」を消した作りでは、アの 39 行と、removeButton の要が赤になる
     /// （差し込む「同じ名前のアルバムがあります」「今あるアルバムを使う」は、ボタンと案内の両方から消えるので、引は揃ったまま）
     func testTextPositiveControlAlbumRemovedFails() {
         SkyRuleTable.assertFlawCaught(
@@ -482,7 +486,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照：全行の文を空にした作りでは、97 行の「文が空」と、含むべき語を当てた行（写・ア・別・残・ラ）と、
+    /// 陽性対照：全行の文を空にした作りでは、100 行の「文が空」と、含むべき語を当てた行（写・ア・別・残・ラ）と、
     /// 要の 8 行と、引の 6 行が赤になる（空の文の確かめが、pauseButton のほかの行でも効いていることを見る・タスク13.3）
     func testTextPositiveControlAllTextsEmptyFails() {
         SkyRuleTable.assertFlawCaught(

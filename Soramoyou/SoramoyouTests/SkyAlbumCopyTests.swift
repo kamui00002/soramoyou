@@ -19,6 +19,7 @@
 //    （キーの名前は、列挙をまたいでも重ならないように付けた）
 //  - タスク13.3 で足したもの：約束の語（全行）・差し込み（引）・説明の 5 項目（文の表とは別の確かめ）・数の表・
 //    大きさの表・写しの表 2 つ（未処理の理由・エラー）
+//  - タスク17.1 で足したもの：文の表の 3 行（オンボーディングの 1 枚の本文・What's New の 1 枚の題と本文）
 //  - 限り：語の部分一致しか見ない（「フォルダを作ると思わせる表現」「取り違えない」「約束に読める」の意味は機械では見られず、
 //    利用者が読んで決める）。半角カナの「ﾌｫﾙﾀﾞ」・英語の folder・📑 は見ない。禁止語の一覧はテスト側の写しで、
 //    お気に入り（FavoritesView）やオンボの文が変わると古くなる。画面が文言の型だけを読むかは、画面がまだ無いので見ていない
@@ -160,7 +161,7 @@ enum SkyAlbumCopyTable {
         }
     }
 
-    // MARK: - 文の表（名前を含まない 78 行）
+    // MARK: - 文の表（名前を含まない 81 行）
 
     static let textRows: [Row<SkyAlbumCopy.Key>] = [
         // 設定画面
@@ -257,6 +258,10 @@ enum SkyAlbumCopyTable {
         Row(.errorStoreUnreadable, [.photosApp, .album, .remains]),
         Row(.errorDeclined, [.noDeletion]),
         Row(.errorTryAgain, [.noDeletion]),
+        // 新機能の案内（タスク17.1）。項目は 2026-12-10 の承認済みの案から写した（題は「アルバム」だけ。写真アプリの言葉は本文が持つ）
+        Row(.onboardingDescription, [.photosApp, .album]),
+        Row(.whatsNewTitle, [.album]),
+        Row(.whatsNewDescription, [.photosApp, .album]),
     ]
 
     // MARK: - 文の表（名前を含む 7 行）
@@ -315,7 +320,7 @@ enum SkyAlbumCopyTable {
 
     // MARK: - 行の名前（表の順）
 
-    /// 文の表の行の名前（名前を含まない 78 行・名前を含む 7 行・説明 6 行・数 3 行・数と名前 2 行・大きさ 1 行の順。97 行）
+    /// 文の表の行の名前（名前を含まない 81 行・名前を含む 7 行・説明 6 行・数 3 行・数と名前 2 行・大きさ 1 行の順。100 行）
     static var textLabels: [String] {
         var labels = textRows.map(\.label)
         labels += albumRows.map(\.label)
@@ -781,7 +786,7 @@ enum SkyAlbumCopyTable {
 // MARK: - 本物の確かめ
 
 final class SkyAlbumCopyTests: XCTestCase {
-    /// 文の 97 行が、行ごとの項目（禁止語なし・約束の語なし・区・空でない・写・ア・別・削・残・ラ・要・引）を守る
+    /// 文の 100 行が、行ごとの項目（禁止語なし・約束の語なし・区・空でない・写・ア・別・削・残・ラ・要・引）を守る
     /// （要件13.1〜13.5・要件13.7・要件10.15）
     func testTextsHoldTheirChecks() {
         XCTAssertEqual(SkyAlbumCopyTable.textProblems(.real), [])
