@@ -11,6 +11,9 @@ import UIKit
 struct MainTabView: View {
     @State private var selectedTab: Tab = .home
     @Namespace private var tabAnimation
+    /// 投稿タブへ移ったあとに開くもの（空カメラ・写真の選択）⭐️
+    /// ホームの「最初の1枚」カードのボタンで入れ、PostView が表示されたときに 1 回だけ取り出して下ろす
+    @State private var pendingPostEntry: PostEntryAction?
 
     // What's New（新機能紹介）の表示制御
     @AppStorage(WhatsNewContent.onboardingCompletedKey) private var hasCompletedOnboarding = false
@@ -85,11 +88,18 @@ struct MainTabView: View {
             Group {
                 switch selectedTab {
                 case .home:
-                    HomeView()
+                    // 「最初の1枚」カードのボタン → 開くものを預けてから投稿タブへ移す ⭐️
+                    // （預けるのが先。タブの切り替えで PostView が作られた時点で取り出せるように）
+                    HomeView(onStartFirstPost: { action in
+                        pendingPostEntry = action
+                        withAnimation(DesignTokens.Animation.bouncySpring) {
+                            selectedTab = .post
+                        }
+                    })
                 case .gallery:
                     GalleryView()
                 case .post:
-                    PostView()
+                    PostView(entryAction: $pendingPostEntry)
                 case .search:
                     SearchView()
                 case .profile:

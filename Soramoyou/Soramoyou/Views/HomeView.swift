@@ -16,6 +16,13 @@ struct HomeView: View {
     @StateObject private var onThisDayViewModel = OnThisDayViewModel()
     /// 今日のおすすめのそらもよう用 VM（読み込みはこの HomeView が担う）⭐️
     @StateObject private var dailyPickViewModel = DailyPickViewModel()
+    /// 「最初の1枚」カード用 VM（まだ投稿していない人を投稿へ案内する）⭐️
+    @StateObject private var firstPostCardViewModel = FirstPostCardViewModel()
+    /// 「最初の1枚」カードのボタンが押されたときに、投稿タブへ移して空カメラ・写真の選択を開く口 ⭐️
+    ///
+    /// ログイン済みのタブ（MainTabView）だけが渡す。ゲストのタブ（GuestTabView）は渡さない（nil）ので、
+    /// ゲストにはカードが出ない（要件 3-1「ゲストには出さない」。ログインの有無の判定と二重の守り）。
+    private let onStartFirstPost: ((PostEntryAction) -> Void)?
     @EnvironmentObject private var likeManager: LikeManager
     @EnvironmentObject private var favoriteManager: FavoriteManager
     @State private var selectedPost: Post?
@@ -70,6 +77,17 @@ struct HomeView: View {
     /// めくっている途中で隣のページを描くときも、そのページ自身の VM の状態が出る。
     private func feedViewModel(for segment: HomeFeedSegment) -> HomeViewModel {
         segment == .forYou ? forYouViewModel : viewModel
+    }
+
+    /// - Parameter onStartFirstPost: 「最初の1枚」カードから投稿タブへ移す口（ゲストのタブでは渡さない）
+    init(onStartFirstPost: ((PostEntryAction) -> Void)? = nil) {
+        self.onStartFirstPost = onStartFirstPost
+    }
+
+    /// 「最初の1枚」カードの判定に渡す uid ⭐️
+    /// 投稿タブへ移す口が無い（ゲストのタブ）ときは、ログインしていても nil（＝出さない）
+    private var firstPostCardUserId: String? {
+        onStartFirstPost == nil ? nil : viewModel.currentUserId
     }
 
     var body: some View {
@@ -153,6 +171,11 @@ struct HomeView: View {
                 Task {
                     await dailyPickViewModel.load(viewerId: viewModel.currentUserId)
                 }
+                // 「最初の1枚」カードを出すか決める ⭐️
+                // タブを切り替えるたびにホームは作り直されるので、投稿を終えて戻ってきたときもここで決め直す
+                Task {
+                    await firstPostCardViewModel.refresh(userId: firstPostCardUserId)
+                }
             }
             .onChange(of: selectedSegment) { newSegment in
                 // 切り替わった手ごたえ ⭐️ PR-H
@@ -185,6 +208,10 @@ struct HomeView: View {
                 if newPhase == .active {
                     Task {
                         await dailyPickViewModel.load(viewerId: viewModel.currentUserId)
+                    }
+                    // 日をまたいで開いたままでも「昨日閉じた → 今日また出す」を効かせる ⭐️
+                    Task {
+                        await firstPostCardViewModel.refresh(userId: firstPostCardUserId)
                     }
                 }
             }
@@ -385,6 +412,29 @@ struct HomeView: View {
                 // ストリークチップ・On This Day は「すべて」セグメントのみ表示 ⭐️ PR-7
                 // （あなた向けは「フォロー由来の投稿だけが流れる場所」として純度を保つ）
                 if segment == .all {
+                    // 「最初の1枚」カード — ログイン済みで投稿 0 枚の人にだけ、一番上に出す ⭐️
+                    // （今日のおすすめより上。出す・出さないは FirstPostCardViewModel が決める。
+                    //   「あなた向け」はフォロー由来の投稿だけが流れる場所なので出さない）
+                    if firstPostCardViewModel.isVisible, let onStartFirstPost {
+                        FirstPostCardView(
+                            onAction: { action in
+                                let impact = UIImpactFeedbackGenerator(style: .light)
+                                impact.impactOccurred()
+                                firstPostCardViewModel.recordTapped(action)
+                                onStartFirstPost(action)
+                            },
+                            onDismiss: {
+                                withAnimation(Motion.animation(DesignTokens.Animation.smoothSpring, reduceMotion: reduceMotion)) {
+                                    firstPostCardViewModel.dismiss()
+                                }
+                            }
+                        )
+                        .transition(.opacity)
+                        .onAppear {
+                            firstPostCardViewModel.noteShown()
+                        }
+                    }
+
                     // ストリークチップ（🔥◯日連続）— 継続中のみ表示、タップで図鑑へ ⭐️
                     SkyStreakChipView(streak: onThisDayViewModel.streak) {
                         LoggingService.shared.logEvent("streak_chip_tapped", parameters: [

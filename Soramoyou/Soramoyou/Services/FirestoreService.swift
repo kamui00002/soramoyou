@@ -721,6 +721,25 @@ class FirestoreService: FirestoreServiceProtocol {
         }
     }
 
+    /// 自分の投稿の数を count() 集計で数える（読むだけ。users・publicProfiles には書かない）⭐️
+    ///
+    /// ホームの「最初の1枚」カードが、`users/{uid}.postsCount` が 0 のときに本当に 0 枚かを確かめるのに使う。
+    /// postsCount は投稿のたびに数え直しているが、数え直しに失敗しても投稿そのものは成功扱いになる
+    /// （recountPostsCountLogged）ため、投稿済みなのに 0 のまま残ることがある。
+    /// 等値フィルタだけなので複合インデックスは不要。Security Rules も recountPostsCount と同じ枝（isOwner）で通る。
+    /// - Parameter userId: 数える利用者の uid
+    /// - Returns: 投稿の数（非公開・フォロワー限定を含む）
+    func countPosts(userId: String) async throws -> Int {
+        do {
+            let snapshot = try await postsCollection
+                .whereField("userId", isEqualTo: userId)
+                .count.getAggregation(source: .server)
+            return snapshot.count.intValue
+        } catch {
+            throw FirestoreServiceError.fetchFailed(error)
+        }
+    }
+
     /// 投稿の作成・更新・削除のついでに数え直す。
     /// 投稿そのものは成功しているので、数え直しの失敗で呼び出し元を失敗扱いにはしない
     /// （次にプロフィールを開いたときに再度数え直される）。ただし必ずログに残す。
