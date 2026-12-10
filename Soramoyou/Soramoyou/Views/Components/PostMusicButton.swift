@@ -182,17 +182,19 @@ final class PostMusicButtonModel: ObservableObject {
 
     /// - Parameters:
     ///   - catalog: 曲の情報を引き、音声を端末に用意する部品
-    ///   - player: 曲を鳴らす部品（アプリ全体で 1 つ。曲を選ぶシートの試聴と同じもの）
+    ///   - player: 曲を鳴らす部品（アプリ全体で 1 つ。曲を選ぶシートの試聴と同じもの）。省くと `MusicPlayer.shared`
     ///   - logEvent: 解析イベントの送り口（名前と項目）
     init(
         catalog: any MusicCatalogServiceProtocol = MusicCatalogService(),
-        player: MusicPlayer = .shared,
+        // 引数の初期値の式は MainActor の外で評価されるため、そこでは `.shared` を読めない（Swift 6 では誤り）。
+        // nil を受けて、MainActor の中の init 本体で選ぶ（DailyPickViewModel の sessionLog と同じ形）
+        player: MusicPlayer? = nil,
         logEvent: @escaping (String, [String: Any]) -> Void = { name, parameters in
             LoggingService.shared.logEvent(name, parameters: parameters)
         }
     ) {
         self.catalog = catalog
-        self.player = player
+        self.player = player ?? .shared
         self.logEvent = logEvent
     }
 
