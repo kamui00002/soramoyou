@@ -39,6 +39,8 @@ struct GalleryDetailView: View {
     @State private var selectedTag: String?
     /// おすすめの空の追加 / 外すの結果（non-nil でアラートを出す）⭐️
     @State private var recommendationOutcome: RecommendationManager.Outcome?
+    /// 「このレシピで編集」の編集画面（全面）を出しているか。曲を止めるのに使う ⭐️ docs/design-music.md §3.8
+    @State private var isRecipeEditorShown = false
 
     private let downloadService: ImageDownloadServiceProtocol = ImageDownloadService.shared
 
@@ -96,7 +98,10 @@ struct GalleryDetailView: View {
                 // attachedRecipe 付き投稿（v1.7.0 以降）でのみ表示。
                 // 中立レシピ・未ログイン時の非表示ゲートはコンポーネント内部で行う。
                 if let recipe = post.attachedRecipe {
-                    UseRecipeButton(recipe: recipe, postId: post.id)
+                    // 編集画面を出したら曲を止めるため、出した・閉じたを受け取る
+                    UseRecipeButton(recipe: recipe, postId: post.id) { shown in
+                        isRecipeEditorShown = shown
+                    }
                 }
 
                 // 外部アプリ（写真App等）の編集情報・撮影特性表示 ⭐️ Issue #4
@@ -110,8 +115,21 @@ struct GalleryDetailView: View {
                 // 空の種類・時間帯・色温度
                 skyInfoSection
 
-                // 統計情報
-                statsSection
+                // ⚠️ この VStack の中身はもう 10 個ある（iOS 16 では 1 つの並びに 10 個まで）。
+                //    曲のボタンを足すために、統計情報と 2 つを Group でまとめる（Group は並びの中でほどけるので見た目は同じ）
+                Group {
+                    // 曲を聴くボタン（曲つきの投稿だけ・いいねの行のすぐ上）⭐️ 設計は docs/design-music.md §3.8
+                    // 押したときだけ鳴る。曲が無い・取り下げ済みの投稿では何も描かない
+                    // タグ詳細・再編集・レシピの編集画面を全面で重ねたら止める（全面で重ねても onDisappear は呼ばれないため、ここで教える）
+                    PostMusicButton(
+                        musicTrackId: post.musicTrackId,
+                        isOwnPost: viewModel.isOwnPost(post),
+                        isCovered: selectedTag != nil || editLaunch != nil || isRecipeEditorShown
+                    )
+
+                    // 統計情報
+                    statsSection
+                }
 
                 // コメントセクション
                 CommentSection(
