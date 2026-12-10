@@ -53,6 +53,9 @@ private struct PostMusicButtonContent: View {
 
     @StateObject private var model = PostMusicButtonModel()
     @ObservedObject private var player = MusicPlayer.shared
+    /// 右端の印（▶・くるくる・❚❚）の枠の一辺。ボタンの文字（.subheadline）に合わせて伸び縮みさせる。
+    /// 固定の 18pt だと、文字を大きくしたときに記号だけ枠からはみ出すため。既定の文字の大きさでは 18pt のまま
+    @ScaledMetric(relativeTo: .subheadline) private var stateIconSide: CGFloat = 18
 
     private static let failureMessage = "曲を読み込めませんでした。通信環境を確認してください"
 
@@ -141,7 +144,7 @@ private struct PostMusicButtonContent: View {
                 Image(systemName: "play.fill")
             }
         }
-        .frame(width: 18, height: 18)
+        .frame(width: stateIconSide, height: stateIconSide)
     }
 }
 

@@ -86,6 +86,17 @@ final class PostMusicButtonTests: XCTestCase {
         events.filter { $0.name == "music_played" }.map(\.parameters)
     }
 
+    /// ボタンを押して、音声の用意を頼むところまで進める（MusicPlayerTests の press と同じ形）。
+    /// `catalog.holdsAudio` が true なら、`catalog.finishAudio` を呼ぶまで用意は終わらない
+    private func pressUntilAudioRequested(_ model: PostMusicButtonModel) async -> Task<Void, Never> {
+        let requestCount = catalog.audioRequestCount
+        let task = Task { await model.toggle(isOwnPost: false) }
+        while catalog.audioRequestCount == requestCount {
+            await Task.yield()
+        }
+        return task
+    }
+
     // MARK: - 出す・出さない
 
     /// 公開中の曲が引けたら、その曲のボタンを出すこと。引くだけでは鳴らさず、何も送らないこと
@@ -165,6 +176,40 @@ final class PostMusicButtonTests: XCTestCase {
         XCTAssertEqual(catalog.audioRequestCount, 1, "止めるときは音声を用意し直さない")
     }
 
+    /// 音声を用意している途中（くるくる）にもう一度押すと止まり、`music_played` は増えないこと。
+    /// 後から用意ができても鳴らないこと
+    func testPressAgainWhileLoadingStopsWithoutSending() async throws {
+        let model = try await loadedModel(track("sora-001"))
+        catalog.holdsAudio = true
+        let firstPress = await pressUntilAudioRequested(model)
+        XCTAssertEqual(player.state, .loading(trackId: "sora-001"), "前提: 用意している途中")
+
+        await model.toggle(isOwnPost: false)
+
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertEqual(playedEvents.count, 1, "用意している途中に押して止めるときは送らない")
+        // 待たせた用意は必ず返して、1 回目の押しを終わらせる（返さないと、その処理が終わらないまま残る）
+        catalog.finishAudio(.success(URL(fileURLWithPath: "/music/sora-001.m4a")))
+        await firstPress.value
+        XCTAssertEqual(player.state, .idle, "止めた後に用意ができても鳴らない")
+        XCTAssertTrue(audioPlayers.isEmpty)
+    }
+
+    /// 音声を用意できなかったとき、`music_played` の後に `music_play_failed` が 1 回ずつ送られ、
+    /// ボタンが失敗の見た目（▶ と、下に失敗の文）になること
+    func testAudioFailureSendsPlayedThenFailed() async throws {
+        let track = try track("sora-001")
+        let model = await loadedModel(track)
+        catalog.audioError = FakeAudioError()
+
+        await model.toggle(isOwnPost: false)
+
+        // 順も見る: `music_played` は押したとき（鳴らし始める前）に送る
+        XCTAssertEqual(events.map(\.name), ["music_played", "music_play_failed"])
+        XCTAssertEqual(PostMusicButtonModel.display(for: track, playerState: player.state), .failed)
+        XCTAssertTrue(audioPlayers.isEmpty)
+    }
+
     /// 最後まで流れて止まっても `music_played` は増えず、もう一度押すと、また 1 回送られること
     func testFinishingDoesNotSendAndPressingAgainSendsAgain() async throws {
         let model = try await loadedModel(track("sora-001"))
@@ -232,6 +277,25 @@ final class PostMusicButtonTests: XCTestCase {
         XCTAssertEqual(playedEvents.count, 1, "止めるときは送らない")
     }
 
+    /// 音声を用意している途中（くるくる）に画面を離れても止まり、後から用意ができても鳴らないこと
+    /// （押してすぐ詳細を閉じた・タグ詳細を開いた、とき、閉じた後に鳴り出さない）
+    func testStopIfActiveWhileLoadingNeverPlays() async throws {
+        let model = try await loadedModel(track("sora-001"))
+        catalog.holdsAudio = true
+        let press = await pressUntilAudioRequested(model)
+        XCTAssertEqual(player.state, .loading(trackId: "sora-001"), "前提: 用意している途中")
+
+        model.stopIfActive()
+
+        XCTAssertEqual(player.state, .idle)
+        // 待たせた用意は必ず返して、押した処理を終わらせる
+        catalog.finishAudio(.success(URL(fileURLWithPath: "/music/sora-001.m4a")))
+        await press.value
+        XCTAssertEqual(player.state, .idle, "止めた後に用意ができても鳴らない")
+        XCTAssertTrue(audioPlayers.isEmpty)
+        XCTAssertEqual(playedEvents.count, 1, "止めるときは送らない")
+    }
+
     /// 画面を離れても、別の画面で鳴らし始めた曲は止めないこと
     func testStopIfActiveLeavesAnotherTrack() async throws {
         let model = try await loadedModel(track("sora-001"))
@@ -295,16 +359,28 @@ final class PostMusicButtonTests: XCTestCase {
 
 private struct FakeLookupError: Error {}
 
-/// 決めた曲を返すだけの一覧の部品。音声はすぐに用意できたことにする
+private struct FakeAudioError: Error {}
+
+/// 決めた曲を返すだけの一覧の部品。音声はふだんすぐに用意できたことにする
+///
+/// `holdsAudio` を true にすると、音声の用意を試験が `finishAudio` で合図するまで待たせる（「用意している途中」を作るため）。
+/// 待たせる置き場を、試験とボタンの両方から触るので、メインの上だけで動かす（MusicPlayerTests の ManualMusicCatalog と同じ）
+@MainActor
 private final class FakePostMusicCatalog: MusicCatalogServiceProtocol {
     /// ID から引ける曲（無い ID は nil＝取り下げ済み）
     var tracks: [String: MusicTrack] = [:]
     /// 曲を引くときに返す失敗（nil なら失敗しない）
     var lookupError: Error?
+    /// 音声を用意するときに返す失敗（nil なら失敗しない）
+    var audioError: Error?
+    /// true なら、音声の用意を `finishAudio` まで待たせる
+    var holdsAudio = false
     /// 引かれた ID（引かれた順）
     private(set) var lookedUpIds: [String] = []
     /// 音声の用意を頼まれた回数
     private(set) var audioRequestCount = 0
+    /// 待たせている音声の用意（頼まれた順）
+    private var waitingAudio: [CheckedContinuation<URL, Error>] = []
 
     func track(id: String) async throws -> MusicTrack? {
         lookedUpIds.append(id)
@@ -313,8 +389,25 @@ private final class FakePostMusicCatalog: MusicCatalogServiceProtocol {
     }
 
     func localAudioURL(for track: MusicTrack) async throws -> URL {
-        audioRequestCount += 1
-        return URL(fileURLWithPath: "/music/\(track.id).m4a")
+        if let audioError {
+            audioRequestCount += 1
+            throw audioError
+        }
+        guard holdsAudio else {
+            audioRequestCount += 1
+            return URL(fileURLWithPath: "/music/\(track.id).m4a")
+        }
+        // 回数を進めるのと、待つ置き場に入れるのを、同じ区切り（途中で他の処理が割り込まない所）で行う。
+        // 試験は回数が進んだのを見てから `finishAudio` を呼ぶので、そのときには必ず置き場に入っている
+        return try await withCheckedThrowingContinuation {
+            waitingAudio.append($0)
+            audioRequestCount += 1
+        }
+    }
+
+    /// 待たせている音声の用意のうち、いちばん前の分に結果を返す
+    func finishAudio(_ result: Result<URL, Error>) {
+        waitingAudio.removeFirst().resume(with: result)
     }
 
     func selectableTracks(matching _: Mood?) async throws -> [MusicTrack] {
