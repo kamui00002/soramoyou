@@ -2,6 +2,7 @@
 package com.yoshidometoru.soramoyou.feature.root
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -456,7 +457,13 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 // ⚠️ ON_STOP だけを見ると、別の画面へ進んだときに、詳細が合成から外れて見張りが外れた後に ON_STOP が来て受け取れないことがある。
                 //    止まった時と、合成から外れた時の両方で止める（onStopOrDispose）。届く順番に頼らない。
                 // 詳細を閉じたときは ViewModel が捨てられても止まる。戻ってきても自動では鳴らし直さない（iOS と同じ）
-                LifecycleStartEffect(viewModel) { onStopOrDispose { viewModel.stopMusic() } }
+                // ⚠️ 回転・ダークモードの切り替え（構成の変更）では、画面を作り直すだけで、詳細は見えたまま（ViewModel も残る）。
+                //    このときは止めない（iOS は回しても止まらない）。裏に回っている間の作り直しは、先に構成の変更でない ON_STOP が
+                //    来るので、そこで止まる（Activity の説明：作り直しのときだけ isChangingConfigurations が true になる）
+                val activity = LocalActivity.current
+                LifecycleStartEffect(viewModel) {
+                    onStopOrDispose { if (activity?.isChangingConfigurations != true) viewModel.stopMusic() }
+                }
                 val authors by viewModel.authors.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
                 val liked by viewModel.liked.collectAsStateWithLifecycle()

@@ -44,6 +44,8 @@ interface MusicTrackRepository {
  * @param storage Storage からバイト列を読む口。
  * @param cacheDirectory 音声の保存先のフォルダ（無ければ作る）。
  * @param io ファイルの読み書きを行うディスパッチャ（本番は Dispatchers.IO）。
+ * @param reportUnreadable 曲の文書を読めなかった（読ませてもらえない・通信の失敗など。無い曲は除く）ときに、そのパスと失敗の種類を残す
+ *   （本番は Logcat の警告。iOS も引けなかった原因を print で残す：PostMusicButton.swift の load）。
  * @param reportBroken 壊れた曲の文書を飛ばしたときに、そのパスを残す（本番は Logcat の警告。分析のイベントは iOS と同じ 2 つに閉じているため送らない）。
  */
 internal class DefaultMusicTrackRepository(
@@ -51,6 +53,7 @@ internal class DefaultMusicTrackRepository(
     private val storage: StorageReadClient,
     private val cacheDirectory: File,
     private val io: CoroutineDispatcher,
+    private val reportUnreadable: (path: String, error: AppError) -> Unit,
     private val reportBroken: (path: String) -> Unit,
 ) : MusicTrackRepository {
 
@@ -60,9 +63,19 @@ internal class DefaultMusicTrackRepository(
         val ref = DocRef.musicTrack(trackId)
         return when (val result = reader.get(ref)) {
             is AppResult.Err -> when (result.error) {
-                // 無い・読ませてもらえない曲は、曲なしの投稿として扱う（エラーは出さない）
-                AppError.NotFound, AppError.PermissionDenied -> AppResult.Ok(null)
-                else -> result
+                // 無い曲は、取り下げと同じふつうの状態。曲なしの投稿として扱い、記録もしない（iOS も無い曲は nil で、print しない）
+                AppError.NotFound -> AppResult.Ok(null)
+                // 読ませてもらえない曲も、曲なしの投稿として扱う（エラーは出さない）。ただし本番の rules が古いままなどの原因を
+                // 後から追えるよう、どの文書で何の失敗かを残す
+                AppError.PermissionDenied -> {
+                    reportUnreadable(ref.path, result.error)
+                    AppResult.Ok(null)
+                }
+                // 通信の失敗などはそのまま返す（画面は曲のボタンを出さない）。原因はここで残す
+                else -> {
+                    reportUnreadable(ref.path, result.error)
+                    result
+                }
             }
             is AppResult.Ok -> {
                 val raw = result.value ?: return AppResult.Ok(null)
@@ -102,14 +115,18 @@ internal class DefaultMusicTrackRepository(
 
     /**
      * [bytes] を、いったん同じフォルダの一時ファイルに書いてから [file] の名前に置き換える（途中で落ちても、半端なファイルが
-     * [file] の名前で残らない。iOS の `.atomic` と同じ狙い）。大きさの違う古いファイルがあれば、置き換えの前に消す。
+     * [file] の名前で残らない。iOS の `.atomic` と同じ狙い）。大きさの違う古いファイルがあっても、置き換えで上書きする
+     * （同じフォルダの中の名前の置き換えは、置き換え先が既にあっても上書きする）。
      */
     private fun save(bytes: ByteArray, file: File) {
-        if (!cacheDirectory.isDirectory && !cacheDirectory.mkdirs()) throw IOException("音声の保存先のフォルダを作れない")
-        val temp = File.createTempFile(file.nameWithoutExtension, ".part", cacheDirectory)
+        // mkdirs は、同時に別の処理がフォルダを作ったときも false を返すので、結果でなく「フォルダになっているか」で確かめる
+        cacheDirectory.mkdirs()
+        if (!cacheDirectory.isDirectory) throw IOException("音声の保存先のフォルダを作れない")
+        // ⚠️ createTempFile は接頭辞が 3 字未満だと例外を投げる。曲の ID は 1 字もありうる（[a-z0-9-]{1,64}）ので、
+        //    決まった言葉を前に付けて 3 字以上にする
+        val temp = File.createTempFile("music-${file.nameWithoutExtension}-", ".part", cacheDirectory)
         try {
             temp.writeBytes(bytes)
-            if (file.exists() && !file.delete()) throw IOException("古い音声を消せない")
             if (!temp.renameTo(file)) throw IOException("音声の名前を置き換えられない")
         } finally {
             // 置き換えに成功していれば一時ファイルはもう無い。失敗したときだけ残りを消す

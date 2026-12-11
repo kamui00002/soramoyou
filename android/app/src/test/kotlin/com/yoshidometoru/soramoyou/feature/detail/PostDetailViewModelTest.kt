@@ -509,6 +509,26 @@ class PostDetailViewModelTest {
     }
 
     @Test
+    fun `押す・止める・押すと続いたとき、先の押下の用意が後から届いても鳴らさず、押し直した分だけ鳴らす`() {
+        val vm = loadedWithMusic()
+        vm.onToggleMusic() // 1 回目の押下（用意を始める）
+        vm.onToggleMusic() // 止める
+        vm.onToggleMusic() // 押し直す（2 本目の用意を始める）
+        assertEquals(MusicUiState.Loading("あさやけ"), vm.music.value)
+        assertEquals(2, music.audioPending.size)
+
+        // 1 回目の用意が先に届いても、押し直した分を待っている間は鳴らさない（状態が「用意中」でも、古い押下の結果は捨てる）
+        music.audioPending[0].complete(AppResult.Ok(audio))
+        assertEquals(MusicUiState.Loading("あさやけ"), vm.music.value)
+        assertEquals(emptyList(), player.played)
+
+        // 押し直した分の用意が届いたら、1 回だけ鳴らす
+        music.audioPending[1].complete(AppResult.Ok(audio))
+        assertEquals(MusicUiState.Playing("あさやけ"), vm.music.value)
+        assertEquals(1, player.played.size)
+    }
+
+    @Test
     fun `画面が見えなくなったら止まる（鳴っている間も、用意している間も）`() {
         // 鳴っている間：アプリが裏に回った・投稿者のプロフィールへ進んだ（画面が stopMusic を呼ぶ）
         val playing = loadedWithMusic()

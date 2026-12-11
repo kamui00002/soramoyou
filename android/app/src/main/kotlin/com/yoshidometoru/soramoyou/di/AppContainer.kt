@@ -570,7 +570,8 @@ class AppContainer(context: Context) {
 
     /**
      * 投稿に付いた曲の読み取りと、音声の端末への保存（cacheDir/music）。音声は誰でも聴ける公開の曲で、ログインしている人のデータでは
-     * ないので、SessionManager に登録しない（ログアウトで消さない）。壊れた曲の文書は、パスだけを Logcat の警告に出す。
+     * ないので、SessionManager に登録しない（ログアウトで消さない）。読めなかった曲の文書はパスと失敗の種類を、壊れた曲の文書は
+     * パスだけを Logcat の警告に出す（失敗の種類は、読み取りの入口が例外の型名までに絞っている）。
      */
     val musicTrackRepository: com.yoshidometoru.soramoyou.data.repository.MusicTrackRepository =
         com.yoshidometoru.soramoyou.data.repository.DefaultMusicTrackRepository(
@@ -578,6 +579,7 @@ class AppContainer(context: Context) {
             storage = storageReadClient,
             cacheDirectory = java.io.File(appContext.cacheDir, "music"),
             io = kotlinx.coroutines.Dispatchers.IO,
+            reportUnreadable = { path, error -> Log.w(LOG_TAG, "曲の文書を読めない: $path error=$error") },
             reportBroken = { path -> Log.w(LOG_TAG, "曲の文書を読めないので飛ばした: $path") },
         )
 

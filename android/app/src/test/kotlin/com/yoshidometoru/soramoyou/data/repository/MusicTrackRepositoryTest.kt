@@ -15,7 +15,6 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -56,9 +55,16 @@ class MusicTrackRepositoryTest {
         documents: Map<String, AppResult<RawDocument?>> = emptyMap(),
         storage: StorageReadClient = FakeStorageReadClient { error("通信しないはず") },
         broken: MutableList<String> = mutableListOf(),
+        unreadable: MutableList<Pair<String, AppError>> = mutableListOf(),
     ): Pair<DefaultMusicTrackRepository, FakeFirestoreReader> {
         val reader = FakeFirestoreReader(documents = documents)
-        return DefaultMusicTrackRepository(reader, storage, cacheDirectory, Dispatchers.Unconfined) { broken += it } to reader
+        return DefaultMusicTrackRepository(
+            reader,
+            storage,
+            cacheDirectory,
+            Dispatchers.Unconfined,
+            { path, error -> unreadable += path to error },
+        ) { broken += it } to reader
     }
 
     private val track = MusicTrackView(trackId = "sora-001", title = "あさやけ", storagePath = "music/sora-001.m4a", bytes = 4L, isActive = true)
@@ -94,6 +100,28 @@ class MusicTrackRepositoryTest {
         assertEquals(AppResult.Ok(null), repo.track("denied"))
         assertEquals(AppResult.Ok(null), repo.track("missing"))
         assertEquals(AppResult.Err(AppError.Network), repo.track("offline"))
+    }
+
+    @Test
+    fun `読めなかった曲の文書はパスと失敗の種類を残し、無い曲は残さない`() = runBlocking {
+        // 読ませてもらえない（本番の rules が古い）・通信の失敗は、曲のボタンが出ない原因を後から追えるよう残す（iOS も print で残す）。
+        // 無い曲は取り下げと同じふつうの状態なので残さない（iOS も無い曲は nil で、print しない）
+        val unreadable = mutableListOf<Pair<String, AppError>>()
+        val (repo, _) = repository(
+            mapOf(
+                "musicTracks/denied" to AppResult.Err(AppError.PermissionDenied),
+                "musicTracks/missing" to AppResult.Err(AppError.NotFound),
+                "musicTracks/offline" to AppResult.Err(AppError.Network),
+            ),
+            unreadable = unreadable,
+        )
+        repo.track("denied")
+        repo.track("missing")
+        repo.track("offline")
+        assertEquals(
+            listOf("musicTracks/denied" to AppError.PermissionDenied, "musicTracks/offline" to AppError.Network),
+            unreadable,
+        )
     }
 
     @Test
@@ -137,6 +165,20 @@ class MusicTrackRepositoryTest {
         assertEquals(listOf("music/sora-001.m4a" to 5L * 1024 * 1024), storage.calls)
         // 一時ファイルを残さない
         assertEquals(listOf("sora-001.m4a"), cacheDirectory.list()?.toList())
+    }
+
+    @Test
+    fun `1字や2字の短いIDの曲も保存でき、2回目は通信しない`() = runBlocking {
+        // ID の形（[a-z0-9-]{1,64}）と管理用スクリプトは 1 字の ID も通す。一時ファイルの名前の付け方で落ちないこと
+        listOf("a", "ab").forEach { id ->
+            val short = track.copy(trackId = id, storagePath = "music/$id.m4a")
+            val storage = FakeStorageReadClient { byteArrayOf(1, 2, 3, 4) }
+            val (repo, _) = repository(storage = storage)
+
+            assertEquals(AppResult.Ok(File(cacheDirectory, "$id.m4a")), repo.localAudioFile(short), "ID: $id")
+            assertEquals(AppResult.Ok(File(cacheDirectory, "$id.m4a")), repo.localAudioFile(short), "ID: $id")
+            assertEquals(1, storage.calls.size, "ID: $id")
+        }
     }
 
     @Test
@@ -201,9 +243,11 @@ class MusicTrackRepositoryTest {
 
     @Test
     fun `IDの形が違う曲は、ファイルの名前にせずに失敗として返す`() = runBlocking {
-        val (repo, _) = repository()
+        // 確かめが抜けたら保存まで進むよう、読み口は正しい大きさの音声を返す（通信の失敗で止まって、確かめが空振りにならないように）
+        val (repo, _) = repository(storage = FakeStorageReadClient { byteArrayOf(1, 2, 3, 4) })
         val result = repo.localAudioFile(track.copy(trackId = "../escape"))
+        // 保存先のフォルダ（root/music）の 1 つ上に、ファイルができていない
+        assertFalse(File(root, "escape.m4a").exists())
         assertEquals(AppResult.Err(AppError.Unknown("MusicAudio.invalidTrackId")), result)
-        assertNull(root.parentFile?.listFiles()?.firstOrNull { it.name == "escape.m4a" })
     }
 }

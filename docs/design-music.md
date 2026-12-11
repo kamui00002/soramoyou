@@ -388,7 +388,7 @@ final class MusicPlayer: ObservableObject {
 | `data/model/MusicTrackView.kt`（新規） | `data class MusicTrackView(trackId, title, storagePath, bytes: Long, isActive: Boolean)` と `object MusicTrackId { fun isValid(raw: String): Boolean }`（`[a-z0-9-]{1,64}`） |
 | `data/remote/read/StorageReadClient.kt`（新規） | `internal interface StorageReadClient { suspend fun getBytes(path: String, maxBytes: Long): ByteArray }` と Firebase の実装。**`FirebaseStorage` のインスタンスは `di/AppContainer.kt` からだけ取る**（`FirebaseInstanceCreationSiteTest` が見ている） |
 | `data/repository/MusicTrackRepository.kt`（新規） | 下の interface |
-| `platform/MusicPlayer.kt`（新規） | `MediaPlayer` を包む。`play(file, onCompleted)`・`stop()`。音声フォーカスを取って、止まったら手放す |
+| `platform/MusicPlayer.kt`（新規） | `MediaPlayer` を包む。`play(file, onStopped)`・`stop()`。`onStopped` は、最後まで流れた・音声フォーカスを失った・別の曲に替えた・`stop()` で止めた、のどれでも呼ぶ。音声フォーカスを取って、止まったら手放す |
 | `platform/AnalyticsFacade.kt` | `EventName.MUSIC_PLAYED`（`"music_played"`）を足し、`entries` にも足す |
 | `feature/detail/PostDetailViewModel.kt` | 曲の状態と `onToggleMusic()` を足す。`onCleared()` で止める |
 | `feature/detail/PostDetailScreen.kt` | `PostDetail` の中、`LikeButton`（L269-274）の上に `MusicButton` を足す。引数に `music: MusicUiState` と `onToggleMusic` を足す |

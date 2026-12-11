@@ -145,6 +145,9 @@ fun detailDateText(instant: Instant, zone: ZoneId): String = DETAIL_DATE_FORMAT.
  * - 他人の投稿を表示できたときだけ、通報とブロックの操作を出す（[moderationActions]・[moderation]。要件 11.1・11.7。判定は
  *   moderationActionsFor の 1 か所で、フィードと同じ）。ブロックできたら投稿者を知らせ（下に残っているフィードが除く）、
  *   [ModerationUiState.blockedAuthor] で詳細を閉じる合図を出す（iOS の dismiss()：HomeView.swift:1258-1264）。
+ * - 曲の付いた投稿を表示できたら、その曲を引いて、公開中なら曲のボタンを出す（[music]。曲 PR 8）。押したときだけ鳴らし、もう一度押すと止める。
+ *   画面を離れた・アプリが裏に回った（画面が [stopMusic] を呼ぶ）・この ViewModel が捨てられた、で止める。電話などは再生の部品が止める。
+ *   止めるのは、この画面が鳴らしている曲だけ（再生の部品はアプリで 1 つ。別の画面の曲は止めない）。
  *
  * @param likeStateStore いいねの表示状態（アプリ全体で 1 つ）。
  * @param postDeleter 自分の投稿の削除（アプリ全体で 1 つ）。
@@ -153,10 +156,6 @@ fun detailDateText(instant: Instant, zone: ZoneId): String = DETAIL_DATE_FORMAT.
  * @param isOnline 接続の有無（NetworkMonitor.isOnline）。
  * @param currentUid いまログインしているユーザーの uid（いなければ null）。投稿を読めたときに、自分の投稿かを決めるのに読む。
  * @param scope この ViewModel の viewModelScope（RootViewModel と同じ理由で外から渡す）。
- * - 曲の付いた投稿を表示できたら、その曲を引いて、公開中なら曲のボタンを出す（[music]。曲 PR 8）。押したときだけ鳴らし、もう一度押すと止める。
- *   画面を離れた・アプリが裏に回った（画面が [stopMusic] を呼ぶ）・この ViewModel が捨てられた、で止める。電話などは再生の部品が止める。
- *   止めるのは、この画面が鳴らしている曲だけ（再生の部品はアプリで 1 つ。別の画面の曲は止めない）。
- *
  * @param moderationRepository 通報・ブロックの書き込み（[moderation] が使う。失敗の記録も行う）。
  * @param blockedUsers ブロックできたことの知らせ（アプリ全体で 1 つ）。
  * @param musicTrackRepository 投稿に付いた曲の読み取りと、音声の端末への保存。
@@ -282,12 +281,14 @@ class PostDetailViewModel(
      * 鳴らしていない・別の画面が鳴らしている、ときは何もしない（再生の部品はアプリで 1 つなので、他の画面の曲を止めない）。
      */
     fun stopMusic() {
-        val title = when (val state = mutableMusic.value) {
+        // 状態は 1 回だけ読み、曲名と「鳴っていたか」を同じ値から決める
+        val state = mutableMusic.value
+        val title = when (state) {
             is MusicUiState.Loading -> state.title
             is MusicUiState.Playing -> state.title
             else -> return
         }
-        val wasPlaying = mutableMusic.value is MusicUiState.Playing
+        val wasPlaying = state is MusicUiState.Playing
         // 先に番号を進めてから止める（止めたことで届く「止まった」の知らせを、古い操作のものとして捨てるため）
         musicOperation++
         mutableMusic.value = MusicUiState.Ready(title)
@@ -306,7 +307,10 @@ class PostDetailViewModel(
         mutableMusic.value = MusicUiState.Failed(track.title)
     }
 
-    /** 表示できた投稿の曲を引く。公開中なら曲のボタンを出す。引けなかったら出さない（iOS と同じく、通信の失敗でもエラーは出さない）。 */
+    /**
+     * 表示できた投稿の曲を引く。公開中なら曲のボタンを出す。引けなかったら出さない（iOS と同じく、通信の失敗でもエラーは出さない）。
+     * 引けなかった原因は、リポジトリが Logcat に残す（MusicTrackRepository の reportUnreadable）。
+     */
     private suspend fun loadMusic(trackId: String) {
         when (val result = musicTrackRepository.track(trackId)) {
             is AppResult.Err -> Unit
