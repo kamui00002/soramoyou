@@ -64,6 +64,8 @@ struct EditView: View {
     @State private var rotationSliderValue: Double = 0
     /// 「空を整える」Before/After 比較: 長押し中は true になり、オリジナル画像を表示する。
     @State private var isComparingSkyCorrectionOriginal = false
+    /// 投稿情報画面で保存が終わったか。投稿情報画面が閉じたときに、再編集なら編集画面も閉じるのに使う
+    @State private var didSavePost = false
 
     private let userId: String?
     private let originalImages: [UIImage]
@@ -71,8 +73,6 @@ struct EditView: View {
     private let externalEditInfos: [ExternalEditInfo?]
     /// 再編集（投稿済み画像の上書き更新）コンテキスト。非nil＝既存投稿を編集して上書き保存する。
     private let editingContext: PostEditingContext?
-    /// 投稿情報画面で保存が終わったか。投稿情報画面が閉じたときに、再編集なら編集画面も閉じるのに使う
-    @State private var didSavePost = false
     /// 投稿種別（通常/配置写真/広角合成）。入口モードから引き継ぎ PostInfoView へ渡す。
     private let postKind: PostKind
     /// 写真の出どころ（ライブラリ / 空カメラ）。計装のみに使い、入口から素通しする。

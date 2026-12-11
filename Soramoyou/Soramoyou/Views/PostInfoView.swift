@@ -166,6 +166,13 @@ struct PostInfoView: View {
                         dismiss()
                     }
                     .foregroundColor(.white)
+                    // 再編集の保存中はキャンセルを押せなくする。
+                    // 保存（下の「更新する」の Task）は画面を閉じても続くので、途中で閉じると保存は裏で成功するのに
+                    // 完了の演出が出ず `onPostSaved` が呼ばれない。すると編集画面が最初の控えのまま残り、
+                    // 「次へ」からもう一度保存すると古い値で上書きしてしまう。
+                    // ⚠️ アプリ側に保存の時間切れは無いので、通信が悪いと保存が終わるか失敗するまで待つことになる（利用者の決定）。
+                    //    新しい投稿は今までどおり保存中でも押せる（別の PR で扱う）
+                    .disabled(viewModel.isUploading && viewModel.editingPostId != nil)
                 }
             }
             .sheet(isPresented: $showMapView) {

@@ -53,7 +53,9 @@ enum ReEditPreparationError: Error, Equatable {
 enum ReEditPreparation {
     /// - Parameters:
     ///   - shown: 詳細画面に出している投稿（読み直す投稿の ID にだけ使う）
-    ///   - fetchLatest: 投稿を読み直す。読めなければ nil
+    ///   - fetchLatest: 投稿を読み直す。読めなければ nil。
+    ///     ⚠️ 今の読み直し（`FirestoreService.fetchPost` の `getDocument()`）は、通信が無いと端末のキャッシュを返すことがある。
+    ///     そのときは別の端末での変更を拾えない（サーバーから読むよう変えるのは別の PR で判断する）
     ///   - downloadOriginals: 読み直した投稿の元画像（order の順）を読む。読める元画像が 1 枚も無いときは nil を返す
     /// - Returns: 起動ペイロード。失敗したら理由（このときは編集画面を開かない）
     @MainActor
