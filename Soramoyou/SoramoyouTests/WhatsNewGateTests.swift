@@ -80,7 +80,7 @@ final class WhatsNewGateTests: XCTestCase {
         ))
     }
 
-    /// 1.18.0 の `currentID` は、過去に使った値のどれとも違う（soratomo-public-launch 7.1）。
+    /// 今の `currentID` は、過去に使った値のどれとも違う（soratomo-public-launch 7.1）。
     /// 過去の値に戻すと、その値を既読にした人（1.12.0 までを見た人・先行公開の紹介を見た人）には出ない
     func testCurrentIDDiffersFromPastIDs() {
         let pastIDs = [
@@ -93,6 +93,7 @@ final class WhatsNewGateTests: XCTestCase {
             "2026-10-block-from-profile",
             "2026-10-soratomo-reactions",
             "2026-10-daily-pick",
+            "2026-10-profile-visibility",
         ]
         for pastID in pastIDs {
             XCTAssertNotEqual(WhatsNewContent.currentID, pastID, "過去の値 \(pastID) と同じ")
