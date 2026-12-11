@@ -88,40 +88,49 @@ struct WhatsNewView: View {
 
     // MARK: - Page View ☀️
 
-    /// 各ページのコンテンツ（アイコン＋新機能バッジ＋タイトル＋説明）
+    /// ページの詰め具合。縦に短い画面では、アイコンの光と間隔を縮めて、文字を全部見せる
+    private struct PageLayout {
+        /// アイコン（光の円・記号・図解）の縮め具合。1 のときは今までどおり（光の円が 200pt）
+        let iconScale: CGFloat
+        /// アイコン・新機能バッジ・タイトル・説明文のあいだの間隔
+        let spacing: CGFloat
+
+        /// 今までの見た目（iPhone 17 Pro・16e など、縦に長い画面）
+        static let regular = PageLayout(iconScale: 1, spacing: DesignTokens.Spacing.lg)
+        /// 縦に短い画面（iPhone SE・mini など）
+        static let compact = PageLayout(iconScale: 0.6, spacing: DesignTokens.Spacing.md)
+    }
+
+    /// 各ページのコンテンツ。画面の高さに入るものを、上から順に選ぶ（文字は「…」で切らない）
+    ///
+    /// 2026-12-11: 光の円（200pt）と間隔が縮まないため、縦に短い画面では文字の方が削られていた。
+    /// iPhone SE（375×667）では題も説明も 1 行に、13 mini（375×812）では説明の 4 行目が「…」で切れた。
     private func pageView(for page: WhatsNewPage) -> some View {
-        VStack(spacing: DesignTokens.Spacing.lg) {
-            Spacer()
-
-            // アイコン（グロー付き）。撮り方の図解を持つページは図解を表示する。
-            ZStack {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color.white.opacity(0.4), Color.white.opacity(0)],
-                            center: .center,
-                            startRadius: 30,
-                            endRadius: 100
-                        )
-                    )
-                    .frame(width: 200, height: 200)
-                    .blur(radius: 20)
-
-                if page.showsShootingDiagram {
-                    ShootingGuideDiagram(tint: .white, size: 180)
-                } else {
-                    Image(systemName: page.icon)
-                        .font(.system(size: 80))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [.white, .white.opacity(0.8)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 5)
-                }
+        ViewThatFits(in: .vertical) {
+            // 1. 今までの見た目
+            pageContent(for: page, layout: .regular)
+            // 2. 縦に短い画面: アイコンの光と間隔を縮める
+            pageContent(for: page, layout: .compact)
+            // 3. それでも入らない画面（文字を大きく見せる「拡大表示」の SE など）: 縮めた形をスクロールで全部読めるようにする
+            ScrollView(.vertical, showsIndicators: false) {
+                pageContent(for: page, layout: .compact)
             }
+        }
+        .padding(.horizontal, DesignTokens.Spacing.xl)
+        .frame(maxWidth: maxContentWidth)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 1 ページぶんの中身（アイコン＋新機能バッジ＋タイトル＋説明）
+    private func pageContent(for page: WhatsNewPage, layout: PageLayout) -> some View {
+        VStack(spacing: layout.spacing) {
+            // minLength 0: 入るかを測るとき、空きの分を数えないため（nil だと既定の間隔ぶんを残す）
+            Spacer(minLength: 0)
+
+            pageIcon(for: page)
+                // 描く大きさを縮め（scaleEffect）、場所の大きさも同じだけ縮める（frame）
+                .scaleEffect(layout.iconScale)
+                .frame(width: 200 * layout.iconScale, height: 200 * layout.iconScale)
 
             // 新機能バッジ
             Text(page.badge)
@@ -132,27 +141,58 @@ struct WhatsNewView: View {
                 .background(Capsule().fill(Color.white))
                 .shadow(color: .black.opacity(0.15), radius: 4, x: 0, y: 2)
 
-            // タイトル
+            // タイトル（縦は縮めない＝「…」で切らない。入らないときは上の ViewThatFits が次の形を選ぶ）
             Text(page.title)
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .shadow(DesignTokens.Shadow.text)
 
-            // 説明文
+            // 説明文（タイトルと同じく、縦は縮めない）
             Text(page.description)
                 .font(.system(size: 17, weight: .medium, design: .rounded))
                 .foregroundColor(.white.opacity(0.9))
                 .multilineTextAlignment(.center)
                 .lineSpacing(6)
+                .fixedSize(horizontal: false, vertical: true)
                 .shadow(DesignTokens.Shadow.text)
 
-            Spacer()
-            Spacer()
+            Spacer(minLength: 0)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, DesignTokens.Spacing.xl)
-        .frame(maxWidth: maxContentWidth)
-        .frame(maxWidth: .infinity)
+    }
+
+    /// アイコン（グロー付き・光の円 200pt が基準の大きさ）。撮り方の図解を持つページは図解を表示する。
+    private func pageIcon(for page: WhatsNewPage) -> some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.4), Color.white.opacity(0)],
+                        center: .center,
+                        startRadius: 30,
+                        endRadius: 100
+                    )
+                )
+                .frame(width: 200, height: 200)
+                .blur(radius: 20)
+
+            if page.showsShootingDiagram {
+                ShootingGuideDiagram(tint: .white, size: 180)
+            } else {
+                Image(systemName: page.icon)
+                    .font(.system(size: 80))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [.white, .white.opacity(0.8)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 5)
+            }
+        }
     }
 
     // MARK: - Bottom Controls ☀️
@@ -162,7 +202,7 @@ struct WhatsNewView: View {
         VStack(spacing: DesignTokens.Spacing.lg) {
             // ページインジケーター
             HStack(spacing: 8) {
-                ForEach(0..<pages.count, id: \.self) { index in
+                ForEach(0 ..< pages.count, id: \.self) { index in
                     Circle()
                         .fill(currentPage == index ? Color.white : Color.white.opacity(0.4))
                         .frame(
