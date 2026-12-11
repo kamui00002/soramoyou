@@ -196,6 +196,22 @@
 			</array>
 		</dict>
 
+		<!-- 性能データ: 処理にかかった時間（空写真の自動アルバムの 1 枚あたりの判定の時間 ms_per_photo）。
+		     LoggingService から Firebase Analytics と PostHog へ、製品操作と同じ窓口で送る（2026-12-11 に利用者の決定で追加）。
+		     同じ種類の既存の項目に、編集の duration_ms がある。 -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypePerformanceData</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+			</array>
+		</dict>
+
 		<!-- クラッシュデータ: Crashlytics（setUserID で内部UIDを紐づけているため Linked = true） -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
