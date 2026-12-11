@@ -7,6 +7,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.data.model.MusicTrackId
 import com.yoshidometoru.soramoyou.data.model.PostImageView
 import com.yoshidometoru.soramoyou.data.model.PostView
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
@@ -91,6 +92,8 @@ class DefaultPostDocumentReader(private val imageUrls: RemoteImageUrlPolicy) : P
                 capturedAt = instantOf(data["capturedAt"]),
                 timeOfDay = TimeOfDay.fromRaw(data["timeOfDay"] as? String),
                 skyType = SkyType.fromRaw(data["skyType"] as? String),
+                // 曲の ID は、文字列で形が合うときだけ（数値・空・形の違う値は曲なしとして読み、投稿は落とさない。設計書 §1.2）
+                musicTrackId = (data["musicTrackId"] as? String)?.takeIf { MusicTrackId.isValid(it) },
             ),
         )
     }

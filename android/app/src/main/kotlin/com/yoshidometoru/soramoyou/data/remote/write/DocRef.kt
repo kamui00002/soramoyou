@@ -18,6 +18,8 @@ import com.yoshidometoru.soramoyou.contract.Uid
  *   [feedback]（大文字の UUID）はタスク 30 で足した
  * - 退会でサーバーから取った ID のまま消すもの（ID を組み立て直さないので、形の違う旧データも消せる。削除なので形の検査はしない）：
  *   [follow]・[draft]・[favorite]（users/{uid}/favorites）はタスク 31.2、[likeById]・[comment] はタスク 31.3 で足した
+ *
+ * 書き込み先でない、読むためだけの場所の [musicTrack] は、曲 PR 8 で足した（読み取りの入口 FirestoreReader も DocRef で場所を受け取るため）。
  */
 @JvmInline
 value class DocRef private constructor(val path: String) {
@@ -74,6 +76,13 @@ value class DocRef private constructor(val path: String) {
          */
         fun favorite(uid: Uid, favoriteId: String): DocRef =
             DocRef("users/${segment(uid.value)}/favorites/${segment(favoriteId)}")
+
+        /**
+         * `musicTracks/{trackId}`（投稿に付いた曲。曲 PR 8）。**読むためだけ**の場所で、書くのは管理用スクリプトだけ
+         * （rules の musicTracks は write を全て拒否する。Android の書き込みの入口には、この場所を書く契約が無い）。
+         * ID の形（[com.yoshidometoru.soramoyou.data.model.MusicTrackId]）は呼び出し側が先に確かめる。
+         */
+        fun musicTrack(trackId: String): DocRef = DocRef("musicTracks/${segment(trackId)}")
 
         /** パスの 1 つの区切りとして使える ID か（空でなく、`/` を含まない）を確かめて返す。 */
         private fun segment(id: String): String {

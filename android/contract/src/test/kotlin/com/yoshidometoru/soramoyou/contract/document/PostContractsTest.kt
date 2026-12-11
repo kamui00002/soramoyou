@@ -202,6 +202,8 @@ class PostContractsTest {
             "editSettings", "editRecipeV1", "originalImages",
             "mood", "frameId", "frameCaption", "frameTextColorHex", "frameFontStyle", "postKind", "collageLayout", "panelLabels",
             "location", "skyType", "skyColors", "colorTemperature",
+            // 投稿に付ける曲は iOS だけが書く（Android は聴くだけ。曲 PR 8・設計書 docs/design-music.md §4）
+            "musicTrackId",
         )
         for (key in forbidden) {
             assertEquals(listOf("UnexpectedKey" to key), shapeOf(validate(validDocWith(key, FsValue.Str("x")))), key)

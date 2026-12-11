@@ -22,6 +22,8 @@ import java.time.Instant
  * @property images 画像を `order` の昇順に並べたもの。`order` が読めない画像は末尾に、元の並びのまま置く。
  * @property likesCount いいね数。欠けているか整数でなければ 0（iOS：Post.swift:293）。0 未満の値は表示のときに 0 にする（9.1）。
  * @property createdAt 作成日時。欠けていれば null（iOS は読んだ時刻で埋めるが、それは真似ない）。
+ * @property musicTrackId 投稿に付いた曲の ID（曲 PR 8）。曲なし・文字列でない・形の違う値は null。付けるのは iOS だけで、Android は読むだけ
+ *   （Android の投稿の作成は、このキーを書かない）。既定値の null は、作るのが PostDocumentReader だけなので、試験の投稿を作る所を変えないためのもの。
  */
 data class PostView(
     val postId: PostId,
@@ -35,6 +37,7 @@ data class PostView(
     val capturedAt: Instant?,
     val timeOfDay: TimeOfDay?,
     val skyType: SkyType?,
+    val musicTrackId: String? = null,
 ) {
     /** 一覧で見せる 1 枚（`order` が最小の画像。要件 4.8）。[images] は `order` の昇順で、空にならない。 */
     val coverImage: PostImageView get() = images.first()

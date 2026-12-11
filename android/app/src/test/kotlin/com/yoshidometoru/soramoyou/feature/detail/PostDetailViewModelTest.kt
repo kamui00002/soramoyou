@@ -1,12 +1,19 @@
 // ⭐️ 投稿詳細の画面の状態の単体テスト（タスク 10.2・24・29.2・要件 5.1・5.2・5.4・5.5・10.11・11.1・11.4・11.7・16.2・16.3）
 package com.yoshidometoru.soramoyou.feature.detail
 
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yoshidometoru.soramoyou.contract.AppError
 import com.yoshidometoru.soramoyou.contract.AppResult
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
+import com.yoshidometoru.soramoyou.data.model.MusicTrackView
 import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
+import com.yoshidometoru.soramoyou.data.repository.MUSIC_AUDIO_SIZE_MISMATCH
+import com.yoshidometoru.soramoyou.data.repository.MusicTrackRepository
 import com.yoshidometoru.soramoyou.data.repository.PostDeleter
 import com.yoshidometoru.soramoyou.data.repository.PostLookup
 import com.yoshidometoru.soramoyou.data.repository.PostReadRepository
@@ -18,6 +25,10 @@ import com.yoshidometoru.soramoyou.feature.feed.post
 import com.yoshidometoru.soramoyou.feature.immediateScope
 import com.yoshidometoru.soramoyou.feature.moderation.FakeModerationRepository
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
+import com.yoshidometoru.soramoyou.platform.EventName
+import com.yoshidometoru.soramoyou.platform.MusicPlayer
+import com.yoshidometoru.soramoyou.platform.ParamValue
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
@@ -49,6 +60,57 @@ class FakePostDeleter : PostDeleter {
     }
 }
 
+/** 結果を外から渡すまで待つ、投稿の曲の読み取りの偽物（曲 PR 8）。 */
+class FakeMusicTrackRepository : MusicTrackRepository {
+    val trackCalls = mutableListOf<String>()
+    val trackPending = mutableListOf<CompletableDeferred<AppResult<MusicTrackView?>>>()
+    val audioCalls = mutableListOf<MusicTrackView>()
+    val audioPending = mutableListOf<CompletableDeferred<AppResult<File>>>()
+    override suspend fun track(trackId: String): AppResult<MusicTrackView?> {
+        trackCalls += trackId
+        return CompletableDeferred<AppResult<MusicTrackView?>>().also { trackPending += it }.await()
+    }
+    override suspend fun localAudioFile(track: MusicTrackView): AppResult<File> {
+        audioCalls += track
+        return CompletableDeferred<AppResult<File>>().also { audioPending += it }.await()
+    }
+}
+
+/**
+ * 曲を鳴らす部品の偽物（曲 PR 8）。本物と同じく、鳴らすときは前の曲を止めて前の持ち主に知らせ、止まったときは 1 回だけ知らせる。
+ * @property startResult 鳴らし始められるか（false なら鳴らせなかったと返す）。
+ */
+class FakeMusicPlayer(var startResult: Boolean = true) : MusicPlayer {
+    val played = mutableListOf<File>()
+    var stopCalls = 0
+    private var onStopped: (() -> Unit)? = null
+
+    /** いま鳴っているか。 */
+    val isPlaying: Boolean get() = onStopped != null
+
+    override fun play(file: File, onStopped: () -> Unit): Boolean {
+        stopPlayback()
+        played += file
+        if (!startResult) return false
+        this.onStopped = onStopped
+        return true
+    }
+
+    override fun stop() {
+        stopCalls++
+        stopPlayback()
+    }
+
+    /** 部品の側から止まった（最後まで流れた・電話などで音声フォーカスを失った）。 */
+    fun stopFromSystem() = stopPlayback()
+
+    private fun stopPlayback() {
+        val callback = onStopped ?: return
+        onStopped = null
+        callback()
+    }
+}
+
 class PostDetailViewModelTest {
 
     private val repository = FakePostReadRepository()
@@ -62,8 +124,10 @@ class PostDetailViewModelTest {
     private var signedIn: Uid? = Uid("me")
     private val moderationRepository = FakeModerationRepository()
     private val blockedUsers = BlockedUsers()
+    private val music = FakeMusicTrackRepository()
+    private val player = FakeMusicPlayer()
 
-    private fun viewModel() =
+    private fun viewModel(musicPlayer: MusicPlayer = player) =
         PostDetailViewModel(
             PostId("P1"),
             repository,
@@ -77,7 +141,25 @@ class PostDetailViewModelTest {
             immediateScope(),
             moderationRepository,
             blockedUsers,
+            music,
+            musicPlayer,
         )
+
+    /** 公開中の曲（曲 PR 8）。 */
+    private val track = MusicTrackView(trackId = "sora-001", title = "あさやけ", storagePath = "music/sora-001.m4a", bytes = 4L, isActive = true)
+
+    /** 端末に用意できた音声（中身は読まない）。 */
+    private val audio = File("sora-001.m4a")
+
+    /** [author] の曲つきの投稿（P1）を読めて、曲も引けた状態の ViewModel。 */
+    private fun loadedWithMusic(author: String = "alice", musicPlayer: MusicPlayer = player): PostDetailViewModel =
+        viewModel(musicPlayer).also {
+            repository.pending.last().complete(AppResult.Ok(PostLookup.Found(post("P1", author).copy(musicTrackId = "sora-001"))))
+            music.trackPending.last().complete(AppResult.Ok(track))
+        }
+
+    /** 曲のイベントだけ（名前と項目）。 */
+    private fun musicEvents() = analytics.events.filter { it.first == EventName.MUSIC_PLAYED || it.first == EventName.MUSIC_PLAY_FAILED }
 
     /** 自分の投稿（P1）を読めた状態の ViewModel。 */
     private fun loadedOwnPost(): PostDetailViewModel = viewModel().also {
@@ -321,5 +403,199 @@ class PostDetailViewModelTest {
         assertEquals(Uid("alice"), vm.moderation.state.value.blockedAuthor)
         assertEquals(listOf(Uid("alice")), notified)
         assertEquals(emptyList(), analytics.errors)
+    }
+
+    // ============================================================
+    // 投稿の曲（曲 PR 8・設計書 docs/design-music.md §4.3）
+    // ============================================================
+
+    @Test
+    fun `曲の付いた投稿を表示できたら曲を引き、公開中ならボタンを出す。曲なしの投稿では引かない`() {
+        val vm = viewModel()
+        repository.pending.last().complete(AppResult.Ok(PostLookup.Found(post("P1", "alice").copy(musicTrackId = "sora-001"))))
+        // 曲を引いている間はボタンを出さない（投稿は先に見せる）
+        assertTrue(vm.state.value is PostDetailUiState.Loaded)
+        assertEquals(MusicUiState.None, vm.music.value)
+        assertEquals(listOf("sora-001"), music.trackCalls)
+
+        music.trackPending.last().complete(AppResult.Ok(track))
+        assertEquals(MusicUiState.Ready("あさやけ"), vm.music.value)
+
+        val plain = viewModel()
+        repository.pending.last().complete(AppResult.Ok(PostLookup.Found(post("P1", "alice"))))
+        assertEquals(MusicUiState.None, plain.music.value)
+        assertEquals(1, music.trackCalls.size)
+    }
+
+    @Test
+    fun `取り下げ済み・通信の失敗で曲を引けなければ、ボタンを出さず、エラーも記録しない`() {
+        listOf<AppResult<MusicTrackView?>>(AppResult.Ok(null), AppResult.Err(AppError.Network)).forEach { result ->
+            val vm = viewModel()
+            repository.pending.last().complete(AppResult.Ok(PostLookup.Found(post("P1", "alice").copy(musicTrackId = "sora-001"))))
+            music.trackPending.last().complete(result)
+            assertEquals(MusicUiState.None, vm.music.value, result.toString())
+            // ボタンが無いので、押しても何も起きない
+            vm.onToggleMusic()
+            assertEquals(emptyList(), music.audioCalls)
+        }
+        assertEquals(emptyList(), analytics.errors)
+        assertEquals(emptyList(), musicEvents())
+    }
+
+    @Test
+    fun `押すと用意してから鳴らし、鳴らし始める押下ごとにmusic_playedを1回送る。最後まで流れたら止まっている状態に戻る`() {
+        val vm = loadedWithMusic(author = "alice")
+
+        vm.onToggleMusic()
+        assertEquals(MusicUiState.Loading("あさやけ"), vm.music.value)
+        assertEquals(listOf(track), music.audioCalls)
+        // 送るのは押した時（鳴り始めた時ではない）。項目は iOS と同じ 3 つ
+        assertEquals(
+            listOf(
+                EventName.MUSIC_PLAYED to mapOf(
+                    "track_id" to ParamValue.S("sora-001"),
+                    "track_title" to ParamValue.S("あさやけ"),
+                    "is_own_post" to ParamValue.B(false),
+                ),
+            ),
+            musicEvents(),
+        )
+
+        music.audioPending.last().complete(AppResult.Ok(audio))
+        assertEquals(MusicUiState.Playing("あさやけ"), vm.music.value)
+        assertEquals(listOf(audio), player.played)
+
+        player.stopFromSystem()
+        assertEquals(MusicUiState.Ready("あさやけ"), vm.music.value)
+        // 自動では鳴り直さない
+        assertEquals(1, player.played.size)
+        assertEquals(1, musicEvents().size)
+    }
+
+    @Test
+    fun `自分の投稿ではis_own_postをtrueで送る`() {
+        val vm = loadedWithMusic(author = "me")
+        vm.onToggleMusic()
+        assertEquals(ParamValue.B(true), musicEvents().single().second["is_own_post"])
+    }
+
+    @Test
+    fun `鳴っている間に押すと止まり、止めるときはmusic_playedを送らない`() {
+        val vm = loadedWithMusic()
+        vm.onToggleMusic()
+        music.audioPending.last().complete(AppResult.Ok(audio))
+
+        vm.onToggleMusic()
+
+        assertEquals(MusicUiState.Ready("あさやけ"), vm.music.value)
+        assertFalse(player.isPlaying)
+        assertEquals(1, player.stopCalls)
+        assertEquals(1, musicEvents().size)
+    }
+
+    @Test
+    fun `用意している間に押すと止まり、後から用意が終わっても鳴らない`() {
+        val vm = loadedWithMusic()
+        vm.onToggleMusic()
+
+        vm.onToggleMusic()
+        assertEquals(MusicUiState.Ready("あさやけ"), vm.music.value)
+        music.audioPending.last().complete(AppResult.Ok(audio))
+
+        assertEquals(MusicUiState.Ready("あさやけ"), vm.music.value)
+        assertEquals(emptyList(), player.played)
+        // 鳴らしていない曲のために再生の部品を止めない（別の画面の曲を止めない）
+        assertEquals(0, player.stopCalls)
+    }
+
+    @Test
+    fun `画面が見えなくなったら止まる（鳴っている間も、用意している間も）`() {
+        // 鳴っている間：アプリが裏に回った・投稿者のプロフィールへ進んだ（画面が stopMusic を呼ぶ）
+        val playing = loadedWithMusic()
+        playing.onToggleMusic()
+        music.audioPending.last().complete(AppResult.Ok(audio))
+        playing.stopMusic()
+        assertEquals(MusicUiState.Ready("あさやけ"), playing.music.value)
+        assertFalse(player.isPlaying)
+
+        // 用意している間：用意が終わっても鳴らない
+        val loading = loadedWithMusic()
+        loading.onToggleMusic()
+        loading.stopMusic()
+        music.audioPending.last().complete(AppResult.Ok(audio))
+        assertEquals(MusicUiState.Ready("あさやけ"), loading.music.value)
+        assertEquals(1, player.played.size)
+    }
+
+    @Test
+    fun `詳細を閉じてViewModelが捨てられたら止まる`() {
+        val store = ViewModelStore()
+        val factory = viewModelFactory { initializer { loadedWithMusic() } }
+        val vm = ViewModelProvider.create(store, factory)[PostDetailViewModel::class]
+        vm.onToggleMusic()
+        music.audioPending.last().complete(AppResult.Ok(audio))
+        assertTrue(player.isPlaying)
+
+        store.clear()
+
+        assertFalse(player.isPlaying)
+        assertEquals(1, player.stopCalls)
+    }
+
+    @Test
+    fun `別の画面の曲に替えられたら止まっている状態に戻り、その後この画面が離れても別の画面の曲は止めない`() {
+        // 再生の部品はアプリで 1 つ。詳細 A の曲が鳴っている所で、詳細 B の曲を鳴らす
+        val first = loadedWithMusic()
+        first.onToggleMusic()
+        music.audioPending.last().complete(AppResult.Ok(audio))
+        val second = loadedWithMusic()
+        second.onToggleMusic()
+        music.audioPending.last().complete(AppResult.Ok(File("other.m4a")))
+
+        assertEquals(MusicUiState.Ready("あさやけ"), first.music.value)
+        assertEquals(MusicUiState.Playing("あさやけ"), second.music.value)
+
+        first.stopMusic()
+
+        assertTrue(player.isPlaying)
+        assertEquals(0, player.stopCalls)
+        assertEquals(MusicUiState.Playing("あさやけ"), second.music.value)
+    }
+
+    @Test
+    fun `用意できなければ失敗を出して理由を送り、押し直すとまた用意してmusic_playedを送る`() {
+        val cases = listOf(
+            AppResult.Err(AppError.Network) to MUSIC_FAILURE_NETWORK,
+            AppResult.Err(AppError.Unknown("StorageRead(IndexOutOfBoundsException)")) to MUSIC_FAILURE_NETWORK,
+            AppResult.Err(MUSIC_AUDIO_SIZE_MISMATCH) to MUSIC_FAILURE_SIZE_MISMATCH,
+        )
+        cases.forEach { (result, reason) ->
+            analytics.events.clear()
+            val vm = loadedWithMusic()
+            vm.onToggleMusic()
+            music.audioPending.last().complete(result)
+
+            assertEquals(MusicUiState.Failed("あさやけ"), vm.music.value, reason)
+            assertEquals(
+                EventName.MUSIC_PLAY_FAILED to mapOf("track_id" to ParamValue.S("sora-001"), "reason" to ParamValue.S(reason)),
+                musicEvents().last(),
+            )
+
+            // 押し直すと再試行する（鳴らし始める押下なので、もう一度数える）
+            vm.onToggleMusic()
+            assertEquals(MusicUiState.Loading("あさやけ"), vm.music.value, reason)
+            assertEquals(2, musicEvents().count { it.first == EventName.MUSIC_PLAYED }, reason)
+        }
+        assertEquals(emptyList(), analytics.errors)
+    }
+
+    @Test
+    fun `端末の音声を鳴らせなければ、再生の失敗として出して送る`() {
+        val vm = loadedWithMusic(musicPlayer = FakeMusicPlayer(startResult = false))
+        vm.onToggleMusic()
+        music.audioPending.last().complete(AppResult.Ok(audio))
+
+        assertEquals(MusicUiState.Failed("あさやけ"), vm.music.value)
+        assertEquals(ParamValue.S(MUSIC_FAILURE_PLAYBACK), musicEvents().last().second["reason"])
     }
 }
