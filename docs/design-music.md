@@ -395,7 +395,7 @@ final class MusicPlayer: ObservableObject {
 | `feature/root/SoramoyouApp.kt`（L428-477） | ViewModel に `container.musicTrackRepository` と `container.musicPlayer` を渡す |
 | `di/AppContainer.kt` | `storageReadClient`・`musicTrackRepository`・`musicPlayer` を足す（完全修飾名で書く流儀） |
 | `android/contract/.../PostContractsTest.kt`（L199-212） | 「Android が書いてはいけないキー」の一覧に `musicTrackId` を足す |
-| `app/build.gradle.kts`（L63-64） | `versionCode = 3`・`versionName = "1.0.2"`（公開の PR で） |
+| `app/build.gradle.kts`（L63-64） | `versionCode = 4`・`versionName = "1.0.3"`（公開の PR で。3 / 1.0.2 は 2026-12-01 に曲なしの版で使用済み） |
 
 ```kotlin
 interface MusicTrackRepository {
@@ -430,7 +430,7 @@ sealed interface MusicUiState {
 
 1. **PR 1 をマージ → rules を deploy**（`firebase deploy --only firestore:rules,storage --project soramoyou-ios`。利用者の確認つき）。
 2. **PR 2 をマージ → 利用者が 10 曲を登録**（下書き）→ 開発ビルドで試聴 → 公開。
-3. **Android（聴ける版 1.0.2）を先に公開**。
+3. **Android（聴ける版 1.0.3）を先に公開**。（製品版の 1.0.2 は曲を聴けない版。1.0.2 が公開中でも、この段は済んでいない）
 4. **iOS（付けられる版）を公開**。What's New を更新する。
 
 1 と 2 は、アプリを出す前に済ませても何も見えない（曲つきの投稿がまだ無い。iOS の旧版は曲を選ぶ画面を持っていない）。

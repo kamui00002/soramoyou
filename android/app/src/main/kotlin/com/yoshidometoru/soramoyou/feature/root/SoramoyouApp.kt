@@ -17,8 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -454,8 +453,10 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val music by viewModel.music.collectAsStateWithLifecycle()
                 // 詳細が見えなくなったら曲を止める（投稿者のプロフィールなど別の画面へ進んだ・アプリが裏に回った）。
-                // 詳細を閉じたときは ViewModel が捨てられて止まる。戻ってきても自動では鳴らし直さない（iOS と同じ）
-                LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.stopMusic() }
+                // ⚠️ ON_STOP だけを見ると、別の画面へ進んだときに、詳細が合成から外れて見張りが外れた後に ON_STOP が来て受け取れないことがある。
+                //    止まった時と、合成から外れた時の両方で止める（onStopOrDispose）。届く順番に頼らない。
+                // 詳細を閉じたときは ViewModel が捨てられても止まる。戻ってきても自動では鳴らし直さない（iOS と同じ）
+                LifecycleStartEffect(viewModel) { onStopOrDispose { viewModel.stopMusic() } }
                 val authors by viewModel.authors.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
                 val liked by viewModel.liked.collectAsStateWithLifecycle()
