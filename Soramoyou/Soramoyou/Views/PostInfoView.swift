@@ -27,6 +27,9 @@ struct PostInfoView: View {
 
     private let locationService: LocationServiceProtocol
     private let userId: String?
+    /// 保存（投稿・再編集の更新）が終わり、完了の演出の後でこの画面を閉じる直前に呼ぶ。
+    /// 再編集では、呼んだ側（EditView）がこれを受けて編集画面も閉じる（古い控えでもう一度保存させないため）
+    private let onPostSaved: () -> Void
 
     init(
         images: [UIImage],
@@ -41,7 +44,8 @@ struct PostInfoView: View {
         editingContext: PostEditingContext? = nil,
         postKind: PostKind = .single,
         photoSource: PhotoSource = .library,
-        locationService: LocationServiceProtocol = LocationService()
+        locationService: LocationServiceProtocol = LocationService(),
+        onPostSaved: @escaping () -> Void = {}
     ) {
         // ⚠️ PostViewModel の生成と初期設定は、必ずこの `wrappedValue:` の中で完結させること。
         //    `StateObject(wrappedValue:)` は @autoclosure @escaping であり、SwiftUI は
@@ -82,6 +86,7 @@ struct PostInfoView: View {
         }())
         self.locationService = locationService
         self.userId = userId
+        self.onPostSaved = onPostSaved
     }
 
     var body: some View {
@@ -161,6 +166,13 @@ struct PostInfoView: View {
                         dismiss()
                     }
                     .foregroundColor(.white)
+                    // 再編集の保存中はキャンセルを押せなくする。
+                    // 保存（下の「更新する」の Task）は画面を閉じても続くので、途中で閉じると保存は裏で成功するのに
+                    // 完了の演出が出ず `onPostSaved` が呼ばれない。すると編集画面が最初の控えのまま残り、
+                    // 「次へ」からもう一度保存すると古い値で上書きしてしまう。
+                    // ⚠️ アプリ側に保存の時間切れは無いので、通信が悪いと保存が終わるか失敗するまで待つことになる（利用者の決定）。
+                    //    新しい投稿は今までどおり保存中でも押せる（別の PR で扱う）
+                    .disabled(viewModel.isUploading && viewModel.editingPostId != nil)
                 }
             }
             .sheet(isPresented: $showMapView) {
@@ -236,7 +248,8 @@ struct PostInfoView: View {
                     // 文言は以前の alert の message と同じ（新規＝投稿が完了しました／再編集＝投稿を更新しました）
                     message: viewModel.editingPostId != nil ? "投稿を更新しました" : "投稿が完了しました",
                     onFinish: {
-                        // 完了後、画面を閉じる（以前の alert の OK と同じ）
+                        // 保存できたことを呼んだ側に知らせてから、画面を閉じる（以前の alert の OK と同じ）
+                        onPostSaved()
                         dismiss()
                     }
                 )
