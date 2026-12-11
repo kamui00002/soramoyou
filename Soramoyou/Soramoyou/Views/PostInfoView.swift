@@ -27,6 +27,9 @@ struct PostInfoView: View {
 
     private let locationService: LocationServiceProtocol
     private let userId: String?
+    /// 保存（投稿・再編集の更新）が終わり、完了の演出の後でこの画面を閉じる直前に呼ぶ。
+    /// 再編集では、呼んだ側（EditView）がこれを受けて編集画面も閉じる（古い控えでもう一度保存させないため）
+    private let onPostSaved: () -> Void
 
     init(
         images: [UIImage],
@@ -41,7 +44,8 @@ struct PostInfoView: View {
         editingContext: PostEditingContext? = nil,
         postKind: PostKind = .single,
         photoSource: PhotoSource = .library,
-        locationService: LocationServiceProtocol = LocationService()
+        locationService: LocationServiceProtocol = LocationService(),
+        onPostSaved: @escaping () -> Void = {}
     ) {
         // ⚠️ PostViewModel の生成と初期設定は、必ずこの `wrappedValue:` の中で完結させること。
         //    `StateObject(wrappedValue:)` は @autoclosure @escaping であり、SwiftUI は
@@ -82,6 +86,7 @@ struct PostInfoView: View {
         }())
         self.locationService = locationService
         self.userId = userId
+        self.onPostSaved = onPostSaved
     }
 
     var body: some View {
@@ -236,7 +241,8 @@ struct PostInfoView: View {
                     // 文言は以前の alert の message と同じ（新規＝投稿が完了しました／再編集＝投稿を更新しました）
                     message: viewModel.editingPostId != nil ? "投稿を更新しました" : "投稿が完了しました",
                     onFinish: {
-                        // 完了後、画面を閉じる（以前の alert の OK と同じ）
+                        // 保存できたことを呼んだ側に知らせてから、画面を閉じる（以前の alert の OK と同じ）
+                        onPostSaved()
                         dismiss()
                     }
                 )

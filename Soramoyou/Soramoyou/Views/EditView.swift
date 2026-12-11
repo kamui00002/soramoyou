@@ -71,6 +71,8 @@ struct EditView: View {
     private let externalEditInfos: [ExternalEditInfo?]
     /// 再編集（投稿済み画像の上書き更新）コンテキスト。非nil＝既存投稿を編集して上書き保存する。
     private let editingContext: PostEditingContext?
+    /// 投稿情報画面で保存が終わったか。投稿情報画面が閉じたときに、再編集なら編集画面も閉じるのに使う
+    @State private var didSavePost = false
     /// 投稿種別（通常/配置写真/広角合成）。入口モードから引き継ぎ PostInfoView へ渡す。
     private let postKind: PostKind
     /// 写真の出どころ（ライブラリ / 空カメラ）。計装のみに使い、入口から素通しする。
@@ -266,7 +268,7 @@ struct EditView: View {
                         Text(errorMessage)
                     }
                 }
-                .fullScreenCover(item: $postInfoPayload) { payload in
+                .fullScreenCover(item: $postInfoPayload, onDismiss: closeIfEditedPostSaved) { payload in
                     NavigationView {
                         PostInfoView(
                             images: originalImages,
@@ -278,7 +280,8 @@ struct EditView: View {
                             externalEditInfos: externalEditInfos,
                             editingContext: editingContext,
                             postKind: postKind,
-                            photoSource: photoSource
+                            photoSource: photoSource,
+                            onPostSaved: { didSavePost = true }
                         )
                     }
                     .navigationViewStyle(.stack)
@@ -527,6 +530,17 @@ struct EditView: View {
     }
 
     // MARK: - Next Button Helpers
+
+    /// 再編集の保存が終わって投稿情報画面が閉じたら、編集画面も閉じて詳細に戻す。
+    ///
+    /// 残すと、最初に開いたときの控え（`editingContext`）のまま「次へ」からもう一度保存でき、
+    /// 保存した内容を古い値で上書きしてしまう（公開範囲を変えた後だと、1 回目に移して消した元画像を指したまま書く）。
+    /// 投稿情報画面の全面が閉じ終わった後（`onDismiss`）に閉じる。全面を出したまま、下の編集画面を閉じない。
+    /// ⚠️ 新しい投稿は今までどおり残す（利用者の決定・別の PR で扱う）
+    private func closeIfEditedPostSaved() {
+        guard editingContext != nil, didSavePost else { return }
+        dismiss()
+    }
 
     /// 「次へ」を今は押せない理由（nil なら押せる）。見た目（グレー表示）と計測の単一ソース。
     ///

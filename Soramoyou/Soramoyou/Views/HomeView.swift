@@ -1766,7 +1766,8 @@ struct PostDetailView: View {
         }
     }
 
-    /// 再編集: 元画像(originalImages)を order 順に DL し、元投稿の seed を付けてエディタを起動する。
+    /// 再編集: 投稿を読み直し、その元画像(originalImages)を order 順に DL して、読み直した投稿の seed を付けてエディタを起動する。
+    /// 表示中の `post` は保存の後に非同期で取り直すだけなので、古い値で控えを作らないよう必ず読み直す（ReEditPreparation）。
     /// 失敗・元画像なしのときはエラーを表示して起動しない。
     /// 共有カード書き出しの元画像DL（isPreparingShareCard）とも排他にする（統合レビューで発見）。
     @MainActor
@@ -1775,24 +1776,21 @@ struct PostDetailView: View {
         isPreparingReEdit = true
         defer { isPreparingReEdit = false }
 
-        let infos = (post.originalImages ?? []).sorted { $0.order < $1.order }
-        // 公開以外は Storage のパスで読む（URL 側の C-2）。読めない元画像は今までどおり落とす
-        let sources = infos.map { PostImageSource.resolve($0, prefersThumbnail: false) }.filter { $0 != .unavailable }
-        guard !sources.isEmpty else {
-            saveResultMessage = "元画像が見つかりませんでした"
-            showingSaveResult = true
-            return
-        }
-        do {
-            let images = try await downloadService.downloadImages(from: sources)
-            guard !images.isEmpty else {
-                saveResultMessage = "元画像の読み込みに失敗しました"
-                showingSaveResult = true
-                return
+        let result = await ReEditPreparation.prepare(
+            shown: post,
+            fetchLatest: { await viewModel.refreshPost(postId: $0) },
+            downloadOriginals: { infos in
+                // 公開以外は Storage のパスで読む（URL 側の C-2）。読めない元画像は今までどおり落とす
+                let sources = infos.map { PostImageSource.resolve($0, prefersThumbnail: false) }.filter { $0 != .unavailable }
+                guard !sources.isEmpty else { return nil }
+                return try await downloadService.downloadImages(from: sources)
             }
-            reEditLaunch = ReEditLaunchPayload(post: post, images: images)
-        } catch {
-            saveResultMessage = "元画像の読み込みに失敗しました"
+        )
+        switch result {
+        case let .success(payload):
+            reEditLaunch = payload
+        case let .failure(error):
+            saveResultMessage = error.message
             showingSaveResult = true
         }
     }
