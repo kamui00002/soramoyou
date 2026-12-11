@@ -657,25 +657,28 @@ struct PostCard: View {
                         )
                 }
 
-                // 画像数インジケーター
-                if post.images.count > 1 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "photo.on.rectangle")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("\(post.images.count)")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                // 写真の左下の印（複数枚・曲つき）を横に並べる
+                if post.images.count > 1 || post.musicTrackId != nil {
+                    HStack(spacing: 6) {
+                        // 画像数インジケーター
+                        if post.images.count > 1 {
+                            HStack(spacing: 4) {
+                                Image(systemName: "photo.on.rectangle")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("\(post.images.count)")
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                            }
+                            .modifier(PostCardPhotoBadgeStyle())
+                        }
+                        // 曲つきの印 ⭐️ 設計は docs/design-music.md §3.8
+                        // ID があるだけで出す（一覧で曲の有無・取り下げを問い合わせない）。鳴らすのは詳細画面だけ
+                        if post.musicTrackId != nil {
+                            Image(systemName: "music.note")
+                                .font(.system(size: 12, weight: .semibold))
+                                .modifier(PostCardPhotoBadgeStyle())
+                                .accessibilityLabel("曲つき")
+                        }
                     }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule()
-                            .fill(Color.black.opacity(0.5))
-                            .background(
-                                Capsule()
-                                    .fill(.ultraThinMaterial)
-                            )
-                    )
                     .padding(DesignTokens.Spacing.sm)
                 }
             }
@@ -968,6 +971,28 @@ struct PostCard: View {
     }
 }
 
+// MARK: - Post Card Photo Badge ⭐️
+
+/// カードの写真の左下に出す小さな印の見た目（白い字・黒の半透明の丸い札）⭐️
+///
+/// 複数枚の印（今まであった見た目）と、曲つきの印で同じ見た目を使う。
+private struct PostCardPhotoBadgeStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                Capsule()
+                    .fill(Color.black.opacity(0.5))
+                    .background(
+                        Capsule()
+                            .fill(.ultraThinMaterial)
+                    )
+            )
+    }
+}
+
 // MARK: - Post Card Photo Tap ⭐️ PR-H
 
 /// カードの写真のタップ（1 回＝詳細へ／2 回＝いいね）⭐️ PR-H
@@ -1187,6 +1212,8 @@ struct PostDetailView: View {
     @State private var recommendationOutcome: RecommendationManager.Outcome?
     /// 全画面のビューアで開いている写真（non-nil で PostPhotoViewer を全画面で出す）⭐️ PR-H 5b
     @State private var photoViewerItem: PostPhotoViewerItem?
+    /// 「このレシピで編集」の編集画面（全面）を出しているか。曲を止めるのに使う ⭐️ docs/design-music.md §3.8
+    @State private var isRecipeEditorShown = false
 
     private let downloadService: ImageDownloadServiceProtocol = ImageDownloadService.shared
 
@@ -1400,8 +1427,11 @@ struct PostDetailView: View {
                 // attachedRecipe 付き投稿（v1.7.0 以降）でのみ表示。
                 // 中立レシピ・未ログイン時の非表示ゲートはコンポーネント内部で行う。
                 if let recipe = post.attachedRecipe {
-                    UseRecipeButton(recipe: recipe, postId: post.id)
-                        .padding(.horizontal)
+                    // 編集画面を出したら曲を止めるため、出した・閉じたを受け取る
+                    UseRecipeButton(recipe: recipe, postId: post.id) { shown in
+                        isRecipeEditorShown = shown
+                    }
+                    .padding(.horizontal)
                 }
 
                 postInfoSection
@@ -1537,6 +1567,15 @@ struct PostDetailView: View {
                         .foregroundColor(DesignTokens.Colors.textSecondary)
                 }
             }
+            // 曲を聴くボタン（曲つきの投稿だけ・いいねの行のすぐ上）⭐️ 設計は docs/design-music.md §3.8
+            // 押したときだけ鳴る。曲が無い・取り下げ済みの投稿では何も描かない
+            // タグ詳細・再編集・レシピの編集画面を全面で重ねたら止める（全面で重ねても onDisappear は呼ばれないため、ここで教える）
+            // 写真の全画面（photoViewerItem）はわざと入れない＝写真を大きく見ながら聴ける（2026-12-11 利用者の決定）
+            PostMusicButton(
+                musicTrackId: post.musicTrackId,
+                isOwnPost: viewModel.isOwnPost(post),
+                isCovered: selectedTag != nil || reEditLaunch != nil || isRecipeEditorShown
+            )
             // いいね・コメント数
             HStack(spacing: 24) {
                 // いいね — 共通部品（触覚・弾み・数字の入れ替わりは部品の中）⭐️ PR-H
