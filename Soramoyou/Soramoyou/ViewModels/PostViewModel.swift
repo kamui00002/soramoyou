@@ -77,6 +77,19 @@ class PostViewModel: ObservableObject {
     private var editingContext: PostEditingContext?
     /// 上書き更新する既存投稿 ID（再編集モードのときのみ非nil）。
     var editingPostId: String? { editingContext?.postId }
+    /// 再編集で引き継ぐ、元の投稿の曲の ID（新規投稿と、曲の無い投稿の再編集では nil）。
+    /// 曲の一覧には問い合わせず ID をそのまま持つので、取り下げ済みの曲でも消えない。
+    private(set) var preservedMusicTrackId: String?
+
+    /// 選べる曲（並び済み）。空のとき（0 件・取得に失敗）は、投稿画面に「曲」の節を出さない
+    @Published private(set) var musicTracks: [MusicTrack] = []
+    /// 今付いている曲（画面に出す曲）。
+    /// 再編集で、元の曲が一覧に無い（取り下げ済み）ときは nil のまま。ID は `preservedMusicTrackId` に残っている
+    @Published private(set) var selectedMusicTrack: MusicTrack?
+    /// 利用者が曲を選ぶシートで、曲を選んだ・外したか
+    private var didTouchMusic = false
+    /// 曲の一覧と音声を用意する部品（シートの試聴でも使う）
+    let musicCatalog: any MusicCatalogServiceProtocol
 
     private var uploadedImageURLs: [String] = []
     private var uploadedThumbnailURLs: [String] = []
@@ -90,7 +103,8 @@ class PostViewModel: ObservableObject {
         storageService: StorageServiceProtocol = StorageService(),
         firestoreService: FirestoreServiceProtocol = FirestoreService(),
         skyTypeClassifier: SkyTypeClassifierProtocol = SkyTypeClassifier(),
-        skyMaskProvider: SkyMaskProviderProtocol = HeuristicSkyMaskProvider()
+        skyMaskProvider: SkyMaskProviderProtocol = HeuristicSkyMaskProvider(),
+        musicCatalog: any MusicCatalogServiceProtocol = MusicCatalogService()
     ) {
         self.userId = userId
         self.imageService = imageService
@@ -98,6 +112,7 @@ class PostViewModel: ObservableObject {
         self.firestoreService = firestoreService
         self.skyTypeClassifier = skyTypeClassifier
         self.skyMaskProvider = skyMaskProvider
+        self.musicCatalog = musicCatalog
     }
 
     // MARK: - Image Management
@@ -181,6 +196,7 @@ class PostViewModel: ObservableObject {
         visibility = context.visibility
         hashtags = context.hashtags
         location = context.location
+        preservedMusicTrackId = context.musicTrackId
     }
 
     /// キャプションを設定
@@ -216,6 +232,61 @@ class PostViewModel: ObservableObject {
     /// 公開設定を設定
     func setVisibility(_ visibility: Visibility) {
         self.visibility = visibility
+    }
+
+    // MARK: - Music
+
+    /// 選べる曲をサーバーから取り直す（投稿画面を開いたときと、曲を選ぶシートを開くたびに呼ぶ）
+    ///
+    /// 失敗しても投稿の流れは止めない。前に取れた一覧があれば、それを使い続ける。
+    func loadMusicTracks() async {
+        do {
+            musicTracks = try await musicCatalog.selectableTracks(matching: selectedMood)
+        } catch {
+            ErrorHandler.logError(error, context: "PostViewModel.loadMusicTracks", userId: userId)
+            return
+        }
+        // 再編集で曲に触っていない間は、元の曲を「今付いている曲」として画面に出す。
+        // ⚠️ 出すだけ。ここで didTouchMusic を立てると、取り下げ済みの曲の ID が保存で消える
+        if !didTouchMusic {
+            selectedMusicTrack = musicTracks.first { $0.id == preservedMusicTrackId }
+        }
+    }
+
+    /// 曲を選ぶシートで選んだ曲を、投稿に付ける
+    /// - Parameter track: 付ける曲。nil は「曲なし」（再編集では、元の曲を外す）
+    func selectMusicTrack(_ track: MusicTrack?) {
+        selectedMusicTrack = track
+        didTouchMusic = true
+    }
+
+    /// 投稿に書く曲の ID
+    /// - 利用者が曲を選んだ → その曲
+    /// - 利用者が「曲なし」を選んだ → nil
+    /// - 再編集で、曲に触っていない → 元の投稿の ID をそのまま（取り下げ済みの曲でも消さない）
+    private var resolvedMusicTrackId: String? {
+        didTouchMusic ? selectedMusicTrack?.id : preservedMusicTrackId
+    }
+
+    /// 計装 `music_picker_opened` の項目
+    var musicPickerOpenedParameters: [String: Any] {
+        [
+            "available_count": musicTracks.count,
+            "post_mood": selectedMood?.rawValue ?? "none",
+            "is_reedit": editingPostId != nil,
+        ]
+    }
+
+    /// 計装 `post_completed` に足す、曲の項目。
+    /// 曲名と気分は、一覧から引けたときだけ付ける（再編集で残した、取り下げ済みの曲は ID だけになる）
+    var musicParametersForPostCompleted: [String: Any] {
+        guard let trackId = resolvedMusicTrackId else { return ["has_music": false] }
+        var parameters: [String: Any] = ["has_music": true, "music_track_id": trackId]
+        if let track = selectedMusicTrack {
+            parameters["music_track_title"] = track.title
+            parameters["music_track_mood"] = track.mood?.rawValue ?? "none"
+        }
+        return parameters
     }
 
     // MARK: - Image Info Extraction
@@ -386,6 +457,25 @@ class PostViewModel: ObservableObject {
                 ErrorHandler.logError(error, context: "PostViewModel.extractImageInfo.\(stage.rawValue)")
             }
         }
+    }
+
+    /// `post_completed` の `from_first_post_card` に載せる値を決める ⭐️
+    ///
+    /// - 新規投稿: 「最初の1枚」カードのボタンから始めていれば true。印は 1 回読んだら下ろす
+    /// - 再編集: 常に false。印は下ろさない（カードから始めた新規投稿の途中で、別の投稿を再編集することがあるため）
+    /// - カードを押した利用者と投稿した利用者が違う（同じ起動中にアカウントを切り替えた）: false
+    /// - Parameters:
+    ///   - isReedit: 再編集（上書き更新）か
+    ///   - userId: 投稿した利用者の uid
+    ///   - attribution: カードのボタンから始めたかを覚えている係
+    /// - Returns: 計装に載せる値
+    static func firstPostCardCompletionFlag(
+        isReedit: Bool,
+        userId: String,
+        attribution: FirstPostCardAttribution
+    ) -> Bool {
+        guard !isReedit else { return false }
+        return attribution.consume(userId: userId)
     }
 
     /// `post_completed` の `captured_at_source` に載せる値を、保存値（`Post.capturedAt`）を起点に決める。
@@ -659,7 +749,22 @@ class PostViewModel: ObservableObject {
             if let skyCoverage = extractedInfo?.skyCoverage {
                 postCompletedParameters["sky_coverage"] = (skyCoverage * 100).rounded() / 100
             }
+            postCompletedParameters.merge(musicParametersForPostCompleted) { _, new in new }
+            // 「最初の1枚」カードのボタンから始めた投稿か ⭐️
+            // 新規投稿のときだけ印を取り出して下ろす（再編集では読まない＝印を残したまま false を送る）。
+            // 値の作り方は firstPostCardCompletionFlag に分け、単体テストで確かめる
+            postCompletedParameters["from_first_post_card"] = Self.firstPostCardCompletionFlag(
+                isReedit: editingContext != nil,
+                userId: userId,
+                attribution: .shared
+            )
             LoggingService.shared.logEvent("post_completed", parameters: postCompletedParameters)
+
+            // 1 枚投稿したら「最初の1枚」カードを二度と出さない ⭐️
+            // サーバーの postsCount の数え直しを待たずに、この端末ではすぐ消す（ホームに戻った瞬間にまた出ないように）
+            if editingContext == nil {
+                FirstPostCardStore.shared.markPosted(userId: userId)
+            }
 
             // 機能1: mood 付き投稿を計装（LoggingService ファサード経由・PII なし）
             if let mood = selectedMood {
@@ -1039,6 +1144,8 @@ class PostViewModel: ObservableObject {
             // 文字色・フォントは mood 選択時のみ保存（おまかせ/既定は nil＝焼き込み側の自動解決へ委ねる）。
             frameTextColorHex: selectedMood != nil ? frameTextColorHex : nil,
             frameFontStyle: selectedMood != nil ? frameFontStyle : nil,
+            // 曲は mood の有無に関係なく残す。updatePost は全体の上書きなので、ここで渡さないと再編集で黙って消える。
+            musicTrackId: resolvedMusicTrackId,
             // 投稿種別: .single は nil 保存（旧投稿とドキュメント形状を一致＝後方互換）。
             postKind: postKind == .single ? nil : postKind,
             collageLayout: isCollage ? collageLayout : nil,
@@ -1203,6 +1310,9 @@ class PostViewModel: ObservableObject {
         collageLayout = .grid2x2
         panelLabels = ["", "", "", ""]
         editingContext = nil
+        preservedMusicTrackId = nil
+        selectedMusicTrack = nil
+        didTouchMusic = false
         hashtags = []
         location = nil
         visibility = .public

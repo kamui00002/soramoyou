@@ -19,6 +19,7 @@ struct PostInfoView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showLocationPicker = false
     @State private var showMapView = false
+    @State private var showMusicPicker = false
     @State private var selectedLandmark: MKMapItem?
     /// onAppear フォールバック生成を一度だけ実行するためのフラグ。
     /// onAppear は SwiftUI の仕様で複数回発火しうるため、二重生成を防ぐ。
@@ -127,6 +128,9 @@ struct PostInfoView: View {
                             moodSection
                         }
 
+                        // 曲（選べる曲があるときだけ出る）
+                        musicSection
+
                         // ハッシュタグ表示
                         hashtagSection
 
@@ -180,6 +184,13 @@ struct PostInfoView: View {
                         showMapView = false
                     }
                 )
+            }
+            // ⚠️ musicSection に付けない。シートを開いている間に曲が 0 件になると節ごと消え、シートも閉じてしまう
+            .sheet(isPresented: $showMusicPicker) {
+                MusicPickerSheet(viewModel: viewModel)
+            }
+            .task {
+                await viewModel.loadMusicTracks()
             }
             .alert("エラー", isPresented: Binding(errorMessage: $viewModel.errorMessage)) {
                 Button("OK") {
@@ -313,6 +324,55 @@ struct PostInfoView: View {
             labels: $viewModel.panelLabels,
             previewImages: viewModel.editedImages
         )
+    }
+
+    // MARK: - Music Section
+
+    /// 曲のセクション。選べる曲が 0 件・一覧が取れないときは、節ごと出さない（投稿は今までどおりできる）。
+    @ViewBuilder
+    private var musicSection: some View {
+        if !viewModel.musicTracks.isEmpty {
+            let selectedTitle = viewModel.selectedMusicTrack?.title
+            VStack(alignment: .leading, spacing: 12) {
+                Text("曲")
+                    .font(.headline)
+                    .foregroundColor(.white)
+
+                Button {
+                    showMusicPicker = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "music.note")
+                        Text(selectedTitle ?? "曲をつける")
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 8)
+                        if selectedTitle != nil {
+                            Text("変更")
+                                .font(.caption)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                    }
+                    .font(.body)
+                    .foregroundColor(.white)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(selectedTitle.map { "\($0)、変更" } ?? "曲をつける")
+                // 投稿中は押せない（位置情報のボタンと同じ理由。完了すると画面ごと閉じる）
+                .disabled(viewModel.isUploading)
+            }
+            .padding()
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(.white.opacity(0.15))
+                    .background(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(.white.opacity(0.3), lineWidth: 1)
+                    )
+            )
+        }
     }
 
     // MARK: - Hashtag Section

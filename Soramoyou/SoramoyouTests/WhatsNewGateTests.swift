@@ -84,6 +84,7 @@ final class WhatsNewGateTests: XCTestCase {
 
     /// 今の `currentID` は、過去に使った値のどれとも違う（soratomo-public-launch 7.1・sky-photo-auto-album 17.1）。
     /// 過去の値に戻すと、その値を既読にした人（1.12.0 までを見た人・先行公開の紹介を見た人・1.18.x を見た人）には出ない
+    /// （1.18.7 のパノラマの値は、main を取り込んだとき 2026-12-11 に足した）
     func testCurrentIDDiffersFromPastIDs() {
         let pastIDs = [
             "2026-09-sky-camera",
@@ -96,6 +97,7 @@ final class WhatsNewGateTests: XCTestCase {
             "2026-10-soratomo-reactions",
             "2026-10-daily-pick",
             "2026-10-profile-visibility",
+            "2026-12-panorama",
         ]
         for pastID in pastIDs {
             XCTAssertNotEqual(WhatsNewContent.currentID, pastID, "過去の値 \(pastID) と同じ")

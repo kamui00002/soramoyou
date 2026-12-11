@@ -16,6 +16,13 @@ struct HomeView: View {
     @StateObject private var onThisDayViewModel = OnThisDayViewModel()
     /// 今日のおすすめのそらもよう用 VM（読み込みはこの HomeView が担う）⭐️
     @StateObject private var dailyPickViewModel = DailyPickViewModel()
+    /// 「最初の1枚」カード用 VM（まだ投稿していない人を投稿へ案内する）⭐️
+    @StateObject private var firstPostCardViewModel = FirstPostCardViewModel()
+    /// 「最初の1枚」カードのボタンが押されたときに、投稿タブへ移して空カメラ・写真の選択を開く口 ⭐️
+    ///
+    /// ログイン済みのタブ（MainTabView）だけが渡す。ゲストのタブ（GuestTabView）は渡さない（nil）ので、
+    /// ゲストにはカードが出ない（要件 3-1「ゲストには出さない」。ログインの有無の判定と二重の守り）。
+    private let onStartFirstPost: ((PostEntryAction) -> Void)?
     @EnvironmentObject private var likeManager: LikeManager
     @EnvironmentObject private var favoriteManager: FavoriteManager
     @State private var selectedPost: Post?
@@ -70,6 +77,17 @@ struct HomeView: View {
     /// めくっている途中で隣のページを描くときも、そのページ自身の VM の状態が出る。
     private func feedViewModel(for segment: HomeFeedSegment) -> HomeViewModel {
         segment == .forYou ? forYouViewModel : viewModel
+    }
+
+    /// - Parameter onStartFirstPost: 「最初の1枚」カードから投稿タブへ移す口（ゲストのタブでは渡さない）
+    init(onStartFirstPost: ((PostEntryAction) -> Void)? = nil) {
+        self.onStartFirstPost = onStartFirstPost
+    }
+
+    /// 「最初の1枚」カードの判定に渡す uid ⭐️
+    /// 投稿タブへ移す口が無い（ゲストのタブ）ときは、ログインしていても nil（＝出さない）
+    private var firstPostCardUserId: String? {
+        onStartFirstPost == nil ? nil : viewModel.currentUserId
     }
 
     var body: some View {
@@ -153,6 +171,11 @@ struct HomeView: View {
                 Task {
                     await dailyPickViewModel.load(viewerId: viewModel.currentUserId)
                 }
+                // 「最初の1枚」カードを出すか決める ⭐️
+                // タブを切り替えるたびにホームは作り直されるので、投稿を終えて戻ってきたときもここで決め直す
+                Task {
+                    await firstPostCardViewModel.refresh(userId: firstPostCardUserId)
+                }
             }
             .onChange(of: selectedSegment) { newSegment in
                 // 切り替わった手ごたえ ⭐️ PR-H
@@ -185,6 +208,10 @@ struct HomeView: View {
                 if newPhase == .active {
                     Task {
                         await dailyPickViewModel.load(viewerId: viewModel.currentUserId)
+                    }
+                    // 日をまたいで開いたままでも「昨日閉じた → 今日また出す」を効かせる ⭐️
+                    Task {
+                        await firstPostCardViewModel.refresh(userId: firstPostCardUserId)
                     }
                 }
             }
@@ -385,6 +412,29 @@ struct HomeView: View {
                 // ストリークチップ・On This Day は「すべて」セグメントのみ表示 ⭐️ PR-7
                 // （あなた向けは「フォロー由来の投稿だけが流れる場所」として純度を保つ）
                 if segment == .all {
+                    // 「最初の1枚」カード — ログイン済みで投稿 0 枚の人にだけ、一番上に出す ⭐️
+                    // （今日のおすすめより上。出す・出さないは FirstPostCardViewModel が決める。
+                    //   「あなた向け」はフォロー由来の投稿だけが流れる場所なので出さない）
+                    if firstPostCardViewModel.isVisible, let onStartFirstPost {
+                        FirstPostCardView(
+                            onAction: { action in
+                                let impact = UIImpactFeedbackGenerator(style: .light)
+                                impact.impactOccurred()
+                                firstPostCardViewModel.recordTapped(action)
+                                onStartFirstPost(action)
+                            },
+                            onDismiss: {
+                                withAnimation(Motion.animation(DesignTokens.Animation.smoothSpring, reduceMotion: reduceMotion)) {
+                                    firstPostCardViewModel.dismiss()
+                                }
+                            }
+                        )
+                        .transition(.opacity)
+                        .onAppear {
+                            firstPostCardViewModel.noteShown()
+                        }
+                    }
+
                     // ストリークチップ（🔥◯日連続）— 継続中のみ表示、タップで図鑑へ ⭐️
                     SkyStreakChipView(streak: onThisDayViewModel.streak) {
                         LoggingService.shared.logEvent("streak_chip_tapped", parameters: [
@@ -607,25 +657,28 @@ struct PostCard: View {
                         )
                 }
 
-                // 画像数インジケーター
-                if post.images.count > 1 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "photo.on.rectangle")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("\(post.images.count)")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                // 写真の左下の印（複数枚・曲つき）を横に並べる
+                if post.images.count > 1 || post.musicTrackId != nil {
+                    HStack(spacing: 6) {
+                        // 画像数インジケーター
+                        if post.images.count > 1 {
+                            HStack(spacing: 4) {
+                                Image(systemName: "photo.on.rectangle")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("\(post.images.count)")
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                            }
+                            .modifier(PostCardPhotoBadgeStyle())
+                        }
+                        // 曲つきの印 ⭐️ 設計は docs/design-music.md §3.8
+                        // ID があるだけで出す（一覧で曲の有無・取り下げを問い合わせない）。鳴らすのは詳細画面だけ
+                        if post.musicTrackId != nil {
+                            Image(systemName: "music.note")
+                                .font(.system(size: 12, weight: .semibold))
+                                .modifier(PostCardPhotoBadgeStyle())
+                                .accessibilityLabel("曲つき")
+                        }
                     }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule()
-                            .fill(Color.black.opacity(0.5))
-                            .background(
-                                Capsule()
-                                    .fill(.ultraThinMaterial)
-                            )
-                    )
                     .padding(DesignTokens.Spacing.sm)
                 }
             }
@@ -918,6 +971,28 @@ struct PostCard: View {
     }
 }
 
+// MARK: - Post Card Photo Badge ⭐️
+
+/// カードの写真の左下に出す小さな印の見た目（白い字・黒の半透明の丸い札）⭐️
+///
+/// 複数枚の印（今まであった見た目）と、曲つきの印で同じ見た目を使う。
+private struct PostCardPhotoBadgeStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                Capsule()
+                    .fill(Color.black.opacity(0.5))
+                    .background(
+                        Capsule()
+                            .fill(.ultraThinMaterial)
+                    )
+            )
+    }
+}
+
 // MARK: - Post Card Photo Tap ⭐️ PR-H
 
 /// カードの写真のタップ（1 回＝詳細へ／2 回＝いいね）⭐️ PR-H
@@ -1137,6 +1212,8 @@ struct PostDetailView: View {
     @State private var recommendationOutcome: RecommendationManager.Outcome?
     /// 全画面のビューアで開いている写真（non-nil で PostPhotoViewer を全画面で出す）⭐️ PR-H 5b
     @State private var photoViewerItem: PostPhotoViewerItem?
+    /// 「このレシピで編集」の編集画面（全面）を出しているか。曲を止めるのに使う ⭐️ docs/design-music.md §3.8
+    @State private var isRecipeEditorShown = false
 
     private let downloadService: ImageDownloadServiceProtocol = ImageDownloadService.shared
 
@@ -1350,8 +1427,11 @@ struct PostDetailView: View {
                 // attachedRecipe 付き投稿（v1.7.0 以降）でのみ表示。
                 // 中立レシピ・未ログイン時の非表示ゲートはコンポーネント内部で行う。
                 if let recipe = post.attachedRecipe {
-                    UseRecipeButton(recipe: recipe, postId: post.id)
-                        .padding(.horizontal)
+                    // 編集画面を出したら曲を止めるため、出した・閉じたを受け取る
+                    UseRecipeButton(recipe: recipe, postId: post.id) { shown in
+                        isRecipeEditorShown = shown
+                    }
+                    .padding(.horizontal)
                 }
 
                 postInfoSection
@@ -1487,6 +1567,15 @@ struct PostDetailView: View {
                         .foregroundColor(DesignTokens.Colors.textSecondary)
                 }
             }
+            // 曲を聴くボタン（曲つきの投稿だけ・いいねの行のすぐ上）⭐️ 設計は docs/design-music.md §3.8
+            // 押したときだけ鳴る。曲が無い・取り下げ済みの投稿では何も描かない
+            // タグ詳細・再編集・レシピの編集画面を全面で重ねたら止める（全面で重ねても onDisappear は呼ばれないため、ここで教える）
+            // 写真の全画面（photoViewerItem）はわざと入れない＝写真を大きく見ながら聴ける（2026-12-11 利用者の決定）
+            PostMusicButton(
+                musicTrackId: post.musicTrackId,
+                isOwnPost: viewModel.isOwnPost(post),
+                isCovered: selectedTag != nil || reEditLaunch != nil || isRecipeEditorShown
+            )
             // いいね・コメント数
             HStack(spacing: 24) {
                 // いいね — 共通部品（触覚・弾み・数字の入れ替わりは部品の中）⭐️ PR-H

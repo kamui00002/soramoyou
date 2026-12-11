@@ -28,11 +28,16 @@ struct PostView: View {
     @State private var pendingCaptured: (image: UIImage, info: ExternalEditInfo)?
     /// 編集画面へ引き継ぐ写真の出どころ（計装のみ）。ライブラリから選び直したら .library に戻る。
     @State private var photoSource: PhotoSource = .library
+    /// 表示されたときに開くもの（ホームの「最初の1枚」カードから来たとき）⭐️
+    /// MainTabView が預け、ここで 1 回だけ取り出して nil に戻す（タブを行き来しても二度開かない）
+    @Binding private var entryAction: PostEntryAction?
 
-    init() {
+    /// - Parameter entryAction: 表示されたときに開くもの。渡さなければ何も開かない（ゲストのタブ・Preview）
+    init(entryAction: Binding<PostEntryAction?> = .constant(nil)) {
         // 認証状態に応じて最大選択数を設定
         // 実際の認証状態は環境オブジェクトから取得するため、初期値は10に設定
         _viewModel = StateObject(wrappedValue: PhotoSelectionViewModel(maxSelectionCount: 10))
+        _entryAction = entryAction
     }
     
     var body: some View {
@@ -81,6 +86,10 @@ struct PostView: View {
                         viewModel.isShowingImagePicker = false
                         // ライブラリから選び直したら出どころは .library に戻す（計装の取り違え防止）。
                         photoSource = .library
+                    },
+                    onLoadFailure: { failedCount in
+                        // 読み込めなかった写真を黙って捨てず、枚数を伝える（「選んだのに出てこない」を無くす）。
+                        viewModel.errorMessage = "\(failedCount)枚の写真を読み込めませんでした。iCloud にある写真は、通信できる場所でもう一度お試しください。"
                     }
                 )
             }
@@ -126,6 +135,8 @@ struct PostView: View {
         .navigationViewStyle(.stack)
         .onAppear {
             updateMaxSelectionCount()
+            // 枚数の上限を決めてから開く（PHPicker の上限は作った時点で固定されるため）
+            performEntryActionIfNeeded()
         }
         .onChange(of: authViewModel.isAuthenticated) { _ in
             // ログアウトで配置写真が使えなくなったら通常モードへ戻す（無効な選択を残さない）
@@ -178,6 +189,29 @@ struct PostView: View {
             // 未決定の場合のシステムプロンプトは SkyCameraView 側で出す
             //（プレビューを見せながら要求した方が許可率が高い）。
             showCamera = true
+        }
+    }
+
+    /// ホームの「最初の1枚」カードから来たとき、空カメラ・写真の選択を開く ⭐️
+    ///
+    /// - 空カメラは既存の `startCamera()` を通す（権限が無いときは既存の「カメラを使えません」アラート）
+    /// - 背面カメラが無い環境（シミュレータ）では空カメラの導線が無いので、写真の選択に倒す
+    ///   （カードの側でも、その環境では「今の空を撮る」を出していない）
+    /// - 投稿タブへ切り替わる動きの途中で全画面・シートを出すと出そこねることがあるため、少し待ってから開く
+    private func performEntryActionIfNeeded() {
+        guard let action = entryAction else { return }
+        // 先に下ろす（待っているあいだにタブを行き来しても、二度開かないように）
+        entryAction = nil
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            switch action {
+            case .camera where postKind == .single && SkyCameraAvailability.isAvailable:
+                startCamera()
+            case .camera, .library:
+                // ライブラリから選ぶので出どころは .library（計装の取り違え防止）
+                photoSource = .library
+                viewModel.startPhotoSelection()
+            }
         }
     }
 
