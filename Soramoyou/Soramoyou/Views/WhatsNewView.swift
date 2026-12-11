@@ -97,7 +97,7 @@ struct WhatsNewView: View {
 
         /// 今までの見た目（iPhone 17 Pro・16e など、縦に長い画面）
         static let regular = PageLayout(iconScale: 1, spacing: DesignTokens.Spacing.lg)
-        /// 縦に短い画面（iPhone SE・mini など）
+        /// 縦に短い画面（iPhone SE・8 Plus など）
         static let compact = PageLayout(iconScale: 0.6, spacing: DesignTokens.Spacing.md)
     }
 
