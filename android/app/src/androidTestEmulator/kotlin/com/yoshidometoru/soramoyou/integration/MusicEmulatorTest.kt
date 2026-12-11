@@ -181,9 +181,13 @@ class MusicEmulatorTest {
         const val TITLE = "てすとのきょく"
         const val TIMEOUT_MILLIS = 20_000L
 
-        /** 試験の音声の長さ・標本化の周波数（8 kHz・16 bit・1 チャンネルの WAV。3 秒）。 */
+        /**
+         * 試験の音声の長さ・標本化の周波数（8 kHz・16 bit・1 チャンネルの WAV。30 秒）。
+         * ⚠️ 待ちの上限（[TIMEOUT_MILLIS] の 20 秒）より長くする。短いと、停止を押さなくても自然に流れ終わって「止まっている」に
+         *    戻り、停止の確かめが空振りで通ってしまう。
+         */
         const val SAMPLE_RATE = 8_000
-        const val SECONDS = 3
+        const val SECONDS = 30
         const val AUDIO_BYTES = 44L + SAMPLE_RATE * SECONDS * 2
 
         /** 通報・ブロックの操作は、この試験では使わない。 */
