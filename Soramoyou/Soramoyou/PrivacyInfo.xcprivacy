@@ -18,7 +18,13 @@
        *.swift を指定して実査した。
      結果:
        - UserDefaults / @AppStorage … 本体ターゲットに 22 箇所 → **宣言が必要**
-       - ファイルのタイムスタンプ / 空き容量 / 起動時刻 / CPU数 … **0 箇所**（宣言不要）
+       - ファイルのタイムスタンプ / 空き容量 / CPU数 … **0 箇所**（宣言不要）
+       - 起動時刻（ProcessInfo.systemUptime）… 本体ターゲットに 1 箇所 → **宣言が必要**（2026-12-11 に追加）
+         SkyAlbumCoordinator が、空写真の自動アルバムのスキャンにかかった時間を測るのに使う
+         （1 枚あたりのミリ秒として計測へ送る）。理由コード **35F9.1** = アプリ内の出来事の間の
+         経過時間を測る。この理由で得た情報は端末の外へ送れないが、アプリ内の出来事の間の
+         経過時間だけは送ってよい例外がある（Apple 公式の理由の頁で確認）。
+         DebugTools の試作（Debug だけ）にも 1 箇所あるが、数えていない。
      理由コード: `UserDefaults(suiteName:)`（App Group 共有）は 0 箇所で、
        保存しているのはこのアプリ自身の設定・既読フラグのみ。App Group 共有は
        ファイルベース（AppGroup.swift の containerURL）で UserDefaults を使わない。
@@ -60,6 +66,15 @@
 			<array>
 				<!-- CA92.1: このアプリ自身のデータのみを読み書きする（設定・既読フラグ等） -->
 				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<!-- 35F9.1: アプリ内の出来事の間の経過時間を測る（空写真の自動アルバムのスキャンの時間） -->
+				<string>35F9.1</string>
 			</array>
 		</dict>
 	</array>
@@ -171,6 +186,22 @@
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeProductInteraction</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+			</array>
+		</dict>
+
+		<!-- 性能データ: 処理にかかった時間（空写真の自動アルバムの 1 枚あたりの判定の時間 ms_per_photo）。
+		     LoggingService から Firebase Analytics と PostHog へ、製品操作と同じ窓口で送る（2026-12-11 に利用者の決定で追加）。
+		     同じ種類の既存の項目に、編集の duration_ms がある。 -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypePerformanceData</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<true/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>

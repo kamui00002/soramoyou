@@ -1,0 +1,1038 @@
+//
+//  SkyAlbumWriteProbe.swift
+//  Soramoyou
+//
+//  空写真の自動アルバム（段階0）の書き込みの試作 ⭐️
+//  （Kiro sky-photo-auto-album タスク 3・要件 1.20〜1.25・未決事項の 2 と 13）
+//
+//  - 試作の素材の写真（開発者が写真アプリの素材用アルバムに入れた写真）だけを使い、専用アルバムを
+//    作る → 足す → 外す → 同じ写真を 2 回足す → （開発者が写真アプリでお気に入りを切り替える）→ 片付ける。
+//    写真そのものは作らない・編集しない・消さない（写真の変更の要求はどこにも書かない）
+//  - 1 つの操作＝1 回の performChanges。作成と追加を 1 回にまとめると、確認の表示と変更履歴を
+//    どの操作のものか分けられないため
+//  - 操作ごとに、書く直前と直後の変更履歴の印・素材の編集日時とお気に入り・アルバムの中身
+//    （件数と異なる写真の数）を取り直し、直前の印からと直後の印からの変更履歴を読む（設計の「書き込みの窓」）
+//  - 印の等しさは決め打ちしない（ヘッダーには NSCopying と NSSecureCoding しか書かれていない）。
+//    固めた Data の一致と isEqual の一致を両方残し、「直前から」と「直後から」の件数の差でも見分けられるようにする
+//  - OS の確認の表示が出たかは、コードからは分からないので、開発者が画面で見て付ける（1.22）
+//  - アルバムを消すのは、この回に作ったアルバムだけ（作ったときの識別子・メモリの上だけ）。名前では消さない。
+//    同じ名前のアルバムが既にあれば作らずに止める（アプリが途中で落ちたら、写真アプリで手で消す）
+//  - 結果のファイルに残すのは件数・真偽・エラーの番号・所要時間だけ。識別子・アルバムの名前・日時の値は
+//    残さない（結果の型がそもそも持たない）
+//  - 許可の門：どの口も呼ばれるたびに許可を読み直し、全写真の許可でなければ PhotoKit を呼ばない。
+//    許可を求める口はここに置かない（PoC の画面にある既存のボタンを使う）
+//  - ネットワークを使わない。ファイル全体を DEBUG だけにする（App Store に出す版には入らない）
+//
+
+#if DEBUG
+    import Foundation
+    import Photos
+
+    // MARK: - 設定
+
+    /// 書き込みの試作の設定（1.20）
+    struct SkyLabWriteProbeConfiguration: Sendable {
+        /// 開発者が写真アプリに作り、試作の素材の写真だけを入れるアルバムの名前
+        var materialAlbumTitle: String
+        /// 試作が作る専用アルバムの名前（同じ名前のアルバムが既にあれば作らない）
+        var probeAlbumTitle: String
+        /// 素材の枚数の上限。これより多いときは、違うアルバムを掴んだとみなして止める
+        var maximumMaterialCount: Int
+
+        static let `default` = SkyLabWriteProbeConfiguration(
+            materialAlbumTitle: "書き込みの試作・素材",
+            probeAlbumTitle: "書き込みの試作・作ったアルバム",
+            maximumMaterialCount: 3
+        )
+    }
+
+    // MARK: - 識別子と印（中身を出さない）
+
+    /// アルバムの識別子（PHAssetCollection.localIdentifier）。description・debugDescription・dump に中身を出さない
+    struct SkyLabAlbumID: Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+        let rawValue: String
+
+        var description: String { "SkyLabAlbumID(<redacted>)" }
+        var debugDescription: String { "SkyLabAlbumID(<redacted>)" }
+        var customMirror: Mirror {
+            Mirror(self, children: [Mirror.Child](), displayStyle: .struct)
+        }
+    }
+
+    /// 変更履歴の印（PHPersistentChangeToken を NSSecureCoding で固めた Data）。中身を出さない。
+    /// Data が同じなら同じ印とみなせるかは分からないので、isEqual での比べは backend に頼む
+    struct SkyLabHistoryToken: Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+        let archived: Data
+
+        var description: String { "SkyLabHistoryToken(<redacted>)" }
+        var debugDescription: String { "SkyLabHistoryToken(<redacted>)" }
+        var customMirror: Mirror {
+            Mirror(self, children: [Mirror.Child](), displayStyle: .struct)
+        }
+    }
+
+    // MARK: - 変更履歴（メモリの上だけ）
+
+    /// 1 つの変更の中の、ある種類のオブジェクトの増減
+    struct SkyLabChangeSets<ID: Hashable & Sendable>: Equatable, Sendable {
+        var inserted: Set<ID> = []
+        var updated: Set<ID> = []
+        var deleted: Set<ID> = []
+    }
+
+    /// 変更履歴の 1 件。changeDetails(for:) が取れなかった種類は nil
+    struct SkyLabHistoryEntry: Equatable, Sendable {
+        let token: SkyLabHistoryToken
+        let assets: SkyLabChangeSets<SkyPhotoID>?
+        let albums: SkyLabChangeSets<SkyLabAlbumID>?
+    }
+
+    /// 変更履歴を読めなかった理由（PHPhotosError の番号の写し）
+    enum SkyLabHistoryFailure: Codable, Equatable, Sendable {
+        /// 印が履歴より古い（3105）
+        case tokenExpired
+        /// 変更の詳細が無い（3210）
+        case detailsUnavailable
+        /// 固めた印を戻せない
+        case tokenUnreadable
+        case other(code: Int)
+    }
+
+    /// 印から読んだ変更履歴
+    enum SkyLabHistoryRead: Equatable, Sendable {
+        case entries([SkyLabHistoryEntry])
+        case failed(SkyLabHistoryFailure)
+    }
+
+    // MARK: - 写真・アルバム・ライブラリの様子
+
+    /// 素材の写真 1 枚の、操作の前か後の様子（メモリの上だけ・結果のファイルに書かない）
+    struct SkyLabAssetState: Equatable, Sendable {
+        let modificationDate: Date?
+        let isFavorite: Bool
+    }
+
+    /// アルバムの中身の数（取り直したフェッチから数える）
+    struct SkyLabAlbumCounts: Codable, Equatable, Sendable {
+        /// フェッチの件数（同じ写真が重なって入っていれば、その分だけ多い）
+        let count: Int
+        /// 異なる写真の数
+        let distinctCount: Int
+        /// 素材のうち、入っている写真の数
+        let materialsPresent: Int
+    }
+
+    /// アルバムを読んだ結果
+    enum SkyLabAlbumReading: Codable, Equatable, Sendable {
+        /// まだ作っていない
+        case notApplicable
+        /// ライブラリに無い（片付けの後はこれが期待）
+        case missing
+        case present(SkyLabAlbumCounts)
+    }
+
+    /// 写真ライブラリ全体の数（始めと片付けの後で比べる・1.20・1.25）
+    struct SkyLabLibraryTotals: Codable, Equatable, Sendable {
+        let assetCount: Int
+        let albumCount: Int
+    }
+
+    // MARK: - 手順
+
+    /// 試作の手。決まった順にしか進めない
+    enum SkyLabWriteStep: String, Codable, CaseIterable, Sendable {
+        /// 専用アルバムを作る
+        case create
+        /// 素材を足す
+        case add
+        /// 素材を外す
+        case remove
+        /// もう一度足す（1 回目）
+        case addAgainFirst
+        /// 同じ写真をもう一度足す（2 回目・重なるかの確かめ・1.24）
+        case addAgainSecond
+        /// 開発者が写真アプリでお気に入りを切り替える（前後の印だけ取る・未決事項の 13）
+        case favorite
+        /// 作ったアルバムを消す（1.25）
+        case cleanup
+
+        /// 決まった順（tasks.md のタスク 3 の並び）
+        static let order: [SkyLabWriteStep] = [.create, .add, .remove, .addAgainFirst, .addAgainSecond, .favorite, .cleanup]
+
+        /// 済んだ手の並びから次の手を決める。済んだ並びが決まった順の頭と違うときと、全部済んだときは nil
+        static func next(after done: [SkyLabWriteStep]) -> SkyLabWriteStep? {
+            guard done.count < order.count, Array(order.prefix(done.count)) == done else { return nil }
+            return order[done.count]
+        }
+    }
+
+    /// OS の確認の表示（開発者が画面で見て付ける）
+    enum SkyLabConfirmationMark: String, Codable, CaseIterable, Sendable {
+        case notRecorded
+        case shown
+        case notShown
+    }
+
+    // MARK: - 失敗
+
+    /// 試作の失敗。識別子もアルバムの名前も持たせない
+    enum SkyLabWriteError: Error, Equatable, Sendable {
+        case permissionInsufficient(SkyLibraryAuthorization)
+        case materialAlbumNotFound
+        case materialAlbumAmbiguous(count: Int)
+        case materialCountOutOfRange(count: Int)
+        /// 素材の写真がライブラリに見つからない
+        case materialMissing
+        case probeAlbumAlreadyExists(count: Int)
+        case notPrepared
+        case stepOutOfOrder(expected: SkyLabWriteStep?)
+        /// 作ったアルバムが無い（まだ作っていない・消えた）
+        case albumMissing
+        /// アルバムがその変更を許さない（canPerform が false・変更の要求が作れない）
+        case editNotAllowed
+        /// 作ったのに識別子が取れない
+        case createdAlbumUnknown
+        /// PhotoKit の失敗（PHPhotosErrorDomain なら isPhotosDomain が true）
+        case photoKit(isPhotosDomain: Bool, code: Int)
+
+        /// 結果のファイルに書く短い文字列（識別子・名前を含まない）
+        var recordCode: String {
+            switch self {
+            case let .permissionInsufficient(state): "permission-\(state.rawValue)"
+            case .materialAlbumNotFound: "material-album-not-found"
+            case let .materialAlbumAmbiguous(count): "material-album-ambiguous-\(count)"
+            case let .materialCountOutOfRange(count): "material-count-out-of-range-\(count)"
+            case .materialMissing: "material-missing"
+            case let .probeAlbumAlreadyExists(count): "probe-album-already-exists-\(count)"
+            case .notPrepared: "not-prepared"
+            case let .stepOutOfOrder(expected): "step-out-of-order-\(expected?.rawValue ?? "none")"
+            case .albumMissing: "album-missing"
+            case .editNotAllowed: "edit-not-allowed"
+            case .createdAlbumUnknown: "created-album-unknown"
+            case let .photoKit(isPhotosDomain, code): isPhotosDomain ? "photos-\(code)" : "other-domain-\(code)"
+            }
+        }
+    }
+
+    // MARK: - 結果（結果のファイルに書く・識別子・名前・日時の値を持たない）
+
+    /// 変更履歴を 1 回読んだ記録
+    struct SkyLabHistoryObservation: Codable, Equatable, Sendable {
+        /// 操作の終わりから読むまでの秒数
+        let secondsAfterOperation: Double
+        /// 直前の印から読めなかった理由（読めたら nil。nil でないときは下の数は 0）
+        let failure: SkyLabHistoryFailure?
+        /// 直前の印から読んだ変更の件数
+        let changesSinceBefore: Int
+        /// 直後の印から読んだ変更の件数（読めなければ nil で、理由は failureSinceAfter）
+        let changesSinceAfter: Int?
+        let failureSinceAfter: SkyLabHistoryFailure?
+        /// changeDetails(for:) が取れなかった変更の件数（写真の側・アルバムの側）
+        let assetDetailsUnavailable: Int
+        let albumDetailsUnavailable: Int
+        /// 素材が「足された」「更新」「消えた」に出た変更の件数
+        let materialInsertedChanges: Int
+        let materialUpdatedChanges: Int
+        let materialDeletedChanges: Int
+        /// 素材以外の写真で、どれかの変更に出た写真の数（異なる写真の数。OS や同期の変更が混ざりうる）
+        let otherAssetsChanged: Int
+        /// 作ったアルバムが「足された」「更新」「消えた」に出た変更の件数（履歴を読めていることの陽性対照）
+        let probeAlbumInsertedChanges: Int
+        let probeAlbumUpdatedChanges: Int
+        let probeAlbumDeletedChanges: Int
+        /// ほかのアルバムで、どれかの変更に出たアルバムの数
+        let otherAlbumsChanged: Int
+        /// 直前の印からの列の中で、直後の印と一致した最初の位置（0 始まり）。Data の一致と isEqual の一致
+        let afterTokenIndexByData: Int?
+        let afterTokenIndexByObject: Int?
+        /// isEqual で比べられなかった件数（印を戻せない）
+        let objectComparisonUnavailable: Int
+    }
+
+    /// 1 つの操作の記録
+    struct SkyLabWriteObservation: Codable, Equatable, Sendable {
+        let step: SkyLabWriteStep
+        let succeeded: Bool
+        /// 失敗したときの短い文字列（SkyLabWriteError.recordCode）
+        let failure: String?
+        /// OS の確認の表示（開発者が画面で付ける）
+        var confirmation: SkyLabConfirmationMark
+        /// 操作（performChanges）の所要時間。お気に入りの手は nil
+        let operationMilliseconds: Double?
+        let materialCount: Int
+        /// 素材のうち、編集日時が変わった数・お気に入りが変わった数（前か後を読めなかった写真は数えない）
+        let modificationDateChanged: Int
+        let favoriteChanged: Int
+        /// 前か後を読めなかった素材の数
+        let assetStateUnreadable: Int
+        let albumBefore: SkyLabAlbumReading
+        let albumAfter: SkyLabAlbumReading
+        /// 直前の印と直後の印が同じか（Data の一致・isEqual の一致。比べられなければ nil）
+        let beforeAndAfterTokensEqualByData: Bool
+        let beforeAndAfterTokensEqualByObject: Bool?
+        /// 操作の直後に読んだ変更履歴
+        let historyRightAfter: SkyLabHistoryObservation
+        /// 時間を置いて読み直した変更履歴（読み直したときだけ）
+        var historyLater: SkyLabHistoryObservation?
+    }
+
+    /// 準備の結果
+    struct SkyLabWritePreparation: Equatable, Sendable {
+        let materialCount: Int
+        let totalsAtStart: SkyLabLibraryTotals
+    }
+
+    /// 1 回分の結果（結果のファイルに書く）
+    struct SkyLabWriteProbeResult: Codable, Equatable, Sendable {
+        let device: SkyLabPoCDeviceInfo
+        /// 試作を始めた日時（撮影日時ではない）
+        let startedAt: Date
+        var materialCount: Int?
+        var totalsAtStart: SkyLabLibraryTotals?
+        var totalsAfterCleanup: SkyLabLibraryTotals?
+        var observations: [SkyLabWriteObservation]
+        var notes: [String]
+    }
+
+    // MARK: - 集計（入出力を持たない・テストする）
+
+    enum SkyLabWriteAnalysis {
+        /// 始めてよいかを決める。素材は 1 枚以上・上限以下、同じ名前のアルバムは 0 個
+        static func preflight(materialCount: Int, existingProbeAlbums: Int, maximumMaterialCount: Int) -> SkyLabWriteError? {
+            if existingProbeAlbums > 0 { return .probeAlbumAlreadyExists(count: existingProbeAlbums) }
+            if materialCount < 1 || materialCount > maximumMaterialCount {
+                return .materialCountOutOfRange(count: materialCount)
+            }
+            return nil
+        }
+
+        /// 素材ごとに前と後を比べる。前か後が無い写真は unreadable に数え、変わった数には入れない
+        static func stateChanges(
+            materials: [SkyPhotoID],
+            before: [SkyPhotoID: SkyLabAssetState],
+            after: [SkyPhotoID: SkyLabAssetState]
+        ) -> (modificationDateChanged: Int, favoriteChanged: Int, unreadable: Int) {
+            var dateChanged = 0
+            var favoriteChanged = 0
+            var unreadable = 0
+            for id in materials {
+                guard let old = before[id], let new = after[id] else {
+                    unreadable += 1
+                    continue
+                }
+                if old.modificationDate != new.modificationDate { dateChanged += 1 }
+                if old.isFavorite != new.isFavorite { favoriteChanged += 1 }
+            }
+            return (dateChanged, favoriteChanged, unreadable)
+        }
+
+        /// 取り直したアルバムの中身から数える（重なりは件数と異なる写真の数の差に出る）
+        static func albumCounts(members: [SkyPhotoID], materials: Set<SkyPhotoID>) -> SkyLabAlbumCounts {
+            let distinct = Set(members)
+            return SkyLabAlbumCounts(
+                count: members.count,
+                distinctCount: distinct.count,
+                materialsPresent: distinct.intersection(materials).count
+            )
+        }
+
+        /// 変更履歴を集計する。
+        /// - objectMatches: sinceBefore の各件の印が、直後の印と isEqual で一致したか（比べられなければ nil）。
+        ///   sinceBefore が読めなかったときは空
+        static func historyObservation(
+            sinceBefore: SkyLabHistoryRead,
+            sinceAfter: SkyLabHistoryRead,
+            afterToken: SkyLabHistoryToken,
+            objectMatches: [Bool?],
+            materials: Set<SkyPhotoID>,
+            probeAlbum: SkyLabAlbumID?,
+            secondsAfterOperation: Double
+        ) -> SkyLabHistoryObservation {
+            let afterCount: Int?
+            let afterFailure: SkyLabHistoryFailure?
+            switch sinceAfter {
+            case let .entries(entries):
+                afterCount = entries.count
+                afterFailure = nil
+            case let .failed(failure):
+                afterCount = nil
+                afterFailure = failure
+            }
+
+            guard case let .entries(entries) = sinceBefore else {
+                let failure: SkyLabHistoryFailure = if case let .failed(reason) = sinceBefore { reason } else { .other(code: 0) }
+                return SkyLabHistoryObservation(
+                    secondsAfterOperation: secondsAfterOperation,
+                    failure: failure,
+                    changesSinceBefore: 0,
+                    changesSinceAfter: afterCount,
+                    failureSinceAfter: afterFailure,
+                    assetDetailsUnavailable: 0,
+                    albumDetailsUnavailable: 0,
+                    materialInsertedChanges: 0,
+                    materialUpdatedChanges: 0,
+                    materialDeletedChanges: 0,
+                    otherAssetsChanged: 0,
+                    probeAlbumInsertedChanges: 0,
+                    probeAlbumUpdatedChanges: 0,
+                    probeAlbumDeletedChanges: 0,
+                    otherAlbumsChanged: 0,
+                    afterTokenIndexByData: nil,
+                    afterTokenIndexByObject: nil,
+                    objectComparisonUnavailable: 0
+                )
+            }
+
+            var assetUnavailable = 0
+            var albumUnavailable = 0
+            var materialInserted = 0
+            var materialUpdated = 0
+            var materialDeleted = 0
+            var otherAssets: Set<SkyPhotoID> = []
+            var probeInserted = 0
+            var probeUpdated = 0
+            var probeDeleted = 0
+            var otherAlbums: Set<SkyLabAlbumID> = []
+
+            for entry in entries {
+                if let assets = entry.assets {
+                    if !assets.inserted.isDisjoint(with: materials) { materialInserted += 1 }
+                    if !assets.updated.isDisjoint(with: materials) { materialUpdated += 1 }
+                    if !assets.deleted.isDisjoint(with: materials) { materialDeleted += 1 }
+                    otherAssets.formUnion(assets.inserted.union(assets.updated).union(assets.deleted).subtracting(materials))
+                } else {
+                    assetUnavailable += 1
+                }
+                if let albums = entry.albums {
+                    if let probe = probeAlbum {
+                        if albums.inserted.contains(probe) { probeInserted += 1 }
+                        if albums.updated.contains(probe) { probeUpdated += 1 }
+                        if albums.deleted.contains(probe) { probeDeleted += 1 }
+                    }
+                    var others = albums.inserted.union(albums.updated).union(albums.deleted)
+                    if let probe = probeAlbum { others.remove(probe) }
+                    otherAlbums.formUnion(others)
+                } else {
+                    albumUnavailable += 1
+                }
+            }
+
+            return SkyLabHistoryObservation(
+                secondsAfterOperation: secondsAfterOperation,
+                failure: nil,
+                changesSinceBefore: entries.count,
+                changesSinceAfter: afterCount,
+                failureSinceAfter: afterFailure,
+                assetDetailsUnavailable: assetUnavailable,
+                albumDetailsUnavailable: albumUnavailable,
+                materialInsertedChanges: materialInserted,
+                materialUpdatedChanges: materialUpdated,
+                materialDeletedChanges: materialDeleted,
+                otherAssetsChanged: otherAssets.count,
+                probeAlbumInsertedChanges: probeInserted,
+                probeAlbumUpdatedChanges: probeUpdated,
+                probeAlbumDeletedChanges: probeDeleted,
+                otherAlbumsChanged: otherAlbums.count,
+                afterTokenIndexByData: entries.firstIndex { $0.token == afterToken },
+                afterTokenIndexByObject: objectMatches.firstIndex { $0 == true },
+                objectComparisonUnavailable: objectMatches.filter { $0 == nil }.count
+            )
+        }
+
+        /// 失敗を結果のファイルに書く短い文字列にする（試作の失敗でなければ NSError の番号だけ）
+        static func failureRecord(_ error: Error) -> String {
+            if let labError = error as? SkyLabWriteError { return labError.recordCode }
+            let ns = error as NSError
+            return ns.domain == PHPhotosErrorDomain ? "photos-\(ns.code)" : "unexpected-\(ns.code)"
+        }
+    }
+
+    // MARK: - PhotoKit の口
+
+    /// 書き込みの試作が使う口。テストでは偽物に替える。
+    /// アルバムの作成・写真の追加と外し・アルバムの削除を持つ。写真の作成・編集・削除は持たない
+    protocol SkyLabWriteBackend: Sendable {
+        /// 素材用アルバム（名前が一致する通常のアルバムが 1 つだけ）の中の写真
+        func materialIDs(inAlbumTitled title: String) async throws -> [SkyPhotoID]
+        /// 名前が一致する通常のアルバムの数
+        func albumCount(titled title: String) async throws -> Int
+        func libraryTotals() async throws -> SkyLabLibraryTotals
+        /// 写真を取り直して様子を読む（見つからない写真は含めない）
+        func assetStates(for ids: [SkyPhotoID]) async throws -> [SkyPhotoID: SkyLabAssetState]
+        /// アルバムを取り直し、中の写真を並びのまま返す（重なりがあればそのまま）。アルバムが無ければ nil
+        func albumMembers(_ album: SkyLabAlbumID) async throws -> [SkyPhotoID]?
+        func currentToken() async throws -> SkyLabHistoryToken
+        func changes(since token: SkyLabHistoryToken) async throws -> SkyLabHistoryRead
+        /// 2 つの印を戻して isEqual で比べる。戻せなければ nil
+        func tokensEqualAsObjects(_ lhs: SkyLabHistoryToken, _ rhs: SkyLabHistoryToken) async throws -> Bool?
+        /// 1 回の performChanges でアルバムを作る
+        func createAlbum(titled title: String) async throws -> SkyLabAlbumID
+        /// 1 回の performChanges で写真を足す
+        func add(_ ids: [SkyPhotoID], to album: SkyLabAlbumID) async throws
+        /// 1 回の performChanges で写真を外す（写真は消さない）
+        func remove(_ ids: [SkyPhotoID], from album: SkyLabAlbumID) async throws
+        /// 1 回の performChanges でアルバムを消す（中の写真は消さない）
+        func deleteAlbum(_ album: SkyLabAlbumID) async throws
+    }
+
+    /// 許可の門。呼ばれるたびに許可を読み、authorized 以外なら backend を呼ばずに止める（覚えておかない）
+    struct SkyLabGatedWriteBackend: SkyLabWriteBackend {
+        private let authorization: @Sendable () -> SkyLibraryAuthorization
+        private let backend: SkyLabWriteBackend
+
+        init(authorization: @escaping @Sendable () -> SkyLibraryAuthorization, backend: SkyLabWriteBackend) {
+            self.authorization = authorization
+            self.backend = backend
+        }
+
+        /// 本物の組み立て。許可は OS の画面を出さずに読むだけ
+        static func live() -> SkyLabGatedWriteBackend {
+            SkyLabGatedWriteBackend(
+                authorization: { SkyLibraryAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite)) },
+                backend: PhotoKitWriteLabBackend()
+            )
+        }
+
+        private func requireFullAccess() throws {
+            let state = authorization()
+            guard state == .authorized else { throw SkyLabWriteError.permissionInsufficient(state) }
+        }
+
+        func materialIDs(inAlbumTitled title: String) async throws -> [SkyPhotoID] {
+            try requireFullAccess()
+            return try await backend.materialIDs(inAlbumTitled: title)
+        }
+
+        func albumCount(titled title: String) async throws -> Int {
+            try requireFullAccess()
+            return try await backend.albumCount(titled: title)
+        }
+
+        func libraryTotals() async throws -> SkyLabLibraryTotals {
+            try requireFullAccess()
+            return try await backend.libraryTotals()
+        }
+
+        func assetStates(for ids: [SkyPhotoID]) async throws -> [SkyPhotoID: SkyLabAssetState] {
+            try requireFullAccess()
+            return try await backend.assetStates(for: ids)
+        }
+
+        func albumMembers(_ album: SkyLabAlbumID) async throws -> [SkyPhotoID]? {
+            try requireFullAccess()
+            return try await backend.albumMembers(album)
+        }
+
+        func currentToken() async throws -> SkyLabHistoryToken {
+            try requireFullAccess()
+            return try await backend.currentToken()
+        }
+
+        func changes(since token: SkyLabHistoryToken) async throws -> SkyLabHistoryRead {
+            try requireFullAccess()
+            return try await backend.changes(since: token)
+        }
+
+        func tokensEqualAsObjects(_ lhs: SkyLabHistoryToken, _ rhs: SkyLabHistoryToken) async throws -> Bool? {
+            try requireFullAccess()
+            return try await backend.tokensEqualAsObjects(lhs, rhs)
+        }
+
+        func createAlbum(titled title: String) async throws -> SkyLabAlbumID {
+            try requireFullAccess()
+            return try await backend.createAlbum(titled: title)
+        }
+
+        func add(_ ids: [SkyPhotoID], to album: SkyLabAlbumID) async throws {
+            try requireFullAccess()
+            try await backend.add(ids, to: album)
+        }
+
+        func remove(_ ids: [SkyPhotoID], from album: SkyLabAlbumID) async throws {
+            try requireFullAccess()
+            try await backend.remove(ids, from: album)
+        }
+
+        func deleteAlbum(_ album: SkyLabAlbumID) async throws {
+            try requireFullAccess()
+            try await backend.deleteAlbum(album)
+        }
+    }
+
+    // MARK: - 試作の流れ
+
+    /// 1 回分の書き込みの試作。決まった順にしか進めず、消してよいのはこの回に作ったアルバムだけ
+    actor SkyLabWriteProbeSession {
+        /// 操作の前か後の様子（メモリの上だけ）
+        private struct Snapshot {
+            let token: SkyLabHistoryToken
+            let states: [SkyPhotoID: SkyLabAssetState]
+            let album: SkyLabAlbumReading
+        }
+
+        /// 最後の手の印（時間を置いた読み直しに使う）
+        private struct LastStep {
+            let before: SkyLabHistoryToken
+            let after: SkyLabHistoryToken
+            let endedAt: Date
+        }
+
+        private let backend: SkyLabWriteBackend
+        private let configuration: SkyLabWriteProbeConfiguration
+        private let now: @Sendable () -> Date
+
+        private var materials: [SkyPhotoID] = []
+        private var prepared = false
+        /// この回に作ったアルバム（消してよいのはこれだけ・メモリの上だけ）。片付けの後も持ち続け、無いことを読む
+        private var createdAlbum: SkyLabAlbumID?
+        private(set) var done: [SkyLabWriteStep] = []
+        private var favoriteBefore: Snapshot?
+        private var lastStep: LastStep?
+
+        init(backend: SkyLabWriteBackend, configuration: SkyLabWriteProbeConfiguration, now: @escaping @Sendable () -> Date) {
+            self.backend = backend
+            self.configuration = configuration
+            self.now = now
+        }
+
+        /// 本物の組み立て（許可の門つき）
+        static func live(configuration: SkyLabWriteProbeConfiguration = .default) -> SkyLabWriteProbeSession {
+            SkyLabWriteProbeSession(backend: SkyLabGatedWriteBackend.live(), configuration: configuration, now: { Date() })
+        }
+
+        var nextStep: SkyLabWriteStep? {
+            prepared ? SkyLabWriteStep.next(after: done) : nil
+        }
+
+        /// 素材を読み、同じ名前のアルバムが無いことを確かめ、始めの数を読む。1 回だけ
+        func prepare() async throws -> SkyLabWritePreparation {
+            guard !prepared else { throw SkyLabWriteError.stepOutOfOrder(expected: nextStep) }
+            let ids = try await backend.materialIDs(inAlbumTitled: configuration.materialAlbumTitle)
+            let existing = try await backend.albumCount(titled: configuration.probeAlbumTitle)
+            if let problem = SkyLabWriteAnalysis.preflight(
+                materialCount: ids.count,
+                existingProbeAlbums: existing,
+                maximumMaterialCount: configuration.maximumMaterialCount
+            ) {
+                throw problem
+            }
+            let totals = try await backend.libraryTotals()
+            materials = ids
+            prepared = true
+            return SkyLabWritePreparation(materialCount: ids.count, totalsAtStart: totals)
+        }
+
+        /// お気に入りの手のほかを 1 つ進める。操作が失敗しても記録は返し、その手は済んだことにしない（やり直せる）。
+        /// 前後の様子を読めないとき（許可が途中で変わったなど）は throw する
+        func perform(_ step: SkyLabWriteStep) async throws -> SkyLabWriteObservation {
+            guard prepared else { throw SkyLabWriteError.notPrepared }
+            guard step != .favorite, step == nextStep else { throw SkyLabWriteError.stepOutOfOrder(expected: nextStep) }
+
+            // 印は操作にいちばん近い所で取る（前は最後に、後は最初に）
+            let before = try await snapshot(tokenFirst: false)
+            let started = now()
+            var failure: String?
+            do {
+                try await operate(step)
+            } catch {
+                failure = SkyLabWriteAnalysis.failureRecord(error)
+            }
+            let ended = now()
+            let after = try await snapshot(tokenFirst: true)
+
+            if failure == nil { done.append(step) }
+            return try await observation(
+                step: step,
+                failure: failure,
+                operationMilliseconds: ended.timeIntervalSince(started) * 1000,
+                before: before,
+                after: after,
+                endedAt: ended
+            )
+        }
+
+        /// お気に入りの手の前の印を取る。この後、開発者が写真アプリで素材のお気に入りを切り替えて戻る
+        func beginFavorite() async throws {
+            guard prepared else { throw SkyLabWriteError.notPrepared }
+            guard nextStep == .favorite else { throw SkyLabWriteError.stepOutOfOrder(expected: nextStep) }
+            favoriteBefore = try await snapshot(tokenFirst: false)
+        }
+
+        /// お気に入りの手の後の印を取り、記録を返す
+        func finishFavorite() async throws -> SkyLabWriteObservation {
+            guard nextStep == .favorite, let before = favoriteBefore else {
+                throw SkyLabWriteError.stepOutOfOrder(expected: nextStep)
+            }
+            let ended = now()
+            let after = try await snapshot(tokenFirst: true)
+            favoriteBefore = nil
+            done.append(.favorite)
+            return try await observation(
+                step: .favorite,
+                failure: nil,
+                operationMilliseconds: nil,
+                before: before,
+                after: after,
+                endedAt: ended
+            )
+        }
+
+        /// 最後の手の変更履歴を、同じ直前の印から読み直す（完了の直後に履歴へ出ているかは文書に無いため）
+        func rereadLastHistory() async throws -> SkyLabHistoryObservation {
+            guard let last = lastStep else { throw SkyLabWriteError.stepOutOfOrder(expected: nextStep) }
+            return try await readHistory(before: last.before, after: last.after, endedAt: last.endedAt)
+        }
+
+        /// ライブラリ全体の数（片付けの後に読む）
+        func totals() async throws -> SkyLabLibraryTotals {
+            try await backend.libraryTotals()
+        }
+
+        // MARK: 中身
+
+        private func operate(_ step: SkyLabWriteStep) async throws {
+            switch step {
+            case .create:
+                guard createdAlbum == nil else { throw SkyLabWriteError.stepOutOfOrder(expected: nextStep) }
+                // 準備の後に同じ名前のアルバムが作られていないかを、作る直前にもう一度見る
+                let existing = try await backend.albumCount(titled: configuration.probeAlbumTitle)
+                if existing > 0 { throw SkyLabWriteError.probeAlbumAlreadyExists(count: existing) }
+                createdAlbum = try await backend.createAlbum(titled: configuration.probeAlbumTitle)
+            case .add, .addAgainFirst, .addAgainSecond:
+                guard let album = createdAlbum else { throw SkyLabWriteError.albumMissing }
+                try await backend.add(materials, to: album)
+            case .remove:
+                guard let album = createdAlbum else { throw SkyLabWriteError.albumMissing }
+                try await backend.remove(materials, from: album)
+            case .cleanup:
+                // 消すのは、この回に作ったアルバムだけ（名前では探さない）
+                guard let album = createdAlbum else { throw SkyLabWriteError.albumMissing }
+                try await backend.deleteAlbum(album)
+            case .favorite:
+                throw SkyLabWriteError.stepOutOfOrder(expected: nextStep)
+            }
+        }
+
+        private func snapshot(tokenFirst: Bool) async throws -> Snapshot {
+            var token: SkyLabHistoryToken?
+            if tokenFirst { token = try await backend.currentToken() }
+            let states = try await backend.assetStates(for: materials)
+            let album: SkyLabAlbumReading = if let created = createdAlbum {
+                if let members = try await backend.albumMembers(created) {
+                    .present(SkyLabWriteAnalysis.albumCounts(members: members, materials: Set(materials)))
+                } else {
+                    .missing
+                }
+            } else {
+                .notApplicable
+            }
+            let finalToken: SkyLabHistoryToken = if let token { token } else { try await backend.currentToken() }
+            return Snapshot(token: finalToken, states: states, album: album)
+        }
+
+        private func observation(
+            step: SkyLabWriteStep,
+            failure: String?,
+            operationMilliseconds: Double?,
+            before: Snapshot,
+            after: Snapshot,
+            endedAt: Date
+        ) async throws -> SkyLabWriteObservation {
+            let history = try await readHistory(before: before.token, after: after.token, endedAt: endedAt)
+            lastStep = LastStep(before: before.token, after: after.token, endedAt: endedAt)
+            let changes = SkyLabWriteAnalysis.stateChanges(materials: materials, before: before.states, after: after.states)
+            let equalByObject = try await backend.tokensEqualAsObjects(before.token, after.token)
+            return SkyLabWriteObservation(
+                step: step,
+                succeeded: failure == nil,
+                failure: failure,
+                confirmation: .notRecorded,
+                operationMilliseconds: operationMilliseconds,
+                materialCount: materials.count,
+                modificationDateChanged: changes.modificationDateChanged,
+                favoriteChanged: changes.favoriteChanged,
+                assetStateUnreadable: changes.unreadable,
+                albumBefore: before.album,
+                albumAfter: after.album,
+                beforeAndAfterTokensEqualByData: before.token == after.token,
+                beforeAndAfterTokensEqualByObject: equalByObject,
+                historyRightAfter: history,
+                historyLater: nil
+            )
+        }
+
+        private func readHistory(
+            before: SkyLabHistoryToken,
+            after: SkyLabHistoryToken,
+            endedAt: Date
+        ) async throws -> SkyLabHistoryObservation {
+            let sinceBefore = try await backend.changes(since: before)
+            let sinceAfter = try await backend.changes(since: after)
+            var matches: [Bool?] = []
+            if case let .entries(entries) = sinceBefore {
+                for entry in entries {
+                    try await matches.append(backend.tokensEqualAsObjects(entry.token, after))
+                }
+            }
+            return SkyLabWriteAnalysis.historyObservation(
+                sinceBefore: sinceBefore,
+                sinceAfter: sinceAfter,
+                afterToken: after,
+                objectMatches: matches,
+                materials: Set(materials),
+                probeAlbum: createdAlbum,
+                secondsAfterOperation: now().timeIntervalSince(endedAt)
+            )
+        }
+    }
+
+    // MARK: - 本物の PhotoKit 実装（単体テストでは呼ばない・テスト端末の試作だけで使う）
+
+    struct PhotoKitWriteLabBackend: SkyLabWriteBackend {
+        private var library: PHPhotoLibrary { PHPhotoLibrary.shared() }
+
+        /// 名前が一致する通常のアルバム（名前の絞り込みは Swift 側で行う・述語に名前を渡さない）
+        private func regularAlbums(titled title: String) -> [PHAssetCollection] {
+            let collections = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
+            var matched: [PHAssetCollection] = []
+            collections.enumerateObjects { collection, _, _ in
+                if collection.localizedTitle == title { matched.append(collection) }
+            }
+            return matched
+        }
+
+        /// 識別子からアルバムを取り直す（取ったときの写しなので、毎回取り直す）
+        private func collection(_ album: SkyLabAlbumID) -> PHAssetCollection? {
+            PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [album.rawValue], options: nil).firstObject
+        }
+
+        /// 素材の写真を取り直す。全部見つからなければ止める（ほかの写真に触らないため）
+        private func materialAssets(_ ids: [SkyPhotoID]) throws -> PHFetchResult<PHAsset> {
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids.map(\.rawValue), options: nil)
+            guard assets.count == Set(ids).count else { throw SkyLabWriteError.materialMissing }
+            return assets
+        }
+
+        func materialIDs(inAlbumTitled title: String) async throws -> [SkyPhotoID] {
+            let matched = regularAlbums(titled: title)
+            guard !matched.isEmpty else { throw SkyLabWriteError.materialAlbumNotFound }
+            guard matched.count == 1 else { throw SkyLabWriteError.materialAlbumAmbiguous(count: matched.count) }
+
+            let options = PHFetchOptions()
+            options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+            // 取得元を明示する（既定値は公式の頁に無い）
+            options.includeAssetSourceTypes = [.typeUserLibrary]
+            let assets = PHAsset.fetchAssets(in: matched[0], options: options)
+            var ids: [SkyPhotoID] = []
+            assets.enumerateObjects { asset, _, _ in
+                ids.append(SkyPhotoID(rawValue: asset.localIdentifier))
+            }
+            return ids
+        }
+
+        func albumCount(titled title: String) async throws -> Int {
+            regularAlbums(titled: title).count
+        }
+
+        func libraryTotals() async throws -> SkyLabLibraryTotals {
+            SkyLabLibraryTotals(
+                assetCount: PHAsset.fetchAssets(with: PHFetchOptions()).count,
+                albumCount: PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).count
+            )
+        }
+
+        func assetStates(for ids: [SkyPhotoID]) async throws -> [SkyPhotoID: SkyLabAssetState] {
+            // PHAsset は取ったときの写しなので、操作の後は必ず取り直す（編集日時を読むため）
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids.map(\.rawValue), options: nil)
+            var states: [SkyPhotoID: SkyLabAssetState] = [:]
+            fetched.enumerateObjects { asset, _, _ in
+                states[SkyPhotoID(rawValue: asset.localIdentifier)] = SkyLabAssetState(
+                    modificationDate: asset.modificationDate,
+                    isFavorite: asset.isFavorite
+                )
+            }
+            return states
+        }
+
+        func albumMembers(_ album: SkyLabAlbumID) async throws -> [SkyPhotoID]? {
+            guard let collection = collection(album) else { return nil }
+            let assets = PHAsset.fetchAssets(in: collection, options: nil)
+            var members: [SkyPhotoID] = []
+            assets.enumerateObjects { asset, _, _ in
+                members.append(SkyPhotoID(rawValue: asset.localIdentifier))
+            }
+            return members
+        }
+
+        func currentToken() async throws -> SkyLabHistoryToken {
+            try Self.archive(library.currentChangeToken)
+        }
+
+        func changes(since token: SkyLabHistoryToken) async throws -> SkyLabHistoryRead {
+            guard let phToken = Self.unarchive(token) else { return .failed(.tokenUnreadable) }
+            let result: PHPersistentChangeFetchResult
+            do {
+                result = try library.fetchPersistentChanges(since: phToken)
+            } catch {
+                return .failed(Self.historyFailure(error))
+            }
+            var entries: [SkyLabHistoryEntry] = []
+            for change in result {
+                // 印を固められなければ空の Data にする（どの印とも一致しない）
+                let changeToken = (try? Self.archive(change.changeToken)) ?? SkyLabHistoryToken(archived: Data())
+                // changeDetails(for:) は変更ごとに throw しうる。全体を止めず、その種類を nil にして数える
+                let assetDetails = try? change.changeDetails(for: .asset)
+                let albumDetails = try? change.changeDetails(for: .assetCollection)
+                entries.append(SkyLabHistoryEntry(
+                    token: changeToken,
+                    assets: assetDetails.map { details in
+                        SkyLabChangeSets(
+                            inserted: Set(details.insertedLocalIdentifiers.map(SkyPhotoID.init(rawValue:))),
+                            updated: Set(details.updatedLocalIdentifiers.map(SkyPhotoID.init(rawValue:))),
+                            deleted: Set(details.deletedLocalIdentifiers.map(SkyPhotoID.init(rawValue:)))
+                        )
+                    },
+                    albums: albumDetails.map { details in
+                        SkyLabChangeSets(
+                            inserted: Set(details.insertedLocalIdentifiers.map(SkyLabAlbumID.init(rawValue:))),
+                            updated: Set(details.updatedLocalIdentifiers.map(SkyLabAlbumID.init(rawValue:))),
+                            deleted: Set(details.deletedLocalIdentifiers.map(SkyLabAlbumID.init(rawValue:)))
+                        )
+                    }
+                ))
+            }
+            return .entries(entries)
+        }
+
+        func tokensEqualAsObjects(_ lhs: SkyLabHistoryToken, _ rhs: SkyLabHistoryToken) async throws -> Bool? {
+            guard let left = Self.unarchive(lhs), let right = Self.unarchive(rhs) else { return nil }
+            return left.isEqual(right)
+        }
+
+        func createAlbum(titled title: String) async throws -> SkyLabAlbumID {
+            // performChanges のクロージャからローカルの var を書き換えない（前例: Persistence/PhotoKitAdapter.swift の ErrorBox）
+            let created = LabValueBox<String?>(nil)
+            do {
+                try await library.performChanges {
+                    let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+                    created.value = request.placeholderForCreatedAssetCollection.localIdentifier
+                }
+            } catch {
+                throw Self.writeFailure(error)
+            }
+            guard let raw = created.value else { throw SkyLabWriteError.createdAlbumUnknown }
+            return SkyLabAlbumID(rawValue: raw)
+        }
+
+        func add(_ ids: [SkyPhotoID], to album: SkyLabAlbumID) async throws {
+            guard let collection = collection(album) else { throw SkyLabWriteError.albumMissing }
+            // 許されない変更は例外になる（ヘッダーの注意）ので、先に確かめる
+            guard collection.canPerform(.addContent) else { throw SkyLabWriteError.editNotAllowed }
+            let assets = try materialAssets(ids)
+            let applied = LabValueBox(false)
+            do {
+                try await library.performChanges {
+                    guard let request = PHAssetCollectionChangeRequest(for: collection) else { return }
+                    request.addAssets(assets)
+                    applied.value = true
+                }
+            } catch {
+                throw Self.writeFailure(error)
+            }
+            guard applied.value else { throw SkyLabWriteError.editNotAllowed }
+        }
+
+        func remove(_ ids: [SkyPhotoID], from album: SkyLabAlbumID) async throws {
+            guard let collection = collection(album) else { throw SkyLabWriteError.albumMissing }
+            guard collection.canPerform(.removeContent) else { throw SkyLabWriteError.editNotAllowed }
+            let assets = try materialAssets(ids)
+            let applied = LabValueBox(false)
+            do {
+                try await library.performChanges {
+                    guard let request = PHAssetCollectionChangeRequest(for: collection) else { return }
+                    // アルバムから外すだけ。写真は消さない
+                    request.removeAssets(assets)
+                    applied.value = true
+                }
+            } catch {
+                throw Self.writeFailure(error)
+            }
+            guard applied.value else { throw SkyLabWriteError.editNotAllowed }
+        }
+
+        func deleteAlbum(_ album: SkyLabAlbumID) async throws {
+            guard let collection = collection(album) else { throw SkyLabWriteError.albumMissing }
+            guard collection.canPerform(.delete) else { throw SkyLabWriteError.editNotAllowed }
+            do {
+                try await library.performChanges {
+                    // アルバムだけを消す（中の写真は消えない）
+                    PHAssetCollectionChangeRequest.deleteAssetCollections([collection] as NSArray)
+                }
+            } catch {
+                throw Self.writeFailure(error)
+            }
+        }
+
+        // MARK: 印とエラーの写し
+
+        static func archive(_ token: PHPersistentChangeToken) throws -> SkyLabHistoryToken {
+            try SkyLabHistoryToken(archived: NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true))
+        }
+
+        static func unarchive(_ token: SkyLabHistoryToken) -> PHPersistentChangeToken? {
+            try? NSKeyedUnarchiver.unarchivedObject(ofClass: PHPersistentChangeToken.self, from: token.archived)
+        }
+
+        static func historyFailure(_ error: Error) -> SkyLabHistoryFailure {
+            let ns = error as NSError
+            guard ns.domain == PHPhotosErrorDomain else { return .other(code: ns.code) }
+            switch ns.code {
+            case PHPhotosError.Code.persistentChangeTokenExpired.rawValue: return .tokenExpired
+            case PHPhotosError.Code.persistentChangeDetailsUnavailable.rawValue: return .detailsUnavailable
+            default: return .other(code: ns.code)
+            }
+        }
+
+        static func writeFailure(_ error: Error) -> SkyLabWriteError {
+            if let labError = error as? SkyLabWriteError { return labError }
+            let ns = error as NSError
+            return .photoKit(isPhotosDomain: ns.domain == PHPhotosErrorDomain, code: ns.code)
+        }
+    }
+
+    /// performChanges のクロージャから値を外へ渡す箱。呼び出し側は performChanges が終わるまで
+    /// サスペンドしているので、実行時の競合は起きない（前例: Persistence/PhotoKitAdapter.swift の ErrorBox）
+    private final class LabValueBox<Value>: @unchecked Sendable {
+        var value: Value
+
+        init(_ value: Value) {
+            self.value = value
+        }
+    }
+
+    // MARK: - 結果のファイル
+
+    enum SkyLabWriteProbeResultWriter {
+        /// sky-album-write-probe-<yyyyMMdd-HHmmss>.json（試作を始めた日時から。撮影日時ではない）
+        static func fileName(for date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            return "sky-album-write-probe-\(formatter.string(from: date)).json"
+        }
+
+        /// JSON で書く（書き方は PoC の結果のファイルと同じ）。書いたファイルの URL を返す
+        @discardableResult
+        static func write(_ result: SkyLabWriteProbeResult, to directory: URL) throws -> URL {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent(fileName(for: result.startedAt))
+            try SkyLabPoCResultWriter.encoder().encode(result).write(to: url, options: .atomic)
+            return url
+        }
+    }
+
+    // Release に入らないことを確かめる目印（タスク 3・1.21。決まりは SkyAlbumLabMarks の説明）
+    extension SkyAlbumLabMarks {
+        static let writeProbe = "SKYALBUMLAB-MARK-WRITEPROBE"
+    }
+#endif

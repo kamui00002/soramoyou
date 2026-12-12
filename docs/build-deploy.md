@@ -112,7 +112,7 @@ firebase emulators:start --only auth,firestore,storage --project demo-soramoyou-
 
 ```xml
 <key>NSPhotoLibraryUsageDescription</key>
-<string>空の写真を選択して投稿するために、カメラロールへのアクセスが必要です。</string>
+<string>空の写真を選んで投稿するために使います。「空の写真を写真アプリのアルバムへ」をオンにしたときは、写真が空かどうかをこのiPhoneの中だけで判定し、「写真」アプリのアルバムにまとめます。</string>
 
 <key>NSPhotoLibraryAddUsageDescription</key>
 <string>撮影・編集した写真を保存するために、カメラロールへの書き込みアクセスが必要です。</string>

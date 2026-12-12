@@ -46,6 +46,9 @@ class SettingsViewModel: ObservableObject {
     private let soratomoAccountDeletion: SoratomoAccountDeletionServiceProtocol
     /// ⭐️ 退会のときに、この端末の通報の記録を消す口（uid を受け取る・要件 3.9）
     private let eraseReportedSkies: @MainActor (String) -> Void
+    /// ⭐️ 退会のときに、空写真の自動アルバムの記録を消してOFFに戻す口（sky-photo-auto-album 要件3.12・D5・タスク14.6）。
+    /// 専用アルバムと写真ライブラリの写真には触れない（要件3.10）。ログアウトでは呼ばない（要件3.11）
+    private let eraseSkyAlbumRecords: @MainActor () async -> Void
 
     /// ゴールデンアワー通知の切替処理（直近の Task）。連打時の直列化に使う。
     private var goldenHourToggleTask: Task<Void, Never>?
@@ -55,16 +58,21 @@ class SettingsViewModel: ObservableObject {
     ///     MainActor の型ではなく、作っただけでは Firebase に触れないので、既定の引数で作ってよい）
     ///   - soratomoAccountDeletion: 退会のそらとも分の削除。既定は本物（呼ぶまで Firebase に触れない）
     ///   - eraseReportedSkies: この端末の通報の記録を消す口。既定は `SoratomoReportedSkies.erase`（UserDefaults.standard）
+    ///   - eraseSkyAlbumRecords: 空写真の自動アルバムの記録を消してOFFに戻す口。既定は本番の係の `eraseRecords`。
+    ///     係に触れるのは呼んだときだけ（作るときに係を組まない・要件10.16）。消せなかったときは係が自分で表示とエラーの記録に写すので、
+    ///     ここでは結果を見ずに退会を続ける（隣の端末の記録の消去と同じ扱い＝案で利用者が承認した・タスク14.6）
     init(authService: AuthServiceProtocol = AuthService(),
          firestoreService: FirestoreServiceProtocol = FirestoreService(),
          soratomoProfileService: SoratomoProfileServiceProtocol = SoratomoProfileService(),
          soratomoAccountDeletion: SoratomoAccountDeletionServiceProtocol = SoratomoAccountDeletionService(),
-         eraseReportedSkies: @escaping @MainActor (String) -> Void = { SoratomoReportedSkies.erase(uid: $0) }) {
+         eraseReportedSkies: @escaping @MainActor (String) -> Void = { SoratomoReportedSkies.erase(uid: $0) },
+         eraseSkyAlbumRecords: @escaping @MainActor () async -> Void = { _ = await SkyAlbumCoordinator.shared.eraseRecords() }) {
         self.authService = authService
         self.firestoreService = firestoreService
         self.soratomoProfileService = soratomoProfileService
         self.soratomoAccountDeletion = soratomoAccountDeletion
         self.eraseReportedSkies = eraseReportedSkies
+        self.eraseSkyAlbumRecords = eraseSkyAlbumRecords
     }
 
     // MARK: - ゴールデンアワー通知
@@ -264,6 +272,8 @@ class SettingsViewModel: ObservableObject {
             RecipeCorpusStore().clear(userId: userId)
             // 1.6 ⭐️ この端末の通報の記録も消す（要件 3.9）
             eraseReportedSkies(userId)
+            // 1.7 ⭐️ 空写真の自動アルバムの記録を消してOFFに戻す（アルバムと写真は残す・sky-photo-auto-album 要件3.12・タスク14.6）
+            await eraseSkyAlbumRecords()
 
             // 2. Firebase Authのアカウントを削除
             try await authService.deleteAccount()
@@ -306,6 +316,8 @@ class SettingsViewModel: ObservableObject {
             RecipeCorpusStore().clear(userId: userId)
             // 2.6 ⭐️ この端末の通報の記録も消す（要件 3.9）
             eraseReportedSkies(userId)
+            // 2.7 ⭐️ 空写真の自動アルバムの記録を消してOFFに戻す（アルバムと写真は残す・sky-photo-auto-album 要件3.12・タスク14.6）
+            await eraseSkyAlbumRecords()
 
             // 3. Firebase Authのアカウントを削除
             try await authService.deleteAccount()
