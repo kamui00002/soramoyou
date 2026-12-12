@@ -12,6 +12,8 @@
 //  1.17.0 の "2026-10-daily-pick" にすると（衝突の解消を取り違えた形）、testCurrentIDDiffersFromPastIDs だけが赤（7 本中 1 本）。
 //  陽性対照（2026-12-10・sky-photo-auto-album 17.1・iPhone Air シミュレーター）: currentID を前回の
 //  "2026-10-profile-visibility" に戻すと、testCurrentIDDiffersFromPastIDs だけが赤（3 クラス 95 本で失敗 1・合格 15・予想どおりの失敗 79）。
+//  陽性対照（2026-12-13・main の 1.18.7 を取り込み pastIDs に "2026-12-panorama" を足した後・iPhone 18 Pro シミュレーター）: currentID を
+//  "2026-12-panorama" にすると、testCurrentIDDiffersFromPastIDs だけが赤（7 本中 1 本）。
 //  ⚠️ このテストはページの数と順番は見ない（1.17.0 のページが落ちても緑のまま）。
 //
 
