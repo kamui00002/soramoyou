@@ -1,8 +1,10 @@
 // ⭐️ 分析のイベント名・画面名を iOS 版の文字列に固定する単体テスト（タスク 4.1・要件 15.2・15.4）
 package com.yoshidometoru.soramoyou.platform
 
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * イベント名と画面名は、PostHog・Firebase Analytics 上で iOS 版と同じ行に並ぶ文字列である。
@@ -20,21 +22,32 @@ import kotlin.test.assertEquals
 class AnalyticsNamesTest {
 
     @Test
-    fun `イベント名はiOS版の4つの文字列と一致する`() {
+    fun `イベント名はiOS版の6つの文字列と一致する`() {
         assertEquals("post_completed", EventName.POST_COMPLETED.value)
         assertEquals("error_occurred", EventName.ERROR_OCCURRED.value)
         assertEquals("retry_operation", EventName.RETRY_OPERATION.value)
         assertEquals("post_decode_failed", EventName.POST_DECODE_FAILED.value)
+        assertEquals("music_played", EventName.MUSIC_PLAYED.value)
+        assertEquals("music_play_failed", EventName.MUSIC_PLAY_FAILED.value)
     }
 
     @Test
-    fun `イベント名は4つだけで重複しない`() {
+    fun `イベント名は6つだけで重複しない`() {
         // 増やすときは、iOS 版と同時に名前を決める（設計書の分析イベント一覧の注記）。増減したらここで気づく
         assertEquals(
-            setOf("post_completed", "error_occurred", "retry_operation", "post_decode_failed"),
+            setOf("post_completed", "error_occurred", "retry_operation", "post_decode_failed", "music_played", "music_play_failed"),
             EventName.entries.map { it.value }.toSet(),
         )
-        assertEquals(4, EventName.entries.size)
+        assertEquals(6, EventName.entries.size)
+    }
+
+    @Test
+    fun `曲のイベント名は、iOS版が送る文字列と同じ`() {
+        // 曲 PR 8：iOS の送り口（設計書 docs/design-music.md §6）を読み、名前がそのまま書かれていることを確かめる
+        val button = File(System.getProperty("user.dir"), "../../Soramoyou/Soramoyou/Views/Components/PostMusicButton.swift").readText()
+        val player = File(System.getProperty("user.dir"), "../../Soramoyou/Soramoyou/Services/MusicPlayer.swift").readText()
+        assertTrue("logEvent(\"${EventName.MUSIC_PLAYED.value}\"" in button, "iOS の PostMusicButton.swift に music_played の送信が無い")
+        assertTrue("logEvent(\"${EventName.MUSIC_PLAY_FAILED.value}\"" in player, "iOS の MusicPlayer.swift に music_play_failed の送信が無い")
     }
 
     @Test

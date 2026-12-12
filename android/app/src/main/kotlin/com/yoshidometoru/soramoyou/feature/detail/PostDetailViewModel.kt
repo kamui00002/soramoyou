@@ -1,4 +1,4 @@
-// ⭐️ 投稿詳細の画面の状態：投稿 1 件の取得・表示できない投稿・失敗と再試行・自分の投稿の削除・通報とブロック（タスク 10.2・24・29.2・要件 5.1・5.5・10.11・11.1・11.4・11.7・16.2・16.3）
+// ⭐️ 投稿詳細の画面の状態：投稿 1 件の取得・表示できない投稿・失敗と再試行・自分の投稿の削除・通報とブロック・投稿の曲（タスク 10.2・24・29.2・要件 5.1・5.5・10.11・11.1・11.4・11.7・16.2・16.3・曲 PR 8）
 package com.yoshidometoru.soramoyou.feature.detail
 
 import androidx.lifecycle.ViewModel
@@ -8,13 +8,16 @@ import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
+import com.yoshidometoru.soramoyou.data.model.MusicTrackView
 import com.yoshidometoru.soramoyou.data.model.PostView
 import com.yoshidometoru.soramoyou.data.remote.write.WriteGate
 import com.yoshidometoru.soramoyou.data.repository.AuthorProfileCache
 import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
 import com.yoshidometoru.soramoyou.data.repository.LikeCountOverride
 import com.yoshidometoru.soramoyou.data.repository.LikeStateStore
+import com.yoshidometoru.soramoyou.data.repository.MUSIC_AUDIO_SIZE_MISMATCH
 import com.yoshidometoru.soramoyou.data.repository.ModerationRepository
+import com.yoshidometoru.soramoyou.data.repository.MusicTrackRepository
 import com.yoshidometoru.soramoyou.data.repository.PostDeleter
 import com.yoshidometoru.soramoyou.data.repository.PostLookup
 import com.yoshidometoru.soramoyou.data.repository.PostReadRepository
@@ -22,6 +25,9 @@ import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationUiState
 import com.yoshidometoru.soramoyou.feature.moderation.PostModeration
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
+import com.yoshidometoru.soramoyou.platform.EventName
+import com.yoshidometoru.soramoyou.platform.MusicPlayer
+import com.yoshidometoru.soramoyou.platform.ParamValue
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -69,6 +75,49 @@ data class PostDeleteUiState(
     val deleted: Boolean = false,
 )
 
+/**
+ * 投稿に付いた曲のボタンの状態（曲 PR 8・設計書 docs/design-music.md §4.2）。[title] はボタンに出す曲名。
+ * 曲の ID が無い・取り下げ済み・曲を引けなかった投稿は [None]（ボタンを出さず、エラーも出さない。写真は今までどおり見せる）。
+ */
+sealed interface MusicUiState {
+    /** 曲なし・取り下げ済み・引けなかった → ボタンを出さない。 */
+    data object None : MusicUiState
+
+    /** 止まっている（▶）。 */
+    data class Ready(val title: String) : MusicUiState
+
+    /** 音声を端末に用意している（くるくる）。押すと止まる。 */
+    data class Loading(val title: String) : MusicUiState
+
+    /** 鳴っている（❚❚）。押すと止まる。 */
+    data class Playing(val title: String) : MusicUiState
+
+    /** 用意できなかった・鳴らせなかった。文言を出して、押せば再試行。 */
+    data class Failed(val title: String) : MusicUiState
+}
+
+/** `music_play_failed` の `reason`：音声を用意できなかった（通信・Storage の失敗。大きさの違い以外の用意の失敗は全てこれ）。 */
+const val MUSIC_FAILURE_NETWORK = "network"
+
+/** `music_play_failed` の `reason`：取ってきた音声の大きさが曲の `bytes` と違った。 */
+const val MUSIC_FAILURE_SIZE_MISMATCH = "size_mismatch"
+
+/** `music_play_failed` の `reason`：端末の音声を鳴らせなかった。 */
+const val MUSIC_FAILURE_PLAYBACK = "playback"
+
+/** 計装 `music_played` の項目（設計書 §6。iOS の `PostMusicButtonModel.playedParameters` と同じ 3 つ）。 */
+fun musicPlayedParams(track: MusicTrackView, isOwnPost: Boolean): Map<String, ParamValue> = mapOf(
+    "track_id" to ParamValue.S(track.trackId),
+    "track_title" to ParamValue.S(track.title),
+    "is_own_post" to ParamValue.B(isOwnPost),
+)
+
+/** 計装 `music_play_failed` の項目（設計書 §6。iOS の `MusicPlayer.fail` と同じ 2 つ）。[reason] は MUSIC_FAILURE_ のどれか。 */
+fun musicPlayFailedParams(track: MusicTrackView, reason: String): Map<String, ParamValue> = mapOf(
+    "track_id" to ParamValue.S(track.trackId),
+    "reason" to ParamValue.S(reason),
+)
+
 /** 日時の書式。iOS の `date.formatted(date: .abbreviated, time: .shortened)` を日本語の端末で出したものと同じ形（例「2026年10月5日 8:42」）。 */
 private val DETAIL_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日 H:mm", Locale.JAPAN)
 
@@ -96,6 +145,9 @@ fun detailDateText(instant: Instant, zone: ZoneId): String = DETAIL_DATE_FORMAT.
  * - 他人の投稿を表示できたときだけ、通報とブロックの操作を出す（[moderationActions]・[moderation]。要件 11.1・11.7。判定は
  *   moderationActionsFor の 1 か所で、フィードと同じ）。ブロックできたら投稿者を知らせ（下に残っているフィードが除く）、
  *   [ModerationUiState.blockedAuthor] で詳細を閉じる合図を出す（iOS の dismiss()：HomeView.swift:1258-1264）。
+ * - 曲の付いた投稿を表示できたら、その曲を引いて、公開中なら曲のボタンを出す（[music]。曲 PR 8）。押したときだけ鳴らし、もう一度押すと止める。
+ *   画面を離れた・アプリが裏に回った（画面が [stopMusic] を呼ぶ）・この ViewModel が捨てられた、で止める。電話などは再生の部品が止める。
+ *   止めるのは、この画面が鳴らしている曲だけ（再生の部品はアプリで 1 つ。別の画面の曲は止めない）。
  *
  * @param likeStateStore いいねの表示状態（アプリ全体で 1 つ）。
  * @param postDeleter 自分の投稿の削除（アプリ全体で 1 つ）。
@@ -106,6 +158,8 @@ fun detailDateText(instant: Instant, zone: ZoneId): String = DETAIL_DATE_FORMAT.
  * @param scope この ViewModel の viewModelScope（RootViewModel と同じ理由で外から渡す）。
  * @param moderationRepository 通報・ブロックの書き込み（[moderation] が使う。失敗の記録も行う）。
  * @param blockedUsers ブロックできたことの知らせ（アプリ全体で 1 つ）。
+ * @param musicTrackRepository 投稿に付いた曲の読み取りと、音声の端末への保存。
+ * @param musicPlayer 曲を鳴らす部品（アプリ全体で 1 つ）。
  */
 class PostDetailViewModel(
     private val postId: PostId,
@@ -120,6 +174,8 @@ class PostDetailViewModel(
     private val scope: CoroutineScope,
     moderationRepository: ModerationRepository,
     blockedUsers: BlockedUsers,
+    private val musicTrackRepository: MusicTrackRepository,
+    private val musicPlayer: MusicPlayer,
 ) : ViewModel(scope) {
 
     private val mutableState = MutableStateFlow<PostDetailUiState>(PostDetailUiState.Loading)
@@ -160,8 +216,109 @@ class PostDetailViewModel(
     /** 読み込み中か（作った直後の取得と再試行の二重の実行を防ぐ）。 */
     private var loading = false
 
+    private val mutableMusic = MutableStateFlow<MusicUiState>(MusicUiState.None)
+
+    /** 投稿に付いた曲のボタンの状態。曲なし・取り下げ済み・引けなかった投稿では [MusicUiState.None]。 */
+    val music: StateFlow<MusicUiState> = mutableMusic.asStateFlow()
+
+    /** ボタンに出している曲（公開中で、音声の置き場が分かったもの）。ボタンを出していなければ null。 */
+    private var musicTrack: MusicTrackView? = null
+
+    /** 表示している投稿が、いまのユーザーの投稿か（計装 `music_played` の `is_own_post`）。 */
+    private var isOwnPost = false
+
+    /**
+     * 鳴らす操作の番号。押す・止めるたびに進める（iOS の `operationNumber`）。音声の用意を待つ間に止められた・押し直されたことと、
+     * 古い再生の「止まった」の知らせが遅れて届いたことを、番号が変わったことで知る（止めた後に鳴り出す・状態を上書きする、を防ぐ）。
+     */
+    private var musicOperation = 0
+
     init {
         load()
+    }
+
+    /**
+     * 曲のボタンを押した。止まっている・失敗していれば鳴らし、用意している・鳴っていれば止める。ボタンを出していなければ何もしない。
+     * 鳴らし始める押下のたびに `music_played` を 1 回送る（失敗の後の押し直しも数える。止めるときは送らない：iOS と同じ）。
+     */
+    fun onToggleMusic() {
+        val track = musicTrack ?: return
+        when (mutableMusic.value) {
+            is MusicUiState.Loading, is MusicUiState.Playing -> {
+                stopMusic()
+                return
+            }
+            MusicUiState.None -> return
+            is MusicUiState.Ready, is MusicUiState.Failed -> Unit
+        }
+        analytics.logEvent(EventName.MUSIC_PLAYED, musicPlayedParams(track, isOwnPost))
+        val operation = ++musicOperation
+        mutableMusic.value = MusicUiState.Loading(track.title)
+        scope.launch {
+            val result = musicTrackRepository.localAudioFile(track)
+            // ⚠️ 待っている間に止められた（画面を離れた・押し直した）なら何もしない。この確かめが無いと、離れた後に鳴り出す
+            if (operation != musicOperation) return@launch
+            when (result) {
+                is AppResult.Err -> failMusic(
+                    track,
+                    if (result.error == MUSIC_AUDIO_SIZE_MISMATCH) MUSIC_FAILURE_SIZE_MISMATCH else MUSIC_FAILURE_NETWORK,
+                )
+                is AppResult.Ok -> {
+                    val started = musicPlayer.play(result.value) {
+                        // 最後まで流れた・電話などで止まった・別の画面の曲に替えられた。この押下の再生のときだけ「止まっている」に戻す
+                        if (operation == musicOperation && mutableMusic.value is MusicUiState.Playing) {
+                            mutableMusic.value = MusicUiState.Ready(track.title)
+                        }
+                    }
+                    if (started) mutableMusic.value = MusicUiState.Playing(track.title) else failMusic(track, MUSIC_FAILURE_PLAYBACK)
+                }
+            }
+        }
+    }
+
+    /**
+     * この画面の曲を止める（画面を離れた・アプリが裏に回った・この ViewModel が捨てられた）。用意している途中なら、用意できても鳴らさない。
+     * 鳴らしていない・別の画面が鳴らしている、ときは何もしない（再生の部品はアプリで 1 つなので、他の画面の曲を止めない）。
+     */
+    fun stopMusic() {
+        // 状態は 1 回だけ読み、曲名と「鳴っていたか」を同じ値から決める
+        val state = mutableMusic.value
+        val title = when (state) {
+            is MusicUiState.Loading -> state.title
+            is MusicUiState.Playing -> state.title
+            else -> return
+        }
+        val wasPlaying = state is MusicUiState.Playing
+        // 先に番号を進めてから止める（止めたことで届く「止まった」の知らせを、古い操作のものとして捨てるため）
+        musicOperation++
+        mutableMusic.value = MusicUiState.Ready(title)
+        if (wasPlaying) musicPlayer.stop()
+    }
+
+    /** ViewModel が捨てられた（詳細を閉じた）。鳴らしていれば止める。 */
+    override fun onCleared() {
+        stopMusic()
+        super.onCleared()
+    }
+
+    /** 曲を用意できなかった・鳴らせなかった。記録して、文言を出す（押せば再試行）。 */
+    private fun failMusic(track: MusicTrackView, reason: String) {
+        analytics.logEvent(EventName.MUSIC_PLAY_FAILED, musicPlayFailedParams(track, reason))
+        mutableMusic.value = MusicUiState.Failed(track.title)
+    }
+
+    /**
+     * 表示できた投稿の曲を引く。公開中なら曲のボタンを出す。引けなかったら出さない（iOS と同じく、通信の失敗でもエラーは出さない）。
+     * 引けなかった原因は、リポジトリが Logcat に残す（MusicTrackRepository の reportUnreadable）。
+     */
+    private suspend fun loadMusic(trackId: String) {
+        when (val result = musicTrackRepository.track(trackId)) {
+            is AppResult.Err -> Unit
+            is AppResult.Ok -> result.value?.let { track ->
+                musicTrack = track
+                mutableMusic.value = MusicUiState.Ready(track.title)
+            }
+        }
     }
 
     /** 失敗の後に読み直す。読み込み中は何もしない。 */
@@ -219,6 +376,10 @@ class PostDetailViewModel(
     private fun load() {
         if (loading) return
         loading = true
+        // 読み直すときは、前に出していた曲のボタンを片付ける（鳴っていれば止める）。読めたら曲を引き直す
+        stopMusic()
+        musicTrack = null
+        mutableMusic.value = MusicUiState.None
         mutableState.value = PostDetailUiState.Loading
         scope.launch {
             val next = when (val result = repository.fetch(postId)) {
@@ -230,6 +391,8 @@ class PostDetailViewModel(
                     is PostLookup.Found -> {
                         scope.launch { authorProfileCache.ensure(setOf(lookup.post.userId)) }
                         scope.launch { likeStateStore.refresh(listOf(lookup.post.postId)) }
+                        // 曲の付いた投稿だけ、曲を引く（取得を待たずに投稿を表示する。ボタンは引けてから出る）
+                        lookup.post.musicTrackId?.let { trackId -> scope.launch { loadMusic(trackId) } }
                         PostDetailUiState.Loaded(lookup.post)
                     }
                     PostLookup.Deleted, PostLookup.NoPermission -> PostDetailUiState.Unavailable
@@ -243,6 +406,7 @@ class PostDetailViewModel(
             mutableState.value = next
             // 削除を出すのは、表示できた投稿がいまのユーザーの投稿のときだけ
             val own = next is PostDetailUiState.Loaded && next.post.userId == currentUid()
+            isOwnPost = own
             mutableDeleteState.update { it.copy(available = canDelete && own) }
             // 通報・ブロックを出すのは、表示できた投稿が他人の投稿のときだけ（判定はフィードと同じ 1 か所）
             mutableModerationActions.value = if (next is PostDetailUiState.Loaded) moderation.actionsFor(next.post) else emptySet()

@@ -7,7 +7,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
 /**
  * 分析イベントの名前。iOS 版の実際の文字列をそのまま使う（設計書「分析イベント一覧」）。
  *
- * コンストラクタを private にして、下の 4 つの定数しか作れないようにしている。
+ * コンストラクタを private にして、下の定数（[entries] の 6 つ）しか作れないようにしている。
  * 「iOS 版に無いイベントを新設しない」（タスク 4.1・要件 15.2）をコンパイルで守るためである。
  * 増やすときは、iOS 版と同時に名前を決めてから、ここと [entries] に足す。
  */
@@ -26,8 +26,21 @@ value class EventName private constructor(val value: String) {
         /** 読み込んだ投稿を 1 件変換できず飛ばしたとき（iOS: origin/main の PostDocumentDecoder.swift:83・PR #150）。 */
         val POST_DECODE_FAILED = EventName("post_decode_failed")
 
+        /**
+         * 投稿の詳細で、曲を鳴らし始める押下のたびに 1 回（止めるときは送らない。iOS: PostMusicButton.swift の `music_played`）。
+         * 項目は `track_id`・`track_title`・`is_own_post`（設計書 docs/design-music.md §6）。曲 PR 8 で足した。
+         */
+        val MUSIC_PLAYED = EventName("music_played")
+
+        /**
+         * 曲の音声を用意できなかった・鳴らせなかったとき（iOS: MusicPlayer.swift の `music_play_failed`）。
+         * 項目は `track_id`・`reason`（`network` / `size_mismatch` / `playback`）。曲 PR 8 で足した。
+         */
+        val MUSIC_PLAY_FAILED = EventName("music_play_failed")
+
         /** 送ってよいイベント名の全て。 */
-        val entries: List<EventName> = listOf(POST_COMPLETED, ERROR_OCCURRED, RETRY_OPERATION, POST_DECODE_FAILED)
+        val entries: List<EventName> =
+            listOf(POST_COMPLETED, ERROR_OCCURRED, RETRY_OPERATION, POST_DECODE_FAILED, MUSIC_PLAYED, MUSIC_PLAY_FAILED)
     }
 }
 

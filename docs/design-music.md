@@ -388,14 +388,14 @@ final class MusicPlayer: ObservableObject {
 | `data/model/MusicTrackView.kt`（新規） | `data class MusicTrackView(trackId, title, storagePath, bytes: Long, isActive: Boolean)` と `object MusicTrackId { fun isValid(raw: String): Boolean }`（`[a-z0-9-]{1,64}`） |
 | `data/remote/read/StorageReadClient.kt`（新規） | `internal interface StorageReadClient { suspend fun getBytes(path: String, maxBytes: Long): ByteArray }` と Firebase の実装。**`FirebaseStorage` のインスタンスは `di/AppContainer.kt` からだけ取る**（`FirebaseInstanceCreationSiteTest` が見ている） |
 | `data/repository/MusicTrackRepository.kt`（新規） | 下の interface |
-| `platform/MusicPlayer.kt`（新規） | `MediaPlayer` を包む。`play(file, onCompleted)`・`stop()`。音声フォーカスを取って、止まったら手放す |
+| `platform/MusicPlayer.kt`（新規） | `MediaPlayer` を包む。`play(file, onStopped)`・`stop()`。`onStopped` は、最後まで流れた・音声フォーカスを失った・別の曲に替えた・`stop()` で止めた、のどれでも呼ぶ。音声フォーカスを取って、止まったら手放す |
 | `platform/AnalyticsFacade.kt` | `EventName.MUSIC_PLAYED`（`"music_played"`）を足し、`entries` にも足す |
 | `feature/detail/PostDetailViewModel.kt` | 曲の状態と `onToggleMusic()` を足す。`onCleared()` で止める |
 | `feature/detail/PostDetailScreen.kt` | `PostDetail` の中、`LikeButton`（L269-274）の上に `MusicButton` を足す。引数に `music: MusicUiState` と `onToggleMusic` を足す |
 | `feature/root/SoramoyouApp.kt`（L428-477） | ViewModel に `container.musicTrackRepository` と `container.musicPlayer` を渡す |
 | `di/AppContainer.kt` | `storageReadClient`・`musicTrackRepository`・`musicPlayer` を足す（完全修飾名で書く流儀） |
 | `android/contract/.../PostContractsTest.kt`（L199-212） | 「Android が書いてはいけないキー」の一覧に `musicTrackId` を足す |
-| `app/build.gradle.kts`（L63-64） | `versionCode = 3`・`versionName = "1.0.2"`（公開の PR で） |
+| `app/build.gradle.kts`（L63-64） | `versionCode = 4`・`versionName = "1.0.3"`（公開の PR で。3 / 1.0.2 は 2026-12-01 に曲なしの版で使用済み） |
 
 ```kotlin
 interface MusicTrackRepository {
@@ -430,7 +430,7 @@ sealed interface MusicUiState {
 
 1. **PR 1 をマージ → rules を deploy**（`firebase deploy --only firestore:rules,storage --project soramoyou-ios`。利用者の確認つき）。
 2. **PR 2 をマージ → 利用者が 10 曲を登録**（下書き）→ 開発ビルドで試聴 → 公開。
-3. **Android（聴ける版 1.0.2）を先に公開**。
+3. **Android（聴ける版 1.0.3）を先に公開**。（製品版の 1.0.2 は曲を聴けない版。1.0.2 が公開中でも、この段は済んでいない）
 4. **iOS（付けられる版）を公開**。What's New を更新する。
 
 1 と 2 は、アプリを出す前に済ませても何も見えない（曲つきの投稿がまだ無い。iOS の旧版は曲を選ぶ画面を持っていない）。

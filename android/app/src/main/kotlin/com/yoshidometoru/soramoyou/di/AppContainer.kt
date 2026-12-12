@@ -562,6 +562,31 @@ class AppContainer(context: Context) {
             kotlinx.coroutines.Dispatchers.Default,
         )
 
+    // ── 投稿の曲（曲 PR 8）。ここでも完全修飾名で書く ──
+
+    /** Storage からバイト列を読む口（曲の音声）。Storage のインスタンスは使うときに [storage] から得る（エミュレータの向け替えと再試行の上限も [storage] のもの）。 */
+    private val storageReadClient: com.yoshidometoru.soramoyou.data.remote.read.StorageReadClient =
+        com.yoshidometoru.soramoyou.data.remote.read.FirebaseStorageReadClient { storage }
+
+    /**
+     * 投稿に付いた曲の読み取りと、音声の端末への保存（cacheDir/music）。音声は誰でも聴ける公開の曲で、ログインしている人のデータでは
+     * ないので、SessionManager に登録しない（ログアウトで消さない）。読めなかった曲の文書はパスと失敗の種類を、壊れた曲の文書は
+     * パスだけを Logcat の警告に出す（失敗の種類は、読み取りの入口が例外の型名までに絞っている）。
+     */
+    val musicTrackRepository: com.yoshidometoru.soramoyou.data.repository.MusicTrackRepository =
+        com.yoshidometoru.soramoyou.data.repository.DefaultMusicTrackRepository(
+            reader = firestoreReader,
+            storage = storageReadClient,
+            cacheDirectory = java.io.File(appContext.cacheDir, "music"),
+            io = kotlinx.coroutines.Dispatchers.IO,
+            reportUnreadable = { path, error -> Log.w(LOG_TAG, "曲の文書を読めない: $path error=$error") },
+            reportBroken = { path -> Log.w(LOG_TAG, "曲の文書を読めないので飛ばした: $path") },
+        )
+
+    /** 曲を鳴らす部品。アプリ全体で 1 つ（2 つの画面の曲を重ねない）。ログアウトで消す状態を持たないので SessionManager に登録しない。 */
+    val musicPlayer: com.yoshidometoru.soramoyou.platform.MusicPlayer =
+        com.yoshidometoru.soramoyou.platform.AndroidMusicPlayer(appContext, ::logFailure)
+
     /** いまログインしている人の uid（ログインしていなければ null）。呼ぶたびにいまの認証状態から読む。 */
     val currentUid: () -> com.yoshidometoru.soramoyou.contract.Uid? =
         { (authRepository.session.value as? com.yoshidometoru.soramoyou.data.repository.SessionState.SignedIn)?.uid }

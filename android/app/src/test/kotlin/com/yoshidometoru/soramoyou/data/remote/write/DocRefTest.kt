@@ -18,6 +18,8 @@ class DocRefTest {
         assertEquals("likes/U1_P1", DocRef.like(Uid("U1"), PostId("P1")).path)
         assertEquals("reports/R1", DocRef.report("R1").path)
         assertEquals("feedback/BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB", DocRef.feedback("BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB").path)
+        // 曲 PR 8：読むためだけの場所（設計書 docs/design-music.md §1.1）
+        assertEquals("musicTracks/sora-001", DocRef.musicTrack("sora-001").path)
     }
 
     @Test
@@ -38,5 +40,7 @@ class DocRefTest {
         assertFailsWith<IllegalArgumentException> { DocRef.report("R1/x") }
         assertFailsWith<IllegalArgumentException> { DocRef.feedback("") }
         assertFailsWith<IllegalArgumentException> { DocRef.feedback("F1/x") }
+        assertFailsWith<IllegalArgumentException> { DocRef.musicTrack("") }
+        assertFailsWith<IllegalArgumentException> { DocRef.musicTrack("../x") }
     }
 }

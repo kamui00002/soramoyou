@@ -60,8 +60,9 @@ android {
         // AGP 9.4.1 は、コマンドラインの -Pandroid.injected.version.code・name を APK にも BuildConfig にも反映しない（2026-10-13 に確認）。
         // Play へ提出するたびに versionCode を 1 つ以上増やす（Play は同じ・小さい値を受け付けない。一度上げた値は下げられない）。
         // フィードバックの appVersion は「versionName (versionCode)」で送る（タスク 30・設計書）
-        versionCode = 2
-        versionName = "1.0.1"
+        // 4 / 1.0.3 は投稿の曲を聴ける版（曲 PR 8）。製品版で公開中の 3 / 1.0.2 の次（3 は main の外の枝で上げた値。2026-12-11 利用者の決定）
+        versionCode = 4
+        versionName = "1.0.3"
 
         // 書き込みの可否を決めるマイルストーン（上の writeMilestone）。Java の文字列の定数として焼き込むので、引用符で囲む
         buildConfigField("String", "WRITE_MILESTONE", "\"$writeMilestone\"")

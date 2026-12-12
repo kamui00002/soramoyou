@@ -132,6 +132,12 @@
     <!-- 以下 2 つは Android だけの文言（iOS は削除中の表示が無く、オフラインでも削除を押せる） -->
     <string name="detail_deleting">削除しています</string>
     <string name="detail_delete_offline">オフラインのため削除できません</string>
+    <!-- 投稿に付いた曲のボタン（曲 PR 8・設計書 docs/design-music.md §4.2）。iOS: Views/Components/PostMusicButton.swift の
+         失敗の文（failureMessage）と、TalkBack の読み上げ（accessibilityLabel・accessibilityValue）。MusicStringsTest が突き合わせる -->
+    <string name="music_load_failed">曲を読み込めませんでした。通信環境を確認してください</string>
+    <string name="music_action_play">曲 %1$s を再生</string>
+    <string name="music_action_stop">曲 %1$s を停止</string>
+    <string name="music_state_loading">読み込み中</string>
 
     <!-- ── プロフィール（feature/profile・タスク 15.2・要件 10.1〜10.4）── -->
     <!-- iOS: Views/MainTabView.swift:60（Tab.profile.title。フィードの見出しの入口と、自分のプロフィールの画面の名前） -->

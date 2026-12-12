@@ -159,4 +159,19 @@ class SignedInNavHostSourceTest {
         assertTrue(providerAt < navHostAt, "ViewModelStoreOwner を NavHost より後に置いている")
         assertTrue(navHost in blockAfter(body, provider), "NavHost がログイン中だけの ViewModelStoreOwner の下に無い")
     }
+
+    @Test
+    fun `投稿詳細は、見えなくなった時と合成から外れた時の両方で曲を止める`() {
+        // 曲 PR 8：別の画面へ進むと、詳細は合成から外れた後に ON_STOP になることがあり、ON_STOP だけの見張りでは受け取れない。
+        // 止まった時と外れた時の両方で止める形（onStopOrDispose）を、配線のソースで固定する（ViewModel の止め方は単体試験で見ている）。
+        // 回転・ダークモードの切り替え（構成の変更）では止めない（iOS は回しても止まらない）。改行・字下げの違いは見ない
+        val detail = blockAfter(navHostBody(), "composable<PostDetailRoute>")
+        val flat = detail.replace(Regex("""\s+"""), " ")
+        assertTrue("val activity = LocalActivity.current" in flat, "投稿詳細が、構成の変更かを知るための Activity を読んでいない")
+        assertTrue(
+            "LifecycleStartEffect(viewModel) { onStopOrDispose { if (activity?.isChangingConfigurations != true) viewModel.stopMusic() } }" in flat,
+            "投稿詳細に、見えなくなった時と外れた時に曲を止める配線（構成の変更のときは止めない）が無い",
+        )
+        assertTrue("LifecycleEventEffect(" !in detail, "投稿詳細が ON_STOP だけを見る形に戻っている")
+    }
 }
