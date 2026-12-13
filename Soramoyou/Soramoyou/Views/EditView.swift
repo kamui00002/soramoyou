@@ -64,7 +64,7 @@ struct EditView: View {
     @State private var rotationSliderValue: Double = 0
     /// 「空を整える」Before/After 比較: 長押し中は true になり、オリジナル画像を表示する。
     @State private var isComparingSkyCorrectionOriginal = false
-    /// 投稿情報画面で保存が終わったか。投稿情報画面が閉じたときに、再編集なら編集画面も閉じるのに使う
+    /// 投稿情報画面で保存が終わったか。投稿情報画面が閉じたときに、編集画面も閉じるのに使う（新しい投稿も再編集も）
     @State private var didSavePost = false
 
     private let userId: String?
@@ -268,7 +268,7 @@ struct EditView: View {
                         Text(errorMessage)
                     }
                 }
-                .fullScreenCover(item: $postInfoPayload, onDismiss: closeIfEditedPostSaved) { payload in
+                .fullScreenCover(item: $postInfoPayload, onDismiss: closeIfPostSaved) { payload in
                     NavigationView {
                         PostInfoView(
                             images: originalImages,
@@ -531,14 +531,17 @@ struct EditView: View {
 
     // MARK: - Next Button Helpers
 
-    /// 再編集の保存が終わって投稿情報画面が閉じたら、編集画面も閉じて詳細に戻す。
+    /// 保存が終わって投稿情報画面が閉じたら、編集画面も閉じて開いた元の画面に戻す（新しい投稿も再編集も同じ）。
     ///
-    /// 残すと、最初に開いたときの控え（`editingContext`）のまま「次へ」からもう一度保存でき、
-    /// 保存した内容を古い値で上書きしてしまう（公開範囲を変えた後だと、1 回目に移して消した元画像を指したまま書く）。
+    /// 残すと「次へ」からもう一度保存できてしまう。
+    /// - 新しい投稿: 同じ写真の投稿がもう 1 件できる
+    /// - 再編集: 最初に開いたときの控え（`editingContext`）のまま、保存した内容を古い値で上書きする
+    ///   （公開範囲を変えた後だと、1 回目に移して消した元画像を指したまま書く）
+    /// 戻る先は呼んだ側で決まる（投稿タブ＝写真選び・レシピから＝その投稿の詳しい画面・下書き＝1 件の下書きの画面・再編集＝詳細）。
     /// 投稿情報画面の全面が閉じ終わった後（`onDismiss`）に閉じる。全面を出したまま、下の編集画面を閉じない。
-    /// ⚠️ 新しい投稿は今までどおり残す（利用者の決定・別の PR で扱う）
-    private func closeIfEditedPostSaved() {
-        guard editingContext != nil, didSavePost else { return }
+    /// 保存の前のキャンセルや保存の失敗では `didSavePost` が立たないので、編集画面は残る。
+    private func closeIfPostSaved() {
+        guard didSavePost else { return }
         dismiss()
     }
 
