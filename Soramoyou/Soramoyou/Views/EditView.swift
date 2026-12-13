@@ -64,7 +64,7 @@ struct EditView: View {
     @State private var rotationSliderValue: Double = 0
     /// 「空を整える」Before/After 比較: 長押し中は true になり、オリジナル画像を表示する。
     @State private var isComparingSkyCorrectionOriginal = false
-    /// 投稿情報画面で保存が終わったか。投稿情報画面が閉じたときに、再編集なら編集画面も閉じるのに使う
+    /// 投稿情報画面で保存が終わったか。投稿情報画面が閉じたときに、編集画面も閉じるのに使う（新しい投稿も再編集も）
     @State private var didSavePost = false
 
     private let userId: String?

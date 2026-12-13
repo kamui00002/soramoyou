@@ -28,7 +28,7 @@ struct PostInfoView: View {
     private let locationService: LocationServiceProtocol
     private let userId: String?
     /// 保存（投稿・再編集の更新）が終わり、完了の演出の後でこの画面を閉じる直前に呼ぶ。
-    /// 再編集では、呼んだ側（EditView）がこれを受けて編集画面も閉じる（古い控えでもう一度保存させないため）
+    /// 呼んだ側（EditView）がこれを受けて、新しい投稿も再編集も編集画面を閉じる（残った編集画面からもう一度保存させないため）
     private let onPostSaved: () -> Void
 
     init(
@@ -165,7 +165,8 @@ struct PostInfoView: View {
                     Button("キャンセル") {
                         dismiss()
                     }
-                    .foregroundColor(.white)
+                    // 保存中は灰色にして、押せないことを見せる（白のままだと、押しても反応しないだけに見える）
+                    .foregroundColor(viewModel.isUploading ? .gray : .white)
                     // 保存中は（新しい投稿も再編集も）キャンセルを押せなくする。
                     // 保存（下の「投稿」「更新する」の Task）は画面を閉じても続くので、途中で閉じると保存は裏で成功するのに
                     // 完了の演出が出ず `onPostSaved` が呼ばれない。すると編集画面が残り、「次へ」からもう一度保存できてしまう
