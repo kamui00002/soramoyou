@@ -470,7 +470,7 @@ struct PostInfoView: View {
                             )
                     )
                 }
-                // 投稿中は押せない（投稿・下書き保存のボタンと同じ）。完了の重ね表示は約 1.2 秒で画面ごと閉じるので、
+                // 投稿中は押せない（投稿のボタンと同じ）。完了の重ね表示は約 1.2 秒で画面ごと閉じるので、
                 // 投稿中に開いた地図や位置情報のエラーの下に隠れたまま閉じるのを防ぐ
                 .disabled(viewModel.isUploading)
             }
@@ -940,22 +940,6 @@ struct PostInfoView: View {
                 ProgressView(value: viewModel.uploadProgress)
                     .progressViewStyle(LinearProgressViewStyle(tint: .white))
             }
-
-            Button(action: {
-                Task {
-                    do {
-                        try await viewModel.saveDraft()
-                        // 下書き保存成功のメッセージを表示（簡易版）
-                    } catch {
-                        // エラーは既にviewModel.errorMessageに設定されている
-                    }
-                }
-            }) {
-                Text("下書き保存")
-                    .font(.body)
-                    .foregroundColor(.white.opacity(0.9))
-            }
-            .disabled(viewModel.isUploading)
         }
     }
 
