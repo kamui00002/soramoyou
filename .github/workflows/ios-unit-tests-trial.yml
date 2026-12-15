@@ -1,0 +1,257 @@
+# ☀️ 試運転：iOS のユニットテスト（SoramoyouTests）を GitHub のランナーで回し、時間とメモリを測る。
+# - 目的は評価。必須チェックにはしない。main にも入れない（この PR の上だけで動かす）。
+# - secrets は一切参照しない。Firebase の設定ファイルは、この中で形だけの偽物を作る。
+# - Firebase の Emulator は起動しない（手元の全件の記録と条件をそろえるため）。
+#   Emulator が要るテストは落ちる。skip もしきい値の緩和もしないので、ジョブは赤で終わる見込み。
+name: ios-unit-tests-trial
+
+on:
+  pull_request:
+    branches: [main]
+
+# GITHUB_TOKEN（Actions が自動で配る鍵）は読むだけ
+permissions:
+  contents: read
+
+# 同じ PR に新しい push が来たら、古い実行は止める
+concurrency:
+  group: ios-unit-tests-trial-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ios-unit-tests-trial:
+    runs-on: xcode-27        # 標準のランナー（3 コア・メモリ 7GB・ストレージ 14GB）
+    timeout-minutes: 220     # 各段の上限の合計より少し長くする（段の上限で止まれば、後の集計は動く）
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer   # 手元と同じ 27.0（イメージの既定は 27.1）
+      PROJECT: Soramoyou/Soramoyou.xcodeproj
+      SCHEME: Soramoyou      # 共有の scheme は無い。Xcode が自動で作るものを使う
+      DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=27.0
+    defaults:
+      run:
+        shell: bash          # 明示すると pipefail が付く（tee に通しても xcodebuild の失敗を見落とさない）
+    steps:
+      # Action はタグでなくコミットの番号（SHA）で固定する
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1     # v7.0.1
+        with:
+          persist-credentials: false        # 鍵を .git/config に残さない
+
+      - name: 環境を確かめる
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/trial"
+          echo "WORK=$RUNNER_TEMP/trial" >> "$GITHUB_ENV"
+          sw_vers
+          sysctl hw.ncpu hw.memsize machdep.cpu.brand_string
+          df -h /
+          xcodebuild -version | tee "$RUNNER_TEMP/trial/xcode.txt"
+          grep -qx "Xcode 27.0" "$RUNNER_TEMP/trial/xcode.txt"
+
+      - name: メモリの記録係を用意する
+        timeout-minutes: 1
+        run: |
+          # 15 秒ごとに、使用中のメモリ・圧縮・スワップ・圧迫の段階・ディスクの空きを 1 行ずつ残す。
+          # 使用中 ＝ アプリのメモリ（Anonymous）＋固定（wired）＋圧縮（compressor）
+          cat > "$WORK/sample.sh" <<'EOF'
+          #!/bin/bash
+          while true; do
+            vm_stat | awk -v t="$(date +%s)" -v stage="$1" \
+              -v swap="$(sysctl -n vm.swapusage | sed -E 's/.*used = ([0-9.]+)M.*/\1/')" \
+              -v level="$(sysctl -n kern.memorystatus_vm_pressure_level)" \
+              -v disk="$(df -m / | awk 'NR==2 {print $4}')" '
+                NR==1 { match($0, /[0-9]+ bytes/); page = substr($0, RSTART, RLENGTH) + 0 }
+                /^Anonymous pages/ { anon = $NF + 0 }
+                /^Pages wired down/ { wired = $NF + 0 }
+                /^Pages occupied by compressor/ { comp = $NF + 0 }
+                END {
+                  mb = page / 1048576
+                  printf "%s,%s,%d,%d,%s,%s,%s\n", t, stage, (anon + wired + comp) * mb, comp * mb, swap, level, disk
+                }' >> "$2"
+            sleep 15
+          done
+          EOF
+          chmod +x "$WORK/sample.sh"
+
+      - name: PostHog（行動分析）への送信を止める
+        timeout-minutes: 2
+        run: |
+          # アプリは起動時に PostHog を始める。CI の分が本番の数字に混ざらないよう、宛先をふさぐ
+          echo "ふさぐ前: $(curl -s -m 10 -o /dev/null -w '%{http_code}' https://us.i.posthog.com/ || true)"
+          for address in 127.0.0.1 ::1; do
+            echo "$address us.i.posthog.com us-assets.i.posthog.com" | sudo tee -a /etc/hosts
+          done
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder || true      # 効いたかは、下の curl で確かめる
+          sleep 2
+          for host in us.i.posthog.com us-assets.i.posthog.com; do
+            if curl -s -m 10 -o /dev/null "https://$host/"; then
+              echo "::error::$host にまだつながる。テストを始めずに止める"
+              exit 1
+            fi
+          done
+          echo "ふさいだ後: つながらない"
+
+      - name: 形だけの Firebase 設定ファイルを作る（本物の値は使わない）
+        timeout-minutes: 1
+        run: |
+          # このファイルが無いと、アプリは起動時に止まる（FirebaseEmulatorSwitch.configureForTesting）。
+          # ID と鍵は 0 を並べた偽物。プロジェクトは実在しない demo-。リポには入れない（.gitignore 済み）
+          PLIST=Soramoyou/Soramoyou/GoogleService-Info.plist
+          test ! -e "$PLIST"
+          add() { /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "$PLIST"; }
+          add API_KEY string "$(printf 'A%038d' 0)"
+          add GCM_SENDER_ID string 000000000000
+          add GOOGLE_APP_ID string 1:000000000000:ios:0000000000000000
+          add PROJECT_ID string demo-soramoyou-security
+          add STORAGE_BUCKET string demo-soramoyou-security.appspot.com
+          add BUNDLE_ID string com.yoshidometoru.Soramoyou
+          add PLIST_VERSION string 1
+          add IS_ADS_ENABLED bool false
+          add IS_ANALYTICS_ENABLED bool false
+          add IS_APPINVITE_ENABLED bool false
+          add IS_GCM_ENABLED bool true
+          add IS_SIGNIN_ENABLED bool true
+          plutil -lint "$PLIST"
+
+      - name: 依存を取る（lockfile どおり）
+        timeout-minutes: 10
+        run: |
+          "$WORK/sample.sh" resolve "$WORK/memory.csv" > /dev/null & SAMPLER=$!
+          trap 'kill $SAMPLER' EXIT
+          xcodebuild -resolvePackageDependencies \
+            -project "$PROJECT" -scheme "$SCHEME" \
+            -derivedDataPath "$WORK/DerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile
+          git diff --stat -- '*Package.resolved'      # 変わっていれば、ここに出る（何も出ないのが正しい）
+          xcodebuild -list -project "$PROJECT" -derivedDataPath "$WORK/DerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile || true
+          xcrun simctl list devices available
+
+      - name: ビルド（テスト用）
+        timeout-minutes: 45
+        run: |
+          "$WORK/sample.sh" build "$WORK/memory.csv" > /dev/null & SAMPLER=$!
+          trap 'kill $SAMPLER' EXIT
+          # 全文は長いのでファイルへ。失敗したら、エラーの行と末尾だけ出す。
+          # 署名の引数は渡さない（手元と同じ、証明書の要らない Sign to Run Locally）
+          if ! xcodebuild build-for-testing \
+            -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
+            -derivedDataPath "$WORK/DerivedData" \
+            -only-testing:SoramoyouTests \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -showBuildTimingSummary > "$WORK/build.log" 2>&1; then
+            grep -nE "error:|\*\* " "$WORK/build.log" | head -50 || true
+            tail -60 "$WORK/build.log"
+            exit 1
+          fi
+          grep -E "Signing Identity" "$WORK/build.log" | sort | uniq -c || true
+          tail -40 "$WORK/build.log"
+
+      - name: 切り替えの確かめ（Firebase が本番でなく Emulator を向くか）
+        timeout-minutes: 15
+        run: |
+          "$WORK/sample.sh" canary "$WORK/memory.csv" > /dev/null & SAMPLER=$!
+          trap 'kill $SAMPLER' EXIT
+          # docs/build-deploy.md の決まり：これが緑になってから、ほかを回す
+          xcodebuild test-without-building \
+            -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
+            -derivedDataPath "$WORK/DerivedData" \
+            -only-testing:SoramoyouTests/FirebaseEmulatorSwitchTests \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 60 \
+            -collect-test-diagnostics never \
+            -resultBundlePath "$WORK/canary.xcresult" 2>&1 | tee "$WORK/canary.log"
+
+      - name: ユニットテスト（全件）
+        timeout-minutes: 130    # 時間切れの待ち（約 22 分）と、終わった後の後始末の待ち（約 10 分のことがある）を含む
+        run: |
+          "$WORK/sample.sh" test "$WORK/memory.csv" > /dev/null & SAMPLER=$!
+          trap 'kill $SAMPLER' EXIT
+          xcodebuild test-without-building \
+            -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
+            -derivedDataPath "$WORK/DerivedData" \
+            -only-testing:SoramoyouTests \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 60 \
+            -collect-test-diagnostics never \
+            -resultBundlePath "$WORK/full.xcresult" 2>&1 | tee "$WORK/full.log"
+
+      - name: 集計
+        if: ${{ always() }}      # テストが赤でも、途中で止まっても、取れた数字は出す
+        timeout-minutes: 5
+        run: |
+          cat > "$WORK/report.py" <<'EOF'
+          import collections, csv, json, os, re, subprocess, sys
+
+          work = sys.argv[1]
+          print("## iOS ユニットテスト 試運転の計測\n")
+
+          # --- テストの本数と時間（結果の束から。読めなければログの行から数える） ---
+          def load(kind):
+              bundle = os.path.join(work, "full.xcresult")
+              command = ["xcrun", "xcresulttool", "get", "test-results", kind, "--path", bundle, "--compact"]
+              return json.loads(subprocess.run(command, capture_output=True, check=True).stdout)
+
+          def walk(node, found):
+              if node.get("nodeType") == "Test Case":
+                  found.append((node["nodeIdentifier"], node.get("result"), node.get("durationInSeconds") or 0))
+              for child in node.get("children", []):
+                  walk(child, found)
+
+          try:
+              summary, cases = load("summary"), []
+              for node in load("tests")["testNodes"]:
+                  walk(node, cases)
+              source = "結果の束"
+              span = summary["finishTime"] - summary["startTime"]
+          except Exception as error:  # 途中で止まると、束は読めないことがある
+              print(f"結果の束は読めない（{type(error).__name__}）\n")
+              cases, span, source = [], None, "ログ"
+              log = os.path.join(work, "full.log")
+              if os.path.exists(log):
+                  text = open(log, errors="replace").read()
+                  # 行の形は 2 通りある：'-[SoramoyouTests.クラス 名前]' と 'クラス.名前()'
+                  pattern = (r"(?i)Test Case '(?:-\[SoramoyouTests\.)?(\w+)[ .](\w+)(?:\(\))?\]?' "
+                             r"(passed|failed|skipped)[^(\n]*\(([0-9.]+) seconds\)")
+                  # 同じテストの行が 2 回出ることがあるので、名前でまとめる
+                  seen = {f"{c}/{t}()": (r.capitalize(), float(s)) for c, t, r, s in re.findall(pattern, text)}
+                  cases = [(name, result, seconds) for name, (result, seconds) in seen.items()]
+
+          counts = collections.Counter(result for _, result, _ in cases)
+          print(f"- 数えた元: {source}／本数: {len(cases)}／内訳: {dict(counts)}")
+          if span is not None:
+              print(f"- テストの始まりから終わりまで: {span / 60:.1f} 分")
+          red = sorted(case for case in cases if case[1] == "Failed")
+          slow_red = [case for case in red if case[2] >= 59]
+          print(f"- 1 本ごとの時間の合計: {sum(case[2] for case in cases) / 60:.1f} 分")
+          print(f"- うち 59 秒以上かかった赤（時間切れの見込み）: {len(slow_red)} 本・{sum(c[2] for c in slow_red) / 60:.1f} 分\n")
+          print("### 赤の名前\n\n```text")
+          for name, _, seconds in red:
+              print(f"{name}  {seconds:.1f}s")
+          print("```\n")
+
+          # --- メモリ ---
+          print("### メモリとディスク（15 秒ごと・単位 MB）\n")
+          print("| 段 | 回数 | 使用中の最大 | 圧縮の最大 | スワップの最大 | 圧迫の段階の最大 | ディスクの空きの最小 |")
+          print("|---|---|---|---|---|---|---|")
+          stages = collections.OrderedDict()
+          path = os.path.join(work, "memory.csv")
+          if os.path.exists(path):
+              for row in csv.reader(open(path)):
+                  if len(row) == 7:
+                      stages.setdefault(row[1], []).append([float(value or -1) for value in row[2:]])
+          for stage, rows in stages.items():
+              used, comp, swap, level, disk = zip(*rows)
+              print(f"| {stage} | {len(rows)} | {max(used):.0f} | {max(comp):.0f} | {max(swap):.0f} | {max(level):.0f} | {min(disk):.0f} |")
+          EOF
+          python3 "$WORK/report.py" "$WORK" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "--- 切り替えの確かめの結果（失敗の文を含む）"
+          xcrun xcresulttool get test-results summary --path "$WORK/canary.xcresult" || true
+          echo "--- アプリが落ちた記録（あれば、落ちた理由の部分だけ）"
+          for report in "$HOME"/Library/Logs/DiagnosticReports/Soramoyou*.ips; do
+            [ -e "$report" ] || continue
+            echo "$report"
+            grep -A12 -E '"(asi|exception|termination)"' "$report" | head -60 || true
+          done
+          echo "--- メモリの記録（時刻,段,使用中,圧縮,スワップ,圧迫,ディスクの空き）"
+          cat "$WORK/memory.csv" || true
