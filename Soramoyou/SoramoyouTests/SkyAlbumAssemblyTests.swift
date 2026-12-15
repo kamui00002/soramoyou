@@ -35,7 +35,8 @@ import XCTest
 /// Vision の段の偽物（タスク15.1）。ラベルの一覧を読んだ回数と、主スレッドで読んだかを覚える。決めた回数だけ一覧の読みで投げる
 ///
 /// - revision は 1 と 2 に対応する。一覧には空・雲と屋内・書類のラベルがあるので、組んだ判定は組み合わせ（revision 2）になる
-/// - 分類はいつも何も返さない（屋内・書類の信頼度は 0。区分は空の領域の部品の偽物の面積で決まる）
+/// - 分類はいつも空のラベル 0.9 だけを返す（屋内・書類の信頼度は 0）。空の領域の部品の偽物の面積も届くので、区分は空になる。
+///   2026-12-16 の規則の見直し（D15）で、空には面積のほかにラベルも要るようになったので、何も返さない形から変えた
 final class SkyAlbumAssemblyVision: SkyLabVisionClassifying, @unchecked Sendable {
     /// 偽物が投げるエラー（部品のエラー。スキャンが classifierUnavailable に直す）
     enum Failure: Error {
@@ -89,11 +90,11 @@ final class SkyAlbumAssemblyVision: SkyLabVisionClassifying, @unchecked Sendable
     }
 
     func classify(_: SkyClassificationImage, revision _: Int) throws -> [SkyLabLabelScore] {
-        []
+        [SkyLabLabelScore(identifier: "sky", confidence: 0.9)]
     }
 }
 
-/// 空の領域の部品の偽物。どの画像も空の面積 0.5（設定の空の線 0.05 より上＝空）
+/// 空の領域の部品の偽物。どの画像も空の面積 0.5（設定の空の面積の線 0.05 より上）
 final class SkyAlbumAssemblyCoverage: SkyMaskProviderProtocol {
     func makeSkyMask(for image: CIImage, quality _: SkyMaskQuality) async throws -> SkyMask {
         SkyMask(mask: CIImage(color: CIColor.white).cropped(to: image.extent), skyCoverage: 0.5, confidence: 0.5)
@@ -112,8 +113,8 @@ enum SkyAlbumAssemblyFixture {
         return value
     }()
 
-    /// 組んだ判定の版（設定の revision 2・規則の版 1。偽物の Vision の一覧に屋内・書類のラベルがあるので組み合わせ）
-    static let builtVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 1)
+    /// 組んだ判定の版（設定の revision 2・規則の版 2。偽物の Vision の一覧に屋内・書類のラベルがあるので組み合わせ）
+    static let builtVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 2)
 
     /// 偽物の写真ライブラリの写真（新しい順）
     static let photos = [SkyFixture.photo(1), SkyFixture.photo(2)]

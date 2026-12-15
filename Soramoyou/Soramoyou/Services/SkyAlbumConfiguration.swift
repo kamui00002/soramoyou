@@ -131,7 +131,8 @@ extension SkyAlbumConfiguration {
                     hold: 0.10,
                     highConfidenceCoverage: nil
                 ),
-                rulesVersion: 1
+                // 1＝門 6 の規則（面積だけで空）・2＝2026-12-16 の見直し（面積と空・雲のラベルの両方で空・D15）
+                rulesVersion: 2
             ),
             scanScope: SkyScanScope(
                 includesLivePhotos: true,

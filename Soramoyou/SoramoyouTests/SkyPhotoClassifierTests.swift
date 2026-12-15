@@ -10,11 +10,17 @@
 //  - どのテストにも「わざと壊した作りで赤になる」陽性対照を同じファイルに置く。
 //    壊した作りはこのファイルの private な型にして、本体には入れない
 //  - 名前に PositiveControl が付くテストが陽性対照（XCTExpectFailure で「失敗すること」を確かめる）
-//  - 線の値は、門 6 で決めた値（屋内・書類 0.3・空の面積 0.05・保留 0.10）をこのファイルの見本として使う。
+//  - 線の値は、門 6 で決めた値（屋内・書類 0.3・空の面積 0.05・空と保留のラベル 0.10）をこのファイルの見本として使う。
 //    出荷版の値の置き場はタスク 7.3 の設定
+//  - 2026-12-16 に規則が変わり（D15 の見直し・利用者の決定・タスク 17.7）、期待も変えた。
+//    旧：空の面積が線以上なら空 → 新：空の面積と空・雲のラベルの両方が線以上のときだけ空（面積だけなら非該当）。
+//    屋内・書類で外れる写真と、保留になる写真と、面積だけで決める端末の期待は変えていない
+//  - 壊した規則（BrokenVerdictPolicy）は、本物の規則の写しを 1 点だけ壊したもの。規則を変えたら写しも直す。
+//    写しが古いままだと、どの陽性対照も「古い規則だから赤」で通ってしまうので、壊さない写しが表に合うことも見る
 //  - 0.3・0.10・0.05 は Float にすると大きい側に丸まるので、丸めの確かめはそれでは効かない。
 //    丸めの確かめだけは、小さい側に丸まる 0.7 の線で行う
-//  - 最後の節は、試作で測った振り分け（SkyLabPoCEvaluator.holdOutcome）との突き合わせ（DEBUG だけ）
+//  - 最後の節は、試作で測った振り分け（SkyLabPoCEvaluator.holdOutcome）との突き合わせ（DEBUG だけ）。
+//    試作は門 6 の時の規則のまま残すので、今の規則との差が決めた所だけかを見る
 //  - 見本のラベル名は読める語にする（ランダムに見える文字列は GitGuardian が止める）
 //
 
@@ -86,13 +92,17 @@ final class SkyPhotoClassifierTests: XCTestCase {
     // MARK: - 1. 組み合わせの規則の表（D15）
 
     private static let combinedTable: [Row] = [
-        Row(name: "屋内のラベルがちょうど線・面積は大きい→非該当", labels: ["indoor": 0.3], coverage: 0.9, expected: .nonSky),
+        Row(name: "屋内のラベルがちょうど線・面積も空のラベルも大きい→非該当", labels: ["indoor": 0.3, "sky": 0.9], coverage: 0.9, expected: .nonSky),
         Row(name: "書類のラベルが線を超え・空のラベルも高い→非該当", labels: ["document": 0.8, "blue_sky": 0.9], coverage: 0.6, expected: .nonSky),
-        Row(name: "屋内のラベルが線の下・面積がちょうど線→空", labels: ["indoor": 0.29], coverage: 0.05, expected: .sky),
+        Row(name: "屋内のラベルが線の下・面積も空のラベルもちょうど線→空", labels: ["indoor": 0.29, "sky": 0.10], coverage: 0.05, expected: .sky),
+        Row(name: "面積は大きい・空のラベルが線のすぐ下→非該当", labels: ["sky": Float(0.10).nextDown], coverage: 0.9, expected: .nonSky),
+        Row(name: "面積は大きい・空のラベルが無い→非該当", labels: [:], coverage: 0.9, expected: .nonSky),
         Row(name: "面積が線の下・空のラベルがちょうど線→保留", labels: ["sky": 0.10], coverage: 0.0499, expected: .hold),
         Row(name: "面積が線の下・雲のラベルが線の下→非該当", labels: ["cloudy": 0.09], coverage: 0.0499, expected: .nonSky),
+        Row(name: "空・雲のラベルはいちばん高いもので見る→空", labels: ["sky": 0.02, "cloudy": 0.12], coverage: 0.6, expected: .sky),
         Row(name: "空・雲のラベルはいちばん高いもので見る→保留", labels: ["sky": 0.02, "cloudy": 0.12], coverage: 0.0, expected: .hold),
-        Row(name: "語の一部だけ当たるラベルは数えない→空", labels: ["bedroom": 0.9, "skyscraper": 0.9], coverage: 0.6, expected: .sky),
+        Row(name: "屋内の語の一部だけ当たるラベルは数えない→空", labels: ["bedroom": 0.9, "sky": 0.5], coverage: 0.6, expected: .sky),
+        Row(name: "空の語の一部だけ当たるラベルは数えない→非該当", labels: ["skyscraper": 0.9], coverage: 0.6, expected: .nonSky),
         Row(name: "ラベルも面積も無い→非該当", labels: [:], coverage: nil, expected: .nonSky),
         Row(name: "面積が届かず空のラベルだけ→保留", labels: ["night_sky": 0.5], coverage: nil, expected: .hold),
     ]
@@ -101,7 +111,29 @@ final class SkyPhotoClassifierTests: XCTestCase {
         XCTAssertEqual(verdictMismatches(Self.combined(), table: Self.combinedTable), [])
     }
 
-    /// 陽性対照：面積を屋内・書類より先に見る作りでは、1 行目が「空」になって赤になる
+    /// 壊す前の写しが、今の規則の 4 つの表に合う（写しが古いと、下の陽性対照が何を壊しても赤になってしまうため）
+    func testUnbrokenCopyMatchesCurrentRule() {
+        XCTAssertEqual(verdictMismatches(Self.broken(.unbroken), table: Self.combinedTable), [])
+        XCTAssertEqual(verdictMismatches(Self.broken(.unbroken, Self.roundingLines), table: Self.roundingTable), [])
+        XCTAssertEqual(verdictMismatches(Self.broken(.unbroken, mode: .coverageOnly), table: Self.coverageOnlyTable), [])
+        XCTAssertEqual(highConfidenceMismatches { Self.broken(.unbroken, mode: $0, $1) }, [])
+    }
+
+    /// 陽性対照：空・雲のラベルを見ずに面積だけで空にする作り（2026-12-16 より前の規則）では、
+    /// 面積だけが届いた 3 行が「空」になって赤になる
+    func testCombinedTablePositiveControlSkyWithoutLabelFails() {
+        let mismatches = verdictMismatches(Self.broken(.skyWithoutLabel), table: Self.combinedTable)
+        XCTAssertEqual(mismatches, [
+            "面積は大きい・空のラベルが線のすぐ下→非該当",
+            "面積は大きい・空のラベルが無い→非該当",
+            "空の語の一部だけ当たるラベルは数えない→非該当",
+        ])
+        XCTExpectFailure("面積だけで空にする作りでは表の確かめが失敗するはず") {
+            XCTAssertEqual(mismatches, [])
+        }
+    }
+
+    /// 陽性対照：面積と空のラベルを屋内・書類より先に見る作りでは、1 行目が「空」になって赤になる
     func testCombinedTablePositiveControlCoverageBeforeExclusionFails() {
         let mismatches = verdictMismatches(Self.broken(.coverageBeforeExclusion), table: Self.combinedTable)
         XCTExpectFailure("面積を先に見る作りでは表の確かめが失敗するはず") {
@@ -139,17 +171,19 @@ final class SkyPhotoClassifierTests: XCTestCase {
     private static let roundingLines = SkyVerdictThresholds(exclusion: 0.7, coverage: 0.05, hold: 0.7, highConfidenceCoverage: nil)
 
     private static let roundingTable: [Row] = [
-        Row(name: "屋内のラベルが Float の 0.7・線 0.7→非該当", labels: ["indoor": 0.7], coverage: 0.9, expected: .nonSky),
-        Row(name: "空のラベルが Float の 0.7・線 0.7→保留", labels: ["sky": 0.7], coverage: 0.0, expected: .hold),
+        Row(name: "屋内のラベルが Float の 0.7・線 0.7→非該当", labels: ["indoor": 0.7, "sky": 0.9], coverage: 0.9, expected: .nonSky),
+        Row(name: "空のラベルが Float の 0.7・線 0.7・面積は大きい→空", labels: ["sky": 0.7], coverage: 0.9, expected: .sky),
+        Row(name: "空のラベルが Float の 0.7・線 0.7・面積は 0→保留", labels: ["sky": 0.7], coverage: 0.0, expected: .hold),
     ]
 
     func testLabelLinesAreRoundedToFloatBeforeComparing() {
         XCTAssertEqual(verdictMismatches(Self.combined(Self.roundingLines), table: Self.roundingTable), [])
     }
 
-    /// 陽性対照：線を Double のまま比べる作りでは、Float の 0.7 が線に届かず 2 行とも赤になる
+    /// 陽性対照：線を Double のまま比べる作りでは、Float の 0.7 が線に届かず 3 行とも赤になる
     func testRoundingPositiveControlNoFloatRoundingFails() {
         let mismatches = verdictMismatches(Self.broken(.noFloatRounding, Self.roundingLines), table: Self.roundingTable)
+        XCTAssertEqual(mismatches, Self.roundingTable.map(\.name))
         XCTExpectFailure("丸めない作りでは「ちょうど 0.7」の確かめが失敗するはず") {
             XCTAssertEqual(mismatches, [])
         }
@@ -168,7 +202,7 @@ final class SkyPhotoClassifierTests: XCTestCase {
         XCTAssertEqual(verdictMismatches(Self.coverageOnly(), table: Self.coverageOnlyTable), [])
     }
 
-    /// 陽性対照：形を見ずにいつも組み合わせの規則を使う作りでは、1 行目が保留・2 行目が非該当になって赤になる
+    /// 陽性対照：形を見ずにいつも組み合わせの規則を使う作りでは、1 行目が保留・2 行目と 3 行目が非該当になって赤になる
     func testCoverageOnlyPositiveControlIgnoringModeFails() {
         let mismatches = verdictMismatches(Self.broken(.ignoresMode, mode: .coverageOnly), table: Self.coverageOnlyTable)
         XCTExpectFailure("形を見ない作りでは面積だけの表の確かめが失敗するはず") {
@@ -224,13 +258,15 @@ final class SkyPhotoClassifierTests: XCTestCase {
         typealias Case = (name: String, mode: SkyCombinedVerdictPolicy.Mode, lines: SkyVerdictThresholds,
                           labels: [String: Float], coverage: Double, expected: SkyClassification)
         let cases: [Case] = [
-            ("線が無い間は面積が大きくても高信頼度にしない", .combined(visionRevision: 2), Self.decided, [:], 0.9,
+            ("線が無い間は面積が大きくても高信頼度にしない", .combined(visionRevision: 2), Self.decided, ["sky": 0.5], 0.9,
              SkyClassification(verdict: .sky, isHighConfidence: false)),
-            ("線ちょうどの面積→高信頼度", .combined(visionRevision: 2), Self.highLine, [:], 0.6,
+            ("線ちょうどの面積→高信頼度", .combined(visionRevision: 2), Self.highLine, ["sky": 0.5], 0.6,
              SkyClassification(verdict: .sky, isHighConfidence: true)),
-            ("線の下の面積→空だが高信頼度でない", .combined(visionRevision: 2), Self.highLine, [:], 0.59,
+            ("線の下の面積→空だが高信頼度でない", .combined(visionRevision: 2), Self.highLine, ["sky": 0.5], 0.59,
              SkyClassification(verdict: .sky, isHighConfidence: false)),
-            ("屋内のラベルで外れた写真は高信頼度でない", .combined(visionRevision: 2), Self.highLine, ["indoor": 0.5], 0.9,
+            ("屋内のラベルで外れた写真は高信頼度でない", .combined(visionRevision: 2), Self.highLine, ["indoor": 0.5, "sky": 0.5], 0.9,
+             SkyClassification(verdict: .nonSky, isHighConfidence: false)),
+            ("空のラベルが届かない写真は、面積が大きくても高信頼度でない", .combined(visionRevision: 2), Self.highLine, ["sky": 0.09], 0.9,
              SkyClassification(verdict: .nonSky, isHighConfidence: false)),
             ("面積だけの端末は高信頼度を出さない", .coverageOnly, Self.highLine, [:], 0.9,
              SkyClassification(verdict: .sky, isHighConfidence: false)),
@@ -250,6 +286,15 @@ final class SkyPhotoClassifierTests: XCTestCase {
     func testHighConfidencePositiveControlWithoutLineFails() {
         let mismatches = highConfidenceMismatches { Self.broken(.highWithoutLine, mode: $0, $1) }
         XCTExpectFailure("線が無いのに高信頼度にする作りでは確かめが失敗するはず") {
+            XCTAssertEqual(mismatches, [])
+        }
+    }
+
+    /// 陽性対照：空・雲のラベルを見ない作りでは、ラベルが届かない写真まで高信頼度になって赤になる
+    func testHighConfidencePositiveControlSkyWithoutLabelFails() {
+        let mismatches = highConfidenceMismatches { Self.broken(.skyWithoutLabel, mode: $0, $1) }
+        XCTAssertEqual(mismatches, ["空のラベルが届かない写真は、面積が大きくても高信頼度でない"])
+        XCTExpectFailure("空・雲のラベルを見ない作りでは確かめが失敗するはず") {
             XCTAssertEqual(mismatches, [])
         }
     }
@@ -556,11 +601,16 @@ final class SkyPhotoClassifierTests: XCTestCase {
 
 #if DEBUG
     extension SkyPhotoClassifierTests {
+        /// 組の名前（「屋内0.29・面積0.5・空なし」の形）
+        private static func pocCaseName(indoor: Float?, coverage: Double?, sky: Float?) -> String {
+            "屋内\(indoor.map { "\($0)" } ?? "なし")・面積\(coverage.map { "\($0)" } ?? "なし")・空\(sky.map { "\($0)" } ?? "なし")"
+        }
+
         /// 門 6 の数字を出した試作の振り分け（SkyLabPoCEvaluator.holdOutcome）と、出荷版の規則の区分が
-        /// すべての組で一致するかを見る。屋内 3 通り × 面積 5 通り × 空のラベル 4 通り＝60 組。
+        /// 食い違う組を、「組の名前：試作の区分→規則の区分」で返す。屋内 3 通り × 面積 5 通り × 空のラベル 4 通り＝60 組。
         /// 試作の「外れた」と「残り」は非該当、「空」は空、「保留」は保留に当たる。
         /// これは突き合わせで、規則の正しさの陽性対照は上の節にある
-        private func pocAgreementMismatches(_ policy: any SkyVerdictPolicy) -> [String] {
+        private func pocDifferences(_ policy: any SkyVerdictPolicy) -> [String] {
             let plan = SkyLabPoCEvaluationPlan(
                 measuredVisionRevisions: [2], visionRevisionsWithSkyLabels: [2], combinedRevisions: [2],
                 measuresCoverage: true,
@@ -571,7 +621,7 @@ final class SkyPhotoClassifierTests: XCTestCase {
             let holdPlan = SkyLabPoCEvaluator.defaultHoldPlan
             let size = SkyLabPoCImageSize(longSide: 768, acceptsDegraded: false)
 
-            var mismatches: [String] = []
+            var differences: [String] = []
             for indoor in [nil, 0.29, 0.3] as [Float?] {
                 for coverage in [nil, 0.0, 0.0499, 0.05, 0.5] as [Double?] {
                     for sky in [nil, 0.09, 0.10, 0.9] as [Float?] {
@@ -582,19 +632,35 @@ final class SkyPhotoClassifierTests: XCTestCase {
                         let poc = SkyLabPoCEvaluator.holdOutcome(
                             sample, revision: 2, holdThreshold: Self.pocLines.hold, plan: plan, holdPlan: holdPlan
                         )
-                        let expected: SkyVerdict = switch poc {
+                        let pocVerdict: SkyVerdict = switch poc {
                         case .excluded, .rest: .nonSky
                         case .sky: .sky
                         case .held: .hold
                         }
                         let signals = SkySignals(labelConfidences: labels, skyCoverage: coverage, maskConfidence: nil)
-                        if policy.classify(signals).verdict != expected {
-                            mismatches.append("屋内\(String(describing: indoor))・面積\(String(describing: coverage))・空\(String(describing: sky))")
+                        let verdict = policy.classify(signals).verdict
+                        if verdict != pocVerdict {
+                            let name = Self.pocCaseName(indoor: indoor, coverage: coverage, sky: sky)
+                            differences.append("\(name)：\(pocVerdict.rawValue)→\(verdict.rawValue)")
                         }
                     }
                 }
             }
-            return mismatches
+            return differences
+        }
+
+        /// 決めた差（2026-12-16 の見直し・D15）：屋内・書類で外れず、面積が届き、空・雲のラベルが届かない組だけが、
+        /// 試作では空・今の規則では非該当になる。屋内 2 通り × 面積 2 通り × 空のラベル 2 通り＝8 組
+        private static var decidedPoCDifferences: [String] {
+            var names: [String] = []
+            for indoor in [nil, 0.29] as [Float?] {
+                for coverage in [0.05, 0.5] as [Double?] {
+                    for sky in [nil, 0.09] as [Float?] {
+                        names.append("\(pocCaseName(indoor: indoor, coverage: coverage, sky: sky))：sky→nonSky")
+                    }
+                }
+            }
+            return names
         }
 
         /// 線は、試作の保留の計画と同じく出荷版の設定から取る（タスク 7.3 で試作の定数を消した）
@@ -602,17 +668,28 @@ final class SkyPhotoClassifierTests: XCTestCase {
             SkyAlbumConfiguration.current.classifier.thresholds
         }
 
-        func testPolicyAgreesWithPoCHoldOutcomeOnAllSixtyCases() {
+        /// 60 組のうち、試作と違うのは決めた 8 組だけ（残りの 52 組は、門 6 で測った振り分けと同じ）
+        func testPolicyDiffersFromPoCHoldOutcomeOnlyInDecidedCases() {
             let policy = SkyCombinedVerdictPolicy(mode: .combined(visionRevision: 2), thresholds: Self.pocLines, rulesVersion: 1)
-            XCTAssertEqual(pocAgreementMismatches(policy), [])
+            XCTAssertEqual(Self.decidedPoCDifferences.count, 8)
+            XCTAssertEqual(pocDifferences(policy), Self.decidedPoCDifferences)
         }
 
-        /// 陽性対照：面積を屋内・書類より先に見る作りでは、試作の振り分けと食い違って赤になる
-        /// （突き合わせが「何を渡しても一致」になっていないことの確かめ）
-        func testPoCAgreementPositiveControlCoverageBeforeExclusionFails() {
-            let mismatches = pocAgreementMismatches(Self.broken(.coverageBeforeExclusion, Self.pocLines))
-            XCTExpectFailure("面積を先に見る作りでは突き合わせが失敗するはず") {
-                XCTAssertEqual(mismatches, [])
+        /// 陽性対照：面積と空のラベルを屋内・書類より先に見る作りでは、決めた差のほかにも食い違って赤になる
+        /// （突き合わせが「何を渡しても同じ」になっていないことの確かめ）
+        func testPoCDifferencesPositiveControlCoverageBeforeExclusionFails() {
+            let differences = pocDifferences(Self.broken(.coverageBeforeExclusion, Self.pocLines))
+            XCTExpectFailure("屋内・書類を後で見る作りでは突き合わせが失敗するはず") {
+                XCTAssertEqual(differences, Self.decidedPoCDifferences)
+            }
+        }
+
+        /// 陽性対照：面積だけで空にする作り（2026-12-16 より前の規則）は試作とすべて同じなので、決めた差が出ずに赤になる
+        func testPoCDifferencesPositiveControlSkyWithoutLabelFails() {
+            let differences = pocDifferences(Self.broken(.skyWithoutLabel, Self.pocLines))
+            XCTAssertEqual(differences, [])
+            XCTExpectFailure("面積だけで空にする作りでは突き合わせが失敗するはず") {
+                XCTAssertEqual(differences, Self.decidedPoCDifferences)
             }
         }
     }
@@ -724,7 +801,11 @@ private final class FakeMaskProvider: SkyMaskProviderProtocol, @unchecked Sendab
 
 /// 規則の壊し方（陽性対照用）。どれも本物と 1 点だけ違う
 private enum PolicyFlaw {
-    /// 面積を屋内・書類より先に見る
+    /// 壊さない（この写しが今の規則と同じかの確かめだけに使う）
+    case unbroken
+    /// 空・雲のラベルを見ず、面積だけで空にする（2026-12-16 より前の規則）
+    case skyWithoutLabel
+    /// 面積と空・雲のラベルを、屋内・書類より先に見る
     case coverageBeforeExclusion
     /// 保留を出さない
     case noHold
@@ -787,17 +868,19 @@ private struct BrokenVerdictPolicy: SkyVerdictPolicy {
         }
 
         let excluded = meets(pick(.indoorDocument), line(thresholds.exclusion))
-        let skyByCoverage = meets(coverage, thresholds.coverage)
+        let labelReached = meets(pick(.skyCloud), line(thresholds.hold))
+        // 空は、面積と空・雲のラベルの両方が届いたときだけ（D15 の 2026-12-16 の見直し）
+        let isSky = meets(coverage, thresholds.coverage) && (labelReached || flaw == .skyWithoutLabel)
         let isHigh = thresholds.highConfidenceCoverage.map { coverage >= $0 } ?? (flaw == .highWithoutLine)
         let sky = SkyClassification(verdict: .sky, isHighConfidence: isHigh)
         if flaw == .coverageBeforeExclusion {
-            if skyByCoverage { return sky }
+            if isSky { return sky }
             if excluded { return nonSky }
         } else {
             if excluded { return nonSky }
-            if skyByCoverage { return sky }
+            if isSky { return sky }
         }
-        if flaw != .noHold, meets(pick(.skyCloud), line(thresholds.hold)) {
+        if flaw != .noHold, labelReached {
             return SkyClassification(verdict: .hold, isHighConfidence: false)
         }
         return nonSky

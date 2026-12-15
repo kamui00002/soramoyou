@@ -33,7 +33,8 @@ final class SkyAlbumConfigurationTests: XCTestCase {
         if classifier.thresholds.coverage != 0.05 { problems.append("空の面積の線が 0.05 でない") }
         if classifier.thresholds.hold != 0.10 { problems.append("保留の線が 0.10 でない") }
         if classifier.thresholds.highConfidenceCoverage != nil { problems.append("高信頼度の線が空でない") }
-        if classifier.rulesVersion != 1 { problems.append("規則の版が 1 でない") }
+        // 2026-12-16 の規則の見直し（D15）で 1 から 2 に上げた
+        if classifier.rulesVersion != 2 { problems.append("規則の版が 2 でない") }
 
         let scope = configuration.scanScope
         if !scope.includesLivePhotos { problems.append("Live Photo を入れていない") }
@@ -69,7 +70,7 @@ final class SkyAlbumConfigurationTests: XCTestCase {
             ("空の面積の線を 0.25 に", { $0.classifier.thresholds.coverage = 0.25 }),
             ("保留の線を 0.05 に", { $0.classifier.thresholds.hold = 0.05 }),
             ("高信頼度の線を 0.25 に", { $0.classifier.thresholds.highConfidenceCoverage = 0.25 }),
-            ("規則の版を 2 に", { $0.classifier.rulesVersion = 2 }),
+            ("規則の版を 1（見直しの前の版）に", { $0.classifier.rulesVersion = 1 }),
             ("Live Photo を外す", { $0.scanScope.includesLivePhotos = false }),
             ("スクリーンショットを入れる", { $0.scanScope.excludesScreenshots = false }),
             ("期間の上限を付ける", { $0.scanScope.createdOnOrAfter = Date(timeIntervalSince1970: 0) }),
@@ -173,9 +174,17 @@ final class SkyAlbumConfigurationTests: XCTestCase {
         let expected: SkyVerdict
     }
 
-    /// 線の境目の 5 つ（屋内・書類 0.3・空の面積 0.05・保留 0.10 の両側）
+    /// 線の境目の 6 つ（屋内・書類 0.3・空の面積 0.05・空と保留のラベル 0.10 の両側）。
+    /// 空は、面積とラベルの両方が届いたときだけ（2026-12-16 の見直し・D15）
     private static let cases: [Case] = [
-        Case(name: "面積 0.05 ちょうど", labels: [], coverage: 0.05, expected: .sky),
+        Case(
+            name: "面積 0.05・空 0.10（どちらもちょうど）", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.10)],
+            coverage: 0.05, expected: .sky
+        ),
+        Case(
+            name: "面積 0.5・空 0.09", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.09)],
+            coverage: 0.5, expected: .nonSky
+        ),
         Case(
             name: "面積 0.0499・空 0.10", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.10)],
             coverage: 0.0499, expected: .hold
@@ -185,11 +194,17 @@ final class SkyAlbumConfigurationTests: XCTestCase {
             coverage: 0.0499, expected: .nonSky
         ),
         Case(
-            name: "屋内 0.3・面積 0.5", labels: [SkyLabLabelScore(identifier: "indoor", confidence: 0.3)],
+            name: "屋内 0.3・面積 0.5・空 0.5",
+            labels: [
+                SkyLabLabelScore(identifier: "indoor", confidence: 0.3), SkyLabLabelScore(identifier: "blue_sky", confidence: 0.5),
+            ],
             coverage: 0.5, expected: .nonSky
         ),
         Case(
-            name: "屋内 0.29・面積 0.5", labels: [SkyLabLabelScore(identifier: "indoor", confidence: 0.29)],
+            name: "屋内 0.29・面積 0.5・空 0.5",
+            labels: [
+                SkyLabLabelScore(identifier: "indoor", confidence: 0.29), SkyLabLabelScore(identifier: "blue_sky", confidence: 0.5),
+            ],
             coverage: 0.5, expected: .sky
         ),
     ]
@@ -203,10 +218,10 @@ final class SkyAlbumConfigurationTests: XCTestCase {
         try settings.makeClassifier(vision: vision, coverageProvider: provider)
     }
 
-    /// 設定の値の判定を組み、版・長辺・呼んだ revision と、境目の 5 つの区分を見る
+    /// 設定の値の判定を組み、版・長辺・呼んだ revision と、境目の 6 つの区分を見る
     private func wiringMismatches(_ build: Build) async throws -> [String] {
         let settings = SkyAlbumConfiguration.decided(runsIOS17OrLater: true).classifier
-        let expectedVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 1)
+        let expectedVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 2)
         var problems: [String] = []
         for testCase in Self.cases {
             let vision = FakeVision(
@@ -217,7 +232,7 @@ final class SkyAlbumConfigurationTests: XCTestCase {
             let mask = FakeMaskProvider(coverage: testCase.coverage)
             let classifier = try build(settings, vision, mask)
             if classifier.version != expectedVersion {
-                problems.append("\(testCase.name)：版が組み合わせ・revision 2・規則の版 1 でない")
+                problems.append("\(testCase.name)：版が組み合わせ・revision 2・規則の版 2 でない")
             }
             if classifier.inputLongSide != 768 {
                 problems.append("\(testCase.name)：長辺が 768 でない")

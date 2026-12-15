@@ -75,9 +75,10 @@ extension SkyPhotoClassifying {
 struct SkyVerdictThresholds: Equatable, Sendable {
     /// 屋内・書類のラベルの信頼度（いちばん高いもの）がこれ以上なら非該当
     var exclusion: Double
-    /// 空の面積がこれ以上なら空
+    /// 空の面積がこれ以上で、空・雲のラベルも hold の線に届けば空（面積だけで決める端末では、これだけで空）
     var coverage: Double
-    /// 空・雲のラベルの信頼度（いちばん高いもの）がこれ以上なら保留
+    /// 空・雲のラベルの信頼度（いちばん高いもの）がこれに届かなければ、空にも保留にもしない。
+    /// 届いた写真は、空の面積も届けば空、届かなければ保留（2026-12-16 の見直しで空にも使う線になった・D15）
     var hold: Double
     /// 空の面積がこれ以上の「空」を高信頼度にする（D17）。
     /// タスク 18.3 で設定に入れるまでは nil＝高信頼度を出さない
@@ -86,16 +87,18 @@ struct SkyVerdictThresholds: Equatable, Sendable {
 
 /// 組み合わせの規則（D15）。
 ///
-/// 1 枚を次の順に振り分ける（段階0の試作で測った振り分けと同じ順・タスク 5.3）
+/// 1 枚を次の順に振り分ける
 ///   1. 屋内・書類のラベルの信頼度（いちばん高いもの）が線以上 → 非該当
-///   2. 空の面積が線以上 → 空
-///   3. 空・雲のラベルの信頼度（いちばん高いもの）が線以上 → 保留
-///   4. 残り → 非該当
+///   2. 空・雲のラベルの信頼度（いちばん高いもの）が線未満 → 非該当
+///   3. 空の面積が線以上 → 空
+///   4. 残り（ラベルだけが届いた）→ 保留
+/// - 空は、空の面積と空・雲のラベルの両方が届いたときだけ（2026-12-16 の見直し・利用者の決定・タスク 17.7）。
+///   前の規則（版 1。段階0の試作で測った振り分け・タスク 5.3）は、面積だけが届いた写真も空にしていた
 /// - 等しいときは線を満たす側にする
-/// - ラベルの線（1 と 3）は Float に丸めてから比べる。ラベルの信頼度は Float なので、丸めないと
+/// - ラベルの線（1 と 2）は Float に丸めてから比べる。ラベルの信頼度は Float なので、丸めないと
 ///   Float の 0.7 が Double の 0.7 よりわずかに小さく、「ちょうど」が外れる。空の面積は Double のまま比べる
 /// - 空の面積が届いていなければ 0 として扱う（試作の数え方と同じ）
-/// - 屋内・書類のラベルが端末の一覧に 1 つも無いとき（mode = .coverageOnly）は 2 だけで決める。
+/// - 屋内・書類のラベルが端末の一覧に 1 つも無いとき（mode = .coverageOnly）は 3 だけで決める。
 ///   空・雲のラベルが届いても保留を出さない（D15）。高信頼度も出さない（D17）
 struct SkyCombinedVerdictPolicy: SkyVerdictPolicy {
     /// 規則の形
@@ -155,16 +158,18 @@ struct SkyCombinedVerdictPolicy: SkyVerdictPolicy {
             if exclusion >= Self.labelLine(thresholds.exclusion) {
                 return SkyClassification(verdict: .nonSky, isHighConfidence: false)
             }
+            // 空・雲のラベルが届かない写真は、面積が大きくても空にしない
+            // （面積は色や明るさで見る値なので、空に似た色の物でも届くため）
+            let sky = Self.maxConfidence(labels, matcher: skyMatcher)
+            guard sky >= Self.labelLine(thresholds.hold) else {
+                return SkyClassification(verdict: .nonSky, isHighConfidence: false)
+            }
             if coverage >= thresholds.coverage {
                 // 高信頼度の線が無い間（タスク 18.3 まで）は、いつも false
                 let isHigh = thresholds.highConfidenceCoverage.map { coverage >= $0 } ?? false
                 return SkyClassification(verdict: .sky, isHighConfidence: isHigh)
             }
-            let sky = Self.maxConfidence(labels, matcher: skyMatcher)
-            if sky >= Self.labelLine(thresholds.hold) {
-                return SkyClassification(verdict: .hold, isHighConfidence: false)
-            }
-            return SkyClassification(verdict: .nonSky, isHighConfidence: false)
+            return SkyClassification(verdict: .hold, isHighConfidence: false)
         }
     }
 
