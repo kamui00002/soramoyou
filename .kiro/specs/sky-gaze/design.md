@@ -1,0 +1,303 @@
+# 技術設計: 空を仰ぐ（sky-gaze）
+
+## Overview
+
+**Purpose**: 公開の空を 1 枚ずつ全画面でめくり、付いた曲を見ながら聴けるタブ「空を仰ぐ」を足す。
+**Users**: ログインした人とゲスト。iOS 16 以上。
+**Impact**: 検索タブを「空を仰ぐ」に替え、検索はギャラリーの虫めがねから開く。曲の再生の部品に「繰り返し」を足す。サーバー（ルール・索引・Functions・データの形）は変えない。
+
+### Goals
+
+- 縦のスライドが iOS 16〜27 で必ず 1 枚に止まり、100 枚進んでも落ちない。
+- 音は、利用者が 1 回押すまで絶対に鳴らない。
+- PR 1〜4 を main に入れても、利用者の画面は何も変わらない。見えるのは PR 5 から。
+
+### Non-Goals
+
+要件書の「対象外」のとおり。広告・Android・おすすめ順・動画は作らない。
+
+## 守る境界（実装する人へ・迷ったらここ）
+
+| 決まり | 理由 |
+|---|---|
+| `AVAudioSession` を触るのは `MusicPlayer.swift` だけ | 今の決まり（同ファイルの冒頭）。他の音楽の止め・再開が 1 か所にまとまっている |
+| 投稿の詳細・曲を選ぶシートの `toggle` の動きは 1 つも変えない | 要件 9 の 11。`MusicPlayerTests`・`PostMusicButtonTests` の期待を書き換えない |
+| 曲つきだけの絞り込み・次の曲ボタン・曲の一覧・裏での再生を足さない | 要件 9 の 13（Suno の規約の「競合」の読み） |
+| 写真は `PostImageSource.resolve` → `KFImage.post` で読む | URL の決まりの確かめを通すため。`KFImage(url)` を直に書かない |
+| ブロックの一覧の失敗を空の配列にしない | 要件 11 の 4。`GalleryViewModel.loadBlockedUsers` は空にしているので**まねしない** |
+| `compactMap { try? … }` を使わない | `docs/tech-spec.md` |
+| `PaginatedPostsViewModel` を継承しない | 下の「読み方」は 2 段で、カーソルの持ち方が違う。無理に乗せると既存の一覧を壊す |
+
+## Architecture
+
+```mermaid
+graph TB
+    Main[MainTabView] --> Screen[SkyGazeView]
+    Guest[GuestTabView] --> Screen
+    Screen --> VM[SkyGazeViewModel]
+    Screen --> Pager[SkyGazePager]
+    Screen --> Sound[SkyGazeSoundController]
+    Pager --> Slide[SkyGazeSlideView]
+    VM --> Feed[SkyGazeFeed]
+    Feed --> FS[FirestoreService]
+    Sound --> Player[MusicPlayer.shared]
+    Sound --> Catalog[MusicCatalogService]
+    Slide --> Like[LikeManager / FavoriteManager]
+    Slide --> Comments[SkyGazeCommentSheet]
+    Gallery[GalleryView] --> Search[SearchView]
+```
+
+### 新しいファイル
+
+| ファイル | 役目 | 要件 | PR |
+|---|---|---|---|
+| `Services/SkyGazeFeed.swift` | ランダムな位置から 1 巡する読み方 | 5 | 1 |
+| `ViewModels/SkyGazeViewModel.swift` | 並び・今の位置・状態・ブロック・撮った人 | 3, 5, 6, 11, 12 | 1 |
+| `Views/SkyGaze/SkyGazePager.swift` | 縦のページ送り（UIKit の包み） | 3, 13 | 2 |
+| `Views/SkyGaze/SkyGazeSlideView.swift` | 1 枚の中身（写真・余白・横めくり） | 3, 4 | 2 |
+| `Views/SkyGaze/SkyGazeBackdrop.swift` | 余白の色を決める純関数 | 4 | 2 |
+| `Views/SkyGaze/SkyGazeView.swift` | 画面の全体。シート・全面の画面・案内 | 1, 7, 10 | 2〜4 |
+| `Views/SkyGaze/SkyGazeOverlay.swift` | 重ね表示 | 6, 7, 13 | 3 |
+| `Views/SkyGaze/SkyGazeCommentSheet.swift` | コメントのシート | 8 | 3 |
+| `Services/SkyGazeSoundController.swift` | 音オン・オフと、いつ鳴らすか | 9 | 4 |
+
+### 変えるファイル
+
+| ファイル | 変更 | PR |
+|---|---|---|
+| `Services/FirestoreService.swift` | プロトコルと実装に `fetchPublicPostsByID` を 1 つ足す。テスト用の既定実装にも足す | 1 |
+| `ViewModels/CommentViewModel.swift` | 送る・消すに成功したら呼ぶ `onCountChanged: ((Int) -> Void)?`（+1 / −1）を足す。既定は nil | 3 |
+| `Services/MusicPlayer.swift` | `AudioPlaying.play(loops:)` と `MusicPlayer.play(_:catalog:loops:)` を足す | 4 |
+| `Views/MainTabView.swift` | `search` を `skyGaze` に替え、並びを変える。タブバーの出し入れ | 5 |
+| `Views/GuestTabView.swift` | タブを 4 つにする | 5 |
+| `Views/GalleryView.swift`・`Views/SearchView.swift` | 虫めがね・閉じるボタン | 5 |
+| `Services/WhatsNewContent.swift`・`Views/OnboardingView.swift` | 案内 | 5 |
+
+## 読み方（SkyGazeFeed）— 要件 5
+
+投稿の ID は `UUID().uuidString` で作っている（`PostViewModel.swift`）。ID の順番は時刻と無関係なので、**ID の並びの途中から読む**と、ランダムに取り出したのと同じになる。
+
+```
+位置 S = UUID().uuidString
+前半: visibility == public, ID の順, S 以上        を 20 件ずつ、終わりまで
+後半: visibility == public, ID の順, 先頭から S 未満 を 20 件ずつ、終わりまで
+取れた 20 件は、その中で並べ替えてから後ろに足す
+```
+
+- 前半と後半は重ならないので、1 巡する前に同じ投稿は出ない。念のため、出した ID の集合でも弾く。
+- 20 件の中で並べ替えるのは、S が近いと毎回同じ隣どうしになるため。
+- 「続きがあるか」は `PostPage.isExhausted`（読んだ文書の数）で決める。投稿の数で決めない。
+- 壊れた投稿・ブロックした人の投稿だけのページは、出せる投稿が出るまで最大 3 ページ読み進める（`PaginatedPostsViewModel.maxPagesPerLoad` と同じ数）。上限で止まったら「続きあり」のまま返す。
+
+```swift
+/// 公開の投稿を ID の順に読む
+/// - Parameters:
+///   - from: この ID 以上から読む（nil なら先頭から）
+///   - before: この ID 未満で止める（nil なら終わりまで）
+func fetchPublicPostsByID(from: String?, before: String?, limit: Int, lastDocument: DocumentSnapshot?) async throws -> PostPage
+```
+
+**索引**: 一致の条件 1 つと ID の昇順だけなので、自動の索引で動く見込み。ただし公式ドキュメントに明言は無く、Emulator は索引の不足を教えない。**PR 1 の受け入れ条件に「本番で 1 回読めたこと」を入れる**（読むだけ・利用者の GO を取ってから）。
+
+**動かなかったときの代わり**: 今ある索引（`visibility` ＋ `createdAt` 降順）で、ランダムな日時から読む。変わるのは `SkyGazeFeed` の中だけにする。
+
+## 状態（SkyGazeViewModel）
+
+```swift
+enum SkyGazePage: Hashable {
+    case post(String)   // 投稿の ID
+    case finished       // 1 巡した
+    case loadFailed     // 続きを読めない
+}
+
+enum SkyGazePhase { case loading, ready, empty, failed(Error) }
+```
+
+- `@MainActor final class`。`pages`・`currentPage`・`phase` を公開する。
+- **持ち主は `MainTabView` と `GuestTabView`（`@StateObject`）。** `MainTabView` はタブを切り替えるたびに画面を作り直すため、画面の中に置くと続きから見られない（要件 5 の 5）。
+- 作っただけでは通信しない。最初に開いたときに読む。
+- ログインの切り替えでは `ContentView` が `MainTabView` ごと作り直すので、前の人の並びは残らない。
+- 残りが 5 枚を切ったら次を読む。
+- 最初に `fetchBlockedUserIds` を読む。**失敗したら `phase = .failed` にして、投稿を出さない。** ゲストは読まずに空とする。
+- `.userBlocked` を購読し、その人のページを抜く。今のページが消えたら、次のページ（無ければ前）へ移す。
+- 撮った人は `fetchPublicProfile` で読み、人ごとに覚える。ログイン中だけ。失敗はログに残し、「ユーザー」と既定のアイコンを出す。
+- いいね・お気に入りの状態は、読み足した分だけ `checkLikeStatus`・`checkFavoriteStatus` に渡す。
+- 詳細画面を閉じたら、その投稿を 1 件だけ読み直す。無ければページを抜き、あれば差し替える（自分の投稿の削除・再編集に追いつくため）。
+
+## 縦のページ送り（SkyGazePager）— 要件 3
+
+**`UIPageViewController`（縦・スクロール）を `UIViewControllerRepresentable` で包む。**
+
+| 案 | 判断 |
+|---|---|
+| SwiftUI の `.scrollTargetBehavior(.paging)` | iOS 17 から。要件 3 の 6 を満たせない |
+| 横の `TabView(.page)` を 90 度回す | 読み上げの順・安全領域・中の横めくりが壊れやすい |
+| **`UIPageViewController`** | iOS 16 で動く。画面に持つのは前後を合わせて 3 枚ほどなので、軽さの要件も満たしやすい |
+| `UICollectionView` のページ送り | 動くが、使い回しで中の状態（何枚目か・拡大）が混ざる。**上が駄目だったときの代わり** |
+
+守ること:
+
+1. ページの正体は `SkyGazePage`（ID）で持つ。番号で持たない（読み足し・ブロックで番号がずれるため）。
+2. 「止まった」は `didFinishAnimating` の `completed == true` だけで決め、そこで `currentPage` を 1 回だけ変える。曲・計測・読み足しは、すべてこの 1 か所から始める。
+3. `updateUIViewController` で、見ているページが同じなら `setViewControllers` を呼ばない。払っている途中は、並びの変更を終わるまで待たせる。
+4. 前後のページは `UIPageViewController` が覚えている。読み足しの前に「次は無い」と覚えられると進めなくなるので、並びが変わったら `dataSource` を入れ直す。
+5. 中身の `UIHostingController` に `LikeManager`・`FavoriteManager` を渡す。安全領域は中身の側で扱う。
+6. 中の横めくりは `TabView(.page)`。2 枚以上の投稿だけに使う。
+
+**PR 2 の最初に、見本の色の画面で 1〜4 と横めくりを確かめる。** iOS 16 のシミュレーターと実機で、速い連続の払い・斜めの払い・読み足しの直後の払いが 1 枚に止まらなければ、`UICollectionView` に替えてから先へ進む。
+
+VoiceOver: 1 枚ごとに `accessibilityAction(named:)` で「次の空」「前の空」を用意し、止まったら画面の変化を知らせる。
+
+## 写真と余白 — 要件 4・12
+
+- 写真は `.scaledToFit`。画面の大きさに合わせて縮めて読み込む（`downsampling`）。`KFImage.post` が付けるキャッシュの行き先は変えない。
+- 先読みは `ImagePrefetcher`。次の 2 枚の 1 枚目だけ。**表示と同じ縮め方を指定する**（違うと別物として扱われ、二度読む）。3 枚より先へは読まない。ページが進んだら、要らなくなった先読みを止める。
+- 失敗したら「写真を読み込めませんでした」と「やり直す」を出す。
+
+余白の色（`SkyGazeBackdrop.colors(for: [String]?) -> [Color]`・純関数）:
+
+| 保存されている色 | 使い方 |
+|---|---|
+| 2 色以上 | そのまま、上から下へのグラデーション |
+| 1 色 | その色と、少し暗くした色 |
+| 無い・読めない文字 | ギャラリーと同じ標準の 3 色 |
+
+どの場合も、上下の端に黒の薄い幕（上 25%・下 45% まで）を重ねる。白い雲の上でも文字を読めるようにするため（要件 6 の 7）。
+
+## 画面の形 — 要件 6・7
+
+```
+┌──────────────────────────┐
+│  ● ○ ○  （2 枚以上のとき）   …  │  上: 何枚目か・メニュー
+│                              │
+│                              │
+│      写真（全体を見せる）        │  1 回押すと、文字とタブバーが消える
+│                              │
+│                           ♥  │
+│                          128 │  右: いいね・コメント・お気に入り
+│                           💬 │
+│  (顔) なまえ                 3 │
+│  夕方  夕焼け  東京都 渋谷区   🔖 │  左下: 撮った人・札
+│  ♪ あさやけ        🔇 音を出す   │  曲がある空だけ
+│ ┌──────────────────────┐ │
+│ │ ホーム 探 ＋ 空を仰ぐ プロフ │ │  今のタブバー
+└──────────────────────────┘
+```
+
+- いいね・お気に入りは、色と触覚の決まりがある `PostLikeButton`・`PostFavoriteButton` を使う。縦に並べる見た目 `.overlay` を `PostReactionButtonStyle` に足す。今の 2 つの見た目は変えない。
+- 場所は `prefecture` と `city` だけ。`landmark` は使わない（要件 6 の 6）。
+- 「…」の中身: 詳しく見る／（他の人の投稿なら）この投稿を通報・このユーザーをブロック。送るのは `PostDetailViewModel` の `submitReport`・`blockPostAuthor`。文言は詳細画面と同じ。
+- 「空だけ表示」は `SkyGazeView` の `isChromeHidden`。`MainTabView` に渡してタブバーを出し入れする。**別のタブへ移る・アプリを閉じる・VoiceOver が入る、で必ず戻す**（タブバーが消えたまま動けなくなるのを防ぐ）。ゲストは `.toolbar(.hidden, for: .tabBar)`。
+- 文字を最大にしたら、札を 1 行に減らし、左下の欄をスクロールできる形にする。
+
+**ログインの案内**: `LikeManager.showLoginPrompt` は、立てても出す画面が無い（コードで確認）。そこで `SkyGazeView` が押される前に `isSignedIn` を見て、自分で「ログインが必要です」を出す。`LikeManager` の側は変えない。
+
+## コメント — 要件 8
+
+- `.sheet` で `[.medium, .large]`。中身は今の `CommentSection`。開いたときに初めて `fetchComments` を呼ぶ。
+- 件数は `post.commentsCount` ＋ この画面で増減した分。`CommentViewModel.onCountChanged` で受け取る。
+- シートは曲を止めない。プロフィールと詳細画面は `fullScreenCover` で開き、曲を止める。
+
+## 曲（SkyGazeSoundController）— 要件 9
+
+```mermaid
+stateDiagram-v2
+    [*] --> 音オフ
+    音オフ --> 鳴っている: 音のボタン
+    鳴っている --> 音オフ: 音のボタン
+    鳴っている --> 鳴っている: 次の空で止まった・0.3 秒後に次の曲
+    鳴っている --> 待ち: 別タブ・全面の画面・閉じた・電話
+    待ち --> 鳴っている: 次の空で止まった、または音のボタン
+```
+
+- **自分から鳴らし始めるきっかけは 2 つだけ**: 音のボタンと、音オンのときにページが止まったこと。画面に戻った・通知を受けた、では鳴らさない。これで 9 の 9 を満たす。
+- ページが止まってから 0.3 秒待って鳴らす。速く払っている間に、通り過ぎる曲を読み込まないため。
+- 曲の名前は、音オフでも `track(id:)` で引く。音声（`localAudioURL`）は音オンのときだけ読む（要件 12 の 2）。
+- 一度引いた曲は、この画面の間だけ覚える。取り下げは、次にアプリを起動したときに反映される。
+- 止めるときは、自分が鳴らした曲のときだけ `stop()` を呼ぶ。
+
+`MusicPlayer` に足すもの:
+
+```swift
+/// 頭から鳴らす。鳴っている曲は止める。`toggle` と違い、同じ曲でも止めずに頭から鳴らす
+/// - Parameter loops: true なら、止めるまで繰り返す
+func play(_ track: MusicTrack, catalog: any MusicCatalogServiceProtocol, loops: Bool) async
+```
+
+`toggle` の中の「用意して鳴らす」部分を、この 2 つで共有する。繰り返しは `AVAudioPlayer.numberOfLoops = -1`。操作の番号・30 秒の見張り・失敗の知らせは、今のものをそのまま使う。だから、読み込みの途中で払われた曲は後から鳴らない（要件 9 の 12）。
+
+消音スイッチ: 今と同じく、入っていても鳴る。最初の 1 回を利用者が押しているため。
+
+## タブと検索 — 要件 1・2・10
+
+- `Tab` を `home / gallery / post / skyGaze / profile` にする。名前は「空を仰ぐ」、アイコンは `sun.haze`（選択中は `sun.haze.fill`）。
+- 名前の文字は、幅 375pt で切れないことを確かめる。入らなければ全タブに `minimumScaleFactor(0.8)` を付ける。
+- そらとも・What's New の全面の画面が出たら `isCovered` を渡して曲を止める。全面で重ねても下の `onDisappear` は呼ばれない（2026-12-10 の実測）ため。
+- 検索はギャラリーの右上の虫めがねから `fullScreenCover` で開く。`SearchView` に `onClose: (() -> Void)? = nil` を足し、渡されたときだけ「閉じる」を出す。ゲストのタブでは渡さない。カバーの中へ `LikeManager`・`FavoriteManager` を入れ直す。
+- ギャラリーは `onAppear` で読み直すので、検索を閉じたときに `onAppear` が呼ばれて並びが戻らないかを確かめる。呼ばれるなら、最初の 1 回だけ読む形にする。
+
+## 計測 — 要件 14
+
+| 名前 | いつ | 項目 |
+|---|---|---|
+| 画面「空を仰ぐ」／「ゲスト: 空を仰ぐ」 | 開いた | — |
+| `sky_gaze_session_ended` | 離れた・アプリを閉じた | `slides_viewed`・`used_sound`・`used_clean_view`・`finished_round` |
+| `sky_gaze_sound_toggled` | 音のボタン | `is_on` |
+| `sky_gaze_clean_view_toggled` | 空だけ表示 | `is_hidden` |
+| `sky_gaze_comment_added` | コメントを送れた | `is_own_post` |
+| `music_played`（既存） | 音のボタンで鳴った | 今の項目＋`source = sky_gaze` |
+| `music_autoplayed`（新規） | 払って自動で鳴った | `track_id`・`track_title`・`is_own_post` |
+
+- いいね・お気に入りの `source` は `sky_gaze`。
+- **自動で鳴った分を `music_played` に混ぜない。** ダッシュボード「曲」の「再生された曲の順位」は、利用者が押した数として読む約束のため（`docs/plan-music.md` §3.5）。
+- 繰り返しは数えない。UID・表示名は送らない。項目名に `auth` を含めない（値が伏せられるため）。
+
+## Error Handling
+
+| 起きること | 見せるもの |
+|---|---|
+| 最初の読み込み・ブロックの一覧が失敗 | 理由と「やり直す」。投稿は出さない |
+| 続きの読み込みが失敗 | 最後の次に `loadFailed` のページ。見た投稿へは戻れる |
+| 写真が読めない | そのページの中に「やり直す」。次へは進める |
+| 曲が読めない | 今と同じ文を 3 秒。音オンは保つ |
+| 公開の投稿が 0 件 | 「まだ空がありません」 |
+
+## Testing Strategy
+
+単体（Firebase に触らない・モックで）:
+
+- `SkyGazeFeedTests`: 前半 → 後半 → 終わりの順／1 巡で重ならない／境目の ID が二度出ない・抜けない／壊れたページを読み進める／3 ページで止まる。並べ替えと位置 S は引数で渡して固定する。
+- `SkyGazeViewModelTests`: ブロックの一覧が失敗したら 0 枚／今の人をブロックしたら次へ／続きの失敗で前の投稿が残る／やり直しで直る／ゲストは名前もコメントも読まない／別のタブから戻っても位置が同じ。
+- `SkyGazeSoundControllerTests`: 開いただけでは鳴らない／オンで払うと鳴る／速く払うと通り過ぎた曲を読まない／電話の後は次まで鳴らない／オフにすると次でも鳴らない／音オフで `localAudioURL` を呼ばない。
+- `MusicPlayerTests`（足す）: 繰り返しの指定が届く／`toggle` は繰り返さない。**今の試験の期待は 1 つも変えない。**
+- `SkyGazeBackdropTests`: 上の表の 3 通りと、読めない文字。
+
+どの試験も、わざと壊して赤くなることを 1 回確かめてから「通った」と書く。
+
+画面（シミュレーター・実機）: 幅 375pt・iPhone 17 Pro・Pro Max・iOS 16。横長・縦長・パノラマ・複数枚・曲あり・曲なし。VoiceOver・文字最大・視差効果を減らす。実機で、音楽アプリを鳴らしながら開いて止まらないこと・電話・消音スイッチ・100 枚の連続。
+
+## 作業の分け方（Fable が指揮・Opus が実装）
+
+| PR | 中身 | 利用者に見えるか | 手間 |
+|---|---|---|---|
+| 1 | 読み方と状態（画面なし） | 見えない | 中 |
+| 2 | 縦のページ送りと写真。DEBUG だけの入口 | 見えない | 大 |
+| 3 | 重ね表示・コメント・通報とブロック | 見えない | 中 |
+| 4 | 曲 | 見えない | 中 |
+| 5 | タブの入れ替え・検索の引っ越し・ゲスト・計測・お知らせ | **ここで見える** | 中 |
+
+- 1 → 2 →（3 と 4 は並べられる）→ 5。
+- DEBUG だけの入口は、起動の引数 `-SkyGazePreview` にする。`#if DEBUG` で囲み、PR 5 で消す。
+- PR ごとに、Opus が実装と試験 → Fable が差分を読んで要件と突き合わせ → `/review-full` → 利用者がマージを決める。PR 3 は通報・ブロックに触るので `/security-review` も流す。
+- 戻し方: PR 5 だけを取り消せば、今の 5 つのタブに戻る。
+
+## リスク
+
+| リスク | 備え |
+|---|---|
+| 縦と横の払いがぶつかる | PR 2 の最初の見本で判定。駄目なら作り方を替える |
+| 写真の通信量が増える（利用者の通信と Storage の料金） | 先読みは 2 枚まで。公開後 1 週間、`slides_viewed` と Storage の転送量を見る |
+| Suno の規約の読み | 要件 9 の 13 で線を引く。**公開の直前に規約を読み直す**（`plan-music.md` §4 の約束） |
+| 公開中の曲がまだ 0 曲 | 曲なしでも成り立つ作り。曲が出てから PR 5 を出荷するかは、提出のときに利用者が決める |
+| draft PR #293（自動アルバム）も What's New を変える | 後から入る側が合わせる |
+| 検索の使われ方が減る | 画面「検索」の数を、公開の前後 2 週間で比べる |
