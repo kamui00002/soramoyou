@@ -113,6 +113,11 @@ protocol FirestoreServiceProtocol {
     func blockUser(userId: String, blockedUserId: String) async throws
     func unblockUser(userId: String, blockedUserId: String) async throws
     func fetchBlockedUserIds(userId: String) async throws -> [String]
+    /// ブロックしているユーザー ID のリストを、サーバーからだけ読む ⭐️
+    ///
+    /// 「空を仰ぐ」用。圏外では端末の写し（古い一覧）を成功として返さず、失敗として throw する。
+    /// 読み方・データが無いときの扱い・エラーの包み方は `fetchBlockedUserIds` と同じ（違うのは取得元だけ）。
+    func fetchBlockedUserIdsFromServer(userId: String) async throws -> [String]
 
     /// 指定した投稿群に付いた「いいね」を取得する ⭐️
     ///
@@ -1385,6 +1390,26 @@ class FirestoreService: FirestoreServiceProtocol {
     func fetchBlockedUserIds(userId: String) async throws -> [String] {
         do {
             let document = try await usersCollection.document(userId).getDocument()
+            guard let data = document.data() else { return [] }
+            return data["blockedUserIds"] as? [String] ?? []
+        } catch {
+            throw FirestoreServiceError.fetchFailed(error)
+        }
+    }
+
+    /// ブロックしているユーザー ID のリストを、サーバーからだけ読む（「空を仰ぐ」用）⭐️
+    ///
+    /// - Note: 上の `fetchBlockedUserIds` は取得元を指定しないので、圏外では端末の写し（古い一覧）が成功として返る。
+    ///   「空を仰ぐ」はそれを今の一覧と取り違えると、電波が戻ってやり直しても読み直さず、
+    ///   ほかの端末でブロックした人の投稿を出してしまう。そこでサーバーからだけ読み、圏外では失敗として throw する
+    ///   （呼び手は失敗を「やり直す」の画面にする）。
+    ///   既存の `fetchBlockedUserIds` はほかの画面が使っているので変えず、口を分けている。
+    /// - Parameter userId: 見ている人の uid
+    /// - Returns: ブロックしている人の uid（ユーザーのドキュメントにデータが無ければ空）
+    func fetchBlockedUserIdsFromServer(userId: String) async throws -> [String] {
+        do {
+            // ⚠️ `.server` を外さないこと。既定のままだと、圏外では端末の写しが成功として返る（上の Note）
+            let document = try await usersCollection.document(userId).getDocument(source: .server)
             guard let data = document.data() else { return [] }
             return data["blockedUserIds"] as? [String] ?? []
         } catch {

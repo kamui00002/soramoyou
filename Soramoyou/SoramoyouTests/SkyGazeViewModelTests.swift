@@ -566,6 +566,32 @@ final class SkyGazeViewModelTests: XCTestCase {
         XCTAssertEqual(fake.calls.count, 2)
     }
 
+    /// 圏外で端末の古い写しが成功で返っても、それを一覧にしない。電波が戻った retry でサーバーから読み直した一覧で弾く
+    func testRetry_圏外の古い一覧を使わず電波が戻ったら読み直した一覧で弾く() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25), authorByID: ["post-020": "user-x"])
+        // 圏外: サーバーからの 1 回目は失敗する。端末の写し（古い口）は、ほかの端末で user-x をブロックする前の一覧で成功する
+        fake.failingBlockedListCallIndexes = [0]
+        fake.blockedUserIdsResult = ["user-x"]
+        fake.staleBlockedUserIdsResult = []
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+
+        XCTAssertEqual(phaseName(viewModel.phase), "failed", "古い写しを成功と取り違えない")
+        XCTAssertTrue(viewModel.pages.isEmpty, "投稿は 0 枚")
+
+        // 電波が戻った
+        await viewModel.retry()
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready", "読み直して並んだ（並びが空のまま緑にならないための確かめ）")
+        XCTAssertEqual(
+            viewModel.pages,
+            postPages(postIDs(1 ... 10).filter { $0 != "post-020" }),
+            "ほかの端末でブロックした人（user-x）の投稿は並ばない"
+        )
+        XCTAssertEqual(fake.blockedListRequests, ["user-viewer", "user-viewer"], "一覧はサーバーから 2 回読んだ")
+    }
+
     /// ゲストはブロックの一覧を読まない
     func testLoadIfNeeded_ゲストはブロックの一覧を読まない() async {
         let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
@@ -978,6 +1004,25 @@ final class SkyGazeViewModelTests: XCTestCase {
         XCTAssertEqual(fake.calls.count, 2)
     }
 
+    /// 1 巡し終わった後に一部だけ抜けて、今のページが .finished へ移っても、読み込みを始めない
+    ///
+    /// 通信の回数では確かめない（1 巡し終わった順番は読まずに「続きなし」を返すので、読み込みを始めても回数は増えない）。
+    /// 確かめるのは、読み込みを始めなかったこと（戻りが nil）。
+    func testHandleUserBlocked_1巡済みで一部だけ抜けても読み込みを始めない() async {
+        // startID がどの ID より後ろ＝前半は空、後半で 2 件を読んで 1 巡が終わる
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 2), authorByID: ["post-020": "user-x"])
+        let (viewModel, _) = makeViewModel(fake, startIDs: ["post-999"], pageSize: 3)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        XCTAssertNil(viewModel.pageDidSettle(.post("post-020")), "前提: 1 巡した後は読まない")
+        XCTAssertEqual(viewModel.pages, [.post("post-010"), .post("post-020"), .finished], "前提")
+        XCTAssertEqual(viewModel.currentPage, .post("post-020"), "前提")
+
+        XCTAssertNil(viewModel.handleUserBlocked("user-x"), "末尾が .finished なので、後ろが無くなっても読み込みを始めない")
+
+        XCTAssertEqual(viewModel.pages, [.post("post-010"), .finished])
+        XCTAssertEqual(viewModel.currentPage, .finished, "次に残るページ（.finished）へ")
+    }
+
     // MARK: - 詳細画面を閉じた後の読み直し（2.2）
 
     /// 読めて公開のままなら、投稿を差し替える（並びと位置は変えない）
@@ -1133,6 +1178,71 @@ final class SkyGazeViewModelTests: XCTestCase {
 
         XCTAssertTrue(viewModel.pages.contains(.post("post-050")), "古い順番での読み直しの結果で抜かない")
         XCTAssertEqual(viewModel.currentPage, .post("post-050"))
+    }
+
+    // MARK: - 呼び手の取り消し
+
+    /// loadIfNeeded を呼んだ側（画面の .task）が読み込みの途中で取り消されても、読み込みは取り消されずに続き、ready になる
+    ///
+    /// 偽物は取り消されても throw しないので、ready だけを見ると、取り消しが読み込みに伝わっていても緑になる。
+    /// そこで、止め具から再開した時点の取り消しの印（偽物の記録）も見る。
+    func testLoadIfNeeded_呼んだ側が取り消されても読み込みは続きreadyになる() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        let gate = SkyGazeCallGate()
+        fake.gatesByCallIndex[0] = gate
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+
+        let caller = Task { await viewModel.loadIfNeeded(viewerId: nil) }
+        await waitForArrival(at: gate, before: caller)
+        // 読み込みの途中で、別のタブへ移った（画面の .task が取り消された）
+        caller.cancel()
+        gate.open()
+        await caller.value
+
+        XCTAssertEqual(fake.wasCancelledOnResumeByCallIndex[0], false, "呼び手の取り消しは、読み込みに伝わらない")
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 10)))
+    }
+
+    /// retry を呼んだ側が読み込みの途中で取り消されても、やり直しの読み込みは取り消されずに続き、ready になる
+    func testRetry_呼んだ側が取り消されても読み込みは続きreadyになる() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        fake.failingCallIndexes = [0]
+        let gate = SkyGazeCallGate()
+        fake.gatesByCallIndex[1] = gate // やり直しの読み取りで止める
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        XCTAssertEqual(phaseName(viewModel.phase), "failed", "前提")
+
+        let caller = Task { await viewModel.retry() }
+        await waitForArrival(at: gate, before: caller)
+        // やり直しの途中で、別のタブへ移った
+        caller.cancel()
+        gate.open()
+        await caller.value
+
+        XCTAssertEqual(fake.wasCancelledOnResumeByCallIndex[1], false, "呼び手の取り消しは、やり直しの読み込みに伝わらない")
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 10)))
+    }
+
+    // MARK: - 本番の既定値
+
+    /// makeFeed を渡さない（本番の）VM では、新しい順番のたびに始まりの位置が変わる
+    func testStartNewRound_本番の既定では順番ごとに始まりの位置が変わる() async throws {
+        // 投稿は 1 ページ（20 件）に満たない数。始まりの位置がどこでも、1 回目の読み取りで後ろに進めるページができる
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 3))
+        let viewModel = SkyGazeViewModel(firestoreService: fake, notificationCenter: NotificationCenter())
+
+        await viewModel.loadIfNeeded(viewerId: nil)
+        await viewModel.startNewRound()
+
+        // 順番の始まり＝前半の最初のページ（始まりの位置があり、続きの起点が無い呼び出し）だけを比べる
+        let roundStarts = fake.calls.filter { $0.from != nil && $0.after == nil }.compactMap(\.from)
+        XCTAssertEqual(roundStarts.count, 2, "前提: 順番を 2 回始めた（空どうしの一致で緑にならないための確かめ）")
+        let first = try XCTUnwrap(roundStarts.first)
+        let second = try XCTUnwrap(roundStarts.last)
+        XCTAssertNotEqual(first, second, "新しい順番では、始まりの位置を作り直す")
     }
 
     // MARK: - Helpers

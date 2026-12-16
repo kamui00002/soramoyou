@@ -372,6 +372,42 @@ final class SkyGazeFeedTests: XCTestCase {
         XCTAssertEqual(batches.last?.hasMore, false)
     }
 
+    // MARK: - 11. 本番の既定値（毎回違う位置・並べ替え）
+
+    /// 既定の始まりの位置は、作るたびに違い、投稿の ID と同じ大文字の UUID の形
+    ///
+    /// 大文字の形を確かめるのは、投稿の ID が `UUID().uuidString`（大文字）だから。
+    /// 小文字にすると、文字の順が投稿の ID と揃わない（a〜f は数字にも A〜F にも後ろに並ぶ）。
+    /// たとえば a〜f で始まる位置はどの投稿の ID より後ろになり、前半が空＝いつも先頭から読む。位置が偏り、ランダムでなくなる。
+    func testInit_既定の始まりの位置は作るたびに違う大文字のUUID() async throws {
+        let firstFake = SkyGazeFakeFirestoreService(ids: [])
+        let secondFake = SkyGazeFakeFirestoreService(ids: [])
+        // 始まりの位置・並べ替え・件数は既定のまま
+        _ = try await SkyGazeFeed(firestoreService: firstFake).loadNextBatch { _ in true }
+        _ = try await SkyGazeFeed(firestoreService: secondFake).loadNextBatch { _ in true }
+
+        let firstFrom = try XCTUnwrap(firstFake.calls.first?.from, "前半は既定の位置から読む")
+        let secondFrom = try XCTUnwrap(secondFake.calls.first?.from, "前半は既定の位置から読む")
+        XCTAssertNotEqual(firstFrom, secondFrom, "作るたびに違う位置")
+        XCTAssertEqual(UUID(uuidString: firstFrom)?.uuidString, firstFrom, "大文字の UUID の形")
+        XCTAssertEqual(UUID(uuidString: secondFrom)?.uuidString, secondFrom, "大文字の UUID の形")
+    }
+
+    /// 既定の並べ替えは、1 ページの中身を変えずに、順番を読んだ順から変える
+    func testLoadNextBatch_既定の並べ替えは中身を変えずに順番を変える() async throws {
+        let read = postIDs(1 ... 20) // post-010 〜 post-200（ちょうど既定の 1 ページ分）
+        let fake = SkyGazeFakeFirestoreService(ids: read)
+        // 並べ替えと件数は既定のまま（始まりの位置だけ固定）
+        let feed = SkyGazeFeed(firestoreService: fake, startID: "post-000")
+
+        let batch = try await feed.loadNextBatch { _ in true }
+        let returned = batch.posts.map(\.id)
+
+        XCTAssertEqual(fake.calls.count, 1, "前提: 1 ページで読めた")
+        XCTAssertEqual(returned.sorted(), read, "中身は同じ（抜けも重なりも無い）")
+        XCTAssertNotEqual(returned, read, "順番は読んだ順と違う（偶然一致するのは 20! 分の 1）")
+    }
+
     // MARK: - Helpers
 
     /// 見本の投稿 ID を作る（`n` → "post-<n×10 の 3 桁>"。例: 1...3 → post-010, post-020, post-030）
@@ -472,9 +508,9 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
     /// 呼ばれた順の指定
     private(set) var calls: [Call] = []
 
-    // MARK: ブロックの一覧（fetchBlockedUserIds。番号は calls と別に、この読み取りだけで数える）
+    // MARK: ブロックの一覧（fetchBlockedUserIdsFromServer。番号は calls と別に、この読み取りだけで数える）
 
-    /// `fetchBlockedUserIds` が返す一覧（読み取りごとに同じものを返す。試験の途中で替えてよい）
+    /// `fetchBlockedUserIdsFromServer` が返す一覧（読み取りごとに同じものを返す。試験の途中で替えてよい）
     var blockedUserIdsResult: [String] = []
     /// 失敗させるブロックの一覧の読み取りの番号（0 始まり）。記録した後に throw する
     var failingBlockedListCallIndexes: Set<Int> = []
@@ -482,6 +518,19 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
     var blockedListGatesByCallIndex: [Int: SkyGazeCallGate] = [:]
     /// ブロックの一覧を読んだ人の uid（呼ばれた順）
     private(set) var blockedListRequests: [String] = []
+    /// 取得元を指定しない古い口（`fetchBlockedUserIds`）が返す一覧（試験の途中で替えてよい）
+    ///
+    /// 圏外で端末の古い写しが成功として返る形をまねる。番号・失敗・止め具は効かず、いつもこの一覧で成功する。
+    /// VM が古い口に戻ると、新しい口に仕込んだ失敗も一覧も効かなくなるので、回帰の試験が赤になる。
+    var staleBlockedUserIdsResult: [String] = []
+
+    // MARK: 取り消しの記録（呼び手の取り消しが、読み込みに伝わっていないかを見る）
+
+    /// 止め具から再開した時点で、その読み取りを走らせている Task が取り消されていたか（呼び出しの番号 → 取り消されていたら true）
+    ///
+    /// `fetchPublicPostsByID` の止め具（`gatesByCallIndex`）を通った呼び出しだけを記録する。
+    /// 偽物は取り消されても throw しないので、画面の状態だけでは「取り消しが伝わった」を見分けられない。そのための記録。
+    private(set) var wasCancelledOnResumeByCallIndex: [Int: Bool] = [:]
 
     // MARK: 1 件の読み直し（fetchPost。番号は calls と別に、この読み取りだけで数える）
 
@@ -544,6 +593,8 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
         // 止め具があれば、試験が開けるまでここで待つ（記録の後・失敗の判定の前）
         if let gate = gatesByCallIndex[callIndex] {
             await gate.arriveAndWait()
+            // 再開した時点の取り消しを記録する（止め具の前で記録すると、止めている間の取り消しを見落とす）
+            wasCancelledOnResumeByCallIndex[callIndex] = Task.isCancelled
         }
 
         if failingCallIndexes.contains(callIndex) {
@@ -566,7 +617,7 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
         )
     }
 
-    func fetchBlockedUserIds(userId: String) async throws -> [String] {
+    func fetchBlockedUserIdsFromServer(userId: String) async throws -> [String] {
         let callIndex = blockedListRequests.count
         blockedListRequests.append(userId)
 
@@ -578,6 +629,11 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
             throw SkyGazeFeedTestError.injected
         }
         return blockedUserIdsResult
+    }
+
+    /// 取得元を指定しない古い口。圏外で端末の古い写しが成功として返る形をまねて、`staleBlockedUserIdsResult` を返すだけ
+    func fetchBlockedUserIds(userId _: String) async throws -> [String] {
+        staleBlockedUserIdsResult
     }
 
     func fetchPost(postId: String) async throws -> Post {

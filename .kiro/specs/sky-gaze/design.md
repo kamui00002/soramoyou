@@ -65,7 +65,8 @@ graph TB
 
 | ファイル | 変更 | PR |
 |---|---|---|
-| `Services/FirestoreService.swift` | プロトコルと実装に `fetchPublicPostsByID` を 1 つ足す。テスト用の既定実装にも足す | 1 |
+| `Services/FirestoreService.swift` | プロトコルと実装に `fetchPublicPostsByID` と `fetchBlockedUserIdsFromServer` を足す。テスト用の既定実装にも足す | 1 |
+| `Services/PostDocumentDecoder.swift` | `decodePosts` に、ドキュメントの ID と中身の投稿の ID を照らし合わせる引数を足す（食い違う投稿は壊れた投稿として 1 件だけ飛ばす）。既定は照らし合わせないので、今の呼び手の動きは変わらない | 1 |
 | `ViewModels/CommentViewModel.swift` | 送る・消すに成功したら呼ぶ `onCountChanged: ((Int) -> Void)?`（+1 / −1）を足す。既定は nil | 3 |
 | `Services/MusicPlayer.swift` | `AudioPlaying.play(loops:)` と `MusicPlayer.play(_:catalog:loops:)` を足す | 4 |
 | `Views/MainTabView.swift` | `search` を `skyGaze` に替え、並びを変える。タブバーの出し入れ | 5 |
@@ -118,7 +119,7 @@ enum SkyGazePhase { case loading, ready, empty, failed(Error) }
 - 作っただけでは通信しない。最初に開いたときに読む。
 - ログインの切り替えでは `ContentView` が `MainTabView` ごと作り直すので、前の人の並びは残らない。
 - 残りが 5 枚を切ったら次を読む。
-- 最初に `fetchBlockedUserIds` を読む。**失敗したら `phase = .failed` にして、投稿を出さない。** ゲストは読まずに空とする。
+- 最初にブロックの一覧を `fetchBlockedUserIdsFromServer`（サーバーからだけ読む）で読む。取得元を指定しない `fetchBlockedUserIds` は、圏外では端末の古い写しを成功として返すため、それを今の一覧と取り違えて、ほかの端末でブロックした人の投稿を出さないようにする。**失敗したら `phase = .failed` にして、投稿を出さない。** ゲストは読まずに空とする。
 - `.userBlocked` を購読し、その人のページを抜く。今のページが消えたら、次のページ（無ければ前）へ移す。
 - 撮った人は `fetchPublicProfile` で読み、人ごとに覚える。ログイン中だけ。失敗はログに残し、「ユーザー」と既定のアイコンを出す。
 - いいね・お気に入りの状態は、読み足した分だけ `checkLikeStatus`・`checkFavoriteStatus` に渡す。

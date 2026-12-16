@@ -50,6 +50,8 @@ enum SkyGazePhase {
 /// 読み込み（最初・読み足し・やり直し・新しい順番）は、すべて `readBatches(_:)` の 1 本の輪を通る。
 /// `SkyGazeFeed.loadNextBatch` を同時に 2 回呼ばない約束（同じカーソルで同じページを 2 回読んでしまう）を、
 /// 入口の「読み込み中なら始めない」（`isFetching`）1 か所で守るため。
+/// 読み込みを始めるのは `startLoadTask()` の 1 か所だけで、VM の中の Task で走らせる
+/// （呼び手の取り消しは読み込みに伝わらない。理由は `startLoadTask()` の説明）。
 /// 順番を作るたびに、投稿より先にブロックの一覧を読む（この輪の最初で読む）。
 ///
 /// 並びから投稿を抜くのは、ブロック（`handleUserBlocked`）と読み直し（`refreshPost`）の 2 つで、
@@ -234,8 +236,8 @@ final class SkyGazeViewModel: ObservableObject {
         guard pages.contains(page) else { return nil }
         currentPage = page
 
-        guard shouldLoadMoreOnSettle, let run = beginLoad() else { return nil }
-        return Task { await self.readBatches(run) }
+        guard shouldLoadMoreOnSettle else { return nil }
+        return startLoadTask()
     }
 
     /// 最初の読み込みの失敗（`phase == .failed`）からやり直す
@@ -243,9 +245,11 @@ final class SkyGazeViewModel: ObservableObject {
     /// 同じ順番の続きから読み直す（`SkyGazeFeed` は失敗したページの手前で止まっているので、抜けも重なりも出ない）。
     /// まだ 1 枚も見せていないので、順番を作り直す理由が無い。
     func retry() async {
-        guard case .failed = phase, let run = beginLoad() else { return }
+        guard case .failed = phase, let load = startLoadTask() else { return }
+        // 読み込みの Task が走り出す前（ここはまだ同期の続き）に .loading へ戻す。
+        // 始められたときだけ戻す（始められないのに .loading にすると、何も読まないまま読み込み中の画面が残るため）
         phase = .loading
-        await readBatches(run)
+        await load.value
     }
 
     /// 続きの失敗（並びの末尾の `.loadFailed`）からやり直す
@@ -253,8 +257,8 @@ final class SkyGazeViewModel: ObservableObject {
     /// やり直しの間は `.loadFailed` を残したまま `isLoadingMore` を true にする。
     /// 成功したら `.loadFailed` を新しい投稿（か `.finished`）に置き換え、失敗したら `.loadFailed` のまま。
     func retryLoadMore() async {
-        guard pages.last == .loadFailed, let run = beginLoad() else { return }
-        await readBatches(run)
+        guard pages.last == .loadFailed, let load = startLoadTask() else { return }
+        await load.value
     }
 
     /// 1 巡した後の「新しい順番で見る」。新しい順番を作って最初から読む
@@ -350,7 +354,7 @@ final class SkyGazeViewModel: ObservableObject {
     private func startRound() async {
         feed = makeFeed(firestoreService)
         // 前の順番の並び・位置・印を捨てる。古い順番の読み込みが走っていても、
-        // その結果は世代で捨てられ、印にも触らない（下の beginLoad で新しい読み込みの印を立て直す）
+        // その結果は世代で捨てられ、印にも触らない（下の startLoadTask の中の beginLoad で、新しい読み込みの印を立て直す）
         postsByID = [:]
         pages = []
         currentPage = nil
@@ -362,14 +366,31 @@ final class SkyGazeViewModel: ObservableObject {
         listedBlockedUserIds = nil
         // プロフィールを読めなかった人は、新しい順番でもう一度だけ読む（読めた人・読んでいる途中の人はそのまま）
         authorsFailedInRound = []
-        guard let run = beginLoad() else { return }
-        await readBatches(run)
+        guard let load = startLoadTask() else { return }
+        await load.value
     }
 
-    /// 読み込みを 1 本始める（同期の部分）。読み込み中なら始めない
+    /// 読み込みを 1 本始め、VM の中の Task で走らせる ⭐️（読み込みを始める口はここ 1 つ）
+    ///
+    /// 呼び手の取り消しは読み込みに伝わらない。読み込みは、呼び手の Task の中でなく、ここで作る Task の中で走るため
+    /// （`Task { }` は呼び手の取り消しを引き継がない）。呼び手は返した Task を `await load.value` で待つだけで、
+    /// 呼び手が取り消されても、読み込みは最後まで走って結果を並びに反映する。
+    /// こうしているのは、画面が `.task` から `loadIfNeeded` などを呼ぶため。呼び手の中で読むと、
+    /// 再試行の待ち（`Task.sleep`）の間に別のタブへ移っただけで取り消し（`CancellationError`）が読み込みに届き、
+    /// 失敗の画面になる。しかも `loadIfNeeded` は 2 回目から読まないので、戻っても失敗の画面が残ってしまう。
+    ///
+    /// 印と世代は `beginLoad()` で同期で立ててから Task を作る（async にしないのはこのため）。
+    /// 呼び手は、始めてよいかのほかの条件を全部見た後にここを呼ぶ（`beginLoad()` が印を立ててしまうため）。
+    /// - Returns: 始めた読み込み。読み込み中・まだ順番が無いなら nil
+    private func startLoadTask() -> Task<Void, Never>? {
+        guard let run = beginLoad() else { return nil }
+        return Task { await self.readBatches(run) }
+    }
+
+    /// 読み込みを 1 本始める（同期の部分）。読み込み中なら始めない（呼ぶのは `startLoadTask()` だけ）
     ///
     /// 印（`isFetching`・`isLoadingMore`）はここで同期で立てる。
-    /// `pageDidSettle` が Task を作ってから立てると、Task が走るまでの間に次の `pageDidSettle` が来て 2 本目を始めてしまうため。
+    /// Task を作ってから（Task の中で）立てると、Task が走るまでの間に次の `pageDidSettle` が来て 2 本目を始めてしまうため。
     /// - Returns: 始めた読み込みの材料。読み込み中・まだ順番が無いなら nil
     private func beginLoad() -> LoadRun? {
         guard let feed, !isFetching else { return nil }
@@ -435,6 +456,9 @@ final class SkyGazeViewModel: ObservableObject {
     /// 今の順番のブロックの一覧を読む（`readBatches` の最初に、まだ読めていないときだけ）
     ///
     /// ゲストは読まずに空（一覧を持たない）。読み取りは投稿と同じく `RetryableOperation.executeIfRetryable` で包む。
+    /// 一覧はサーバーからだけ読む（`fetchBlockedUserIdsFromServer`）。取得元を指定しない `fetchBlockedUserIds` だと、
+    /// 圏外では端末の古い写しが成功として返り、それを今の順番の一覧に確定してしまう。
+    /// 一覧が確定すると retry でも読み直さないので、電波が戻っても、ほかの端末でブロックした人の投稿が出てしまうため。
     /// 失敗を空の一覧に落とさない（ブロックした人の投稿を出してしまうため。GalleryViewModel の形はまねしない）。
     /// `.failed` にして投稿は読まない。retry では、一覧がまだ無いので一覧から読み直す。
     /// - Parameter run: 始めた読み込みの材料（世代を確かめる）
@@ -447,8 +471,8 @@ final class SkyGazeViewModel: ObservableObject {
         let service = firestoreService
         do {
             let ids = try await RetryableOperation.executeIfRetryable(
-                operation: { try await service.fetchBlockedUserIds(userId: viewerId) },
-                operationName: "SkyGazeViewModel.fetchBlockedUserIds"
+                operation: { try await service.fetchBlockedUserIdsFromServer(userId: viewerId) },
+                operationName: "SkyGazeViewModel.fetchBlockedUserIdsFromServer"
             )
             // 後から別の読み込み（新しい順番）が始まっていたら、この一覧は捨てる（新しい順番は自分で読む）
             guard run.generation == generation else { return false }
@@ -460,7 +484,7 @@ final class SkyGazeViewModel: ObservableObject {
                 ErrorHandler.logError(error, context: "SkyGazeViewModel.supersededLoad", userId: viewerId)
                 return false
             }
-            ErrorHandler.logError(error, context: "SkyGazeViewModel.fetchBlockedUserIds", userId: viewerId)
+            ErrorHandler.logError(error, context: "SkyGazeViewModel.fetchBlockedUserIdsFromServer", userId: viewerId)
             endLoad()
             phase = .failed(error)
             return false
@@ -632,7 +656,7 @@ final class SkyGazeViewModel: ObservableObject {
     /// - 投稿が 1 枚も残らなければ、状態を決め直す（`resetAfterAllPostsRemoved`）
     /// - 抜いた後、今のページの後ろに進めるページが無く、まだ続きがあるなら読み足す。
     ///   読み込み中なら重ねない（走っている読み込みが終わったときに、`readBatches` が同じ規則で続けるかを決める）。
-    ///   末尾が `.finished`・`.loadFailed` なら読まない（`.loadFailed` はやり直すボタンだけで読む決まり）
+    ///   末尾が自動では読み足さない形（`.finished`・`.loadFailed`。`isTailOpenForAutoLoad` の説明）なら読まない
     /// - Parameter ids: 抜く投稿の ID（並びに無い ID は無視する）
     /// - Returns: 抜いた後に読み込みを始めたら、その読み込み。始めなければ nil
     @discardableResult
@@ -661,10 +685,8 @@ final class SkyGazeViewModel: ObservableObject {
         }
         pages = remaining
 
-        guard pagesAfterCurrent.isEmpty, pages.last != .finished, pages.last != .loadFailed,
-              let run = beginLoad()
-        else { return nil }
-        return Task { await self.readBatches(run) }
+        guard pagesAfterCurrent.isEmpty, isTailOpenForAutoLoad else { return nil }
+        return startLoadTask()
     }
 
     /// 抜いた結果、投稿が 1 枚も残らなかったときに状態を決め直す
@@ -697,9 +719,10 @@ final class SkyGazeViewModel: ObservableObject {
             phase = .failed(failure)
             return nil
         }
+        // 先に .loading にしてから始める（beginLoad は phase を見て isLoadingMore を決める。
+        // 投稿 0 枚からの読み込みは、isLoadingMore を立てず、最初の読み込みと同じ見せ方にするため）
         phase = .loading
-        guard let run = beginLoad() else { return nil }
-        return Task { await self.readBatches(run) }
+        return startLoadTask()
     }
 
     // MARK: - ブロックの知らせ（private）
@@ -755,16 +778,27 @@ final class SkyGazeViewModel: ObservableObject {
         return pages[(index + 1)...]
     }
 
+    /// 並びの末尾が、自動で読み足してよい形か（末尾が `.finished` でも `.loadFailed` でもない）
+    ///
+    /// 自動の読み足し（ページが止まったとき・抜いた後）は、どちらもここで末尾を見る（決まりを 1 か所に集める）。
+    /// - 1 巡した後（`.finished`）は読まない（もう読むものが無い）
+    /// - 続きを読めなかった後（`.loadFailed`）は読まない。続きの失敗は、やり直すボタン（`retryLoadMore`）だけで読み直す
+    ///   （止まるたび・抜くたびに自動で読み直すと、電波の無い所で払うたびに通信が走るため）
+    ///
+    /// 並びが空（末尾が無い）なら true。
+    /// ⚠️ 読み込みを続けるかの判定（`needsToKeepReading`）の `.loadFailed` は意味が違う（やり直しの途中で続けて読む）ので、ここは使わない。
+    private var isTailOpenForAutoLoad: Bool {
+        pages.last != .finished && pages.last != .loadFailed
+    }
+
     /// ページが止まったときに読み足すか
     ///
-    /// 1 巡した後（`.finished`）と、続きを読めなかった後（`.loadFailed`）は読まない。
-    /// 続きの失敗は、やり直すボタン（`retryLoadMore`）だけで読み直す（止まるたびに自動で読み直すと、
-    /// 電波の無い所で払うたびに通信が走るため）。
+    /// 末尾が自動では読み足さない形（`isTailOpenForAutoLoad` の説明）なら読まない。
     /// それ以外のとき、末尾は投稿なので、今のページより後ろのページは全部投稿＝そのまま枚数を数えればよい。
     /// 読み込み中かどうかは `beginLoad` が見る。
     private var shouldLoadMoreOnSettle: Bool {
         guard isShowingPosts else { return false }
-        guard pages.last != .finished, pages.last != .loadFailed else { return false }
+        guard isTailOpenForAutoLoad else { return false }
         return pagesAfterCurrent.count < Self.loadMoreThreshold
     }
 

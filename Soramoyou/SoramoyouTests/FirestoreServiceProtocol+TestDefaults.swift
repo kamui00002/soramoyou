@@ -200,6 +200,10 @@ extension FirestoreServiceProtocol {
         fatalError("MockFirestoreService.fetchBlockedUserIds は未実装です")
     }
 
+    func fetchBlockedUserIdsFromServer(userId _: String) async throws -> [String] {
+        fatalError("MockFirestoreService.fetchBlockedUserIdsFromServer は未実装です")
+    }
+
     // MARK: - Search
 
     func searchByHashtag(_: String) async throws -> [Post] {
