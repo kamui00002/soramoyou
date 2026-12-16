@@ -628,7 +628,7 @@
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "投稿への位置情報の追加と、ゴールデンアワー通知の時刻計算のために位置情報を使用します。";
 				INFOPLIST_KEY_NSCameraUsageDescription = "空を撮影して投稿するためにカメラを使用します。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "撮影・編集した写真を保存するために、カメラロールへの書き込みアクセスが必要です。";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "空の写真を選択して投稿するために、カメラロールへのアクセスが必要です。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "空の写真を選んで投稿するために使います。「空の写真を写真アプリのアルバムへ」をオンにしたときは、写真が空かどうかをこのiPhoneの中だけで判定し、「写真」アプリのアルバムにまとめます。";
 				INFOPLIST_KEY_NSUserTrackingUsageDescription = "このアプリでは、より関連性の高い広告を表示するために、トラッキングの許可をお願いしています。許可しない場合でも、アプリの機能は制限されません。";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchStoryboardName = "";
@@ -677,7 +677,7 @@
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "投稿への位置情報の追加と、ゴールデンアワー通知の時刻計算のために位置情報を使用します。";
 				INFOPLIST_KEY_NSCameraUsageDescription = "空を撮影して投稿するためにカメラを使用します。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "撮影・編集した写真を保存するために、カメラロールへの書き込みアクセスが必要です。";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "空の写真を選択して投稿するために、カメラロールへのアクセスが必要です。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "空の写真を選んで投稿するために使います。「空の写真を写真アプリのアルバムへ」をオンにしたときは、写真が空かどうかをこのiPhoneの中だけで判定し、「写真」アプリのアルバムにまとめます。";
 				INFOPLIST_KEY_NSUserTrackingUsageDescription = "このアプリでは、より関連性の高い広告を表示するために、トラッキングの許可をお願いしています。許可しない場合でも、アプリの機能は制限されません。";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchStoryboardName = "";

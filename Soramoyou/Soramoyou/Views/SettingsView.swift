@@ -53,6 +53,9 @@ struct SettingsView: View {
                         // 通知セクション
                         notificationSection
 
+                        // 空写真の自動アルバムの区画（Kiro sky-photo-auto-album タスク15.1・要件3.1。通知の次）
+                        SkyAlbumSettingsEntry()
+
                         // 法的情報セクション
                         legalSection
 
@@ -64,6 +67,11 @@ struct SettingsView: View {
 
                         // バージョン情報
                         versionSection
+
+                        #if DEBUG
+                            // 空写真の自動アルバムの試作の入口（段階0・Debug だけ・Kiro sky-photo-auto-album タスク 2.2）
+                            SkyAlbumLabSettingsEntry()
+                        #endif
                     }
                     .padding()
                 }

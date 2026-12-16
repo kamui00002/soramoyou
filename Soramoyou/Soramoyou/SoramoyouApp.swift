@@ -121,6 +121,10 @@ struct SoramoyouApp: App {
                 Task {
                     await GoldenHourNotificationManager.shared.rescheduleIfEnabled()
                 }
+                // ⭐️ 空写真の自動アルバム：写真の許可を確かめ直し、本機能の表示を今の状態に合わせる（タスク16.2・要件4.11）。
+                //    すぐ戻り、確かめ直しは係の列に並べて裏で済ませる（起動の画面を待たせない・要件10.16）。
+                //    許可は読むだけで求めない（要件4.4）。本機能を使ったことの無い端末では、記録の置き場を開かず、何も作らず、何も送らない。
+                SkyAlbumCoordinator.shared.handleBecameActive()
             }
         }
     }

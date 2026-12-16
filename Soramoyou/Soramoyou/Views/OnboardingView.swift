@@ -43,6 +43,22 @@ struct OnboardingView: View {
             ],
             showsCameraGuide: true
         ),
+        // ⭐️ 空写真の自動アルバム（Kiro sky-photo-auto-album タスク17.1）。新規ユーザーには What's New が出ないので、ここで案内する
+        //    （1 枚足すこと・文・置き場所は利用者の決定 2026-12-05）。「空カメラ」の次＝3 枚目に置き、
+        //    お気に入りの 1 枚（「あなただけのアルバムに集めよう」）から離す（取り違えないため・要件13.3）。
+        //    題・本文・印は SkyAlbumCopy から読む（題と印は設定の区画と同じ。言葉の決まりのテストに乗る・置き場は利用者の決定 2026-12-10）。
+        //    配色は前後の「空カメラ」の青と「自由に編集」のオレンジに重ならない青緑で、What's New の 1 枚と揃えた（Claude が決めた）。
+        // ⚠️ オンボはログイン前に出るので、本機能を出す版より前に出荷しないこと（そらともの 1 枚と同じ注意）。
+        //    入口（プロフィール → 右上のメニュー → 設定 → 写真アプリのアルバム）は、ログインの後にしか見えない。
+        OnboardingPage(
+            icon: SkyAlbumCopy.symbol(.settingsSection),
+            title: SkyAlbumCopy.text(.settingsSectionTitle),
+            description: SkyAlbumCopy.text(.onboardingDescription),
+            gradientColors: [
+                Color(red: 0.56, green: 0.86, blue: 0.78),
+                Color(red: 0.24, green: 0.62, blue: 0.64),
+            ]
+        ),
         OnboardingPage(
             icon: "slider.horizontal.3",
             title: "自由に編集",

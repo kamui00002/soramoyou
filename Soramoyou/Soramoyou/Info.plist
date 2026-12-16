@@ -26,6 +26,15 @@
 	<string>$(CRASHLYTICS_COLLECTION_ENABLED)</string>
 	<key>GADApplicationIdentifier</key>
 	<string>ca-app-pub-5237930968754753~7016872745</string>
+	<!--
+	⭐️ 限定アクセス（一部の写真だけの許可）の人に、写真の選び直しを促す OS の表示を自動で出さない（2026-12-09・タスク16.1・要件4.19）。
+	空の写真の自動アルバム（「空の写真を写真アプリのアルバムへ」）は、アプリで初めて全写真の許可を求める機能。
+	Apple の資料（PhotoKit「Delivering an Enhanced Privacy Experience in Your Photos App」）では、既定のままだと
+	限定アクセスのアプリが写真ライブラリに触れたとき、アプリの起動ごとに 1 回、選び直しを促す表示が出る。
+	限定アクセスのときは、機能の画面で理由と設定アプリでの変え方を出す（要件4.6・要件4.7）ので、OS の表示は要らない。
+	-->
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
 	<key>SKAdNetworkItems</key>
 	<array>
 		<dict>

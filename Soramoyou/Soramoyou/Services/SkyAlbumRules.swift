@@ -1,0 +1,427 @@
+//
+//  SkyAlbumRules.swift ⭐️
+//  Soramoyou
+//
+//  空写真の自動アルバムの規則（Kiro sky-photo-auto-album タスク 10.2 から・設計の「規則」の節）
+//
+//  - 規則は、記録とライブラリの「見えたもの」から「すること」を返すだけの純粋な関数にする（PhotoKit・記録・時計を呼ばない）
+//  - 表のテストは SoramoyouTests/SkyAlbumRulesTests.swift、規則を 1 か所ずつ破った作りの陽性対照は
+//    SoramoyouTests/SkyAlbumRulesPositiveControlTests.swift に置く（壊した作りは出荷版に置かない）
+//  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）と、再スキャンの対象・判定の結果の合わせ方（タスク 10.3・R5 の後半・R6）と、
+//    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）と、追加する写真の決め方・追加の結果の写し方（タスク 10.5・10.6・R7）と、
+//    アルバムを読めないとき・見つからないときの照合（タスク 10.7・R2）と、アルバムを読めたときの比べ方（タスク 10.8・R3・R4）と、
+//    作り直した後に確認待ちへ戻す写真の決め方（タスク 10.9・R11）。差分で判定する写真の規則（タスク 19.2・R8）と、
+//    自動で加える写真の規則（タスク 21.1・21.2・R9）は、その段で足す
+//  - タスク15.5 で、ほかの版で判定した写真があるか（hasOtherVersion・10.7）を足し、確認待ちに戻すとき（R10・R11）に
+//    非該当を保留に書き換えるようにした（2026-12-08 の 15.5 の問2 で利用者が決めた）
+//
+
+import Foundation
+
+/// 写真の記録を、識別子で引ける形にしたもの（規則の入力）
+typealias SkyRecordIndex = [SkyPhotoID: SkyPhotoRecord]
+
+/// 追加を確定したときに、することの計画（SkyAlbumRules.applyPlan の結果・R7 の前半）
+struct SkyApplyPlan: Equatable, Sendable {
+    /// 専用アルバムに加える写真（記録の並びのまま）
+    let toAdd: [SkyPhotoID]
+    /// 除外として記録に残す写真（利用者が外した空の候補・7.9。記録へ写すのは applyResult）
+    let toExclude: Set<SkyPhotoID>
+}
+
+/// 専用アルバムを読んだ様子（SkyAlbumRules.reconcile の入力・9.13・9.14・8.8）
+///
+/// - どれにするかは呼ぶ側が決める（全写真の許可が足りなくて読めなければ unreadable、
+///   許可があってアルバム ID のアルバムがライブラリに無いときだけ missing。窓口の album(id:) の約束）
+enum SkyAlbumObservation: Equatable, Sendable {
+    /// 全写真の許可が無く、専用アルバムの中身を読めない（4.13・9.13）
+    case unreadable
+    /// 全写真の許可はあるが、記録したアルバム ID のアルバムがライブラリに無い（8.8・9.14）
+    case missing
+    /// 読めた（今の名前と中身）
+    case present(SkyAlbumSnapshot)
+}
+
+/// 追加済みの記録と、専用アルバムの今の中身を比べた結果（SkyAlbumRules.reconcile の結果・R2〜R4）
+struct SkyReconcileResult: Equatable, Sendable {
+    /// 新しく除外にする写真（写真アプリで外したとみなす・9.7）
+    let newlyExcluded: Set<SkyPhotoID>
+    /// ライブラリから消えた写真（除外にせず、記録から取り除く側・9.9）
+    let vanished: Set<SkyPhotoID>
+}
+
+/// 空写真の自動アルバムの規則（入出力を持たない関数の集まり）
+enum SkyAlbumRules {
+    /// 初回スキャンとその再開・「新しい写真を判定」で判定する写真を決める（R5 の前半）
+    ///
+    /// - 対象にする：記録に無い写真（5.8）・未処理の写真（5.15）・今の版で判定済みで、判定し直しの印が付いた写真（10.9 の印）
+    /// - 対象にしない：今の版で判定済みで、印の無い写真（5.9）。ほかの版で判定した写真は、印があっても入れない
+    ///   （再スキャンだけが扱う・10.6。2026-11-28 の利用者の決定）
+    /// - 版は等しいかだけを見る。方式・Vision の版・規則の版のどれか 1 つでも違えば「ほかの版」（版に新旧の順は持たせない）
+    /// - 並びは library のまま（新しい順・5.13）。記録にあってもライブラリに無い写真は返さない
+    /// - アルバムとの関係（除外・追加済み）と確認の選択は見ない（判定し直しても関係は変わらない・R6・10.10）
+    /// - Parameters:
+    ///   - library: スキャンの範囲の写真（新しい順。SkyPhotoLibraryReading.scanTargets の結果）
+    ///   - records: 端末の記録
+    ///   - version: いま組んでいる判定の版
+    /// - Returns: 判定する写真（library の並びのまま）
+    static func scanTargets(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> [SkyPhotoID] {
+        library.filter { id in
+            // 記録に無い＝まだ一度も判定していない
+            guard let record = records[id] else {
+                return true
+            }
+            switch record.outcome {
+            case .pending:
+                // 未処理（iCloud にしか無い・取り出せなかった・許可が変わった・途中で止まった）は、もう一度判定する
+                return true
+            case let .judged(_, judgedVersion):
+                // 今の版で、編集されたと分かった写真だけを判定し直す。ほかの版は印があっても再スキャンまで待つ
+                return judgedVersion == version && record.needsRejudge
+            }
+        }
+    }
+
+    /// 再スキャン（判定の版が上がった後に、利用者が始める）とその再開で判定する写真を決める（R5 の後半）
+    ///
+    /// - 対象にする：ほかの版で判定した写真（10.6）・未処理の写真（6.5）・記録に無い写真・
+    ///   今の版で判定済みで、判定し直しの印が付いた写真（再スキャンはこの規則だけで対象を決めるので、
+    ///   scanTargets の対象も含める。2026-11-28 の利用者の決定）
+    /// - 対象にしない：今の版で判定済みで、印の無い写真だけ（10.2）。止めた後の再開も同じ規則で続きになる
+    /// - 版は等しいかだけを見る（scanTargets と同じ）。並びは library のまま。記録にあってもライブラリに無い写真は返さない
+    /// - アルバムとの関係（除外・追加済み）と確認の選択は見ない（判定し直しても関係は変えない・10.8）
+    /// - Parameters:
+    ///   - library: スキャンの範囲の写真（新しい順。SkyPhotoLibraryReading.scanTargets の結果）
+    ///   - records: 端末の記録
+    ///   - version: いま組んでいる判定の版
+    /// - Returns: 判定する写真（library の並びのまま）
+    static func rescanTargets(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> [SkyPhotoID] {
+        library.filter { id in
+            // 記録に無い・未処理の写真は、再スキャンでも判定する
+            guard let record = records[id], case let .judged(_, judgedVersion) = record.outcome else {
+                return true
+            }
+            // 今の版で判定済みで、編集もされていない写真だけを外す
+            return judgedVersion != version || record.needsRejudge
+        }
+    }
+
+    /// スキャンの範囲の写真に、ほかの版で判定したものが 1 枚以上あるかを決める（10.7 の知らせを出すかの元・タスク15.5）
+    ///
+    /// - 見るのは、library にあって判定済みの写真の版だけ。版は等しいかだけを見る（scanTargets・rescanTargets と同じ）
+    /// - rescanTargets が空かどうかでは決めない。記録に無い写真・未処理の写真・判定し直しの印の付いた写真も対象に入るので、
+    ///   版が変わっていないのに知らせが出る
+    /// - 記録にあってもライブラリに無い写真（消した・非表示にした写真）は数えない。再スキャンでは判定し直せないので、
+    ///   数えると、再スキャンの後も知らせが消えない
+    /// - 区分とアルバムとの関係（除外・追加済み）は見ない（再スキャンはどれも判定し直す・10.8）
+    /// - Parameters:
+    ///   - library: スキャンの範囲の写真（並びは見ない）
+    ///   - records: 端末の記録
+    ///   - version: いま組んでいる判定の版
+    /// - Returns: ほかの版で判定した写真が 1 枚以上あれば true
+    static func hasOtherVersion(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> Bool {
+        library.contains { id in
+            guard let record = records[id], case let .judged(_, judgedVersion) = record.outcome else {
+                return false
+            }
+            return judgedVersion != version
+        }
+    }
+
+    /// 1 枚の判定の結果を、その写真の記録に合わせる（R6・どの種類のスキャンでも使う）
+    ///
+    /// - 記録が無い：アルバムと関係なし・未決・印なしの記録を作る
+    /// - 判定済みの結果が来た：判定の結果を置き換え、判定し直しの印を下ろし、書き換えた時刻を date にする
+    /// - 未処理が来て、前の記録が未処理：理由と書き換えた時刻だけを置き換える
+    /// - 未処理が来て、前の記録が判定済み：記録をそのまま返す（前の判定を残す。版と印もそのままなので、
+    ///   次の判定でまた試す。2026-11-28 の利用者の決定）
+    /// - アルバムとの関係（除外・追加済み）と確認の選択（外した・採った）は、どの場合も変えない
+    ///   （10.8・10.10。確認の選択を保つのは 2026-11-28 の利用者の決定）
+    /// - Parameters:
+    ///   - outcome: いま判定した結果（未処理を含む）
+    ///   - id: 判定した写真
+    ///   - records: 端末の記録（id の記録を引く）
+    ///   - date: 記録を書き換える時刻
+    /// - Returns: 書き込む記録
+    static func mergeJudgement(
+        _ outcome: SkyJudgeOutcome,
+        for id: SkyPhotoID,
+        in records: SkyRecordIndex,
+        at date: Date
+    ) -> SkyPhotoRecord {
+        guard var record = records[id] else {
+            // まだ記録の無い写真（初回スキャン・新しい写真）
+            return SkyPhotoRecord(
+                id: id,
+                outcome: outcome,
+                membership: .none,
+                reviewChoice: .undecided,
+                needsRejudge: false,
+                updatedAt: date
+            )
+        }
+        switch (record.outcome, outcome) {
+        case (.judged, .pending):
+            // 判定し直せなかった（取り出せない・途中で止まった）。前の判定を失わないよう、何も変えない
+            return record
+        case (.pending, .pending):
+            // 未処理のまま。理由だけを今のものにする
+            record.outcome = outcome
+            record.updatedAt = date
+            return record
+        case (_, .judged):
+            // 判定できた。関係と確認の選択は残し、印は下ろす（下ろさないと判定し直しの対象に出続ける）
+            record.outcome = outcome
+            record.needsRejudge = false
+            record.updatedAt = date
+            return record
+        }
+    }
+
+    /// 確認の画面に出す写真を、「空」と「保留」に分ける（R1・7.1）
+    ///
+    /// - 出す：アルバムとまだ関係の無い（除外でも追加済みでもない）写真のうち、判定が空か保留のもの
+    /// - 出さない：除外の写真（7.10・9.8）・追加済みの写真（追加済みの一覧に出る・9.1。2026-11-28 の利用者の決定）・
+    ///   非該当（段階 1 では出さない・D4）・未処理（空でも保留でもない・7.1。件数は理由ごとに別に出す・6.4）
+    /// - 確認の選択（外した・採った）では絞らない。外した空も一覧に残し、確定の前なら取り消せる（7.4）。
+    ///   続きから確かめられるよう、選択は記録のまま返す（7.8）
+    /// - 判定の版と判定し直しの印も見ない（再スキャンの前の古い版の判定も、今の候補として出す）
+    /// - 記録は書き換えず、渡された並びのまま返す（並びは呼ぶ側が決める）
+    /// - Parameter records: 端末の記録（確認の画面に出す並びで渡す）
+    /// - Returns: 空の候補と、保留の写真（どちらも records の並びのまま）
+    static func reviewList(_ records: [SkyPhotoRecord]) -> (sky: [SkyPhotoRecord], hold: [SkyPhotoRecord]) {
+        var sky: [SkyPhotoRecord] = []
+        var hold: [SkyPhotoRecord] = []
+        for record in records {
+            // アルバムと関係のある写真（除外・追加済み）は、確認待ちの候補ではない
+            guard record.membership == .none else {
+                continue
+            }
+            // 未処理の写真は、まだ判定が無いので出さない
+            guard case let .judged(classification, _) = record.outcome else {
+                continue
+            }
+            switch classification.verdict {
+            case .sky:
+                sky.append(record)
+            case .hold:
+                hold.append(record)
+            case .nonSky:
+                // 非該当は段階 1 では一覧に出さない（記録には残るので後で足せる・D4）
+                continue
+            }
+        }
+        return (sky: sky, hold: hold)
+    }
+
+    /// 追加を確定したときに、専用アルバムに加える写真と、除外として残す写真を決める（R7 の前半）
+    ///
+    /// - 見るのは、アルバムとまだ関係の無い写真だけ。除外の写真は入れ直さず（7.10・9.8）、
+    ///   追加済みの写真はもう入っているので加えない（どちらも reviewList に出ない写真）
+    /// - 空：外していなければ加える（未決も採ったも。7.5）。外していれば除外の側に入れる（7.9）
+    /// - 保留：採ったときだけ加える（7.5）。採っていない保留は、外した選択が残っていても除外にしない（保留のまま残す・7 の補足）
+    /// - 非該当と未処理：選択によらず、加えも除外もしない（6.7・7.6）
+    /// - 判定の版と判定し直しの印では絞らない（reviewList が見せた写真を、黙って加えない形にしないため）
+    /// - 加える写真は、渡された並びのまま（空と保留を分けない。並びは呼ぶ側が決める）
+    /// - Parameter records: 端末の記録（確認の画面に出した並びで渡す）
+    /// - Returns: 加える写真と、除外として残す写真
+    static func applyPlan(_ records: [SkyPhotoRecord]) -> SkyApplyPlan {
+        var toAdd: [SkyPhotoID] = []
+        var toExclude: Set<SkyPhotoID> = []
+        for record in records {
+            // 除外と追加済みの写真は、確認の候補ではない（reviewList と同じ絞り方）
+            guard record.membership == .none else {
+                continue
+            }
+            // 未処理の写真は、まだ判定が無いので加えない（6.7）
+            guard case let .judged(classification, _) = record.outcome else {
+                continue
+            }
+            switch classification.verdict {
+            case .sky:
+                // 空は、利用者が外したときだけ加えず、除外として残す
+                if record.reviewChoice == .dropped {
+                    toExclude.insert(record.id)
+                } else {
+                    toAdd.append(record.id)
+                }
+            case .hold:
+                // 保留は、利用者が採ったときだけ加える。外した保留も除外にはしない
+                if record.reviewChoice == .adopted {
+                    toAdd.append(record.id)
+                }
+            case .nonSky:
+                // 非該当は加えない（7.6）。選択が残っていても除外にしない（一覧に出していない写真のため）
+                continue
+            }
+        }
+        return SkyApplyPlan(toAdd: toAdd, toExclude: toExclude)
+    }
+
+    /// 追加の結果を、記録へ写す（R7 の後半）
+    ///
+    /// - 加える写真のうち、アルバムに入ったと分かった写真（delivered）だけを、手の追加済みにする（8.17）。
+    ///   届かなかった写真（失敗した・断られた）は書かない。関係なしで選択も残るので、もう一度確定すればやり直せる（8.18・8.19）
+    /// - 除外の写真は、届いた写真によらず除外にする（7.9 は「確定したとき」。1 枚も加わらなかった回でも残す。
+    ///   2026-11-28 の利用者の決定）。除外は計画からだけ写し、記録から外した写真を拾い直さない
+    /// - 書き換えるのは関係と時刻だけ。確認の選択（外した・採った）・判定・版・判定し直しの印は残す
+    ///   （選択を残すのは 2026-11-28 の利用者の決定）
+    /// - 加えた写真は、いつも手の追加済みにする（段階 1 は確認の画面からだけ加える。自動の追加の記録はタスク 21.3）
+    /// - 計画に無い写真が delivered に来ても書かない。記録の引けない写真は飛ばす（判定が無く、記録を組めない）
+    /// - 返す並びは約束にしない（保存の口は並びを見ない）
+    /// - Parameters:
+    ///   - plan: applyPlan で決めた計画
+    ///   - delivered: アルバムに入っていると分かった写真（今回加えた写真と、もう入っていた写真を合わせて渡す。
+    ///     もう入っていた写真を渡さないと、確認の一覧に出続ける。2026-11-28 の利用者の決定）
+    ///   - records: 端末の記録（計画の写真の記録を引く）
+    ///   - date: 記録を書き換える時刻
+    /// - Returns: 書き込む記録（書き換えた記録だけ）
+    static func applyResult(
+        _ plan: SkyApplyPlan,
+        delivered: Set<SkyPhotoID>,
+        records: SkyRecordIndex,
+        at date: Date
+    ) -> [SkyPhotoRecord] {
+        var written: [SkyPhotoRecord] = []
+        // 加える写真：アルバムに入ったと分かった写真だけを追加済みにする（届かなかった写真は追加済みにしない）
+        for id in plan.toAdd where delivered.contains(id) {
+            guard var record = records[id] else {
+                continue
+            }
+            record.membership = .added(automatically: false)
+            record.updatedAt = date
+            written.append(record)
+        }
+        // 除外の写真：利用者が外した空の候補を、除外として残す（入れ直さない・7.10）
+        for id in plan.toExclude {
+            guard var record = records[id] else {
+                continue
+            }
+            record.membership = .excluded
+            record.updatedAt = date
+            written.append(record)
+        }
+        return written
+    }
+
+    /// 追加済みの記録と、専用アルバムの今の中身を比べる（R2〜R4・9.6）
+    ///
+    /// - アルバムを読めない（全写真の許可が無い）・見つからない（許可はあるが、アルバムが無い）ときは、比べずに何も返さない。
+    ///   除外を増やさず、追加済みを除外に変えず、記録から取り除く写真も返さない（4.13・9.13・9.14・R2。
+    ///   アルバムごと消えたときや読めないときに、追加済みを全部除外にしないため）
+    /// - 読めないときの existing は見ない（許可が足りないと、今もある写真を読む口は投げる。
+    ///   呼ぶ側が空の集まりを渡しても、「全部消えた」と読んで記録を取り除かないため）
+    /// - アルバムを読めたときは、追加済みの写真だけを 1 枚ずつ振り分ける（R3・R4・タスク 10.8）
+    ///   - ライブラリに残っていて、アルバムに無い：写真アプリで外したとみなし、新しく除外にする（9.7）
+    ///   - ライブラリに無く、アルバムにも無い：消えた写真にする。除外にはしない（記録から取り除く側・9.9）
+    ///   - アルバムにある：何もしない。今もある写真の読み取りに出なくても、消えた写真にしない（アルバムに入っている写真は
+    ///     ライブラリにある。2 つの読み取りの間に消された・呼ぶ側が渡し忘れたときに記録を取り除かないため。
+    ///     本当に消えていれば、次に比べたときにアルバムからも消えている。2026-11-29 の利用者の決定）
+    /// - 非表示にした写真は、初期設定の端末では今もある写真にもアルバムの中身にも出ないので、消えた写真になる
+    ///   （OS が返さない＝SkyScanFetchRules.existenceFetchOptions の説明。規則では非表示と削除を見分けられない。
+    ///   除外を残すかは要件の未決 22 で決める）
+    /// - 追加済みでない写真は見ない。利用者が写真アプリで自分で入れた写真も、今もある写真にだけ出る写真も、
+    ///   除外にも消えた写真にもしない（9.10）
+    /// - 中身が空のアルバムも、読めたなら比べる（追加済みのうちライブラリに残る写真は、全部除外になる。見つからないとは別）
+    /// - アルバムの名前は見ない（名前が変わっても比べ方を変えない）。記録のアルバム ID と同じアルバムかを確かめるのは、
+    ///   呼ぶ側（読んだアルバムを渡す所。タスク 14.4）
+    /// - ライブラリから消えた除外の写真（9.9）は、追加済みしか受け取らないので扱わない（呼ぶ側。タスク 14.4）
+    /// - Parameters:
+    ///   - added: 追加済みの写真（手で加えたか自動かは問わない）
+    ///   - album: 専用アルバムを読んだ様子
+    ///   - existing: 今もライブラリにある写真（SkyPhotoLibraryReading.existingIDs の結果。追加済みを全部入れて読んだものを渡す。
+    ///     入れ忘れてアルバムにも無い追加済みは、消えた写真になる）
+    /// - Returns: 新しく除外にする写真と、ライブラリから消えた写真
+    static func reconcile(
+        added: Set<SkyPhotoID>,
+        album: SkyAlbumObservation,
+        existing: Set<SkyPhotoID>
+    ) -> SkyReconcileResult {
+        switch album {
+        case .unreadable, .missing:
+            // 中身を確かめられないので比べない（記録の除外と追加済みをそのまま保つ）
+            return SkyReconcileResult(newlyExcluded: [], vanished: [])
+        case let .present(snapshot):
+            // アルバムにある写真は、ライブラリにある写真として扱う（除外にも消えた写真にもしない）
+            let notInAlbum = added.subtracting(snapshot.memberIDs)
+            // ライブラリに残っていてアルバムに無い追加済み＝写真アプリで外した（9.7）
+            let newlyExcluded = notInAlbum.intersection(existing)
+            // ライブラリにもアルバムにも無い追加済み＝消えた（除外にしない・9.9）
+            let vanished = notInAlbum.subtracting(existing)
+            return SkyReconcileResult(newlyExcluded: newlyExcluded, vanished: vanished)
+        }
+    }
+
+    /// 除外を取り消し、その写真を確認待ちの候補に戻す（R10・9.12）
+    ///
+    /// - 除外の記録：アルバムと関係なしにし、確認の選択を未決に戻し（選び直してもらう。2026-11-28 の利用者の決定）、
+    ///   書き換えた時刻を date にする。判定が非該当なら保留にする（returnedOutcome。非該当のままだと確認の一覧に出ず、
+    ///   候補に戻らない・9.12。2026-12-08 の 15.5 の問2 で利用者が決めた）。ほかの判定の結果・版・判定し直しの印は変えない
+    /// - 未処理の除外は、未処理のまま関係なしに戻る（確認の一覧には、次に判定できてから出る）
+    /// - 除外でない記録（関係なし・追加済み）：何も変えずにそのまま返す（時刻も判定も変えない）
+    /// - Parameters:
+    ///   - record: 取り消す写真の記録
+    ///   - date: 記録を書き換える時刻
+    /// - Returns: 書き込む記録
+    static func restore(_ record: SkyPhotoRecord, at date: Date) -> SkyPhotoRecord {
+        // 取り消せるのは除外だけ。追加済みを「関係なし」に戻すと、アルバムに入っている写真の記録を失う
+        guard record.membership == .excluded else {
+            return record
+        }
+        var restored = record
+        restored.membership = .none
+        // 選択を残すと、外した空は次の確定でまた除外になる（取り消しが黙って戻る）ので、未決にする
+        restored.reviewChoice = .undecided
+        restored.outcome = returnedOutcome(record.outcome)
+        restored.updatedAt = date
+        return restored
+    }
+
+    /// 専用アルバムを作り直した後に、前の追加済みでライブラリに残る写真を、確認待ちの候補に戻す（R11・8.22）
+    ///
+    /// - 戻す：追加済み（手で加えたか自動かは問わない）のうち、existing にある写真。アルバムと関係なしにし、
+    ///   確認の選択を未決に戻し（候補の確認で選び直してもらう・8.22 の補足。除外の取り消しと同じ。2026-11-30 の利用者の決定）、
+    ///   書き換えた時刻を date にする。判定が非該当なら保留にする（returnedOutcome。除外の取り消しと同じ扱い。
+    ///   2026-12-08 の 15.5 の問2 で利用者が決めた）。ほかの判定の結果・版・判定し直しの印は変えない
+    /// - 判定によらず戻す：非該当に判定し直された追加済みも、未処理の追加済みも戻す。追加済みのまま残すと、新しいアルバム（中身は空）と
+    ///   比べたときに「写真アプリで外した」とみなされて除外になるため（9.7）。未処理は、戻しても確認の一覧には出ない（R1）
+    /// - 書かない：除外の写真（除外のまま残す・8.22 の補足）・アルバムと関係なしの写真・existing に無い追加済み
+    ///   （記録は追加済みのまま残り、新しいアルバムと比べたときに、ライブラリから消えた写真として取り除かれる・R4・9.9）
+    /// - 作り直したアルバムには入れない。戻した写真は、利用者が確認の画面で確定したときだけ入る（8.11）
+    /// - 返すのは書き換えた記録だけで、並びは約束にしない（保存の口は並びを見ない）
+    /// - Parameters:
+    ///   - records: 端末の記録
+    ///   - existing: 今もライブラリにある写真（SkyPhotoLibraryReading.existingIDs の結果。追加済みを全部入れて読んだものを渡す。
+    ///     入れ忘れた追加済みは追加済みのまま残り、次に新しいアルバムと比べたときに除外になる。タスク 12.3）
+    ///   - date: 記録を書き換える時刻
+    /// - Returns: 書き込む記録（書き換えた記録だけ）
+    static func afterRecreate(_ records: [SkyPhotoRecord], existing: Set<SkyPhotoID>, at date: Date) -> [SkyPhotoRecord] {
+        records.compactMap { record in
+            // 戻すのは、前の追加済みでライブラリに残る写真だけ（除外・関係なし・消えた写真は書かない）
+            guard case .added = record.membership, existing.contains(record.id) else {
+                return nil
+            }
+            var returned = record
+            returned.membership = .none
+            // 前の選択を残すと、採った保留が確定 1 回でそのまま入り直るので、未決にして選び直してもらう
+            returned.reviewChoice = .undecided
+            returned.outcome = returnedOutcome(record.outcome)
+            returned.updatedAt = date
+            return returned
+        }
+    }
+
+    /// 確認待ちに戻す写真（除外の取り消し・作り直し）の判定を決める（タスク15.5・2026-12-08 の問2 で利用者が決めた）
+    ///
+    /// - 判定済みの非該当だけを、保留にする。非該当のままだと確認の一覧に出ない（R1）。アプリは空と見ていないので、空にはせず、
+    ///   利用者が採ったときだけ入る保留にする（高信頼度は付けない）
+    /// - 版は変えない（次の再スキャンで判定し直すかの決め方を変えないため）。空・保留・未処理はそのまま
+    /// - Parameter outcome: 戻す写真の、今の記録の判定
+    /// - Returns: 戻した記録に書く判定
+    private static func returnedOutcome(_ outcome: SkyJudgeOutcome) -> SkyJudgeOutcome {
+        guard case let .judged(classification, version) = outcome, classification.verdict == .nonSky else {
+            return outcome
+        }
+        return .judged(SkyClassification(verdict: .hold, isHighConfidence: false), version)
+    }
+}

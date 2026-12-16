@@ -10,6 +10,10 @@
 //  testRealCurrentIDBehavior は ID が空でなければ通るので緑のまま（予言どおり）。壊す前は 7 本すべて緑。
 //  陽性対照（2026-10-28・1.18.0 の枝に 1.17.0 の main を取り込んだとき・iPhone 18 Pro シミュレーター）: currentID を
 //  1.17.0 の "2026-10-daily-pick" にすると（衝突の解消を取り違えた形）、testCurrentIDDiffersFromPastIDs だけが赤（7 本中 1 本）。
+//  陽性対照（2026-12-10・sky-photo-auto-album 17.1・iPhone Air シミュレーター）: currentID を前回の
+//  "2026-10-profile-visibility" に戻すと、testCurrentIDDiffersFromPastIDs だけが赤（3 クラス 95 本で失敗 1・合格 15・予想どおりの失敗 79）。
+//  陽性対照（2026-12-13・main の 1.18.7 を取り込み pastIDs に "2026-12-panorama" を足した後・iPhone 18 Pro シミュレーター）: currentID を
+//  "2026-12-panorama" にすると、testCurrentIDDiffersFromPastIDs だけが赤（7 本中 1 本）。
 //  ⚠️ このテストはページの数と順番は見ない（1.17.0 のページが落ちても緑のまま）。
 //
 
@@ -80,8 +84,9 @@ final class WhatsNewGateTests: XCTestCase {
         ))
     }
 
-    /// 今の `currentID` は、過去に使った値のどれとも違う（soratomo-public-launch 7.1）。
-    /// 過去の値に戻すと、その値を既読にした人（1.12.0 までを見た人・先行公開の紹介を見た人）には出ない
+    /// 今の `currentID` は、過去に使った値のどれとも違う（soratomo-public-launch 7.1・sky-photo-auto-album 17.1）。
+    /// 過去の値に戻すと、その値を既読にした人（1.12.0 までを見た人・先行公開の紹介を見た人・1.18.x を見た人）には出ない
+    /// （1.18.7 のパノラマの値は、main を取り込んだとき 2026-12-11 に足した）
     func testCurrentIDDiffersFromPastIDs() {
         let pastIDs = [
             "2026-09-sky-camera",
@@ -94,6 +99,7 @@ final class WhatsNewGateTests: XCTestCase {
             "2026-10-soratomo-reactions",
             "2026-10-daily-pick",
             "2026-10-profile-visibility",
+            "2026-12-panorama",
         ]
         for pastID in pastIDs {
             XCTAssertNotEqual(WhatsNewContent.currentID, pastID, "過去の値 \(pastID) と同じ")
