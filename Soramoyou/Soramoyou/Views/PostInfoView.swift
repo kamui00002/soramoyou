@@ -347,7 +347,7 @@ struct PostInfoView: View {
         if !viewModel.musicTracks.isEmpty {
             let selectedTitle = viewModel.selectedMusicTrack?.title
             VStack(alignment: .leading, spacing: 12) {
-                Text("曲")
+                Text("空を奏でる")
                     .font(.headline)
                     .foregroundColor(.white)
 
@@ -381,8 +381,9 @@ struct PostInfoView: View {
                 RoundedRectangle(cornerRadius: 12)
                     .fill(.white.opacity(0.15))
                     .background(
+                        // ほかの欄（0.3・太さ 1）より枠を少しだけ目立たせる。塗りは変えない（明るくすると白い文字が読みにくくなる）
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(.white.opacity(0.3), lineWidth: 1)
+                            .stroke(.white.opacity(0.75), lineWidth: 1.5)
                     )
             )
         }
