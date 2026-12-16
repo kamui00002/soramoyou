@@ -472,6 +472,26 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
     /// 呼ばれた順の指定
     private(set) var calls: [Call] = []
 
+    // MARK: ブロックの一覧（fetchBlockedUserIds。番号は calls と別に、この読み取りだけで数える）
+
+    /// `fetchBlockedUserIds` が返す一覧（読み取りごとに同じものを返す。試験の途中で替えてよい）
+    var blockedUserIdsResult: [String] = []
+    /// 失敗させるブロックの一覧の読み取りの番号（0 始まり）。記録した後に throw する
+    var failingBlockedListCallIndexes: Set<Int> = []
+    /// 途中で止めるブロックの一覧の読み取りの番号（0 始まり）→ 止め具（記録の後・失敗の判定の前で止める）
+    var blockedListGatesByCallIndex: [Int: SkyGazeCallGate] = [:]
+    /// ブロックの一覧を読んだ人の uid（呼ばれた順）
+    private(set) var blockedListRequests: [String] = []
+
+    // MARK: 1 件の読み直し（fetchPost。番号は calls と別に、この読み取りだけで数える）
+
+    /// `fetchPost` の結果（投稿の ID ごと）。決めていない ID を読まれたら試験の失敗にする
+    var fetchPostResults: [String: Result<Post, Error>] = [:]
+    /// 途中で止める `fetchPost` の番号（0 始まり）→ 止め具（記録の後で止める）
+    var fetchPostGatesByCallIndex: [Int: SkyGazeCallGate] = [:]
+    /// `fetchPost` で読んだ投稿の ID（呼ばれた順）
+    private(set) var fetchPostRequests: [String] = []
+
     init(ids: [String], brokenIDs: Set<String> = [], authorByID: [String: String] = [:]) {
         self.ids = ids.sorted()
         self.brokenIDs = brokenIDs
@@ -533,6 +553,35 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
             lastDocument: readIndices.last.map { markers[$0] },
             isExhausted: readIndices.count < limit
         )
+    }
+
+    func fetchBlockedUserIds(userId: String) async throws -> [String] {
+        let callIndex = blockedListRequests.count
+        blockedListRequests.append(userId)
+
+        // 止め具があれば、試験が開けるまでここで待つ（記録の後・失敗の判定の前）
+        if let gate = blockedListGatesByCallIndex[callIndex] {
+            await gate.arriveAndWait()
+        }
+        if failingBlockedListCallIndexes.contains(callIndex) {
+            throw SkyGazeFeedTestError.injected
+        }
+        return blockedUserIdsResult
+    }
+
+    func fetchPost(postId: String) async throws -> Post {
+        let callIndex = fetchPostRequests.count
+        fetchPostRequests.append(postId)
+
+        // 止め具があれば、試験が開けるまでここで待つ（記録の後）
+        if let gate = fetchPostGatesByCallIndex[callIndex] {
+            await gate.arriveAndWait()
+        }
+        guard let result = fetchPostResults[postId] else {
+            XCTFail("fetchPost の結果を決めていない ID を読んだ: \(postId)")
+            throw SkyGazeFeedTestError.injected
+        }
+        return try result.get()
     }
 
     /// 中身の無い DocumentSnapshot を作る（カーソルの見分け用）⭐️

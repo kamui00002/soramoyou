@@ -50,6 +50,10 @@ enum SkyGazePhase {
 /// 読み込み（最初・読み足し・やり直し・新しい順番）は、すべて `readBatches(_:)` の 1 本の輪を通る。
 /// `SkyGazeFeed.loadNextBatch` を同時に 2 回呼ばない約束（同じカーソルで同じページを 2 回読んでしまう）を、
 /// 入口の「読み込み中なら始めない」（`isFetching`）1 か所で守るため。
+/// 順番を作るたびに、投稿より先にブロックの一覧を読む（この輪の最初で読む）。
+///
+/// 並びから投稿を抜くのは、ブロック（`handleUserBlocked`）と読み直し（`refreshPost`）の 2 つで、
+/// 抜き方は `removePostPages(withIDs:)` の 1 か所に集める。
 @MainActor
 final class SkyGazeViewModel: ObservableObject {
     // MARK: - Published Properties（画面からは読むだけ）
@@ -77,10 +81,12 @@ final class SkyGazeViewModel: ObservableObject {
 
     // MARK: - Dependencies
 
-    /// Firestore サービス（順番を作るときに渡す。試験では偽物を渡す）
+    /// Firestore サービス（順番を作るとき・ブロックの一覧・1 件の読み直しに使う。試験では偽物を渡す）
     private let firestoreService: FirestoreServiceProtocol
     /// 新しい順番（SkyGazeFeed）を作る（試験では始まりの位置・並べ替え・件数を固定したものを作る）
     private let makeFeed: @MainActor (FirestoreServiceProtocol) -> SkyGazeFeed
+    /// `.userBlocked` を購読する通知センター（試験ではケースごとのものを渡す）
+    private let notificationCenter: NotificationCenter
 
     // MARK: - State（private）
 
@@ -99,7 +105,24 @@ final class SkyGazeViewModel: ObservableObject {
     /// ログインの切り替えでは ContentView が MainTabView ごと作り直すので、この VM も作り直される（design.md「状態」）。
     private var viewerId: String?
     /// 並べた投稿（ID → 投稿）。ページは ID だけを持ち、中身はここから引く
-    private var postsByID: [String: Post] = [:]
+    ///
+    /// @Published にしているのは、読み直しで投稿だけを差し替えたとき（並びは変わらない）にも画面へ届けるため。
+    @Published private var postsByID: [String: Post] = [:]
+    /// 今の順番で読んだブロックの一覧（nil ならまだ読めていない＝次の読み込みで、投稿より先に読む）
+    ///
+    /// 順番を作るたびに nil に戻す（新しい順番では、ほかの端末でのブロックも反映するため読み直す）。
+    private var listedBlockedUserIds: Set<String>?
+    /// この VM が生きている間に `.userBlocked` で受けた人
+    ///
+    /// 一覧と別に持つのは、一覧の読み込み中に受けた人を、読み終わった一覧で上書きして落とさないため。
+    /// 順番を作り直しても残す。
+    private var blockedByNotification: Set<String> = []
+    /// 末尾の `.loadFailed` の元のエラー（`.loadFailed` が並んでいるときだけ持つ）
+    ///
+    /// ブロックで投稿が 1 枚も残らなかったとき、投稿 0 枚の `.ready` にせず、このエラーで `.failed` にするため。
+    private var loadMoreError: Error?
+    /// `.userBlocked` の購読トークン
+    private var userBlockedObserver: NSObjectProtocol?
     /// 今の順番で読み込みが走っているか（`loadNextBatch` を重ねないための印）
     ///
     /// `isLoadingMore` と別に持つのは、最初の読み込みの間（`isLoadingMore` は false）も重ねないため。
@@ -114,15 +137,26 @@ final class SkyGazeViewModel: ObservableObject {
     /// 初期化（作っただけでは通信しない。最初に画面を開いたときの `loadIfNeeded` で読む）
     /// - Parameters:
     ///   - firestoreService: Firestore サービス（試験では偽物を渡す）
+    ///   - notificationCenter: `.userBlocked` を購読する通知センター（試験ではケースごとのものを渡す）
     ///   - makeFeed: 新しい順番を作る。新しい順番のたびに呼ぶ。nil なら本番用（ランダムな位置・ランダムな並べ替え・20 件）
     init(
         firestoreService: FirestoreServiceProtocol = FirestoreService(),
+        notificationCenter: NotificationCenter = .default,
         // nil の既定値にしているのは、`SkyGazeFeed`（MainActor の型）を作る式を既定値に書くと
         // 既定値が MainActor の外で評価される扱いになり、警告になりうるため（DailyPickViewModel と同じ形）。本体の中で解決する
         makeFeed: (@MainActor (FirestoreServiceProtocol) -> SkyGazeFeed)? = nil
     ) {
         self.firestoreService = firestoreService
+        self.notificationCenter = notificationCenter
         self.makeFeed = makeFeed ?? { SkyGazeFeed(firestoreService: $0) }
+        setupUserBlockedObserver()
+    }
+
+    deinit {
+        // 購読を外す先は、購読した（注入された）通知センター（DailyPickViewModel と同じ形）
+        if let observer = userBlockedObserver {
+            notificationCenter.removeObserver(observer)
+        }
     }
 
     // MARK: - 投稿を引く
@@ -193,6 +227,84 @@ final class SkyGazeViewModel: ObservableObject {
         await startRound()
     }
 
+    // MARK: - ブロックと消えた投稿
+
+    /// `.userBlocked`（投稿の詳細などでブロックした）を受けたときの処理
+    ///
+    /// 受けた人を覚え（順番を作り直しても残す）、今の判定（`canShow`）で出せなくなった投稿のページを全部抜く。
+    /// 読み込みの途中の投稿にも効く（`loadNextBatch` は読み終えた後に `canShow` で判定するので、新しい集合で弾かれる）。
+    /// ふだんは知らせの購読（`setupUserBlockedObserver`）から呼ばれる。
+    /// 試験からも直接呼び、抜いた後に始めた読み込みを待てるようにしている（そのため private にしていない）。
+    /// - Parameter userId: ブロックした人の uid
+    /// - Returns: 抜いた後に読み込みを始めたら、その読み込み。始めなければ nil
+    @discardableResult
+    func handleUserBlocked(_ userId: String) -> Task<Void, Never>? {
+        blockedByNotification.insert(userId)
+        let hiddenIDs = Set(pages.compactMap { page -> String? in
+            guard case let .post(id) = page, let post = postsByID[id], !canShow(post) else { return nil }
+            return id
+        })
+        return removePostPages(withIDs: hiddenIDs)
+    }
+
+    /// 詳細画面を閉じた後に、その投稿を 1 件だけ読み直す（自分の投稿の削除・再編集に追いつくため）
+    ///
+    /// - 読めて、公開のままで、出してよい（`canShow`）なら差し替える（並びと位置は変えない）
+    /// - 頼んだ ID と違う投稿が返ったら、壊れた投稿として抜き、ログに残す（ほかの判定より先に見る）
+    /// - 消えた・読めない・壊れている（`PostAvailability.isUnavailable`）か、公開でなくなった・ブロックした人の投稿なら抜く。
+    ///   消えた投稿は「見つからない」以外で返ることもあるので、notFound だけでは決めず、判断は `PostAvailability` に任せる
+    /// - それ以外の失敗（電波など）は抜かずに残し、ログに残す
+    ///
+    /// 並びに無い ID なら通信しない。待っている間に抜けた投稿は、戻ってきても足し直さない。
+    /// 待っている間に新しい順番に替わっていたら、結果を捨てる。
+    /// 抜いた後に読み込みを始めたら、それが終わるまで待つ。
+    /// - Parameter id: 読み直す投稿の ID
+    func refreshPost(id: String) async {
+        guard pages.contains(.post(id)) else { return }
+        // 待つ間に新しい順番に替わったかを、順番（feed）そのもので見分ける。
+        // 世代（generation）は読み足しが始まるだけでも進むので、ここでは使わない（関係のない読み直しまで捨ててしまう）
+        let roundFeed = feed
+        do {
+            let post = try await firestoreService.fetchPost(postId: id)
+            // 頼んだ ID と違う投稿が返ったら、壊れた投稿として抜く（ほかの判定より先に見る）。
+            // 失敗そのものは、結果を捨てるとき（順番が替わった・待つ間に抜けた）も握りつぶさずにログに残す
+            guard post.id == id else {
+                ErrorHandler.logError(
+                    PostDocumentDecoder.DecodeError.documentIDMismatch,
+                    context: "SkyGazeViewModel.refreshPost",
+                    userId: viewerId
+                )
+                if isStillShowing(id, in: roundFeed) {
+                    await removeAndWait(id)
+                }
+                return
+            }
+            guard isStillShowing(id, in: roundFeed) else { return }
+            // 公開のままで、出してよい（ブロックした人の投稿でない）なら差し替える。
+            // どちらかでなければ抜く（正常な動きなので、エラーのログは残さない）
+            if post.visibility == .public, canShow(post) {
+                postsByID[id] = post
+            } else {
+                await removeAndWait(id)
+            }
+        } catch {
+            let isUnavailable = PostAvailability.isUnavailable(error)
+            if !isUnavailable {
+                // 一時的な失敗（電波など）は抜かずに残す。失敗は握りつぶさずにログに残す
+                ErrorHandler.logError(error, context: "SkyGazeViewModel.refreshPost", userId: viewerId)
+            }
+            guard isUnavailable, isStillShowing(id, in: roundFeed) else { return }
+            await removeAndWait(id)
+        }
+    }
+
+    /// 読み直しで出せなくなった投稿を抜き、抜いた後に読み込みを始めたら終わるまで待つ
+    private func removeAndWait(_ id: String) async {
+        if let load = removePostPages(withIDs: [id]) {
+            await load.value
+        }
+    }
+
     // MARK: - 読み込みの中身（private）
 
     /// 新しい順番を作り、並びと状態を空に戻して、最初から読む
@@ -206,6 +318,9 @@ final class SkyGazeViewModel: ObservableObject {
         phase = .loading
         isLoadingMore = false
         isFetching = false
+        loadMoreError = nil
+        // ブロックの一覧は順番ごとに読み直す（知らせで受けた人は残す）
+        listedBlockedUserIds = nil
         guard let run = beginLoad() else { return }
         await readBatches(run)
     }
@@ -239,8 +354,14 @@ final class SkyGazeViewModel: ObservableObject {
     ///
     /// 印（`isFetching`・`isLoadingMore`）は、世代を確かめた後にだけ下ろす（defer は使わない）。
     /// 古い読み込みの後始末で、後から始めた新しい読み込みの印を消さないため。
+    ///
+    /// 今の順番のブロックの一覧がまだ無ければ（順番を作った直後・一覧の失敗からのやり直し）、投稿より先に読む。
+    /// 一覧の読み込みもこの輪の中なので、読み込み中の印と世代の約束がそのまま効く。
     /// - Parameter run: 始めた読み込みの材料
     private func readBatches(_ run: LoadRun) async {
+        if listedBlockedUserIds == nil {
+            guard await loadBlockedUserIds(for: run) else { return }
+        }
         while true {
             let batch: SkyGazeFeed.Batch
             do {
@@ -270,6 +391,41 @@ final class SkyGazeViewModel: ObservableObject {
         endLoad()
     }
 
+    /// 今の順番のブロックの一覧を読む（`readBatches` の最初に、まだ読めていないときだけ）
+    ///
+    /// ゲストは読まずに空（一覧を持たない）。読み取りは投稿と同じく `RetryableOperation.executeIfRetryable` で包む。
+    /// 失敗を空の一覧に落とさない（ブロックした人の投稿を出してしまうため。GalleryViewModel の形はまねしない）。
+    /// `.failed` にして投稿は読まない。retry では、一覧がまだ無いので一覧から読み直す。
+    /// - Parameter run: 始めた読み込みの材料（世代を確かめる）
+    /// - Returns: 一覧がそろって投稿へ進んでよければ true。失敗した・後から別の読み込みが始まっていたら false
+    private func loadBlockedUserIds(for run: LoadRun) async -> Bool {
+        guard let viewerId else {
+            listedBlockedUserIds = []
+            return true
+        }
+        let service = firestoreService
+        do {
+            let ids = try await RetryableOperation.executeIfRetryable(
+                operation: { try await service.fetchBlockedUserIds(userId: viewerId) },
+                operationName: "SkyGazeViewModel.fetchBlockedUserIds"
+            )
+            // 後から別の読み込み（新しい順番）が始まっていたら、この一覧は捨てる（新しい順番は自分で読む）
+            guard run.generation == generation else { return false }
+            listedBlockedUserIds = Set(ids)
+            return true
+        } catch {
+            // 後から別の読み込みが始まっていたら画面には出さない（印も触らない）。失敗そのものはログに残す
+            guard run.generation == generation else {
+                ErrorHandler.logError(error, context: "SkyGazeViewModel.supersededLoad", userId: viewerId)
+                return false
+            }
+            ErrorHandler.logError(error, context: "SkyGazeViewModel.fetchBlockedUserIds", userId: viewerId)
+            endLoad()
+            phase = .failed(error)
+            return false
+        }
+    }
+
     /// 読み込みの印を下ろす（世代を確かめた後にだけ呼ぶ）
     private func endLoad() {
         isFetching = false
@@ -278,11 +434,18 @@ final class SkyGazeViewModel: ObservableObject {
 
     /// この投稿を流してよいか（流す・流さないの判定は、ここ 1 か所に集める）
     ///
-    /// 今は全部流す。弾く条件（ブロックした人の投稿など）を足すときは、ここに足す。
+    /// ブロックした人（今の順番で読んだ一覧の人と、知らせで受けた人）の投稿は流さない。
+    /// 呼ばれた時点の集合で決める（読み込みの途中で受けた知らせも、後から届いた投稿の判定に効かせるため）。
     /// - Parameter post: 読んだ投稿
     /// - Returns: 流してよいなら true
     private func canShow(_ post: Post) -> Bool {
-        true
+        if blockedByNotification.contains(post.userId) {
+            return false
+        }
+        if let listedBlockedUserIds, listedBlockedUserIds.contains(post.userId) {
+            return false
+        }
+        return true
     }
 
     /// 読めたまとまりを並びに反映する
@@ -328,6 +491,7 @@ final class SkyGazeViewModel: ObservableObject {
         var updated = pages
         if updated.last == .loadFailed {
             updated.removeLast()
+            loadMoreError = nil
         }
         updated.append(contentsOf: newPages)
         pages = updated
@@ -348,6 +512,8 @@ final class SkyGazeViewModel: ObservableObject {
         ErrorHandler.logError(error, context: context, userId: viewerId)
 
         if isShowingPosts {
+            // 元のエラーは、やり直しの失敗でも新しいものに替えて持つ（投稿が全部抜けたときの .failed に使う）
+            loadMoreError = error
             if pages.last != .loadFailed {
                 pages.append(.loadFailed)
             }
@@ -356,7 +522,121 @@ final class SkyGazeViewModel: ObservableObject {
         }
     }
 
+    // MARK: - 抜く（private）
+
+    /// 投稿のページを抜く（ブロック・読み直しで出せなくなった投稿。抜き方はここ 1 か所）
+    ///
+    /// - 今のページが抜けたら、元の位置の次に残るページ（`.finished`・`.loadFailed` も含む）へ、無ければ前へ移す。
+    ///   今のページが残るなら位置はそのまま
+    /// - 投稿が 1 枚も残らなければ、状態を決め直す（`resetAfterAllPostsRemoved`）
+    /// - 抜いた後、今のページの後ろに進めるページが無く、まだ続きがあるなら読み足す。
+    ///   読み込み中なら重ねない（走っている読み込みが終わったときに、`readBatches` が同じ規則で続けるかを決める）。
+    ///   末尾が `.finished`・`.loadFailed` なら読まない（`.loadFailed` はやり直すボタンだけで読む決まり）
+    /// - Parameter ids: 抜く投稿の ID（並びに無い ID は無視する）
+    /// - Returns: 抜いた後に読み込みを始めたら、その読み込み。始めなければ nil
+    @discardableResult
+    private func removePostPages(withIDs ids: Set<String>) -> Task<Void, Never>? {
+        let isRemoved: (SkyGazePage) -> Bool = { page in
+            guard case let .post(id) = page else { return false }
+            return ids.contains(id)
+        }
+        let oldPages = pages
+        guard oldPages.contains(where: isRemoved) else { return nil }
+        let remaining = oldPages.filter { !isRemoved($0) }
+        for id in ids {
+            postsByID[id] = nil
+        }
+
+        guard remaining.contains(where: Self.isPostPage) else {
+            return resetAfterAllPostsRemoved(lastPage: oldPages.last)
+        }
+
+        // 今のページが抜けたら、元の位置の次に残るページへ。無ければ前に残るページへ（投稿が残るので、どちらかはある）
+        if let current = currentPage, isRemoved(current), let index = oldPages.firstIndex(of: current) {
+            let next = oldPages[(index + 1)...].first { !isRemoved($0) }
+            let previous = oldPages[..<index].last { !isRemoved($0) }
+            // 移る先は抜く前と後のどちらの並びにもあるので、今のページを先に変える（今のページが並びに無い瞬間を作らない）
+            currentPage = next ?? previous
+        }
+        pages = remaining
+
+        guard pagesAfterCurrent.isEmpty, pages.last != .finished, pages.last != .loadFailed,
+              let run = beginLoad()
+        else { return nil }
+        return Task { await self.readBatches(run) }
+    }
+
+    /// 抜いた結果、投稿が 1 枚も残らなかったときに状態を決め直す
+    ///
+    /// 並びは空・今のページは nil にしてから、次の順に決める。
+    /// 1. 読み込みが走っている（続きのやり直しの途中を含む）: `.loading` に戻し、その読み込みの結果に任せる
+    ///    （最初の読み込みと同じく、読めた投稿を並べ直す。失敗なら `.failed`）
+    /// 2. 1 巡し終わっていた: `.empty`（`.finished` も外す）
+    /// 3. 末尾が `.loadFailed` だった（その元のエラーを持っている）: 投稿 0 枚の `.ready` にせず、そのエラーで `.failed`。
+    ///    自動では読み直さず、retry で続きから読む（`.loadFailed` の決まりと同じ）
+    /// 4. まだ続きがある: `.loading` に戻して読む（失敗は `.failed`。retry で直る）
+    /// - Parameter lastPage: 抜く前の並びの末尾
+    /// - Returns: 読み込みを始めたら、その読み込み。始めなければ nil
+    private func resetAfterAllPostsRemoved(lastPage: SkyGazePage?) -> Task<Void, Never>? {
+        let failure = loadMoreError
+        loadMoreError = nil
+        currentPage = nil
+        pages = []
+
+        if isFetching {
+            phase = .loading
+            isLoadingMore = false
+            return nil
+        }
+        if lastPage == .finished {
+            phase = .empty
+            return nil
+        }
+        if let failure {
+            phase = .failed(failure)
+            return nil
+        }
+        phase = .loading
+        guard let run = beginLoad() else { return nil }
+        return Task { await self.readBatches(run) }
+    }
+
+    // MARK: - ブロックの知らせ（private）
+
+    /// 投稿の詳細などでのブロック（`.userBlocked` の知らせ）を購読する ☁️
+    ///
+    /// 形は `DailyPickViewModel.setupUserBlockedObserver` と同じ。購読する先は注入された通知センター。
+    private func setupUserBlockedObserver() {
+        userBlockedObserver = notificationCenter.addObserver(
+            forName: .userBlocked,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let userId = notification.userInfo?[Notification.blockedUserIdKey] as? String,
+                  !userId.isEmpty else { return }
+            Task { @MainActor in
+                self?.handleUserBlocked(userId)
+            }
+        }
+    }
+
     // MARK: - 判定（private）
+
+    /// 投稿のページか（状態を読まない純粋な判定なので、MainActor に縛らない）
+    private nonisolated static func isPostPage(_ page: SkyGazePage) -> Bool {
+        if case .post = page {
+            return true
+        }
+        return false
+    }
+
+    /// 読み直しの結果を反映してよいか（同じ順番のまま、その投稿がまだ並んでいる）
+    /// - Parameters:
+    ///   - id: 読み直した投稿の ID
+    ///   - roundFeed: 読み直しを始めたときの順番
+    private func isStillShowing(_ id: String, in roundFeed: SkyGazeFeed?) -> Bool {
+        feed === roundFeed && pages.contains(.post(id))
+    }
 
     /// 投稿を出しているか（`phase` が `.ready`）
     private var isShowingPosts: Bool {

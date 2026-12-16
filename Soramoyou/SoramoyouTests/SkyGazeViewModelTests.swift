@@ -12,6 +12,7 @@
 //  呼び出しの番号は偽物ごとの通し番号（0 始まり）。新しい順番に替えても同じ偽物を使うので、番号は続く。
 //
 
+import FirebaseFirestore
 import Foundation
 @testable import Soramoyou
 import XCTest
@@ -514,6 +515,626 @@ final class SkyGazeViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.isLoadingMore)
     }
 
+    // MARK: - ブロックの一覧（2.2）
+
+    /// ブロックの一覧が読めなければ failed で、投稿は 1 枚も出さず、投稿の読み込みも始めない
+    func testLoadIfNeeded_ブロックの一覧が読めなければfailedで投稿を読まない() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        fake.failingBlockedListCallIndexes = [0]
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+
+        guard case let .failed(error) = viewModel.phase else {
+            return XCTFail("failed になるはず: \(phaseName(viewModel.phase))")
+        }
+        XCTAssertEqual(error as? SkyGazeFeedTestError, .injected)
+        XCTAssertTrue(viewModel.pages.isEmpty)
+        XCTAssertNil(viewModel.currentPage)
+        XCTAssertFalse(viewModel.isLoadingMore)
+        XCTAssertTrue(fake.calls.isEmpty, "投稿は読まない（空の一覧に落として進めない）")
+        XCTAssertEqual(fake.blockedListRequests, ["user-viewer"])
+    }
+
+    /// ブロックの一覧の失敗から retry すると、一覧から読み直して投稿へ進む
+    func testRetry_ブロックの一覧の失敗からは一覧から読み直す() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        fake.failingBlockedListCallIndexes = [0]
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+
+        await viewModel.retry()
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 10)))
+        XCTAssertEqual(fake.blockedListRequests, ["user-viewer", "user-viewer"])
+        XCTAssertEqual(fake.calls.count, 1)
+    }
+
+    /// 一覧が読めた後の投稿の失敗から retry すると、一覧は読み直さず投稿から読む
+    func testRetry_一覧が読めた後の投稿の失敗からは投稿から読み直す() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        fake.failingCallIndexes = [0]
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+        XCTAssertEqual(phaseName(viewModel.phase), "failed", "前提")
+
+        await viewModel.retry()
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(fake.blockedListRequests.count, 1, "一覧は読み直さない")
+        XCTAssertEqual(fake.calls.count, 2)
+    }
+
+    /// ゲストはブロックの一覧を読まない
+    func testLoadIfNeeded_ゲストはブロックの一覧を読まない() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+
+        await viewModel.loadIfNeeded(viewerId: nil)
+
+        XCTAssertTrue(fake.blockedListRequests.isEmpty)
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 10)))
+    }
+
+    /// 一覧の人の投稿は出さない
+    func testLoadIfNeeded_一覧の人の投稿は出さない() async {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 25),
+            authorByID: ["post-020": "user-blocked", "post-050": "user-blocked"]
+        )
+        fake.blockedUserIdsResult = ["user-blocked"]
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+
+        XCTAssertEqual(
+            viewModel.pages,
+            postPages(["post-010", "post-030", "post-040", "post-060", "post-070", "post-080", "post-090", "post-100"])
+        )
+        XCTAssertEqual(viewModel.currentPage, .post("post-010"))
+    }
+
+    /// 一覧の読み込み中に知らせで受けた人も落とさず、新しい順番に替えても残す
+    func testHandleUserBlocked_一覧の読み込み中に受けた人も落とさず新しい順番でも残す() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25), authorByID: ["post-030": "user-late"])
+        let gate = SkyGazeCallGate()
+        fake.blockedListGatesByCallIndex[0] = gate
+        let (viewModel, _) = makeViewModel(fake, startIDs: ["post-000", "post-000"], pageSize: 10)
+
+        let load = Task { await viewModel.loadIfNeeded(viewerId: "user-viewer") }
+        await waitForArrival(at: gate, before: load)
+        XCTAssertNil(viewModel.handleUserBlocked("user-late"), "まだ並びが無いので、抜くものも読むものも無い")
+        gate.open()
+        await load.value
+
+        let withoutLate = postPages(postIDs(1 ... 10).filter { $0 != "post-030" })
+        XCTAssertEqual(viewModel.pages, withoutLate, "読み終わった一覧（空）で、知らせの人を上書きしない")
+
+        await viewModel.startNewRound()
+
+        XCTAssertEqual(fake.blockedListRequests.count, 2, "新しい順番では一覧を読み直す")
+        XCTAssertEqual(viewModel.pages, withoutLate, "知らせで受けた人は、新しい順番でも出さない")
+    }
+
+    /// 新しい順番では、ブロックの一覧を読み直し、新しい一覧で弾く
+    func testStartNewRound_ブロックの一覧を読み直して新しい一覧で弾く() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25), authorByID: ["post-020": "user-x"])
+        let (viewModel, _) = makeViewModel(fake, startIDs: ["post-000", "post-000"], pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+        XCTAssertTrue(viewModel.pages.contains(.post("post-020")), "前提: 最初の一覧は空")
+
+        // ほかの端末でブロックした
+        fake.blockedUserIdsResult = ["user-x"]
+        await viewModel.startNewRound()
+
+        XCTAssertEqual(fake.blockedListRequests, ["user-viewer", "user-viewer"])
+        XCTAssertFalse(viewModel.pages.contains(.post("post-020")))
+    }
+
+    /// 一覧の読み込み中に新しい順番に替わったら、古い一覧の読み込みが後から成功で戻っても捨てる（古い順番の投稿を読まない）
+    func testStartNewRound_古い一覧の読み込みの成功は捨てる() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        let gate = SkyGazeCallGate()
+        fake.blockedListGatesByCallIndex[0] = gate
+        let (viewModel, _) = makeViewModel(fake, startIDs: ["post-000", "post-155"], pageSize: 10)
+
+        let oldLoad = Task { await viewModel.loadIfNeeded(viewerId: "user-viewer") }
+        await waitForArrival(at: gate, before: oldLoad)
+        await viewModel.startNewRound()
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(16 ... 25)), "前提: 新しい順番の最初のまとまり")
+
+        gate.open()
+        await oldLoad.value
+
+        XCTAssertEqual(fake.calls.count, 1, "古い順番の投稿は読まない")
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(16 ... 25)))
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertFalse(viewModel.isLoadingMore)
+    }
+
+    /// 一覧の読み込み中に新しい順番に替わったら、古い一覧の読み込みが後から失敗で戻っても捨てる（failed にしない）
+    func testStartNewRound_古い一覧の読み込みの失敗は捨てる() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        let gate = SkyGazeCallGate()
+        fake.blockedListGatesByCallIndex[0] = gate
+        fake.failingBlockedListCallIndexes = [0]
+        let (viewModel, _) = makeViewModel(fake, startIDs: ["post-000", "post-155"], pageSize: 10)
+
+        let oldLoad = Task { await viewModel.loadIfNeeded(viewerId: "user-viewer") }
+        await waitForArrival(at: gate, before: oldLoad)
+        await viewModel.startNewRound()
+
+        gate.open()
+        await oldLoad.value
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready", "古い失敗で failed にしない")
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(16 ... 25)))
+        XCTAssertEqual(fake.calls.count, 1)
+    }
+
+    // MARK: - ブロックの知らせ（2.2）
+
+    /// 注入した通知センターで .userBlocked を受けると、その人の投稿を抜く（知らせの配線）
+    func testUserBlocked知らせ_注入した通知センターで受けてその人の投稿を抜く() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25), authorByID: ["post-050": "user-x"])
+        let center = NotificationCenter()
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10, center: center)
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+        XCTAssertTrue(viewModel.pages.contains(.post("post-050")), "前提")
+
+        center.post(name: .userBlocked, object: nil, userInfo: [Notification.blockedUserIdKey: "user-x"])
+        await waitForMainActorTasks { !viewModel.pages.contains(.post("post-050")) }
+
+        XCTAssertFalse(viewModel.pages.contains(.post("post-050")))
+        XCTAssertEqual(viewModel.pages.count, 9)
+    }
+
+    /// 今の投稿の人をブロックしたら、元の位置の次に残るページへ移る（その人の投稿は全部抜く）
+    func testHandleUserBlocked_今の投稿の人をブロックしたら次の残るページへ移る() async {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 25),
+            authorByID: ["post-030": "user-x", "post-040": "user-x"]
+        )
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        XCTAssertNil(viewModel.pageDidSettle(.post("post-030")), "前提: 後ろに 7 枚あるので読み足さない")
+
+        XCTAssertNil(viewModel.handleUserBlocked("user-x"))
+
+        XCTAssertEqual(viewModel.pages, postPages(["post-010", "post-020"] + postIDs(5 ... 10)))
+        XCTAssertEqual(viewModel.currentPage, .post("post-050"), "post-040 も抜けたので、その次の post-050 へ")
+        XCTAssertNil(viewModel.post(for: .post("post-030")))
+        XCTAssertEqual(fake.calls.count, 1)
+    }
+
+    /// 今の投稿が並びの最後なら、前に残るページへ移る。読み込み中なら、抜いた後も読み込みを重ねない
+    func testHandleUserBlocked_最後の投稿の人なら前へ移り読み込み中は重ねない() async throws {
+        // 1 ページ 3 件。最初のまとまりは [010, 020, 030] で、まだ続きがある（満杯まで読めたので）
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 3), authorByID: ["post-030": "user-x"])
+        let gate = SkyGazeCallGate()
+        fake.gatesByCallIndex[1] = gate
+        let (viewModel, _) = makeViewModel(fake, pageSize: 3)
+        await viewModel.loadIfNeeded(viewerId: nil)
+
+        let loading = try XCTUnwrap(viewModel.pageDidSettle(.post("post-030")))
+        await waitForArrival(at: gate, before: loading)
+
+        XCTAssertNil(viewModel.handleUserBlocked("user-x"), "読み込み中なので、後ろが無くなっても重ねない")
+        XCTAssertEqual(viewModel.currentPage, .post("post-020"), "次に残るページが無いので前へ")
+        XCTAssertEqual(viewModel.pages, postPages(["post-010", "post-020"]))
+        XCTAssertEqual(fake.calls.count, 2)
+
+        gate.open()
+        await loading.value
+
+        // 走っていた読み込みの戻り（前半の残りも後半も空＝1 巡の終わり）は、抜いた後の並びの末尾に足される
+        XCTAssertEqual(viewModel.pages, postPages(["post-010", "post-020"]) + [.finished])
+        XCTAssertEqual(viewModel.currentPage, .post("post-020"))
+        XCTAssertEqual(fake.calls.count, 3)
+    }
+
+    /// 別の人をブロックしても、今のページが残るなら位置はそのまま（その人の投稿は抜く）
+    func testHandleUserBlocked_別の人のブロックでは今のページはそのまま() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25), authorByID: ["post-080": "user-y"])
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        XCTAssertNil(viewModel.pageDidSettle(.post("post-030")), "前提")
+
+        XCTAssertNil(viewModel.handleUserBlocked("user-y"))
+
+        XCTAssertFalse(viewModel.pages.contains(.post("post-080")), "効いた証拠: その人の投稿は抜けた")
+        XCTAssertEqual(viewModel.currentPage, .post("post-030"), "位置はそのまま")
+    }
+
+    /// 読み込みの途中で受けた人の投稿は、後から届いても出さない
+    func testHandleUserBlocked_読み込みの途中で受けた人の投稿は届いても出さない() async throws {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 25),
+            authorByID: ["post-120": "user-z", "post-150": "user-z"]
+        )
+        let gate = SkyGazeCallGate()
+        fake.gatesByCallIndex[1] = gate
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: nil)
+
+        let loading = try XCTUnwrap(viewModel.pageDidSettle(.post("post-060")))
+        await waitForArrival(at: gate, before: loading)
+        XCTAssertNil(viewModel.handleUserBlocked("user-z"), "まだ並びに無いので、抜くものは無い")
+        gate.open()
+        await loading.value
+
+        XCTAssertEqual(
+            viewModel.pages,
+            postPages(postIDs(1 ... 11) + ["post-130", "post-140"] + postIDs(16 ... 20))
+        )
+    }
+
+    // MARK: - 全部抜けたとき（2.2）
+
+    /// 1 巡し終わっていて投稿が全部抜けたら empty（.finished も外す）。読まない
+    func testHandleUserBlocked_全部抜けて1巡済みならempty() async {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 2),
+            authorByID: ["post-010": "user-x", "post-020": "user-x"]
+        )
+        let (viewModel, _) = makeViewModel(fake, startIDs: ["post-999"], pageSize: 3)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        XCTAssertEqual(viewModel.pages.last, .finished, "前提")
+
+        XCTAssertNil(viewModel.handleUserBlocked("user-x"))
+
+        XCTAssertEqual(phaseName(viewModel.phase), "empty")
+        XCTAssertTrue(viewModel.pages.isEmpty)
+        XCTAssertNil(viewModel.currentPage)
+        XCTAssertEqual(fake.calls.count, 2)
+    }
+
+    /// 続きがあって投稿が全部抜けたら、loading に戻して読み、読めた投稿を最初から並べ直す
+    func testHandleUserBlocked_全部抜けて続きがあればloadingに戻して読む() async throws {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 6),
+            authorByID: ["post-010": "user-x", "post-020": "user-x"]
+        )
+        let (viewModel, _) = makeViewModel(fake, pageSize: 2)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        XCTAssertEqual(viewModel.pages, postPages(["post-010", "post-020"]), "前提")
+
+        let loading = try XCTUnwrap(viewModel.handleUserBlocked("user-x"))
+        XCTAssertEqual(phaseName(viewModel.phase), "loading")
+        XCTAssertTrue(viewModel.pages.isEmpty)
+        XCTAssertNil(viewModel.currentPage)
+        XCTAssertFalse(viewModel.isLoadingMore, "投稿 0 枚からの読み込みは、最初の読み込みと同じ見せ方")
+        await loading.value
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(["post-030", "post-040"]))
+        XCTAssertEqual(viewModel.currentPage, .post("post-030"))
+        XCTAssertEqual(fake.calls.count, 2)
+    }
+
+    /// 全部抜けた後の読み込みが失敗したら failed で、retry で直る
+    func testHandleUserBlocked_全部抜けた後の読み込みが失敗したらfailedでretryで直る() async throws {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 6),
+            authorByID: ["post-010": "user-x", "post-020": "user-x"]
+        )
+        fake.failingCallIndexes = [1]
+        let (viewModel, _) = makeViewModel(fake, pageSize: 2)
+        await viewModel.loadIfNeeded(viewerId: nil)
+
+        let loading = try XCTUnwrap(viewModel.handleUserBlocked("user-x"))
+        await loading.value
+
+        guard case let .failed(error) = viewModel.phase else {
+            return XCTFail("failed になるはず: \(phaseName(viewModel.phase))")
+        }
+        XCTAssertEqual(error as? SkyGazeFeedTestError, .injected)
+        XCTAssertTrue(viewModel.pages.isEmpty)
+
+        await viewModel.retry()
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(["post-030", "post-040"]))
+        XCTAssertEqual(fake.calls[2], fake.calls[1], "失敗したページから読み直す")
+    }
+
+    /// 末尾が .loadFailed で投稿が全部抜けたら、投稿 0 枚の ready にせず、元のエラーで failed。自動では読まず、retry で続きから
+    func testHandleUserBlocked_全部抜けて末尾がloadFailedなら元のエラーでfailed() async {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 6),
+            authorByID: ["post-010": "user-x", "post-020": "user-x"]
+        )
+        fake.failingCallIndexes = [1]
+        let (viewModel, _) = makeViewModel(fake, pageSize: 2)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        await settleAndWait(viewModel, .post("post-020"))
+        XCTAssertEqual(viewModel.pages, postPages(["post-010", "post-020"]) + [.loadFailed], "前提")
+
+        XCTAssertNil(viewModel.handleUserBlocked("user-x"), "自動では読まない")
+
+        guard case let .failed(error) = viewModel.phase else {
+            return XCTFail("failed になるはず: \(phaseName(viewModel.phase))")
+        }
+        XCTAssertEqual(error as? SkyGazeFeedTestError, .injected, "続きの失敗の元のエラー")
+        XCTAssertTrue(viewModel.pages.isEmpty)
+        XCTAssertNil(viewModel.currentPage)
+        XCTAssertEqual(fake.calls.count, 2)
+
+        await viewModel.retry()
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(["post-030", "post-040"]))
+        XCTAssertEqual(fake.calls[2], fake.calls[1], "失敗したページから読み直す")
+    }
+
+    /// 続きの失敗がやり直しで直った後に投稿が全部抜けたら、前の失敗で failed にせず、loading に戻して読む
+    func testHandleUserBlocked_やり直しで直った後に全部抜けたら前の失敗でfailedにしない() async throws {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 6),
+            authorByID: ["post-010": "user-x", "post-020": "user-x", "post-030": "user-x", "post-040": "user-x"]
+        )
+        fake.failingCallIndexes = [1]
+        let (viewModel, _) = makeViewModel(fake, pageSize: 2)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        await settleAndWait(viewModel, .post("post-020"))
+        await viewModel.retryLoadMore()
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 4)), "前提: .loadFailed は外れた")
+
+        let loading = try XCTUnwrap(viewModel.handleUserBlocked("user-x"), "続きがあるので読む")
+        XCTAssertEqual(phaseName(viewModel.phase), "loading")
+        await loading.value
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(["post-050", "post-060"]))
+        XCTAssertEqual(fake.calls.count, 4)
+    }
+
+    /// 続きの失敗の後に新しい順番へ替えてから投稿が全部抜けても、前の順番の失敗で failed にしない
+    func testHandleUserBlocked_新しい順番の後に全部抜けたら前の順番の失敗でfailedにしない() async throws {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 6),
+            authorByID: ["post-010": "user-x", "post-020": "user-x"]
+        )
+        fake.failingCallIndexes = [1]
+        let (viewModel, _) = makeViewModel(fake, startIDs: ["post-000", "post-000"], pageSize: 2)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        await settleAndWait(viewModel, .post("post-020"))
+        XCTAssertEqual(viewModel.pages.last, .loadFailed, "前提: 前の順番で続きが失敗した")
+        await viewModel.startNewRound()
+        XCTAssertEqual(viewModel.pages, postPages(["post-010", "post-020"]), "前提: 新しい順番の最初のまとまり")
+
+        let loading = try XCTUnwrap(viewModel.handleUserBlocked("user-x"), "続きがあるので読む")
+        XCTAssertEqual(phaseName(viewModel.phase), "loading")
+        await loading.value
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(["post-030", "post-040"]))
+    }
+
+    /// 読み込み中に投稿が全部抜けたら、loading に戻して重ねずに待ち、戻ってきた投稿を最初から並べ直す
+    func testHandleUserBlocked_読み込み中に全部抜けたらloadingに戻して結果に任せる() async throws {
+        let fake = SkyGazeFakeFirestoreService(
+            ids: postIDs(1 ... 6),
+            authorByID: ["post-010": "user-x", "post-020": "user-x"]
+        )
+        let gate = SkyGazeCallGate()
+        fake.gatesByCallIndex[1] = gate
+        let (viewModel, _) = makeViewModel(fake, pageSize: 2)
+        await viewModel.loadIfNeeded(viewerId: nil)
+
+        let loading = try XCTUnwrap(viewModel.pageDidSettle(.post("post-020")))
+        await waitForArrival(at: gate, before: loading)
+        XCTAssertTrue(viewModel.isLoadingMore, "前提: 読み足しの途中")
+
+        XCTAssertNil(viewModel.handleUserBlocked("user-x"), "読み込み中なので、新しく始めない")
+        XCTAssertEqual(phaseName(viewModel.phase), "loading")
+        XCTAssertTrue(viewModel.pages.isEmpty)
+        XCTAssertNil(viewModel.currentPage)
+        XCTAssertFalse(viewModel.isLoadingMore, "投稿 0 枚からの読み込みは、最初の読み込みと同じ見せ方")
+
+        gate.open()
+        await loading.value
+
+        XCTAssertEqual(phaseName(viewModel.phase), "ready")
+        XCTAssertEqual(viewModel.pages, postPages(["post-030", "post-040"]))
+        XCTAssertEqual(viewModel.currentPage, .post("post-030"))
+        XCTAssertEqual(fake.calls.count, 2)
+    }
+
+    // MARK: - 抜いた後の読み足し（2.2）
+
+    /// 抜いた後、今のページの後ろに進めるページが無く、続きがあるなら読み足す
+    func testHandleUserBlocked_抜けて後ろが無くなったら読み足す() async throws {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 6), authorByID: ["post-020": "user-x"])
+        let (viewModel, _) = makeViewModel(fake, pageSize: 2)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        XCTAssertEqual(viewModel.currentPage, .post("post-010"), "前提: 後ろに post-020 の 1 枚")
+
+        let loading = try XCTUnwrap(viewModel.handleUserBlocked("user-x"))
+        XCTAssertEqual(viewModel.pages, [.post("post-010")])
+        XCTAssertTrue(viewModel.isLoadingMore)
+        await loading.value
+
+        XCTAssertEqual(viewModel.pages, postPages(["post-010", "post-030", "post-040"]))
+        XCTAssertEqual(viewModel.currentPage, .post("post-010"))
+        XCTAssertEqual(fake.calls.count, 2)
+    }
+
+    /// 末尾が .loadFailed なら、抜いて今のページがそこへ移っても、自動では読まない
+    func testHandleUserBlocked_末尾がloadFailedなら抜けても自動では読まない() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 6), authorByID: ["post-020": "user-x"])
+        fake.failingCallIndexes = [1]
+        let (viewModel, _) = makeViewModel(fake, pageSize: 2)
+        await viewModel.loadIfNeeded(viewerId: nil)
+        await settleAndWait(viewModel, .post("post-020"))
+        XCTAssertEqual(viewModel.pages, postPages(["post-010", "post-020"]) + [.loadFailed], "前提")
+
+        XCTAssertNil(viewModel.handleUserBlocked("user-x"))
+
+        XCTAssertEqual(viewModel.pages, [.post("post-010"), .loadFailed])
+        XCTAssertEqual(viewModel.currentPage, .loadFailed, "次に残るページ（.loadFailed）へ")
+        XCTAssertEqual(fake.calls.count, 2)
+    }
+
+    // MARK: - 詳細画面を閉じた後の読み直し（2.2）
+
+    /// 読めて公開のままなら、投稿を差し替える（並びと位置は変えない）
+    func testRefreshPost_読めて公開のままなら差し替える() async {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh()
+        fake.fetchPostResults["post-050"] = .success(makePost(id: "post-050", caption: "新しいひとこと"))
+
+        await viewModel.refreshPost(id: "post-050")
+
+        XCTAssertEqual(viewModel.post(for: .post("post-050"))?.caption, "新しいひとこと")
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 10)))
+        XCTAssertEqual(viewModel.currentPage, .post("post-030"))
+        XCTAssertEqual(fake.fetchPostRequests, ["post-050"], "読むのは 1 回")
+    }
+
+    /// 消えた投稿（見つからない）は抜く。今のページなら次へ移る
+    func testRefreshPost_見つからなければ抜いて次へ移る() async {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh()
+        fake.fetchPostResults["post-030"] = .failure(FirestoreServiceError.notFound)
+
+        await viewModel.refreshPost(id: "post-030")
+
+        XCTAssertFalse(viewModel.pages.contains(.post("post-030")))
+        XCTAssertEqual(viewModel.currentPage, .post("post-040"))
+        XCTAssertNil(viewModel.post(for: .post("post-030")))
+    }
+
+    /// 読めない（権限がない）で返っても抜く（判断は PostAvailability に任せる）
+    func testRefreshPost_権限がないで返っても抜く() async {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh()
+        let denied = NSError(domain: FirestoreErrorDomain, code: FirestoreErrorCode.permissionDenied.rawValue)
+        fake.fetchPostResults["post-050"] = .failure(FirestoreServiceError.fetchFailed(denied))
+
+        await viewModel.refreshPost(id: "post-050")
+
+        XCTAssertFalse(viewModel.pages.contains(.post("post-050")))
+        XCTAssertEqual(viewModel.currentPage, .post("post-030"), "今のページではないので位置はそのまま")
+    }
+
+    /// 公開でなくなっていたら抜く
+    func testRefreshPost_公開でなくなっていたら抜く() async {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh()
+        fake.fetchPostResults["post-050"] = .success(makePost(id: "post-050", visibility: .followers))
+
+        await viewModel.refreshPost(id: "post-050")
+
+        XCTAssertFalse(viewModel.pages.contains(.post("post-050")))
+        XCTAssertNil(viewModel.post(for: .post("post-050")))
+    }
+
+    /// 読めて公開のままでも、ブロックした人の投稿（canShow が false）なら抜く
+    func testRefreshPost_ブロックした人の投稿なら抜く() async {
+        // 一覧の user-x は、最初に並べた投稿（user-sky のもの）には関係しない。読み直した中身が user-x のものだった
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh(blockedUserIds: ["user-x"])
+        XCTAssertTrue(viewModel.pages.contains(.post("post-050")), "前提")
+        fake.fetchPostResults["post-050"] = .success(makePost(id: "post-050", userId: "user-x"))
+
+        await viewModel.refreshPost(id: "post-050")
+
+        XCTAssertFalse(viewModel.pages.contains(.post("post-050")))
+        XCTAssertNil(viewModel.post(for: .post("post-050")))
+        XCTAssertEqual(viewModel.currentPage, .post("post-030"))
+    }
+
+    /// 頼んだ ID と違う投稿が返ったら、壊れた投稿として抜く（差し替えない）
+    func testRefreshPost_頼んだIDと違う投稿が返ったら抜く() async {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh()
+        fake.fetchPostResults["post-050"] = .success(makePost(id: "post-other", caption: "別の投稿"))
+
+        await viewModel.refreshPost(id: "post-050")
+
+        XCTAssertFalse(viewModel.pages.contains(.post("post-050")))
+        XCTAssertNil(viewModel.post(for: .post("post-050")), "差し替えない")
+        XCTAssertFalse(viewModel.pages.contains(.post("post-other")))
+        XCTAssertEqual(viewModel.currentPage, .post("post-030"))
+    }
+
+    /// 待っている間に読み足しが走っても（順番は同じ）、差し替えは反映される
+    func testRefreshPost_待つ間に読み足しが走っても差し替えは反映される() async throws {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh()
+        fake.fetchPostResults["post-050"] = .success(makePost(id: "post-050", caption: "新しいひとこと"))
+        let gate = SkyGazeCallGate()
+        fake.fetchPostGatesByCallIndex[0] = gate
+
+        let refreshing = Task { await viewModel.refreshPost(id: "post-050") }
+        await waitForArrival(at: gate, before: refreshing)
+        // 待っている間に読み足しが始まって終わる（読み込みの世代は進むが、順番は同じ）
+        let loading = try XCTUnwrap(viewModel.pageDidSettle(.post("post-060")))
+        await loading.value
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 20)), "前提: 読み足しが済んだ")
+        gate.open()
+        await refreshing.value
+
+        XCTAssertEqual(viewModel.post(for: .post("post-050"))?.caption, "新しいひとこと")
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 20)))
+    }
+
+    /// 電波などの失敗では、抜かずに残す（前の中身のまま）
+    func testRefreshPost_電波の失敗では抜かずに残す() async {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh()
+        let offline = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        fake.fetchPostResults["post-050"] = .failure(FirestoreServiceError.fetchFailed(offline))
+
+        await viewModel.refreshPost(id: "post-050")
+
+        XCTAssertEqual(viewModel.pages, postPages(postIDs(1 ... 10)))
+        XCTAssertEqual(viewModel.post(for: .post("post-050"))?.id, "post-050")
+        XCTAssertEqual(fake.fetchPostRequests, ["post-050"])
+    }
+
+    /// 並びに無い ID なら通信しない
+    func testRefreshPost_並びに無いIDなら通信しない() async {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh()
+
+        await viewModel.refreshPost(id: "post-999")
+
+        XCTAssertTrue(fake.fetchPostRequests.isEmpty)
+    }
+
+    /// 待っている間に抜けた投稿は、読めて戻ってきても足し直さない
+    func testRefreshPost_待つ間に抜けた投稿は足し直さない() async {
+        let (viewModel, fake) = await makeLoadedViewModelForRefresh(authorByID: ["post-050": "user-x"])
+        fake.fetchPostResults["post-050"] = .success(makePost(id: "post-050", caption: "新しいひとこと"))
+        let gate = SkyGazeCallGate()
+        fake.fetchPostGatesByCallIndex[0] = gate
+
+        let refreshing = Task { await viewModel.refreshPost(id: "post-050") }
+        await waitForArrival(at: gate, before: refreshing)
+        viewModel.handleUserBlocked("user-x")
+        XCTAssertFalse(viewModel.pages.contains(.post("post-050")), "前提: 待つ間に抜けた")
+        gate.open()
+        await refreshing.value
+
+        XCTAssertFalse(viewModel.pages.contains(.post("post-050")))
+        XCTAssertNil(viewModel.post(for: .post("post-050")), "中身も足し直さない")
+    }
+
+    /// 待っている間に新しい順番に替わったら、結果を捨てる（新しい順番に同じ投稿があっても抜かない）
+    func testRefreshPost_新しい順番に替わっていたら結果を捨てる() async {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25))
+        let (viewModel, _) = makeViewModel(fake, startIDs: ["post-000", "post-045"], pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+        fake.fetchPostResults["post-050"] = .failure(FirestoreServiceError.notFound)
+        let gate = SkyGazeCallGate()
+        fake.fetchPostGatesByCallIndex[0] = gate
+
+        let refreshing = Task { await viewModel.refreshPost(id: "post-050") }
+        await waitForArrival(at: gate, before: refreshing)
+        await viewModel.startNewRound()
+        XCTAssertEqual(viewModel.currentPage, .post("post-050"), "前提: 新しい順番にも同じ投稿がある")
+        gate.open()
+        await refreshing.value
+
+        XCTAssertTrue(viewModel.pages.contains(.post("post-050")), "古い順番での読み直しの結果で抜かない")
+        XCTAssertEqual(viewModel.currentPage, .post("post-050"))
+    }
+
     // MARK: - Helpers
 
     /// 見本の投稿 ID を作る（SkyGazeFeedTests と同じ作り方。`n` → "post-<n×10 の 3 桁>"）
@@ -531,15 +1152,50 @@ final class SkyGazeViewModelTests: XCTestCase {
     ///   - fake: 偽物の Firestore（新しい順番でも同じ偽物を使う）
     ///   - startIDs: 順番を作るたびに先頭から 1 つずつ使う始まりの位置（最後の 1 つは使い回す）
     ///   - pageSize: 1 ページの件数
+    ///   - center: `.userBlocked` を購読する通知センター（既定はケースごとに新しく作る＝ほかの試験の知らせを受けない）
     /// - Returns: VM と、順番を作った記録
     private func makeViewModel(
         _ fake: SkyGazeFakeFirestoreService,
         startIDs: [String] = ["post-000"],
-        pageSize: Int
+        pageSize: Int,
+        center: NotificationCenter = NotificationCenter()
     ) -> (viewModel: SkyGazeViewModel, maker: SkyGazeFeedMaker) {
         let maker = SkyGazeFeedMaker(startIDs: startIDs, pageSize: pageSize)
-        let viewModel = SkyGazeViewModel(firestoreService: fake, makeFeed: { maker.make($0) })
+        let viewModel = SkyGazeViewModel(
+            firestoreService: fake,
+            notificationCenter: center,
+            makeFeed: { maker.make($0) }
+        )
         return (viewModel, maker)
+    }
+
+    /// 読み直しの試験の出発点: ログイン中に最初のまとまり（post-010 〜 post-100）を読み、post-030 で止まっている
+    private func makeLoadedViewModelForRefresh(
+        authorByID: [String: String] = [:],
+        blockedUserIds: [String] = []
+    ) async -> (viewModel: SkyGazeViewModel, fake: SkyGazeFakeFirestoreService) {
+        let fake = SkyGazeFakeFirestoreService(ids: postIDs(1 ... 25), authorByID: authorByID)
+        fake.blockedUserIdsResult = blockedUserIds
+        let (viewModel, _) = makeViewModel(fake, pageSize: 10)
+        await viewModel.loadIfNeeded(viewerId: "user-viewer")
+        XCTAssertNil(viewModel.pageDidSettle(.post("post-030")), "前提: 後ろに 7 枚あるので読み足さない")
+        return (viewModel, fake)
+    }
+
+    /// 読み直し（fetchPost）で返す投稿を作る（偽物が並べる投稿と同じ中身。違いは引数で渡す）
+    private func makePost(
+        id: String,
+        userId: String = "user-sky",
+        caption: String? = nil,
+        visibility: Visibility = .public
+    ) -> Post {
+        Post(
+            id: id,
+            userId: userId,
+            images: [ImageInfo(url: "https://example.com/image.jpg", width: 1024, height: 768, order: 0)],
+            caption: caption,
+            visibility: visibility
+        )
     }
 
     /// ページを止める。読み足しが始まったら、終わるまで待つ
