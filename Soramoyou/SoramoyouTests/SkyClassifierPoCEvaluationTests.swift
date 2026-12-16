@@ -890,6 +890,521 @@
                 SkyLabPoCEvaluator.lineRows(samples: lineSamples, plan: withoutCoverage, linePlan: Self.linePlan), []
             )
         }
+
+        // MARK: - E12 物も見る表（2 本の線で分かれなかった後の測り直し）
+
+        // MARK: 見る物の語（結果を見る前に固定した・2026-12-17 に利用者が承認）
+
+        private static let expectedObjectTokens: [Set<String>] = [
+            ["people"],
+            ["vehicle", "conveyance"],
+            ["animal", "food"],
+            ["building"],
+            ["structure"],
+            ["plant", "vegetation"],
+            ["land", "road", "street"],
+            ["people", "vehicle", "conveyance", "animal", "food", "building"],
+        ]
+
+        func testObjectGroupsUseTheFixedWords() {
+            XCTAssertEqual(
+                SkyLabPoCObjectGroup.allCases,
+                [.people, .vehicle, .animalFood, .building, .structure, .plant, .ground, .together]
+            )
+            XCTAssertEqual(SkyLabPoCObjectGroup.allCases.map(\.exactTokens), Self.expectedObjectTokens)
+            XCTAssertEqual(SkyLabPoCObjectGroup.allTokens.count, 12)
+        }
+
+        private func assertObjectWordsMatchWholeWords(
+            _ matches: (SkyLabPoCObjectGroup, String) -> Bool, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertTrue(matches(.vehicle, "vehicle_toy"), file: file, line: line)
+            XCTAssertTrue(matches(.ground, "street_sign"), file: file, line: line)
+            XCTAssertTrue(matches(.plant, "decorative_plant"), file: file, line: line)
+            // 語の一部だけの当たりは取らない（island は land でなく、streetcar は street でない）
+            XCTAssertFalse(matches(.ground, "island"), file: file, line: line)
+            XCTAssertFalse(matches(.ground, "streetcar"), file: file, line: line)
+        }
+
+        func testObjectGroupsMatchWholeWordsOnly() {
+            assertObjectWordsMatchWholeWords { $0.matcher.matches($1) }
+        }
+
+        /// 陽性対照：部分一致で当てる作りでは、island まで地面に数えて失敗する
+        func testObjectGroupsPositiveControlSubstringMatchFails() {
+            let words: [SkyLabPoCObjectGroup: [String]] = [
+                .vehicle: ["vehicle", "conveyance"], .ground: ["land", "road", "street"], .plant: ["plant", "vegetation"],
+            ]
+            XCTExpectFailure("部分一致の作りでは、語の確かめが失敗するはず") {
+                assertObjectWordsMatchWholeWords { group, identifier in
+                    (words[group] ?? []).contains { identifier.contains($0) }
+                }
+            }
+        }
+
+        // MARK: 手で数えた見本
+
+        /// 物も見る表の見本の種類。revision 2 の行を、組＝人・物の線 0.7・面積の上限 0.6
+        /// （屋内・書類 0.3・保留 0.10・面積 0.05 は固定）で数える。条件を 1 つ壊すと行き先が変わるように作ってある
+        private enum ObjectKind {
+            /// 面積 0.9・人 0.9 → 空（広いので残す。上限を見ないと保留になる）
+            case wideObject
+            /// 面積ちょうど 0.6・人 0.9 → 空（上限を `<=` で比べると保留になる）
+            case atLimit
+            /// 面積 0.2・物なし → 空（物を見ずに面積だけで分けると保留になる）
+            case narrowNoObject
+            /// 面積 0.2・人 0.9 → 保留
+            case narrowObject
+            /// 面積 0.2・人ちょうど 0.7 → 保留（`>` や Float に丸めない比べ方では空になる）
+            case objectAtLine
+            /// 面積 0.2・人 0.3 → 空（線に届かない）
+            case narrowWeakObject
+            /// 面積 0.2・乗り物 0.9 → 人の組では空・乗り物とまとめの組では保留
+            case otherGroup
+            /// 面積 0.2・revision 1 だけ人 0.9 → revision 2 では空（別の revision を見ると保留になる）
+            case revisionDiffers
+            /// 面積 0.01・人 0.9 → 物を見る前から保留
+            case shippedHold
+            /// 面積 0.2・空のラベル 0.05・人 0.9 → 残り（物を先に見ると保留になる）
+            case restWithObject
+            /// 面積 0.2・屋内ちょうど 0.3・人 0.9 → 屋内・書類（物を先に見ると保留になる）
+            case excludedWithObject
+            /// 面積が測れなかった（比べる集合の外）・人 0.9
+            case notComparable
+        }
+
+        private func objectSample(_ truth: SkyLabTruth, _ kind: ObjectKind, alsoInMain: Bool = false) -> SkyLabPoCSample {
+            let skyAndPeople: [String: Float] = ["blue_sky": 0.9, "people": 0.9]
+            let (revision1, revision2, coverage): ([String: Float], [String: Float], Double?) = switch kind {
+            case .wideObject: (skyAndPeople, skyAndPeople, 0.9)
+            case .atLimit: (skyAndPeople, skyAndPeople, 0.6)
+            case .narrowNoObject: (["blue_sky": 0.9], ["blue_sky": 0.9], 0.2)
+            case .narrowObject: (skyAndPeople, skyAndPeople, 0.2)
+            case .objectAtLine: (["blue_sky": 0.9, "people": 0.7], ["blue_sky": 0.9, "people": 0.7], 0.2)
+            case .narrowWeakObject: (["blue_sky": 0.9, "people": 0.3], ["blue_sky": 0.9, "people": 0.3], 0.2)
+            case .otherGroup: (["blue_sky": 0.9, "vehicle": 0.9], ["blue_sky": 0.9, "vehicle": 0.9], 0.2)
+            case .revisionDiffers: (skyAndPeople, ["blue_sky": 0.9], 0.2)
+            case .shippedHold: (skyAndPeople, skyAndPeople, 0.01)
+            case .restWithObject: (["sky": 0.05, "people": 0.9], ["sky": 0.05, "people": 0.9], 0.2)
+            case .excludedWithObject:
+                (["indoor": 0.3, "sky": 0.9, "people": 0.9], ["indoor": 0.3, "sky": 0.9, "people": 0.9], 0.2)
+            case .notComparable: (skyAndPeople, skyAndPeople, nil)
+            }
+            return SkyLabPoCSample(
+                truth: truth, size: Self.size, visionLabels: [1: revision1, 2: revision2], skyCoverage: coverage,
+                alsoInMain: alsoInMain
+            )
+        }
+
+        /// 主体 5 枚：空 4・保留 1 ／ 一部だけ 7 枚：空 3・保留 4 ／ 主体にもいる一部 3 枚（数えない）／
+        /// 空でない 7 枚：屋内・書類 2・空 1・保留 1・残り 3 と、比べる集合の外の 1 枚
+        private var objectSamples: [SkyLabPoCSample] {
+            [
+                objectSample(.skyMain, .wideObject), objectSample(.skyMain, .wideObject),
+                objectSample(.skyMain, .narrowNoObject), objectSample(.skyMain, .atLimit),
+                objectSample(.skyMain, .narrowObject),
+                objectSample(.skyPartial, .narrowObject), objectSample(.skyPartial, .narrowObject),
+                objectSample(.skyPartial, .objectAtLine), objectSample(.skyPartial, .narrowWeakObject),
+                objectSample(.skyPartial, .otherGroup), objectSample(.skyPartial, .revisionDiffers),
+                objectSample(.skyPartial, .shippedHold),
+                objectSample(.skyPartial, .narrowNoObject, alsoInMain: true),
+                objectSample(.skyPartial, .wideObject, alsoInMain: true),
+                objectSample(.skyPartial, .wideObject, alsoInMain: true),
+                objectSample(.noSky, .excludedWithObject), objectSample(.noSky, .excludedWithObject),
+                objectSample(.noSky, .restWithObject), objectSample(.noSky, .restWithObject),
+                objectSample(.noSky, .restWithObject),
+                objectSample(.noSky, .narrowObject), objectSample(.noSky, .atLimit),
+                objectSample(.noSky, .notComparable),
+            ]
+        }
+
+        private static let objectPlan = SkyLabPoCObjectPlan(
+            exclusionThreshold: 0.3, holdThreshold: 0.10, coverageThreshold: 0.05,
+            groups: [.people, .vehicle, .together], objectThresholds: [0.7], coverageLimits: [0.6]
+        )
+
+        /// 手の計算：revision 2・組＝人 の、区分ごとの [屋内・書類, 空, 保留, 残り]
+        private static let expectedObjectPeople: [[Int]] = [[0, 4, 1, 0], [0, 3, 4, 0], [2, 1, 1, 3]]
+        /// 手の計算：組＝乗り物 では、乗り物の 1 枚（一部）だけが保留へ回る
+        private static let expectedObjectVehicle: [[Int]] = [[0, 5, 0, 0], [0, 5, 2, 0], [2, 2, 0, 3]]
+        /// 手の計算：まとめ では、人の分と乗り物の分の両方が保留へ回る
+        private static let expectedObjectTogether: [[Int]] = [[0, 4, 1, 0], [0, 2, 5, 0], [2, 1, 1, 3]]
+        /// 手の計算：物を見ないとき（今の出荷版の規則）
+        private static let expectedObjectShipped: [[Int]] = [[0, 5, 0, 0], [0, 6, 1, 0], [2, 2, 0, 3]]
+
+        private func assertObjectPeople(
+            _ counts: [SkyLabPoCHoldCounts], comparable: Int, alsoInMain: Int,
+            file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(counts.map(\.truth), SkyLabTruth.allCases, file: file, line: line)
+            XCTAssertEqual(holdTable(counts), Self.expectedObjectPeople, file: file, line: line)
+            XCTAssertEqual(comparable, 22, file: file, line: line)
+            XCTAssertEqual(alsoInMain, 3, file: file, line: line)
+        }
+
+        private func objectTable(
+            _ samples: [SkyLabPoCSample], revision: Int,
+            plan objectPlan: SkyLabPoCObjectPlan = SkyClassifierPoCEvaluationTests.objectPlan
+        ) throws -> SkyLabPoCObjectTable {
+            let tables = SkyLabPoCEvaluator.objectTables(
+                samples: samples, plan: holdEvaluationPlan(), objectPlan: objectPlan
+            )
+            return try XCTUnwrap(tables.first { $0.visionRevision == revision })
+        }
+
+        private func objectCounts(_ table: SkyLabPoCObjectTable, _ group: SkyLabPoCObjectGroup) throws -> [SkyLabPoCHoldCounts] {
+            try XCTUnwrap(table.rows.first { $0.group == group }).counts
+        }
+
+        private func brokenObjectPeople(
+            _ kind: BrokenObject.Kind
+        ) -> (counts: [SkyLabPoCHoldCounts], comparable: Int, alsoInMain: Int) {
+            BrokenObject.counts(
+                objectSamples, size: Self.size, revision: 2, objectThreshold: 0.7, coverageLimit: 0.6,
+                plan: holdEvaluationPlan(), objectPlan: Self.objectPlan, kind
+            )
+        }
+
+        func testObjectTableMatchesHandCalculation() throws {
+            let revision2 = try objectTable(objectSamples, revision: 2)
+            try assertObjectPeople(
+                objectCounts(revision2, .people), comparable: revision2.comparableCount,
+                alsoInMain: revision2.alsoInMainCount
+            )
+            XCTAssertEqual(try holdTable(objectCounts(revision2, .vehicle)), Self.expectedObjectVehicle)
+            XCTAssertEqual(try holdTable(objectCounts(revision2, .together)), Self.expectedObjectTogether)
+            XCTAssertEqual(holdTable(revision2.shippedCounts), Self.expectedObjectShipped)
+            XCTAssertEqual(
+                [revision2.exclusionThreshold, revision2.holdThreshold, revision2.coverageThreshold], [0.3, 0.10, 0.05]
+            )
+            // revision 1 では、版ちがいの 1 枚（一部）も人で保留へ回る
+            let revision1 = try objectTable(objectSamples, revision: 1)
+            XCTAssertEqual(try holdTable(objectCounts(revision1, .people)), [[0, 4, 1, 0], [0, 2, 5, 0], [2, 1, 1, 3]])
+        }
+
+        /// 壊さない写しは手の計算に合う（写しが古いと、下の陽性対照がどれも赤になって意味が無くなるため）
+        func testBrokenObjectWithoutBreakMatchesHandCalculation() {
+            let unbroken = brokenObjectPeople(.none)
+            assertObjectPeople(unbroken.counts, comparable: unbroken.comparable, alsoInMain: unbroken.alsoInMain)
+        }
+
+        /// 陽性対照：条件を 1 つずつ壊した作りでは、どれも手の計算と合わない
+        func testObjectPositiveControlsEachBreakFails() {
+            for kind in BrokenObject.Kind.allCases where kind != .none {
+                let broken = brokenObjectPeople(kind)
+                XCTExpectFailure("壊した作り（\(kind)）では手の計算と合わないはず") {
+                    assertObjectPeople(broken.counts, comparable: broken.comparable, alsoInMain: broken.alsoInMain)
+                }
+            }
+        }
+
+        /// 比べた枚数 ＝ 3 区分の合計 ＋ 主体にもいるので数えなかった枚数（画面の数を検算する元）
+        func testObjectTableTotalsAddUpToComparableCount() throws {
+            let table = try objectTable(objectSamples, revision: 2)
+            let counted = table.shippedCounts.reduce(0) { $0 + $1.excluded + $1.sky + $1.held + $1.rest }
+            XCTAssertEqual(counted, 19)
+            XCTAssertEqual(counted + table.alsoInMainCount, table.comparableCount)
+        }
+
+        // MARK: 出荷版の規則との突き合わせ
+
+        /// 物の点数を付けた 1 枚ずつの振り分けと、出荷版の規則の区分が食い違う組の名前を返す
+        /// （屋内 4 通り × 面積 5 通り × 空のラベル 5 通り＝100 組。物の線 0.5・上限なし）。
+        /// shipped は、物を見ないときの数（shippedCounts）の食い違い
+        private func objectRuleDifferences(people: Float) -> (withObject: [String], shipped: [String], cases: Int) {
+            let classifier = SkyAlbumConfiguration.current.classifier
+            let policy = SkyCombinedVerdictPolicy(
+                mode: .combined(visionRevision: 2), thresholds: classifier.thresholds, rulesVersion: classifier.rulesVersion
+            )
+            let lines = classifier.thresholds
+            let plan = SkyLabPoCObjectPlan(
+                exclusionThreshold: lines.exclusion, holdThreshold: lines.hold, coverageThreshold: lines.coverage,
+                groups: [.people], objectThresholds: [0.5], coverageLimits: [nil]
+            )
+            let evaluationPlan = SkyLabPoCEvaluationPlan(
+                measuredVisionRevisions: [2], visionRevisionsWithSkyLabels: [2], combinedRevisions: [2],
+                measuresCoverage: true,
+                skyMatcher: SkyLabPoCConfiguration.default.skyMatcher,
+                exclusionMatcher: SkyLabPoCConfiguration.default.exclusionMatcher,
+                thresholds: [0.5], exclusionThresholds: [0.5]
+            )
+            func verdict(_ counts: [SkyLabPoCHoldCounts]?) -> SkyVerdict? {
+                let counts = counts?.first { $0.truth == .noSky }
+                return switch (counts?.excluded, counts?.sky, counts?.held, counts?.rest) {
+                case (1, 0, 0, 0), (0, 0, 0, 1): .nonSky
+                case (0, 1, 0, 0): .sky
+                case (0, 0, 1, 0): .hold
+                default: nil
+                }
+            }
+            var withObject: [String] = []
+            var shipped: [String] = []
+            var cases = 0
+            for indoor in [nil, 0.29, 0.3, 0.9] as [Float?] {
+                for coverage in [0.0, 0.0499, 0.05, 0.3, 0.9] {
+                    for sky in [nil, 0.05, 0.09, 0.1, 0.9] as [Float?] {
+                        cases += 1
+                        var labels: [String: Float] = ["people": people]
+                        if let indoor { labels["indoor"] = indoor }
+                        if let sky { labels["blue_sky"] = sky }
+                        let sample = SkyLabPoCSample(
+                            truth: .noSky, size: Self.size, visionLabels: [2: labels], skyCoverage: coverage
+                        )
+                        let table = SkyLabPoCEvaluator.objectTables(
+                            samples: [sample], plan: evaluationPlan, objectPlan: plan
+                        ).first
+                        let expected = policy.classify(
+                            SkySignals(labelConfidences: labels, skyCoverage: coverage, maskConfidence: nil)
+                        ).verdict
+                        let name = "屋内\(indoor.map { "\($0)" } ?? "なし")・面積\(coverage)・空\(sky.map { "\($0)" } ?? "なし")"
+                        if verdict(table?.rows.first?.counts) != expected { withObject.append(name) }
+                        if verdict(table?.shippedCounts) != expected { shipped.append(name) }
+                    }
+                }
+            }
+            return (withObject, shipped, cases)
+        }
+
+        /// 物の線に届かない写真は、今の出荷版の規則と同じ区分になる
+        func testObjectTableBelowObjectLineAgreesWithShippedPolicy() {
+            let result = objectRuleDifferences(people: 0.4)
+            XCTAssertEqual(result.cases, 100)
+            XCTAssertEqual(result.withObject, [])
+            XCTAssertEqual(result.shipped, [])
+        }
+
+        /// 陽性対照：物の線に届く写真では、今の規則で「空」の 12 組だけが食い違う（保留へ回るため）。
+        /// 物を見ないときの数は、そのときも今の規則と同じ
+        func testObjectTableAgreementPositiveControlStrongObjectDiffers() {
+            let result = objectRuleDifferences(people: 0.9)
+            XCTAssertEqual(result.shipped, [])
+            // 屋内が線に届かない 2 通り × 面積が届く 3 通り × 空のラベルが届く 2 通り
+            XCTAssertEqual(result.withObject.count, 12)
+            XCTExpectFailure("物の線に届く写真では、今の規則と食い違うはず") {
+                XCTAssertEqual(result.withObject, [])
+            }
+        }
+
+        // MARK: 2 本の線の表との突き合わせ（実機の検算と同じ形）
+
+        /// 物の線 0.0 の行は、どの組でも、2 本の線の表の「面積の線＝上限・ラベルの線＝保留の線」と同じ数になる。
+        /// 上限なしなら空は 0
+        private func assertObjectLineMatchesLineTable(
+            _ objectThreshold: Double, file: StaticString = #filePath, line: UInt = #line
+        ) throws {
+            // 主体にもいる写真は、2 本の線の表では一部にも数えるので、比べる見本から外しておく
+            let samples = objectSamples.filter { !$0.alsoInMain }
+            let table = try objectTable(samples, revision: 2, plan: SkyLabPoCEvaluator.defaultObjectPlan)
+            let lineRows = SkyLabPoCEvaluator.lineRows(
+                samples: samples, plan: holdEvaluationPlan(), linePlan: SkyLabPoCEvaluator.defaultLinePlan
+            ).filter { $0.visionRevision == 2 && $0.skyLabelThreshold == 0.10 }
+            for group in SkyLabPoCObjectGroup.allCases {
+                for limit in [0.3, 0.4, 0.5, 0.6, 0.7] {
+                    let row = try XCTUnwrap(table.rows.first {
+                        $0.group == group && $0.objectThreshold == objectThreshold && $0.coverageLimit == limit
+                    })
+                    let lineRow = try XCTUnwrap(lineRows.first { $0.coverageThreshold == limit })
+                    XCTAssertEqual(row.counts, lineRow.counts, "\(group)・\(limit)", file: file, line: line)
+                }
+                let unlimited = try XCTUnwrap(table.rows.first {
+                    $0.group == group && $0.objectThreshold == objectThreshold && $0.coverageLimit == nil
+                })
+                XCTAssertEqual(unlimited.counts.map(\.sky), [0, 0, 0], "\(group)・上限なし", file: file, line: line)
+            }
+            let shippedRow = try XCTUnwrap(lineRows.first { $0.coverageThreshold == 0.05 })
+            XCTAssertEqual(table.shippedCounts, shippedRow.counts, file: file, line: line)
+        }
+
+        func testObjectLineZeroEqualsLineTableAtTheSameCoverage() throws {
+            try assertObjectLineMatchesLineTable(0.0)
+        }
+
+        /// 陽性対照：物の線 0.1 の行では、物の無い写真が空に残るので合わない
+        func testObjectLineZeroPositiveControlNextLineFails() throws {
+            XCTExpectFailure("物の線 0.1 の行では、2 本の線の表と合わないはず")
+            try assertObjectLineMatchesLineTable(0.1)
+        }
+
+        // MARK: 既存の行が変わらないこと
+
+        /// 物のラベルと「主体にもいる」の印があっても無くても、前からある 3 種類の行は同じ数
+        private func assertOlderRowsUnchanged(
+            _ changed: [SkyLabPoCSample], file: StaticString = #filePath, line: UInt = #line
+        ) {
+            let plain = objectSamples.map { sample in
+                SkyLabPoCSample(
+                    truth: sample.truth, size: sample.size,
+                    visionLabels: sample.visionLabels.mapValues { labels in
+                        labels.filter { !["people", "vehicle"].contains($0.key) }
+                    },
+                    skyCoverage: sample.skyCoverage
+                )
+            }
+            let plan = holdEvaluationPlan()
+            XCTAssertEqual(
+                SkyLabPoCEvaluator.rows(samples: changed, plan: plan),
+                SkyLabPoCEvaluator.rows(samples: plain, plan: plan), file: file, line: line
+            )
+            XCTAssertEqual(
+                SkyLabPoCEvaluator.holdRows(samples: changed, plan: plan, holdPlan: Self.holdPlan),
+                SkyLabPoCEvaluator.holdRows(samples: plain, plan: plan, holdPlan: Self.holdPlan), file: file, line: line
+            )
+            XCTAssertEqual(
+                SkyLabPoCEvaluator.lineRows(samples: changed, plan: plan, linePlan: Self.linePlan),
+                SkyLabPoCEvaluator.lineRows(samples: plain, plan: plan, linePlan: Self.linePlan), file: file, line: line
+            )
+        }
+
+        func testOlderRowsIgnoreObjectLabelsAndMainMark() {
+            assertOlderRowsUnchanged(objectSamples)
+        }
+
+        /// 陽性対照：主体にもいる写真を前からの行でも外す作りでは、数が変わって失敗する
+        func testOlderRowsPositiveControlDroppingMarkedSamplesFails() {
+            XCTExpectFailure("印の付いた写真を前からの行でも外す作りでは、数が変わるはず") {
+                assertOlderRowsUnchanged(objectSamples.filter { !$0.alsoInMain })
+            }
+        }
+
+        // MARK: 表の全体の決まり
+
+        /// 物の線を上げると空は増える（減らない）・面積の上限を上げると空は減る（増えない）。
+        /// 2 本の線の表とは向きが違うので、確かめも別に書く。どのマスでも、区分の合計・屋内と書類・残りは同じ
+        private func assertObjectInvariants(
+            _ rows: [SkyLabPoCObjectRow], file: StaticString = #filePath, line: UInt = #line
+        ) {
+            func limit(_ row: SkyLabPoCObjectRow) -> Double { row.coverageLimit ?? .infinity }
+            for group in SkyLabPoCObjectGroup.allCases {
+                let ofGroup = rows.filter { $0.group == group }
+                for (index, truth) in SkyLabTruth.allCases.enumerated() where !ofGroup.isEmpty {
+                    let counts = ofGroup.map { $0.counts[index] }
+                    XCTAssertEqual(
+                        Set(counts.map { $0.excluded + $0.sky + $0.held + $0.rest }), [[5, 7, 7][index]],
+                        "\(group)・\(truth) の合計", file: file, line: line
+                    )
+                    XCTAssertEqual(Set(counts.map(\.excluded)).count, 1, "\(group)・\(truth) の屋内・書類", file: file, line: line)
+                    XCTAssertEqual(Set(counts.map(\.rest)).count, 1, "\(group)・\(truth) の残り", file: file, line: line)
+                    let wrongWay = ofGroup.contains { lower in
+                        ofGroup.contains { upper in
+                            let higherObject = upper.objectThreshold >= lower.objectThreshold && limit(upper) == limit(lower)
+                            let higherLimit = limit(upper) >= limit(lower) && upper.objectThreshold == lower.objectThreshold
+                            return (higherObject && upper.counts[index].sky < lower.counts[index].sky)
+                                || (higherLimit && upper.counts[index].sky > lower.counts[index].sky)
+                        }
+                    }
+                    XCTAssertFalse(wrongWay, "\(group)・\(truth)：線や上限を動かした向きが逆", file: file, line: line)
+                }
+            }
+        }
+
+        func testDefaultObjectRowsKeepInvariants() throws {
+            let table = try objectTable(objectSamples, revision: 2, plan: SkyLabPoCEvaluator.defaultObjectPlan)
+            // 組 8 つ × 物の線 10 段 × 上限 6 つ
+            XCTAssertEqual(table.rows.count, 480)
+            assertObjectInvariants(table.rows)
+            // 全部のマスが同じ数だと、上の確かめは何も見ていないことになる
+            XCTAssertGreaterThan(Set(table.rows.filter { $0.group == .people }.map { $0.counts.map(\.sky) }).count, 1)
+            // まとめは、入っているどの組よりも空が多くならない
+            for row in table.rows where [.people, .vehicle, .animalFood, .building].contains(row.group) {
+                let together = try XCTUnwrap(table.rows.first {
+                    $0.group == .together && $0.objectThreshold == row.objectThreshold && $0.coverageLimit == row.coverageLimit
+                })
+                for (part, whole) in zip(row.counts, together.counts) {
+                    XCTAssertLessThanOrEqual(whole.sky, part.sky)
+                }
+            }
+        }
+
+        /// 陽性対照：広い写真の方を保留へ回す作りでは、上限を動かした向きが逆になって赤になる
+        func testObjectInvariantsPositiveControlReversedLimitFails() {
+            let steps = [0.3, 0.5, 0.7]
+            let broken: [SkyLabPoCObjectRow] = steps.flatMap { objectThreshold in
+                steps.map { limit in
+                    SkyLabPoCObjectRow(
+                        group: .people, objectThreshold: objectThreshold, coverageLimit: limit,
+                        counts: BrokenObject.counts(
+                            objectSamples, size: Self.size, revision: 2, objectThreshold: objectThreshold,
+                            coverageLimit: limit, plan: holdEvaluationPlan(), objectPlan: Self.objectPlan, .limitReversed
+                        ).counts
+                    )
+                }
+            }
+            XCTExpectFailure("広い写真を保留へ回す作りでは、向きの確かめが失敗するはず") {
+                assertObjectInvariants(broken)
+            }
+        }
+
+        // MARK: 既定の線と、行の並び
+
+        private func assertDefaultObjectPlan(
+            _ plan: SkyLabPoCObjectPlan, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(
+                [plan.exclusionThreshold, plan.holdThreshold, plan.coverageThreshold], [0.3, 0.10, 0.05],
+                file: file, line: line
+            )
+            XCTAssertEqual(plan.groups, SkyLabPoCObjectGroup.allCases, file: file, line: line)
+            XCTAssertEqual(
+                plan.objectThresholds, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], file: file, line: line
+            )
+            XCTAssertEqual(plan.coverageLimits, [0.3, 0.4, 0.5, 0.6, 0.7, nil], file: file, line: line)
+        }
+
+        func testDefaultObjectPlanUsesShippedLinesAndFixedSteps() {
+            assertDefaultObjectPlan(SkyLabPoCEvaluator.defaultObjectPlan)
+        }
+
+        /// 陽性対照：0.1 を掛けて作る作りでは、浮動小数の誤差で値が合わない
+        func testDefaultObjectPlanPositiveControlMultipliedByFractionFails() {
+            let broken = SkyLabPoCObjectPlan(
+                exclusionThreshold: 0.3, holdThreshold: 0.10, coverageThreshold: 0.05,
+                groups: SkyLabPoCObjectGroup.allCases,
+                objectThresholds: (0 ... 9).map { Double($0) * 0.1 }, coverageLimits: [0.3, 0.4, 0.5, 0.6, 0.7, nil]
+            )
+            XCTExpectFailure("0.1 を掛けて作ると誤差で一致しないはず") {
+                assertDefaultObjectPlan(broken)
+            }
+        }
+
+        private static let objectOrderPlan = SkyLabPoCObjectPlan(
+            exclusionThreshold: 0.3, holdThreshold: 0.10, coverageThreshold: 0.05,
+            groups: [.people, .ground], objectThresholds: [0.2, 0.5], coverageLimits: [0.4, nil]
+        )
+
+        func testObjectTablesAreOrderedBySizeRevisionGroupLineThenLimit() throws {
+            let other = SkyLabPoCImageSize(longSide: 768, acceptsDegraded: true)
+            let tables = SkyLabPoCEvaluator.objectTables(
+                samples: holdOrderSamples(otherSize: other), plan: holdEvaluationPlan(), objectPlan: Self.objectOrderPlan
+            )
+            XCTAssertEqual(tables.map(\.size), [Self.size, Self.size, other, other])
+            XCTAssertEqual(tables.map(\.visionRevision), [1, 2, 1, 2])
+            let rows = try XCTUnwrap(tables.first).rows
+            let expectedGroups: [SkyLabPoCObjectGroup] = [
+                .people, .people, .people, .people, .ground, .ground, .ground, .ground,
+            ]
+            XCTAssertEqual(rows.map(\.group), expectedGroups)
+            XCTAssertEqual(rows.prefix(4).map(\.objectThreshold), [0.2, 0.2, 0.5, 0.5])
+            XCTAssertEqual(rows.prefix(4).map(\.coverageLimit), [0.4, nil, 0.4, nil])
+        }
+
+        /// 陽性対照：大きさを 1 つに潰すと、表の数が合わない
+        func testObjectTablesPositiveControlMergingSizesFails() {
+            let tables = SkyLabPoCEvaluator.objectTables(
+                samples: holdOrderSamples(otherSize: Self.size), plan: holdEvaluationPlan(), objectPlan: Self.objectOrderPlan
+            )
+            XCTExpectFailure("大きさを潰す作りでは表が 4 つにならないはず") {
+                XCTAssertEqual(tables.count, 4)
+            }
+        }
+
+        /// 面積を測らない回では表を出さない（組み合わせの行が出る条件と同じ）
+        func testObjectTablesAreEmptyWithoutCoverage() {
+            let withoutCoverage = plan(measured: [1, 2], withSky: [1, 2], combined: [], coverage: false)
+            XCTAssertEqual(
+                SkyLabPoCEvaluator.objectTables(samples: objectSamples, plan: withoutCoverage, objectPlan: Self.objectPlan),
+                []
+            )
+        }
     }
 
     // MARK: - 壊した作り（このファイルの中だけ）
@@ -1107,6 +1622,90 @@
                 )
             }
             return (counts, set.count)
+        }
+    }
+
+    /// 壊した「物も見る表」の数え方（陽性対照用）。本体の振り分けを書き直し、1 か所ずつ壊したもの。
+    /// `.none` は壊さない写しで、写しが古くなっていないことの確かめに使う。
+    /// 語は本体の組から取らず、ここに直に書く（本体の語が抜けても、写しが一緒に抜けないように）
+    private enum BrokenObject {
+        enum Kind: CaseIterable {
+            case none
+            /// 物を見ない（面積だけで保留へ回す）
+            case dropObject
+            /// 面積の上限を見ない（空が広くても保留へ回す）
+            case dropLimit
+            /// 上限ちょうどの写真も保留へ回す
+            case limitInclusive
+            /// 空が広い写真の方を保留へ回す
+            case limitReversed
+            /// 物の線を `>` で比べる
+            case strictlyGreater
+            /// 物の線を Float に丸めない
+            case noFloatRounding
+            /// 屋内・書類や空のラベルより先に物を見る
+            case objectFirst
+            /// 組を見分けず、どの物でも保留へ回す
+            case anyObjectWord
+            /// 保留へ回さず、捨てる
+            case discardsInsteadOfHold
+            /// 別の revision（1）のラベルを見る
+            case otherRevision
+            /// 主体にもいる写真を、一部にも数える
+            case countsAlsoInMain
+            /// 比べる集合を見ない
+            case ignoreComparableSet
+        }
+
+        static func counts(
+            _ samples: [SkyLabPoCSample], size: SkyLabPoCImageSize, revision: Int,
+            objectThreshold: Double, coverageLimit: Double,
+            plan: SkyLabPoCEvaluationPlan, objectPlan: SkyLabPoCObjectPlan, _ kind: Kind
+        ) -> (counts: [SkyLabPoCHoldCounts], comparable: Int, alsoInMain: Int) {
+            let set = kind == .ignoreComparableSet
+                ? samples.filter { $0.size == size }
+                : SkyLabPoCEvaluator.comparableSamples(samples, size: size, plan: plan)
+            let counted = kind == .countsAlsoInMain ? set : set.filter { !$0.alsoInMain }
+            let words: [String] = kind == .anyObjectWord ? ["people", "vehicle"] : ["people"]
+
+            func labelCut(_ threshold: Double) -> Double { Double(Float(threshold)) }
+            func outcome(_ sample: SkyLabPoCSample) -> SkyLabPoCEvaluator.HoldOutcome {
+                let labels = sample.visionLabels[kind == .otherRevision ? 1 : revision] ?? [:]
+                let coverage = sample.skyCoverage ?? 0
+                let object = Double(words.compactMap { labels[$0] }.max() ?? 0)
+
+                let objectLine = kind == .noFloatRounding ? objectThreshold : labelCut(objectThreshold)
+                let hasObject = kind == .dropObject
+                    || (kind == .strictlyGreater ? object > objectLine : object >= objectLine)
+                let isNarrow = switch kind {
+                case .dropLimit: true
+                case .limitInclusive: coverage <= coverageLimit
+                case .limitReversed: coverage >= coverageLimit
+                default: coverage < coverageLimit
+                }
+                let toHold = hasObject && isNarrow
+
+                if kind == .objectFirst, toHold { return .held }
+                let excluded = SkyLabPoCEvaluator.exclusionScore(labels, exclusionMatcher: plan.exclusionMatcher)
+                if excluded >= labelCut(objectPlan.exclusionThreshold) { return .excluded }
+                let sky = SkyLabPoCEvaluator.visionSkyScore(labels, skyMatcher: plan.skyMatcher)
+                if sky < labelCut(objectPlan.holdThreshold) { return .rest }
+                if coverage < objectPlan.coverageThreshold { return .held }
+                guard toHold else { return .sky }
+                return kind == .discardsInsteadOfHold ? .rest : .held
+            }
+
+            let counts = SkyLabTruth.allCases.map { truth -> SkyLabPoCHoldCounts in
+                let outcomes = counted.filter { $0.truth == truth }.map(outcome)
+                return SkyLabPoCHoldCounts(
+                    truth: truth,
+                    excluded: outcomes.filter { $0 == .excluded }.count,
+                    sky: outcomes.filter { $0 == .sky }.count,
+                    held: outcomes.filter { $0 == .held }.count,
+                    rest: outcomes.filter { $0 == .rest }.count
+                )
+            }
+            return (counts, set.count, set.count - counted.count)
         }
     }
 #endif

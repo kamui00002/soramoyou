@@ -291,6 +291,202 @@
                 assertLineCellText(BrokenPresentation.lineCellTextSwapped)
             }
         }
+
+        // MARK: - V7 物も見る表
+
+        /// 空の枚数だけを変えた 3 区分の数（主役 135 枚・主役でない 15 枚・空でない 91 枚のうち）
+        private static func objectCounts(_ main: Int, _ partial: Int, _ none: Int) -> [SkyLabPoCHoldCounts] {
+            [
+                SkyLabPoCHoldCounts(truth: .skyMain, excluded: 0, sky: main, held: 135 - main, rest: 0),
+                SkyLabPoCHoldCounts(truth: .skyPartial, excluded: 0, sky: partial, held: 15 - partial, rest: 0),
+                SkyLabPoCHoldCounts(truth: .noSky, excluded: 82, sky: none, held: 2 - none, rest: 7),
+            ]
+        }
+
+        /// 組 2 つ × 物の線 2 つ × 上限 4 つ（最後は上限なし）。空の枚数は、マスごとに違う値にする
+        private func objectTable(revision: Int, size: SkyLabPoCImageSize) -> SkyLabPoCObjectTable {
+            var rows: [SkyLabPoCObjectRow] = []
+            for group in [SkyLabPoCObjectGroup.people, .ground] {
+                for objectThreshold in [0.0, 0.3] {
+                    for coverageLimit in [0.3, 0.4, 0.5, nil] as [Double?] {
+                        rows.append(SkyLabPoCObjectRow(
+                            group: group, objectThreshold: objectThreshold, coverageLimit: coverageLimit,
+                            counts: Self.objectCounts(124 - rows.count * 5, 15 - rows.count / 2, rows.count % 3)
+                        ))
+                    }
+                }
+            }
+            return SkyLabPoCObjectTable(
+                visionRevision: revision, size: size,
+                exclusionThreshold: 0.3, holdThreshold: 0.1, coverageThreshold: 0.05,
+                comparableCount: 287, alsoInMainCount: 46, shippedCounts: Self.objectCounts(124, 15, 2), rows: rows
+            )
+        }
+
+        private var objectTables: [SkyLabPoCObjectTable] {
+            [
+                objectTable(revision: 1, size: Self.shippedSize),
+                objectTable(revision: 2, size: Self.shippedDegraded),
+                objectTable(revision: 2, size: Self.shippedSize),
+            ]
+        }
+
+        private func assertObjectTableForShippedForm(
+            _ table: SkyLabPoCObjectTable?, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(table?.visionRevision, 2, file: file, line: line)
+            XCTAssertEqual(table?.size, Self.shippedSize, file: file, line: line)
+        }
+
+        func testObjectTableIsPickedByRevisionAndSize() {
+            assertObjectTableForShippedForm(SkyLabPoCPresentation.objectTable(in: objectTables, form: Self.shippedForm))
+            XCTAssertNil(SkyLabPoCPresentation.objectTable(in: [], form: Self.shippedForm))
+        }
+
+        /// 陽性対照：長辺だけを見て選ぶ作りでは、別の revision の表を読むことになり失敗する
+        func testObjectTablePositiveControlIgnoringRevisionFails() {
+            let broken = objectTables.first { $0.size.longSide == Self.shippedForm.size.longSide }
+            XCTExpectFailure("長辺だけを見る作りでは、別の形の表を選ぶはず") {
+                assertObjectTableForShippedForm(broken)
+            }
+        }
+
+        private func assertObjectBlocks(
+            _ blocks: [SkyLabPoCObjectBlock], file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(blocks.map(\.group), [.people, .people, .ground, .ground], file: file, line: line)
+            XCTAssertEqual(
+                blocks.map(\.coverageLimits), [[0.3, 0.4, 0.5], [nil], [0.3, 0.4, 0.5], [nil]], file: file, line: line
+            )
+            for block in blocks {
+                XCTAssertEqual(block.lines.map(\.objectThreshold), [0.0, 0.3], file: file, line: line)
+                for blockLine in block.lines {
+                    // 列の見出しと中身がずれていないこと（ずれると、違う上限の数を読んでしまう）
+                    XCTAssertEqual(blockLine.rows.map(\.coverageLimit), block.coverageLimits, file: file, line: line)
+                    XCTAssertTrue(
+                        blockLine.rows.allSatisfy {
+                            $0.group == block.group && $0.objectThreshold == blockLine.objectThreshold
+                        },
+                        file: file, line: line
+                    )
+                }
+            }
+        }
+
+        func testObjectBlocksSplitLimitsPerGroup() {
+            assertObjectBlocks(SkyLabPoCPresentation.objectBlocks(objectTable(revision: 2, size: Self.shippedSize)))
+        }
+
+        /// 陽性対照：組を見分けない作りでは、別の組の数が混ざって失敗する
+        func testObjectBlocksPositiveControlIgnoringGroupFails() {
+            XCTExpectFailure("組を見分けない作りでは、まとまりの確かめが失敗するはず") {
+                assertObjectBlocks(
+                    BrokenPresentation.objectBlocksIgnoringGroup(objectTable(revision: 2, size: Self.shippedSize))
+                )
+            }
+        }
+
+        private static let sampleObjectLine = SkyLabPoCObjectLine(
+            objectThreshold: 0.3,
+            rows: [
+                SkyLabPoCObjectRow(group: .people, objectThreshold: 0.3, coverageLimit: 0.3, counts: objectCounts(124, 15, 2)),
+                SkyLabPoCObjectRow(group: .people, objectThreshold: 0.3, coverageLimit: 0.4, counts: objectCounts(98, 4, 1)),
+                SkyLabPoCObjectRow(group: .people, objectThreshold: 0.3, coverageLimit: 0.5, counts: objectCounts(7, 0, 0)),
+            ]
+        )
+
+        private func assertObjectLineText(
+            _ text: (SkyLabPoCObjectLine) -> String, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            let value = text(Self.sampleObjectLine)
+            XCTAssertEqual(value, "0.3  124/15/ 2   98/ 4/ 1    7/ 0/ 0", file: file, line: line)
+            // iPhone の幅で折り返さない長さ（折り返すと読み写しが壊れる）
+            XCTAssertLessThanOrEqual(value.count, 36, file: file, line: line)
+        }
+
+        func testObjectLineTextShowsOnlySkyCountsInTruthOrder() {
+            assertObjectLineText(SkyLabPoCPresentation.objectLineText)
+        }
+
+        /// 陽性対照：保留の枚数を出す作りでは、文字の確かめが失敗する
+        func testObjectLineTextPositiveControlShowingHeldFails() {
+            XCTExpectFailure("保留の枚数を出す作りでは、文字の確かめが失敗するはず") {
+                assertObjectLineText(BrokenPresentation.objectLineTextShowingHeld)
+            }
+        }
+
+        func testObjectHeaderTextLinesUpWithColumns() {
+            XCTAssertEqual(
+                SkyLabPoCPresentation.objectHeaderText([0.3, 0.4, 0.5]), "         <0.30      <0.40      <0.50"
+            )
+            XCTAssertEqual(SkyLabPoCPresentation.objectHeaderText([0.6, 0.7, nil]), "         <0.60      <0.70       常に")
+        }
+
+        /// 陽性対照：見出しを詰めて並べる作りでは、列の位置がずれて失敗する
+        func testObjectHeaderTextPositiveControlUnpaddedFails() {
+            let broken = [0.3, 0.4, 0.5].map { String(format: "<%.2f", $0) }.joined(separator: " ")
+            XCTExpectFailure("詰めて並べる作りでは、見出しの確かめが失敗するはず") {
+                XCTAssertEqual(broken, "         <0.30      <0.40      <0.50")
+            }
+        }
+
+        private func assertObjectFixedCounts(_ lines: [String], file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(
+                lines,
+                [
+                    "比べた 287 枚（うち 46 枚は、主役のアルバムにもいるので、主役にだけ数えた）",
+                    "主役 135 枚＝空 124・保留 11・屋内と書類 0・残り 0",
+                    "主役でない 15 枚＝空 15・保留 0・屋内と書類 0・残り 0",
+                    "空でない 91 枚＝空 2・保留 0・屋内と書類 82・残り 7",
+                ],
+                file: file, line: line
+            )
+        }
+
+        func testObjectFixedCountsShowShippedNumbersAndOverlap() {
+            assertObjectFixedCounts(
+                SkyLabPoCPresentation.objectFixedCountsLines(objectTable(revision: 2, size: Self.shippedSize))
+            )
+        }
+
+        /// 陽性対照：両方のアルバムにいる枚数を出さない作りでは、検算ができず失敗する
+        func testObjectFixedCountsPositiveControlWithoutOverlapFails() {
+            let table = objectTable(revision: 2, size: Self.shippedSize)
+            let broken = ["比べた \(table.comparableCount) 枚"]
+                + SkyLabPoCPresentation.objectFixedCountsLines(table).dropFirst()
+            XCTExpectFailure("両方にいる枚数を出さない作りでは、文字の確かめが失敗するはず") {
+                assertObjectFixedCounts(broken)
+            }
+        }
+
+        private static let objectCatalogs: [SkyLabPoCCatalogRecord] = [1, 2].map { revision in
+            SkyLabPoCCatalogRecord(
+                revision: revision, status: .ready,
+                allIdentifiers: revision == 1
+                    ? ["blue_sky", "vehicle"] : ["blue_sky", "conveyance", "island", "vehicle", "vehicle_toy"],
+                skyIdentifiers: ["blue_sky"], exclusionIdentifiers: []
+            )
+        }
+
+        private func assertObjectIdentifiers(_ identifiers: [String], file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(identifiers, ["conveyance", "vehicle", "vehicle_toy"], file: file, line: line)
+        }
+
+        func testObjectIdentifiersListLabelsOfTheSameRevision() {
+            assertObjectIdentifiers(
+                SkyLabPoCPresentation.objectIdentifiers(for: .vehicle, revision: 2, in: Self.objectCatalogs)
+            )
+            // この端末に無い組は、空のまま出す（空振りの組だと分かるように）
+            XCTAssertEqual(SkyLabPoCPresentation.objectIdentifiers(for: .ground, revision: 2, in: Self.objectCatalogs), [])
+        }
+
+        /// 陽性対照：初めの revision の一覧を見る作りでは、ラベルが足りずに失敗する
+        func testObjectIdentifiersPositiveControlFirstCatalogFails() {
+            let broken = (Self.objectCatalogs.first?.allIdentifiers ?? []).filter { $0.hasPrefix("vehicle") }
+            XCTExpectFailure("初めの一覧を見る作りでは、ラベルの確かめが失敗するはず") {
+                assertObjectIdentifiers(broken)
+            }
+        }
     }
 
     // MARK: - わざと壊した作り（陽性対照だけで使う）
@@ -356,6 +552,34 @@
         static func lineCellTextSwapped(_ row: SkyLabPoCLineRow) -> String {
             String(format: "%.2f", row.skyLabelThreshold)
                 + row.counts.map { String(format: "  %3ld/%3ld", $0.held, $0.sky) }.joined()
+        }
+
+        /// 組を見分けず、物の線と上限だけでまとめる
+        static func objectBlocksIgnoringGroup(_ table: SkyLabPoCObjectTable) -> [SkyLabPoCObjectBlock] {
+            let blockLimits: [[Double?]] = [[0.3, 0.4, 0.5], [nil]]
+            return [SkyLabPoCObjectGroup.people, .ground].flatMap { group in
+                blockLimits.map { limits in
+                    SkyLabPoCObjectBlock(
+                        group: group, coverageLimits: limits,
+                        lines: [0.0, 0.3].map { objectThreshold in
+                            SkyLabPoCObjectLine(
+                                objectThreshold: objectThreshold,
+                                rows: table.rows.filter {
+                                    $0.objectThreshold == objectThreshold && limits.contains($0.coverageLimit)
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        /// 空でなく保留の枚数を出す
+        static func objectLineTextShowingHeld(_ line: SkyLabPoCObjectLine) -> String {
+            String(format: "%.1f", line.objectThreshold)
+                + line.rows.map { row in
+                    "  " + zip(["%3ld", "%2ld", "%2ld"], row.counts).map { String(format: $0, $1.held) }.joined(separator: "/")
+                }.joined()
         }
     }
 #endif

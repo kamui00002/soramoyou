@@ -257,7 +257,7 @@
                 formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
                 device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
                 sizeCounts: result.sizeCounts, rows: result.rows, holdRows: result.holdRows,
-                lineRows: result.lineRows,
+                lineRows: result.lineRows, objectTables: result.objectTables,
                 timings: result.timings, memory: result.memory,
                 notes: result.notes + extra
             )
@@ -424,7 +424,7 @@
                 formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
                 device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
                 sizeCounts: result.sizeCounts, rows: result.rows, holdRows: holdRows,
-                lineRows: result.lineRows,
+                lineRows: result.lineRows, objectTables: result.objectTables,
                 timings: result.timings, memory: result.memory, notes: result.notes
             )
         }
@@ -452,7 +452,8 @@
             let result = await run(coverage: PoCFakeCoverage(coverage: 0.01))
             assertHoldRowsWithGate6Lines(result)
             // 2 → 3：2 本の線の行を足した（2026-12-16 に利用者が承認）
-            XCTAssertEqual(result.formatVersion, 3)
+            // 3 → 4：物も見る表を足した（2026-12-17 に利用者が承認）
+            XCTAssertEqual(result.formatVersion, 4)
             XCTAssertTrue(try json(result).contains("\"holdRows\""))
         }
 
@@ -473,7 +474,7 @@
                 formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
                 device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
                 sizeCounts: result.sizeCounts, rows: result.rows, holdRows: result.holdRows,
-                lineRows: lineRows,
+                lineRows: lineRows, objectTables: result.objectTables,
                 timings: result.timings, memory: result.memory, notes: result.notes
             )
         }
@@ -513,6 +514,150 @@
             let broken = withLineRows(result, [])
             XCTExpectFailure("2 本の線の行を入れない作りでは 342 行にならないはず") {
                 assertLineRowsWithCurrentLines(broken)
+            }
+        }
+
+        // MARK: - R13 物も見る表（2 本の線で分かれなかった後の測り直し）
+
+        /// 空 0.8・屋内 0.1・人 0.9 を返す Vision。listsPeople が false なら、ラベルの一覧に人が無い
+        /// （部品は一覧から選んだラベルだけを返すので、人の信頼度は落ちる）
+        private func peopleVision(listsPeople: Bool = true) -> PoCFakeVision {
+            PoCFakeVision(
+                identifiers: listsPeople ? ["blue_sky", "indoor", "people", "dog"] : ["blue_sky", "indoor", "dog"],
+                scores: [
+                    SkyLabLabelScore(identifier: "blue_sky", confidence: 0.8),
+                    SkyLabLabelScore(identifier: "indoor", confidence: 0.1),
+                    SkyLabLabelScore(identifier: "people", confidence: 0.9),
+                ]
+            )
+        }
+
+        /// 壊した作り（陽性対照用）：物も見る表だけを差し替えた結果（ほかは元のまま）
+        private func withObjectTables(_ result: SkyLabPoCResult, _ tables: [SkyLabPoCObjectTable]) -> SkyLabPoCResult {
+            SkyLabPoCResult(
+                formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
+                device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
+                sizeCounts: result.sizeCounts, rows: result.rows, holdRows: result.holdRows,
+                lineRows: result.lineRows, objectTables: tables,
+                timings: result.timings, memory: result.memory, notes: result.notes
+            )
+        }
+
+        /// 既定の設定で、面積 0.5・空のラベル 0.8・屋内 0.1・人 0.9 の 4 枚を流した結果。
+        /// 人の組では、物の線 0.9 まで、上限が 0.5 より大きい列で 4 枚とも保留。上限 0.5 以下では空のまま（広い側）。
+        /// 乗り物の組では、物の線 0.1 から 4 枚とも空のまま
+        private func assertObjectTable(
+            _ result: SkyLabPoCResult, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(result.objectTables.count, 1, file: file, line: line)
+            let table = result.objectTables.first
+            XCTAssertEqual(table?.visionRevision, 1, file: file, line: line)
+            XCTAssertEqual(table?.size, PoCFixture.size256, file: file, line: line)
+            XCTAssertEqual(table?.exclusionThreshold, 0.3, file: file, line: line)
+            XCTAssertEqual(table?.holdThreshold, 0.10, file: file, line: line)
+            XCTAssertEqual(table?.coverageThreshold, 0.05, file: file, line: line)
+            XCTAssertEqual(table?.comparableCount, 4, file: file, line: line)
+            XCTAssertEqual(table?.alsoInMainCount, 0, file: file, line: line)
+            XCTAssertEqual(table?.shippedCounts.map(\.sky), [2, 1, 1], file: file, line: line)
+            XCTAssertEqual(table?.rows.count, 480, file: file, line: line)
+
+            func row(_ group: SkyLabPoCObjectGroup, _ object: Double, _ limit: Double?) -> SkyLabPoCObjectRow? {
+                table?.rows.first { $0.group == group && $0.objectThreshold == object && $0.coverageLimit == limit }
+            }
+            XCTAssertEqual(row(.people, 0.9, 0.6)?.counts.map(\.held), [2, 1, 1], file: file, line: line)
+            XCTAssertEqual(row(.people, 0.9, 0.5)?.counts.map(\.sky), [2, 1, 1], file: file, line: line)
+            XCTAssertEqual(row(.together, 0.9, nil)?.counts.map(\.held), [2, 1, 1], file: file, line: line)
+            XCTAssertEqual(row(.vehicle, 0.1, nil)?.counts.map(\.sky), [2, 1, 1], file: file, line: line)
+        }
+
+        /// 物のラベルが、Vision の部品から表まで届く。分類は 1 枚につき 1 回・ラベルの一覧を取るのは revision ごとに 1 回のまま
+        func testResultCarriesObjectTableFromOneClassification() async throws {
+            let vision = peopleVision()
+            let result = await run(vision: vision, coverage: PoCFakeCoverage(coverage: 0.5))
+            assertObjectTable(result)
+            XCTAssertEqual(vision.classifyCalls, 4)
+            XCTAssertEqual(vision.identifierCalls, 1)
+            XCTAssertTrue(try json(result).contains("\"objectTables\""))
+        }
+
+        /// 陽性対照：部品が物のラベルを返さない（一覧に入っていない）と、人の組が何も動かず、表の確かめが失敗する
+        func testObjectTablePositiveControlLabelsDroppedByExtractorFails() async {
+            let result = await run(vision: peopleVision(listsPeople: false), coverage: PoCFakeCoverage(coverage: 0.5))
+            XCTExpectFailure("物のラベルが部品で落ちる作りでは、人の組の数が動かないはず") {
+                assertObjectTable(result)
+            }
+        }
+
+        /// 陽性対照：物も見る表を結果に入れない作りでは、確かめが失敗する
+        func testObjectTablePositiveControlResultWithoutTableFails() async {
+            let result = await run(vision: peopleVision(), coverage: PoCFakeCoverage(coverage: 0.5))
+            let broken = withObjectTables(result, [])
+            XCTExpectFailure("表を入れない作りでは、確かめが失敗するはず") {
+                assertObjectTable(broken)
+            }
+        }
+
+        /// 陽性対照：語ごとに部品を用意し直す作りでは、ラベルの一覧を 2 回取ることになる
+        func testIdentifierCallsPositiveControlPreparingTwiceFails() throws {
+            let vision = peopleVision()
+            for matcher in [VisionSkyLabelMatcher.poCDefault, SkyLabPoCConfiguration.defaultExclusionMatcher] {
+                _ = try VisionLabelSignalExtractor.prepare(
+                    revision: 1, inputLongSide: 256, matcher: matcher, vision: vision
+                )
+            }
+            let calls = vision.identifierCalls
+            XCTExpectFailure("2 回用意する作りでは、一覧を取る回数が 1 にならないはず") {
+                XCTAssertEqual(calls, 1)
+            }
+        }
+
+        /// 「空が主体」に id1・id2、「空は一部」に id2・id3（id2 は両方）、「空でない」に id4
+        private func overlappingReader() -> PoCFakeReader {
+            PoCFakeReader(albums: [
+                PoCFixture.mainTitle: [PoCFixture.id1, PoCFixture.id2],
+                PoCFixture.partialTitle: [PoCFixture.id2, PoCFixture.id3],
+                PoCFixture.noneTitle: [PoCFixture.id4],
+            ])
+        }
+
+        /// 両方にいる 1 枚は、主体にだけ数える
+        private func assertOverlapCountedOnce(
+            _ table: SkyLabPoCObjectTable?, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(table?.comparableCount, 5, file: file, line: line)
+            XCTAssertEqual(table?.alsoInMainCount, 1, file: file, line: line)
+            XCTAssertEqual(table?.shippedCounts.map(\.sky), [2, 1, 1], file: file, line: line)
+        }
+
+        func testPhotoInMainAndPartialIsCountedOnlyAsMain() async throws {
+            let result = await run(
+                reader: overlappingReader(), vision: peopleVision(), coverage: PoCFakeCoverage(coverage: 0.5)
+            )
+            assertOverlapCountedOnce(result.objectTables.first)
+            // 前からの 2 本の線の表は、今までどおり両方に数える（前の測定と比べられるように）
+            let lineRow = result.lineRows.first { $0.coverageThreshold == 0.05 && $0.skyLabelThreshold == 0.10 }
+            XCTAssertEqual(lineRow?.counts.map(\.sky), [2, 2, 1])
+            // 両方にいるかを見分けるのに使った識別子は、結果に残らない
+            try assertNoLeak(json(result))
+        }
+
+        /// 陽性対照：両方にいる印を付けない作りでは、一部にも数えて失敗する
+        func testPhotoInMainAndPartialPositiveControlUnmarkedFails() {
+            let samples = [SkyLabTruth.skyMain, .skyMain, .skyPartial, .skyPartial, .noSky].map { truth in
+                SkyLabPoCSample(
+                    truth: truth, size: PoCFixture.size256, visionLabels: [1: ["blue_sky": 0.8]], skyCoverage: 0.5
+                )
+            }
+            let plan = SkyLabPoCEvaluationPlan(
+                measuredVisionRevisions: [1], visionRevisionsWithSkyLabels: [1], combinedRevisions: [1],
+                measuresCoverage: true, skyMatcher: .poCDefault, exclusionMatcher: SkyLabPoCConfiguration.defaultExclusionMatcher,
+                thresholds: [0.5], exclusionThresholds: [0.5]
+            )
+            let broken = SkyLabPoCEvaluator.objectTables(
+                samples: samples, plan: plan, objectPlan: SkyLabPoCEvaluator.defaultObjectPlan
+            ).first
+            XCTExpectFailure("印を付けない作りでは、両方にいる写真を一部にも数えるはず") {
+                assertOverlapCountedOnce(broken)
             }
         }
 
@@ -687,6 +832,7 @@
         private let identifiers: [String]
         private let scores: [SkyLabLabelScore]
         private var classifyCount = 0
+        private var identifierCount = 0
 
         init(
             supported: IndexSet = IndexSet([1]),
@@ -702,10 +848,15 @@
         }
 
         var classifyCalls: Int { lock.withLock { classifyCount } }
+        /// ラベルの一覧を取った回数
+        var identifierCalls: Int { lock.withLock { identifierCount } }
 
         func supportedRevisions() -> IndexSet { supported }
 
-        func supportedIdentifiers(revision _: Int) throws -> [String] { identifiers }
+        func supportedIdentifiers(revision _: Int) throws -> [String] {
+            lock.withLock { identifierCount += 1 }
+            return identifiers
+        }
 
         func classify(_: SkyClassificationImage, revision _: Int) throws -> [SkyLabLabelScore] {
             lock.withLock { classifyCount += 1 }

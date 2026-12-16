@@ -101,6 +101,21 @@
         let rows: [SkyLabPoCLineRow]
     }
 
+    // MARK: - 物も見る表の型
+
+    /// 物の線 1 つぶんの 1 行（中は面積の上限の順）
+    struct SkyLabPoCObjectLine: Equatable, Sendable {
+        let objectThreshold: Double
+        let rows: [SkyLabPoCObjectRow]
+    }
+
+    /// 画面に出すひとまとまり。1 行に並べる上限の数を絞る（横に長いと折り返して、読み写しが壊れるため）
+    struct SkyLabPoCObjectBlock: Equatable, Sendable {
+        let group: SkyLabPoCObjectGroup
+        let coverageLimits: [Double?]
+        let lines: [SkyLabPoCObjectLine]
+    }
+
     // MARK: - 表示用の関数（入出力を持たない・テストする）
 
     enum SkyLabPoCPresentation {
@@ -193,6 +208,82 @@
         static func lineCellText(_ row: SkyLabPoCLineRow) -> String {
             String(format: "%.2f", row.skyLabelThreshold)
                 + row.counts.map { String(format: "  %3ld/%3ld", $0.sky, $0.held) }.joined()
+        }
+
+        // MARK: 物も見る表（これも画面で読む）
+
+        /// 形が合う表（形は 2 本の線の表と同じ選びを使う）
+        static func objectTable(in tables: [SkyLabPoCObjectTable], form: SkyLabPoCLineForm) -> SkyLabPoCObjectTable? {
+            tables.first { $0.visionRevision == form.visionRevision && $0.size == form.size }
+        }
+
+        /// 組ごとに、面積の上限を limitsPerBlock 個ずつのまとまりに分ける（どれも元の順のまま）
+        static func objectBlocks(_ table: SkyLabPoCObjectTable, limitsPerBlock: Int = 3) -> [SkyLabPoCObjectBlock] {
+            var groups: [SkyLabPoCObjectGroup] = []
+            var objectThresholds: [Double] = []
+            var limits: [Double?] = []
+            for row in table.rows {
+                if !groups.contains(row.group) { groups.append(row.group) }
+                if !objectThresholds.contains(row.objectThreshold) { objectThresholds.append(row.objectThreshold) }
+                if !limits.contains(row.coverageLimit) { limits.append(row.coverageLimit) }
+            }
+            let blockLimits = stride(from: 0, to: limits.count, by: limitsPerBlock).map { start in
+                Array(limits[start ..< min(start + limitsPerBlock, limits.count)])
+            }
+            return groups.flatMap { group in
+                let ofGroup = table.rows.filter { $0.group == group }
+                return blockLimits.map { block in
+                    SkyLabPoCObjectBlock(
+                        group: group, coverageLimits: block,
+                        lines: objectThresholds.map { threshold in
+                            SkyLabPoCObjectLine(
+                                objectThreshold: threshold,
+                                rows: ofGroup.filter {
+                                    $0.objectThreshold == threshold && block.contains($0.coverageLimit)
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        /// 列の見出し。「<0.30」は、空の面積が 0.30 より小さい写真だけを保留へ回す列。
+        /// 初めの 3 文字は物の線の分を空け、1 列は半角 11 文字ぶん（数の列と同じ幅）で右に寄せる
+        static func objectHeaderText(_ limits: [Double?]) -> String {
+            let columns = limits.map { limit -> String in
+                guard let limit else {
+                    // 全角 2 文字は、半角 4 文字ぶんの幅
+                    return String(repeating: " ", count: 7) + "常に"
+                }
+                return String(repeating: " ", count: 6) + String(format: "<%.2f", limit)
+            }
+            return String(repeating: " ", count: 3) + columns.joined()
+        }
+
+        /// 1 行の文字。「物の線  主役/主役でない/空でない  …」。数はどれも「空」になる枚数
+        static func objectLineText(_ line: SkyLabPoCObjectLine) -> String {
+            let columns = line.rows.map { row in
+                "  " + zip(["%3ld", "%2ld", "%2ld"], row.counts).map { String(format: $0, $1.sky) }.joined(separator: "/")
+            }
+            return String(format: "%.1f", line.objectThreshold) + columns.joined()
+        }
+
+        /// 線を動かしても変わらない数と、物を見ないとき（今の出荷版）の数
+        static func objectFixedCountsLines(_ table: SkyLabPoCObjectTable) -> [String] {
+            let overlap = "（うち \(table.alsoInMainCount) 枚は、主役のアルバムにもいるので、主役にだけ数えた）"
+            return ["比べた \(table.comparableCount) 枚" + overlap] + table.shippedCounts.map { counts in
+                "\(objectTruthTitle(counts.truth)) \(counts.excluded + counts.sky + counts.held + counts.rest) 枚"
+                    + "＝空 \(counts.sky)・保留 \(counts.held)・屋内と書類 \(counts.excluded)・残り \(counts.rest)"
+            }
+        }
+
+        /// 組の語に当たった、この端末のラベル（読む前に、空振りの組が無いかを見る）
+        static func objectIdentifiers(
+            for group: SkyLabPoCObjectGroup, revision: Int, in catalogs: [SkyLabPoCCatalogRecord]
+        ) -> [String] {
+            let matcher = group.matcher
+            return catalogs.first { $0.revision == revision }?.allIdentifiers.filter { matcher.matches($0) } ?? []
         }
 
         // MARK: 文言（テストしない＝陽性対照なし）
@@ -307,6 +398,40 @@
             let columns = SkyLabTruth.allCases.map(truthTitle).joined(separator: "・")
             return "左から、ラベルの線・\(columns)。数はどれも 空/保留 の枚数。"
                 + String(format: "今の出荷版は、面積の線 %.2f・ラベルの線 %.2f のマス。", lines.coverage, lines.hold)
+        }
+
+        /// 物も見る表での区分の呼び名。「空は一部」のアルバムから、主体にもいる写真を除いた分が「主役でない」
+        static func objectTruthTitle(_ truth: SkyLabTruth) -> String {
+            switch truth {
+            case .skyMain: "主役"
+            case .skyPartial: "主役でない"
+            case .noSky: "空でない"
+            }
+        }
+
+        static func objectGroupTitle(_ group: SkyLabPoCObjectGroup) -> String {
+            switch group {
+            case .people: "人"
+            case .vehicle: "乗り物"
+            case .animalFood: "動物・食べ物"
+            case .building: "建物"
+            case .structure: "構造物"
+            case .plant: "植物"
+            case .ground: "地面・道"
+            case .together: "まとめ（人・乗り物・動物と食べ物・建物）"
+            }
+        }
+
+        /// 物も見る表の読み方。今の出荷版の線の値は設定から取る（ここに写しを持たない）
+        static func objectTableGuide(_ lines: SkyVerdictThresholds) -> String {
+            let columns = SkyLabTruth.allCases.map(objectTruthTitle).joined(separator: "/")
+            return "行は物の線、列は空の面積の上限。物のラベルが線以上で、しかも空の面積が上限より小さい写真を、空から保留へ回す。"
+                + "数は「空」のまま残る枚数で、\(columns) の順。保留へ回した枚数は、上の「空」の数から引く。"
+                + "物の線 0.0 の行は、物を見ずに面積だけで分けたのと同じ。"
+                + String(
+                    format: "今の出荷版は物を見ない（屋内と書類 %.1f・面積 %.2f・ラベル %.2f）。",
+                    lines.exclusion, lines.coverage, lines.hold
+                )
         }
 
         static func millisecondsTitle(_ stats: SkyLabPoCStats?) -> String {
@@ -591,6 +716,7 @@
                 }
             }
 
+            objectSection(result)
             lineSection(result)
             catalogSection(result)
             metricsSection(result)
@@ -664,6 +790,69 @@
                             }
                         }
                     }
+                }
+            }
+        }
+
+        /// 物も見る表（2 本の線で分かれなかった後の測り直し）。形の選びは 2 本の線の表と一緒に使う
+        @ViewBuilder
+        private func objectSection(_ result: SkyLabPoCResult) -> some View {
+            let forms = SkyLabPoCPresentation.lineForms(in: result.lineRows)
+            Section {
+                if result.objectTables.isEmpty {
+                    Text("表は無い（写真を読めなかったか、ラベルと空の面積の両方を測っていない）")
+                        .foregroundColor(.secondary)
+                } else {
+                    Picker("形", selection: $model.lineFormFilter) {
+                        ForEach(forms, id: \.self) { form in
+                            Text(SkyLabPoCPresentation.lineFormTitle(form)).tag(Optional(form))
+                        }
+                    }
+                    if let form = model.lineFormFilter,
+                       let table = SkyLabPoCPresentation.objectTable(in: result.objectTables, form: form)
+                    {
+                        Text(SkyLabPoCPresentation.objectFixedCountsLines(table).joined(separator: "\n"))
+                            .font(.footnote)
+                        let blocks = SkyLabPoCPresentation.objectBlocks(table)
+                        ForEach(SkyLabPoCObjectGroup.allCases, id: \.self) { group in
+                            objectGroupRow(
+                                group, blocks: blocks.filter { $0.group == group },
+                                identifiers: SkyLabPoCPresentation.objectIdentifiers(
+                                    for: group, revision: form.visionRevision, in: result.catalogs
+                                )
+                            )
+                        }
+                    }
+                }
+            } header: {
+                Text("物も見る表")
+            } footer: {
+                Text(SkyLabPoCPresentation.objectTableGuide(SkyAlbumConfiguration.current.classifier.thresholds))
+            }
+        }
+
+        /// 組 1 つぶん。1 行ずつ別の文字にし、折り返さずに縮める（折り返すと列がずれて、読み写しが壊れるため）
+        private func objectGroupRow(
+            _ group: SkyLabPoCObjectGroup, blocks: [SkyLabPoCObjectBlock], identifiers: [String]
+        ) -> some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(SkyLabPoCPresentation.objectGroupTitle(group))
+                    .font(.subheadline.weight(.semibold))
+                Text(verbatim: identifiers.isEmpty ? "この端末に無い" : identifiers.joined(separator: ", "))
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    let lines = [SkyLabPoCPresentation.objectHeaderText(block.coverageLimits)]
+                        + block.lines.map(SkyLabPoCPresentation.objectLineText)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            Text(verbatim: line)
+                                .font(.system(.footnote, design: .monospaced))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                        }
+                    }
+                    .padding(.top, 4)
                 }
             }
         }

@@ -10,7 +10,7 @@
 //    （許可を求めるボタンはタスク 2.2 の画面の仕事）
 //  - 写真の識別子・アルバムの名前・ファイル名・撮影日時・位置情報を、結果の型・結果のファイル・
 //    print・ログのどこにも入れない。print もログも書かない（進み具合は onProgress の数だけ）
-//  - 1 枚につき Vision の分類は 1 回だけ（空・雲の語と屋内・書類の語を合わせた 1 つの部品で取る）。
+//  - 1 枚につき Vision の分類は 1 回だけ（空・雲の語と屋内・書類の語と物の語を合わせた 1 つの部品で取る）。
 //    しきい値ごとに部品を呼び直さない（点数は評価の計算側がしきい値ごとに数える）
 //  - 画像を取る処理が戻らなくても止まらないよう、1 枚ごとに時間切れを置く（3.4）。
 //    TaskGroup で競わせない（グループは子の終わりを待つので、戻らない子と一緒に止まる）
@@ -40,6 +40,8 @@
         var holdPlan: SkyLabPoCHoldPlan
         /// 2 本の線の行に固定する屋内・書類の線・保留の線と、動かす面積の線・ラベルの線
         var linePlan: SkyLabPoCLinePlan
+        /// 物も見る表に固定する出荷版の 3 本の線と、動かす組・物の線・面積の上限
+        var objectPlan: SkyLabPoCObjectPlan
 
         static let defaultAlbumTitles: [SkyLabTruth: String] = [
             .skyMain: "空判定の評価・空が主体",
@@ -66,7 +68,8 @@
             thresholds: SkyLabPoCEvaluator.defaultThresholds,
             exclusionThresholds: SkyLabPoCEvaluator.defaultExclusionThresholds,
             holdPlan: SkyLabPoCEvaluator.defaultHoldPlan,
-            linePlan: SkyLabPoCEvaluator.defaultLinePlan
+            linePlan: SkyLabPoCEvaluator.defaultLinePlan,
+            objectPlan: SkyLabPoCEvaluator.defaultObjectPlan
         )
     }
 
@@ -217,6 +220,8 @@
         let holdRows: [SkyLabPoCHoldRow]
         /// 2 本の線の行（formatVersion 3 から）。組み合わせの行が出ない回は空
         let lineRows: [SkyLabPoCLineRow]
+        /// 物も見る表（formatVersion 4 から）。組み合わせの行が出ない回は空
+        let objectTables: [SkyLabPoCObjectTable]
         /// visionLabels と skyCoverage は部品の時間。combined は同じ写真の vision(r)＋coverage の和
         let timings: [SkyLabPoCTiming]
         let memory: SkyLabPoCMemoryRecord
@@ -385,6 +390,9 @@
             var state = SkyLabPoCRunState(sizes: configuration.sizes)
             if !stopped {
                 let total = photosByTruth.reduce(0) { $0 + $1.ids.count } * configuration.sizes.count
+                // 物も見る表で、主体のアルバムにもいる写真を主体にだけ数えるため。
+                // 識別子はこの場の変数にだけ持ち、サンプルには印（はい・いいえ）だけを渡す
+                let mainIDs = Set(photosByTruth.filter { $0.truth == .skyMain }.flatMap(\.ids))
                 var done = 0
                 let reader = self.reader
                 let timeout = configuration.imageTimeoutSeconds
@@ -409,7 +417,8 @@
                             switch fetch {
                             case let .outcome(.image(image)):
                                 await measure(
-                                    image: image, truth: truth, size: size, sizeIndex: sizeIndex, parts: parts,
+                                    image: image, truth: truth, alsoInMain: truth == .skyPartial && mainIDs.contains(id),
+                                    size: size, sizeIndex: sizeIndex, parts: parts,
                                     combinedRevisions: combinedRevisions, selection: selection, state: &state
                                 )
                             case .outcome(.inCloudOnly):
@@ -445,6 +454,9 @@
             )
             let lineRows = SkyLabPoCEvaluator.lineRows(
                 samples: state.samples, plan: plan, linePlan: configuration.linePlan
+            )
+            let objectTables = SkyLabPoCEvaluator.objectTables(
+                samples: state.samples, plan: plan, objectPlan: configuration.objectPlan
             )
 
             // 6. 終わりの時刻・メモリの最後の値
@@ -498,7 +510,7 @@
                 : nil
 
             return SkyLabPoCResult(
-                formatVersion: 3,
+                formatVersion: 4,
                 startedAt: startedAt,
                 finishedAt: finishedAt,
                 device: deviceInfo,
@@ -511,6 +523,7 @@
                 rows: rows,
                 holdRows: holdRows,
                 lineRows: lineRows,
+                objectTables: objectTables,
                 timings: timings,
                 memory: SkyLabPoCMemoryRecord(
                     maxDeltaBytesByMethod: deltas,
@@ -550,6 +563,10 @@
             let combinedMatcher = VisionSkyLabelMatcher(
                 exactTokens: configuration.skyMatcher.exactTokens.union(configuration.exclusionMatcher.exactTokens)
             )
+            // 部品が返すラベルを選ぶ語（合わせた語 ＋ 物の語）
+            let partMatcher = VisionSkyLabelMatcher(
+                exactTokens: combinedMatcher.exactTokens.union(SkyLabPoCObjectGroup.allTokens)
+            )
             let longSide = configuration.sizes.map(\.longSide).max() ?? 0
 
             func record(
@@ -573,7 +590,19 @@
                         let skyFound = all.contains { configuration.skyMatcher.matches($0) }
                         let exclusionFound = all.contains { configuration.exclusionMatcher.matches($0) }
                         prepared.records.append(record(revision, skyFound ? .ready : .noSkyCloudLabels, all))
-                        prepared.parts.append(Part(revision: revision, extractor: extractor))
+                        // 部品が返すラベルに、物の語に当たるものも足す。prepare に渡すと「空・雲のラベルが無い」の分かれ方が
+                        // 変わるので、用意が済んでから、同じ一覧で部品を作り直す（一覧は取り直さない・分類も 1 枚に 1 回のまま）
+                        prepared.parts.append(Part(
+                            revision: revision,
+                            extractor: VisionLabelSignalExtractor(
+                                revision: revision, inputLongSide: longSide,
+                                catalog: VisionLabelCatalog(
+                                    revision: revision, allIdentifiers: all,
+                                    skyCloudIdentifiers: all.filter { partMatcher.matches($0) }
+                                ),
+                                vision: vision
+                            )
+                        ))
                         if skyFound { prepared.skyRevisions.append(revision) }
                         if skyFound, exclusionFound { prepared.combinedCandidates.append(revision) }
                         if !exclusionFound {
@@ -597,6 +626,7 @@
         private func measure(
             image: SkyClassificationImage,
             truth: SkyLabTruth,
+            alsoInMain: Bool,
             size: SkyLabPoCImageSize,
             sizeIndex: Int,
             parts: [Part],
@@ -649,7 +679,9 @@
             }
 
             state.samples.append(
-                SkyLabPoCSample(truth: truth, size: size, visionLabels: labels, skyCoverage: coverage)
+                SkyLabPoCSample(
+                    truth: truth, size: size, visionLabels: labels, skyCoverage: coverage, alsoInMain: alsoInMain
+                )
             )
         }
 
@@ -688,6 +720,8 @@
                     + "区分ごとの 4 つの数（門番・空・保留・残り）は重ならない",
                 "2 本の線の行は、屋内・書類の線と保留の線を固定し、面積の線とラベルの線を動かす。屋内・書類で外れず、ラベルが保留の線に届いた写真のうち、"
                     + "面積とラベルの両方が線に届いたものを空、届かなかったものを保留と数える（出荷版の規則と同じ順）",
+                "物も見る表は、今の出荷版の規則で空になる写真のうち、組の物のラベルの信頼度の最大値が物の線以上で、しかも空の面積が上限より小さいものを保留と数える。"
+                    + "主体のアルバムにもいる写真は、主体にだけ数える（見る物の語は、結果を見る前に固定した）",
             ]
         }
     }

@@ -71,11 +71,14 @@
     struct SkyLabPoCSample: Equatable, Sendable {
         let truth: SkyLabTruth
         let size: SkyLabPoCImageSize
-        /// revision → その revision の Vision の部品が返したラベルの信頼度（空・雲と屋内・書類の両方の語で選んだもの）。
+        /// revision → その revision の Vision の部品が返したラベルの信頼度（空・雲、屋内・書類、物の語で選んだもの）。
         /// 部品が失敗した revision・測らなかった revision は入れない
         let visionLabels: [Int: [String: Float]]
         /// 方式B の空の面積。測らなかった・失敗なら nil
         let skyCoverage: Double?
+        /// 「空は一部」の写真のうち、「空が主体」のアルバムにもいるもの（物も見る表では、主体にだけ数える）。
+        /// 持つのは印だけで、どの写真かは持たない
+        var alsoInMain = false
     }
 
     // MARK: - 数え方の型（結果のファイルに書く。辞書でなく構造体の配列にする）
@@ -187,6 +190,84 @@
         let holdThreshold: Double
         let coverageThresholds: [Double]
         let skyLabelThresholds: [Double]
+    }
+
+    // MARK: - 物も見る表の数え方（2 本の線で分かれなかった後の測り直し）
+
+    /// 「はっきり写っているか」を見る物の組。
+    /// 語は、結果を見る前に固定した（2026-12-17 に利用者が承認。表を見てから良い語を選び直すと、数が甘く出るため）。
+    /// 当て方は空・雲の語と同じ（語の完全一致）。vehicle は「vehicle_toy」に、street は「street_sign」にも当たるが、削らない
+    enum SkyLabPoCObjectGroup: String, Codable, Sendable, CaseIterable {
+        case people, vehicle, animalFood, building, structure, plant, ground
+        /// まとめ＝人＋乗り物＋動物・食べ物＋建物
+        case together
+
+        var exactTokens: Set<String> {
+            switch self {
+            case .people: ["people"]
+            case .vehicle: ["vehicle", "conveyance"]
+            case .animalFood: ["animal", "food"]
+            case .building: ["building"]
+            case .structure: ["structure"]
+            case .plant: ["plant", "vegetation"]
+            case .ground: ["land", "road", "street"]
+            case .together:
+                // 4 つの組から作る（語を 2 か所に書かない）
+                [Self.people, .vehicle, .animalFood, .building].reduce(into: []) { $0.formUnion($1.exactTokens) }
+            }
+        }
+
+        var matcher: VisionSkyLabelMatcher {
+            VisionSkyLabelMatcher(exactTokens: exactTokens)
+        }
+
+        /// どれかの組で使う語の全部（Vision の部品が返すラベルを選ぶのに使う）
+        static var allTokens: Set<String> {
+            allCases.reduce(into: []) { $0.formUnion($1.exactTokens) }
+        }
+    }
+
+    /// 物も見る表の 1 マス。今の出荷版の規則で「空」になる写真のうち、
+    /// 組の物の点数が objectThreshold 以上で、しかも空の面積が coverageLimit より小さいものを「保留」へ回した数
+    struct SkyLabPoCObjectRow: Codable, Equatable, Sendable {
+        let group: SkyLabPoCObjectGroup
+        /// 物の線（動かす）。0.0 は、どの写真も届く＝物を見ずに面積だけで分けたのと同じ
+        let objectThreshold: Double
+        /// 空の面積の上限（動かす）。これ以上に空が広い写真は、物が写っていても空のまま。nil＝上限なし（広くても保留）
+        let coverageLimit: Double?
+        /// SkyLabTruth.allCases の順・3 つ全部。4 つの意味は 2 本の線の行と同じ。
+        /// 「空は一部」は、主体のアルバムにもいる写真を除いた数
+        let counts: [SkyLabPoCHoldCounts]
+    }
+
+    /// 物も見る表（revision と大きさの組ごとに 1 つ）。線を動かしても変わらない数は、行でなくここに 1 回だけ持つ
+    struct SkyLabPoCObjectTable: Codable, Equatable, Sendable {
+        /// 屋内・書類と空・雲と物のラベルを取った revision（どれも同じ revision のラベルだけを見る）
+        let visionRevision: Int
+        let size: SkyLabPoCImageSize
+        // 今の出荷版の 3 本の線（固定）
+        let exclusionThreshold: Double
+        let holdThreshold: Double
+        let coverageThreshold: Double
+        /// 比べる集合（2.2）の枚数。評価の行と同じ集合なので、両方のアルバムにいる写真は 2 回数える
+        let comparableCount: Int
+        /// そのうち、主体にもいるので「空は一部」に数えなかった枚数。
+        /// comparableCount ＝ 3 区分の合計 ＋ この枚数
+        let alsoInMainCount: Int
+        /// 物を見ないとき（今の出荷版の規則）の数
+        let shippedCounts: [SkyLabPoCHoldCounts]
+        /// 組の順 × 物の線の順 × 上限の順
+        let rows: [SkyLabPoCObjectRow]
+    }
+
+    /// 物も見る表を作るときに固定する値と、動かす組・物の線・上限
+    struct SkyLabPoCObjectPlan: Sendable {
+        let exclusionThreshold: Double
+        let holdThreshold: Double
+        let coverageThreshold: Double
+        let groups: [SkyLabPoCObjectGroup]
+        let objectThresholds: [Double]
+        let coverageLimits: [Double?]
     }
 
     // MARK: - 掃引の計画
@@ -507,6 +588,142 @@
                         linePlan: linePlan
                     )
                 }
+                return SkyLabPoCHoldCounts(
+                    truth: truth,
+                    excluded: outcomes.filter { $0 == .excluded }.count,
+                    sky: outcomes.filter { $0 == .sky }.count,
+                    held: outcomes.filter { $0 == .held }.count,
+                    rest: outcomes.filter { $0 == .rest }.count
+                )
+            }
+        }
+
+        // MARK: - 物も見る表（2 本の線で分かれなかった後の測り直し）
+
+        /// 0.0, 0.1, …, 0.9（整数から作る＝浮動小数の刻みの誤差を入れない）
+        static let defaultObjectThresholds: [Double] = (0 ... 9).map { Double($0) / 10.0 }
+
+        /// 空の面積の上限。最後の nil は上限なし
+        static let defaultCoverageLimits: [Double?] = [0.3, 0.4, 0.5, 0.6, 0.7, nil]
+
+        /// 3 本の固定の線は出荷版の設定から取る（ここに写しを持たない）
+        static let defaultObjectPlan: SkyLabPoCObjectPlan = {
+            let lines = SkyAlbumConfiguration.current.classifier.thresholds
+            return SkyLabPoCObjectPlan(
+                exclusionThreshold: lines.exclusion, holdThreshold: lines.hold, coverageThreshold: lines.coverage,
+                groups: SkyLabPoCObjectGroup.allCases,
+                objectThresholds: defaultObjectThresholds, coverageLimits: defaultCoverageLimits
+            )
+        }()
+
+        /// 線や上限を動かす前に、写真 1 枚について 1 回だけ取っておく値
+        private struct ObjectScores {
+            let truth: SkyLabTruth
+            /// 物を見ないとき（今の出荷版の規則）の行き先
+            let shipped: HoldOutcome
+            /// 空の面積
+            let coverage: Double
+            /// 組ごとの物の点数＝組の語に当たるラベルの信頼度の最大値（無ければ 0）
+            let objects: [SkyLabPoCObjectGroup: Double]
+        }
+
+        /// 大きさ（samples に出てくる順）× combinedRevisions の順で表を作り、
+        /// 表の中は 組の順 × 物の線の順 × 上限の順で行を並べる。出す条件は 2 本の線の行と同じ。
+        /// 語の照合は重いので、点数を写真ごとに 1 回だけ取ってから線と上限を動かす
+        static func objectTables(
+            samples: [SkyLabPoCSample], plan: SkyLabPoCEvaluationPlan, objectPlan: SkyLabPoCObjectPlan
+        ) -> [SkyLabPoCObjectTable] {
+            guard plan.measuresCoverage else { return [] }
+
+            var sizes: [SkyLabPoCImageSize] = []
+            for sample in samples where !sizes.contains(sample.size) {
+                sizes.append(sample.size)
+            }
+
+            var result: [SkyLabPoCObjectTable] = []
+            for size in sizes {
+                let comparable = comparableSamples(samples, size: size, plan: plan)
+                // 主体のアルバムにもいる写真は、主体にだけ数える（一部の側の 1 回を外す）
+                let counted = comparable.filter { !$0.alsoInMain }
+                for revision in plan.combinedRevisions {
+                    let scores = objectScores(counted, revision: revision, plan: plan, objectPlan: objectPlan)
+                    var rows: [SkyLabPoCObjectRow] = []
+                    for group in objectPlan.groups {
+                        for objectThreshold in objectPlan.objectThresholds {
+                            for coverageLimit in objectPlan.coverageLimits {
+                                rows.append(SkyLabPoCObjectRow(
+                                    group: group, objectThreshold: objectThreshold, coverageLimit: coverageLimit,
+                                    counts: objectCounts(scores) {
+                                        objectOutcome(
+                                            $0, group: group, objectThreshold: objectThreshold, coverageLimit: coverageLimit
+                                        )
+                                    }
+                                ))
+                            }
+                        }
+                    }
+                    result.append(SkyLabPoCObjectTable(
+                        visionRevision: revision, size: size,
+                        exclusionThreshold: objectPlan.exclusionThreshold, holdThreshold: objectPlan.holdThreshold,
+                        coverageThreshold: objectPlan.coverageThreshold,
+                        comparableCount: comparable.count, alsoInMainCount: comparable.count - counted.count,
+                        shippedCounts: objectCounts(scores) { $0.shipped }, rows: rows
+                    ))
+                }
+            }
+            return result
+        }
+
+        /// 今の規則の行き先は、2 本の線の行の振り分け（lineOutcome）に出荷版の線を渡して取る（規則をもう 1 つ書かない）
+        private static func objectScores(
+            _ samples: [SkyLabPoCSample], revision: Int, plan: SkyLabPoCEvaluationPlan, objectPlan: SkyLabPoCObjectPlan
+        ) -> [ObjectScores] {
+            let shippedLines = SkyLabPoCLinePlan(
+                exclusionThreshold: objectPlan.exclusionThreshold, holdThreshold: objectPlan.holdThreshold,
+                coverageThresholds: [objectPlan.coverageThreshold], skyLabelThresholds: [objectPlan.holdThreshold]
+            )
+            let matchers = objectPlan.groups.map { (group: $0, matcher: $0.matcher) }
+            return samples.map { sample -> ObjectScores in
+                let labels = sample.visionLabels[revision] ?? [:]
+                let coverage = sample.skyCoverage ?? 0
+                let lineScores = LineScores(
+                    truth: sample.truth,
+                    exclusion: exclusionScore(labels, exclusionMatcher: plan.exclusionMatcher),
+                    skyLabel: visionSkyScore(labels, skyMatcher: plan.skyMatcher),
+                    coverage: coverage
+                )
+                var objects: [SkyLabPoCObjectGroup: Double] = [:]
+                for (group, matcher) in matchers {
+                    objects[group] = maxConfidence(labels, matcher: matcher)
+                }
+                return ObjectScores(
+                    truth: sample.truth,
+                    shipped: lineOutcome(
+                        lineScores, coverageThreshold: objectPlan.coverageThreshold,
+                        skyLabelThreshold: objectPlan.holdThreshold, linePlan: shippedLines
+                    ),
+                    coverage: coverage, objects: objects
+                )
+            }
+        }
+
+        /// 今の規則で「空」の写真だけを見て、物がはっきり写っていて、しかも空が上限より狭ければ「保留」へ回す。
+        /// ほかの行き先は変えない。上限ちょうどの写真は空のまま（広い側）。
+        /// 物の線はラベルの線なので Float に丸め、空の面積は Double のまま比べる（ほかの行と同じ）
+        private static func objectOutcome(
+            _ scores: ObjectScores, group: SkyLabPoCObjectGroup, objectThreshold: Double, coverageLimit: Double?
+        ) -> HoldOutcome {
+            guard scores.shipped == .sky else { return scores.shipped }
+            guard meetsThreshold(scores.objects[group] ?? 0, labelThreshold(objectThreshold)) else { return .sky }
+            if let coverageLimit, scores.coverage >= coverageLimit { return .sky }
+            return .held
+        }
+
+        private static func objectCounts(
+            _ scores: [ObjectScores], outcome: (ObjectScores) -> HoldOutcome
+        ) -> [SkyLabPoCHoldCounts] {
+            SkyLabTruth.allCases.map { truth in
+                let outcomes = scores.filter { $0.truth == truth }.map(outcome)
                 return SkyLabPoCHoldCounts(
                     truth: truth,
                     excluded: outcomes.filter { $0 == .excluded }.count,
