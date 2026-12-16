@@ -492,6 +492,17 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
     /// `fetchPost` で読んだ投稿の ID（呼ばれた順）
     private(set) var fetchPostRequests: [String] = []
 
+    // MARK: 撮った人（fetchPublicProfile。MainActor の上だけで動く）
+
+    /// 読めなかったことにする人の uid（試験の途中で替えてよい）。ここに無い人は読める
+    var failingProfileUserIds: Set<String> = []
+    /// 途中で止める人の uid → 止め具（その人を読むたびに、記録した後で止める）
+    ///
+    /// VM は人ごとに並列に読むので、呼ばれる順番は決まらない。番号ではなく人で止める。
+    var profileGatesByUserId: [String: SkyGazeCallGate] = [:]
+    /// `fetchPublicProfile` で読んだ人の uid（呼ばれた順。順番は決まらないので、人ごとの回数で比べる）
+    private(set) var profileRequests: [String] = []
+
     init(ids: [String], brokenIDs: Set<String> = [], authorByID: [String: String] = [:]) {
         self.ids = ids.sorted()
         self.brokenIDs = brokenIDs
@@ -582,6 +593,27 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
             throw SkyGazeFeedTestError.injected
         }
         return try result.get()
+    }
+
+    /// 撮った人の公開プロフィールを返す（何も決めなければ読める。表示名は "名前 <uid>"）
+    ///
+    /// ⭐️ MainActor に縛る（`MusicPlayerTests` の `ManualMusicCatalog` と同じ考え方）。
+    /// VM は人ごとの Task（MainActor）から呼ぶので、記録も止め具も main の上だけで済み、ロックが要らない見込み。
+    /// そうなら試験は、決まった回数だけ main に順番を回せば、読み取りが走り終わったことを確かめられる。
+    /// ⚠️ プロトコル越しの呼び出しが main の外を経由しないかは、流して確かめるまで見込み。
+    ///    外れたら（撮った人の試験が負荷しだいで赤くなったら）、記録をロックで守り、待ちを上限つきに替える。
+    @MainActor
+    func fetchPublicProfile(userId: String) async throws -> PublicProfile {
+        profileRequests.append(userId)
+
+        // 止め具があれば、試験が開けるまでここで待つ（記録の後・失敗の判定の前）
+        if let gate = profileGatesByUserId[userId] {
+            await gate.arriveAndWait()
+        }
+        if failingProfileUserIds.contains(userId) {
+            throw SkyGazeFeedTestError.injected
+        }
+        return PublicProfile(id: userId, displayName: "名前 \(userId)")
     }
 
     /// 中身の無い DocumentSnapshot を作る（カーソルの見分け用）⭐️

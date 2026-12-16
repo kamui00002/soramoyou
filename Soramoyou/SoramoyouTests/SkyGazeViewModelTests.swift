@@ -1138,12 +1138,12 @@ final class SkyGazeViewModelTests: XCTestCase {
     // MARK: - Helpers
 
     /// 見本の投稿 ID を作る（SkyGazeFeedTests と同じ作り方。`n` → "post-<n×10 の 3 桁>"）
-    private func postIDs(_ range: ClosedRange<Int>) -> [String] {
+    func postIDs(_ range: ClosedRange<Int>) -> [String] {
         range.map { String(format: "post-%03d", $0 * 10) }
     }
 
     /// 投稿 ID の並びを、投稿のページの並びにする
-    private func postPages(_ ids: [String]) -> [SkyGazePage] {
+    func postPages(_ ids: [String]) -> [SkyGazePage] {
         ids.map { .post($0) }
     }
 
@@ -1154,7 +1154,7 @@ final class SkyGazeViewModelTests: XCTestCase {
     ///   - pageSize: 1 ページの件数
     ///   - center: `.userBlocked` を購読する通知センター（既定はケースごとに新しく作る＝ほかの試験の知らせを受けない）
     /// - Returns: VM と、順番を作った記録
-    private func makeViewModel(
+    func makeViewModel(
         _ fake: SkyGazeFakeFirestoreService,
         startIDs: [String] = ["post-000"],
         pageSize: Int,
@@ -1201,7 +1201,7 @@ final class SkyGazeViewModelTests: XCTestCase {
     /// ページを止める。読み足しが始まったら、終わるまで待つ
     /// - Returns: 読み足しを始めたか
     @discardableResult
-    private func settleAndWait(_ viewModel: SkyGazeViewModel, _ page: SkyGazePage) async -> Bool {
+    func settleAndWait(_ viewModel: SkyGazeViewModel, _ page: SkyGazePage) async -> Bool {
         guard let load = viewModel.pageDidSettle(page) else { return false }
         await load.value
         return true
@@ -1231,7 +1231,7 @@ final class SkyGazeViewModelTests: XCTestCase {
     }
 
     /// 状態の名前（`SkyGazePhase` は Equatable でないので、名前で見比べる）
-    private func phaseName(_ phase: SkyGazePhase) -> String {
+    func phaseName(_ phase: SkyGazePhase) -> String {
         switch phase {
         case .loading:
             "loading"
@@ -1251,7 +1251,7 @@ final class SkyGazeViewModelTests: XCTestCase {
 ///
 /// 並べ替えはしない（ID の順のまま）。並びの期待を ID の順でそのまま書けるようにするため。
 @MainActor
-private final class SkyGazeFeedMaker {
+final class SkyGazeFeedMaker {
     /// これから使う始まりの位置（先頭から 1 つずつ使い、最後の 1 つは使い回す）
     private var remainingStartIDs: [String]
     /// 1 ページの件数

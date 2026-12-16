@@ -54,6 +54,9 @@ enum SkyGazePhase {
 ///
 /// 並びから投稿を抜くのは、ブロック（`handleUserBlocked`）と読み直し（`refreshPost`）の 2 つで、
 /// 抜き方は `removePostPages(withIDs:)` の 1 か所に集める。
+///
+/// 撮った人と、いいね・お気に入りの状態は、並びに足した投稿について `startReadingExtras(for:)` から読み始める。
+/// どちらも投稿の読み込みを待たせない（輪の中では await しない）。
 @MainActor
 final class SkyGazeViewModel: ObservableObject {
     // MARK: - Published Properties（画面からは読むだけ）
@@ -123,6 +126,23 @@ final class SkyGazeViewModel: ObservableObject {
     private var loadMoreError: Error?
     /// `.userBlocked` の購読トークン
     private var userBlockedObserver: NSObjectProtocol?
+    /// 撮った人の公開プロフィール（撮った人の uid → プロフィール）
+    ///
+    /// 読めた人は、この VM が生きている間は覚える（新しい順番でも読み直さない）。
+    /// @Published にしているのは、名前とアイコンが投稿より後から届いたとき（並びは変わらない）にも画面へ届けるため。
+    @Published private var authorsByUserId: [String: PublicProfile] = [:]
+    /// プロフィールを読んでいる途中の人（同じ人を重ねて読まないため。Task を起こす前＝await の前に入れる）
+    ///
+    /// 新しい順番でも戻さない（戻すと、古い順番で読んでいる途中の人を、新しい順番でもう一度読んで重なるため）。
+    private var authorsBeingLoaded: Set<String> = []
+    /// 今の順番でプロフィールを読めなかった人（同じ順番の間は読み直さない）
+    ///
+    /// 新しい順番を作るときに空に戻す（新しい順番では、もう一度だけ読む）。
+    private var authorsFailedInRound: Set<String> = []
+    /// 画面から受け取った「いいね・お気に入りの状態を読む」処理（最初に開いたときに受け取り、差し替えない）
+    ///
+    /// LikeManager・FavoriteManager は画面の @EnvironmentObject なので、VM は直接持たず、処理だけを受け取る。
+    private var checkReactions: (@MainActor ([Post]) async -> Void)?
     /// 今の順番で読み込みが走っているか（`loadNextBatch` を重ねないための印）
     ///
     /// `isLoadingMore` と別に持つのは、最初の読み込みの間（`isLoadingMore` は false）も重ねないため。
@@ -169,17 +189,36 @@ final class SkyGazeViewModel: ObservableObject {
         return postsByID[id]
     }
 
+    /// ページの投稿を撮った人の公開プロフィールを引く
+    ///
+    /// 「ユーザー」と既定のアイコンに置き換えるのは画面の側（ここでは nil を返すだけ）。
+    /// - Parameter page: ページ
+    /// - Returns: プロフィール。投稿のページでない・まだ読めていない・読めなかった・ゲスト（読まない）なら nil
+    func author(for page: SkyGazePage) -> PublicProfile? {
+        guard let post = post(for: page) else { return nil }
+        return authorsByUserId[post.userId]
+    }
+
     // MARK: - 画面から呼ぶ口
 
     /// 画面を開いたときに呼ぶ。初めてのときだけ読む
     ///
     /// 2 回目からは、並びも位置も変えず、通信もしない（別のタブから戻っても続きから見るため。要件 5.5）。
+    /// 受け取った処理も差し替えない。
     /// 最初の読み込みに失敗した後でも読み直さない（やり直しは `retry()` のボタンだけ）。
     /// 「初めて」の印（`feed`）は最初の await の前に立つので、読み込み中に重ねて呼ばれても 2 本目は始まらない。
-    /// - Parameter viewerId: 見ている人の uid（ゲストは nil）
-    func loadIfNeeded(viewerId: String?) async {
+    /// - Parameters:
+    ///   - viewerId: 見ている人の uid（ゲストは nil）
+    ///   - checkReactions: いいね・お気に入りの状態を読む処理。並びに足した投稿だけを渡して呼ぶ（ゲストでは呼ばない）。
+    ///     画面はこの中で `LikeManager.checkLikeStatus(for:)` と `FavoriteManager.checkFavoriteStatus(for:)` を呼ぶ。
+    ///     最初に開くときに渡すので、最初のまとまりから取りこぼさない
+    func loadIfNeeded(
+        viewerId: String?,
+        checkReactions: (@MainActor ([Post]) async -> Void)? = nil
+    ) async {
         guard feed == nil else { return }
         self.viewerId = viewerId
+        self.checkReactions = checkReactions
         await startRound()
     }
 
@@ -321,6 +360,8 @@ final class SkyGazeViewModel: ObservableObject {
         loadMoreError = nil
         // ブロックの一覧は順番ごとに読み直す（知らせで受けた人は残す）
         listedBlockedUserIds = nil
+        // プロフィールを読めなかった人は、新しい順番でもう一度だけ読む（読めた人・読んでいる途中の人はそのまま）
+        authorsFailedInRound = []
         guard let run = beginLoad() else { return }
         await readBatches(run)
     }
@@ -456,6 +497,7 @@ final class SkyGazeViewModel: ObservableObject {
     /// - まだ 1 枚も出していないとき: 投稿があれば並べて `.ready`・先頭の投稿を今のページにする。
     ///   投稿が無いまま 1 巡したら `.empty`（並びは空のまま）
     /// - 投稿を出しているとき: 末尾に足す（末尾の `.loadFailed` は置き換える）
+    /// - 並びに足した投稿について、撮った人と、いいね・お気に入りの状態を読み始める（待たない）
     /// - Parameter batch: 読めたまとまり
     private func apply(_ batch: SkyGazeFeed.Batch) {
         var newPages: [SkyGazePage] = []
@@ -478,6 +520,8 @@ final class SkyGazeViewModel: ObservableObject {
             currentPage = newPages.first
             phase = .ready
         }
+        // 撮った人・いいね・お気に入りを読み始めるきっかけは、並びに反映するここ 1 か所だけ
+        startReadingExtras(for: batch.posts)
     }
 
     /// 投稿を出しているときに、並びの末尾へ新しいページを足す
@@ -520,6 +564,63 @@ final class SkyGazeViewModel: ObservableObject {
         } else {
             phase = .failed(error)
         }
+    }
+
+    // MARK: - 撮った人と、いいね・お気に入り（private）
+
+    /// 並びに足した投稿について、撮った人と、いいね・お気に入りの状態を読み始める ⭐️
+    ///
+    /// きっかけはここ 1 か所（並びに反映する `apply` の最後から呼ぶ）。
+    /// どちらも Task を起こすだけで待たない。投稿の読み込み（`.ready` になる・`isLoadingMore` を下ろす・次の読み足し）を、
+    /// プロフィールやいいねの読み取りで待たせないため。撮った人といいねは別々の Task なので、互いも待たない。
+    /// ゲストは読まない（撮った人もいいねも、ログインしている人にだけ出すため）。
+    /// - Parameter addedPosts: 今回並びに足した投稿（ブロックした人の投稿は、ここへ来る前に `canShow` で弾かれている）
+    private func startReadingExtras(for addedPosts: [Post]) {
+        guard viewerId != nil, !addedPosts.isEmpty else { return }
+        loadAuthors(of: addedPosts)
+        if let checkReactions {
+            // 足した分の投稿だけを渡す（全部の投稿を渡し直さない）
+            Task { await checkReactions(addedPosts) }
+        }
+    }
+
+    /// まだ読んでいない撮った人のプロフィールを、人ごとに 1 回だけ読み始める
+    ///
+    /// 読めた人・読んでいる途中の人・今の順番で読めなかった人は読まない。同じまとまりに同じ人が何枚あっても 1 回。
+    /// 読んでいる途中の印は、Task を起こす前（await の前）に付ける。Task の中で付けると、
+    /// 印が付く前に次のまとまりが来たとき、同じ人を重ねて読んでしまうため。
+    /// 人ごとに別の Task で読む（並列。1 人の失敗や遅れで、ほかの人を待たせない）。
+    /// - Parameter posts: 今回並びに足した投稿
+    private func loadAuthors(of posts: [Post]) {
+        var seen: Set<String> = []
+        // 最初に出た順のまま、同じまとまりの中の重なりと、読まなくてよい人を除く
+        let userIds = posts.map(\.userId).filter { userId in
+            seen.insert(userId).inserted
+                && authorsByUserId[userId] == nil
+                && !authorsBeingLoaded.contains(userId)
+                && !authorsFailedInRound.contains(userId)
+        }
+        for userId in userIds {
+            authorsBeingLoaded.insert(userId)
+            Task { await self.loadAuthor(userId: userId) }
+        }
+    }
+
+    /// 撮った人 1 人のプロフィールを読む
+    ///
+    /// 結果は人の uid で持つので、読んでいる間に新しい順番に替わっても捨てない（同じ人なら新しい順番でも使える）。
+    /// 読めなかったらログに残し、今の順番の間は読み直さない（try? で握りつぶさない）。
+    /// - Parameter userId: 撮った人の uid
+    private func loadAuthor(userId: String) async {
+        do {
+            authorsByUserId[userId] = try await firestoreService.fetchPublicProfile(userId: userId)
+        } catch {
+            // ログの形は GalleryViewModel.fetchAuthorsForCurrentPosts と同じ。
+            // ⚠️ logError の `userId:` は Crashlytics の利用者 ID になるので、撮った人の ID は渡さず context に入れる
+            ErrorHandler.logError(error, context: "SkyGazeViewModel.loadAuthor authorId=\(userId)")
+            authorsFailedInRound.insert(userId)
+        }
+        authorsBeingLoaded.remove(userId)
     }
 
     // MARK: - 抜く（private）
