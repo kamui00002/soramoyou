@@ -24,6 +24,15 @@ protocol FirestoreServiceProtocol {
         limit: Int,
         lastDocument: DocumentSnapshot?
     ) async throws -> PostPage
+    /// 「空を仰ぐ」用: 公開の投稿を文書 ID の昇順で 1 ページ読む ⭐️
+    /// - Important: 開始位置は `lastDocument` が `from` より優先する（両方を付けると後の指定が前を上書きするため、
+    ///   片方だけを使う）。続きのページでは `lastDocument` を渡す。`before` は続きのページでも必ず渡すこと。
+    /// - Parameters:
+    ///   - from: この ID 以上から読む（nil なら先頭から）。`lastDocument` があるときは使わない
+    ///   - before: この ID 未満で止める（nil なら終わりまで）
+    ///   - limit: 1 ページの件数の上限
+    ///   - lastDocument: 前のページで実際に読んだ最後のドキュメント（nil なら最初のページ）
+    func fetchPublicPostsByID(from: String?, before: String?, limit: Int, lastDocument: DocumentSnapshot?) async throws -> PostPage
     func fetchPost(postId: String) async throws -> Post
     func deletePost(postId: String, userId: String) async throws
     func fetchUserPosts(userId: String, limit: Int, lastDocument: DocumentSnapshot?) async throws -> [Post]
@@ -339,6 +348,58 @@ class FirestoreService: FirestoreServiceProtocol {
             // 壊れた投稿は 1 件だけ飛ばし、ページ全体は落とさない。
             // 次ページの起点と「続きがあるか」は、飛ばした分も含めて実際に読んだドキュメントで決める
             let posts = PostDocumentDecoder.decodePosts(snapshot.documents, source: "gallery")
+
+            return PostPage(posts: posts, snapshot: snapshot, limit: limit)
+        } catch {
+            throw FirestoreServiceError.fetchFailed(error)
+        }
+    }
+
+    /// 「空を仰ぐ」用: 公開の投稿を文書 ID の昇順で 1 ページ読む ⭐️
+    ///
+    /// 投稿の ID は `UUID().uuidString` で作っていて、ID の順番は投稿の時刻と関係がない。
+    /// そのため ID の並びの途中から読むと、ランダムに取り出したのと同じになる（`SkyGazeFeed` が使う）。
+    ///
+    /// - Note: 索引を足さずに済む理由: 条件は `visibility == public` の一致 1 つ、並びは文書 ID の昇順だけにしている。
+    ///   この形は 1 つのフィールドの自動の索引で動く見込みで、複合インデックスを足さずに済む。
+    ///   ただし公式ドキュメントに明言は無く、Emulator は索引の不足を教えないので、
+    ///   本番で 1 回読めることを確かめる（sky-gaze の tasks.md 3.1）。
+    ///   ⚠️ ここへ別の条件や並び替えを足すと複合インデックスが要るようになるので、足さないこと。
+    /// - Important: 開始位置は `lastDocument` が `from` より優先する。Firestore の開始位置は
+    ///   後から付けた指定が前の指定を上書きするため、両方は付けない。
+    ///   `before` は続きのページでも必ず付ける（付け忘れると、後半の読みが前半の範囲まで読み進んでしまう）。
+    /// - Parameters:
+    ///   - from: この ID 以上から読む（nil なら先頭から）。`lastDocument` があるときは使わない
+    ///   - before: この ID 未満で止める（nil なら終わりまで）
+    ///   - limit: 1 ページの件数の上限
+    ///   - lastDocument: 前のページで実際に読んだ最後のドキュメント（nil なら最初のページ）
+    /// - Returns: 読めた投稿と、次ページの起点・続きの有無
+    func fetchPublicPostsByID(from: String?, before: String?, limit: Int, lastDocument: DocumentSnapshot?) async throws -> PostPage {
+        do {
+            // 条件は公開だけ・並びは文書 ID の昇順だけ（複合インデックスを要らなくするため。上の Note）
+            var query: Query = postsCollection
+                .whereField("visibility", isEqualTo: Visibility.public.rawValue)
+                .order(by: FieldPath.documentID())
+                .limit(to: limit)
+
+            // 開始位置: 続きのページ（lastDocument あり）はその次から、最初のページは from 以上から。
+            // 開始位置は後の指定が前を上書きするので、どちらか片方だけを付ける
+            if let lastDocument {
+                query = query.start(afterDocument: lastDocument)
+            } else if let from {
+                query = query.start(at: [from])
+            }
+
+            // 終わりの位置: before 未満で止める。上の分岐と関係なく、続きのページでも必ず付ける
+            if let before {
+                query = query.end(before: [before])
+            }
+
+            let snapshot = try await query.getDocuments()
+
+            // 壊れた投稿は 1 件だけ飛ばし、ページ全体は落とさない。
+            // 次ページの起点と「続きがあるか」は、飛ばした分も含めて実際に読んだドキュメントで決める
+            let posts = PostDocumentDecoder.decodePosts(snapshot.documents, source: "sky_gaze")
 
             return PostPage(posts: posts, snapshot: snapshot, limit: limit)
         } catch {
