@@ -51,6 +51,15 @@ extension FirestoreServiceProtocol {
         fatalError("MockFirestoreService.fetchPostsWithSnapshot(絞り込み版) は未実装です")
     }
 
+    func fetchPublicPostsByID(
+        from _: String?,
+        before _: String?,
+        limit _: Int,
+        lastDocument _: DocumentSnapshot?
+    ) async throws -> PostPage {
+        fatalError("MockFirestoreService.fetchPublicPostsByID は未実装です")
+    }
+
     func fetchPost(postId _: String) async throws -> Post {
         fatalError("MockFirestoreService.fetchPost は未実装です")
     }
@@ -189,6 +198,10 @@ extension FirestoreServiceProtocol {
 
     func fetchBlockedUserIds(userId _: String) async throws -> [String] {
         fatalError("MockFirestoreService.fetchBlockedUserIds は未実装です")
+    }
+
+    func fetchBlockedUserIdsFromServer(userId _: String) async throws -> [String] {
+        fatalError("MockFirestoreService.fetchBlockedUserIdsFromServer は未実装です")
     }
 
     // MARK: - Search
