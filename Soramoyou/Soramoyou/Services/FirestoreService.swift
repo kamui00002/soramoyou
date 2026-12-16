@@ -398,8 +398,13 @@ class FirestoreService: FirestoreServiceProtocol {
             let snapshot = try await query.getDocuments()
 
             // 壊れた投稿は 1 件だけ飛ばし、ページ全体は落とさない。
+            // ドキュメントの ID と中身の postId が食い違うドキュメントも、壊れた投稿として飛ばす。
             // 次ページの起点と「続きがあるか」は、飛ばした分も含めて実際に読んだドキュメントで決める
-            let posts = PostDocumentDecoder.decodePosts(snapshot.documents, source: "sky_gaze")
+            let posts = PostDocumentDecoder.decodePosts(
+                snapshot.documents,
+                source: "sky_gaze",
+                requiresMatchingDocumentID: true
+            )
 
             return PostPage(posts: posts, snapshot: snapshot, limit: limit)
         } catch {
