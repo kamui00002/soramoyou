@@ -465,6 +465,10 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
 
     /// 失敗させる呼び出しの番号（0 始まり）。その番号の呼び出しは、記録した後に throw する
     var failingCallIndexes: Set<Int> = []
+    /// 途中で止める呼び出しの番号（0 始まり）→ 止め具。その番号の呼び出しは、記録した後、止め具が開くまで返らない
+    ///
+    /// 止めるのは失敗の判定より前なので、`failingCallIndexes` と同じ番号にすれば「止めた読み取りを後から失敗させる」も作れる。
+    var gatesByCallIndex: [Int: SkyGazeCallGate] = [:]
     /// 呼ばれた順の指定
     private(set) var calls: [Call] = []
 
@@ -505,6 +509,11 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
             start = 0
         }
         calls.append(Call(from: from, before: before, after: afterID, limit: limit))
+
+        // 止め具があれば、試験が開けるまでここで待つ（記録の後・失敗の判定の前）
+        if let gate = gatesByCallIndex[callIndex] {
+            await gate.arriveAndWait()
+        }
 
         if failingCallIndexes.contains(callIndex) {
             throw SkyGazeFeedTestError.injected
@@ -552,5 +561,70 @@ final class SkyGazeFakeFirestoreService: FirestoreServiceProtocol {
             caption: nil,
             visibility: .public
         )
+    }
+}
+
+/// 偽物の読み取りを途中で止めておく止め具 ⭐️
+///
+/// 「読み込み中に重ねない」「古い読み込みが後から戻る」を、時間待ち（sleep）なしで作るためのもの。
+/// 試験は `waitForArrival()` で偽物が着くのを待ち、確かめたいことを確かめてから `open()` で進める。
+/// 読み込みが止め具に着かずに終わったときは、試験の側が `stopWaitingForArrival()` で待つのをやめる
+/// （実装を壊したときに、着かない止め具を待ち続けて試験が止まったままにならないため）。
+///
+/// 偽物の読み取りは MainActor の外で走る（偽物の型もプロトコルも無印のため）。
+/// そこで止め具の状態は MainActor の上だけで触り、偽物の側からは await で乗り移ってくる（取り合いを起こさない）。
+@MainActor
+final class SkyGazeCallGate {
+    /// 偽物が止め具に着いたか
+    private var hasArrived = false
+    /// 試験の側が、着くのを待つのをやめたか
+    private var hasStoppedWaiting = false
+    /// 開いたか
+    private var isOpen = false
+    /// 着くのを待っている試験の側（着いたら true、待つのをやめたら false で戻す）
+    private var arrivalWaiters: [CheckedContinuation<Bool, Never>] = []
+    /// 開くのを待っている偽物の側
+    private var openWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// 偽物の側: 着いたことを知らせて、開くまで待つ
+    func arriveAndWait() async {
+        hasArrived = true
+        resumeArrivalWaiters(with: true)
+
+        guard !isOpen else { return }
+        await withCheckedContinuation { continuation in
+            openWaiters.append(continuation)
+        }
+    }
+
+    /// 試験の側: 偽物が止め具に着くまで待つ
+    /// - Returns: 着いたら true。着く前に `stopWaitingForArrival()` されたら false
+    func waitForArrival() async -> Bool {
+        if hasArrived { return true }
+        if hasStoppedWaiting { return false }
+        return await withCheckedContinuation { continuation in
+            arrivalWaiters.append(continuation)
+        }
+    }
+
+    /// 試験の側: 着くのを待つのをやめる（読み込みが止め具に着かずに終わったとき）
+    func stopWaitingForArrival() {
+        hasStoppedWaiting = true
+        resumeArrivalWaiters(with: hasArrived)
+    }
+
+    /// 着くのを待っている試験の側を、全部戻す
+    private func resumeArrivalWaiters(with arrived: Bool) {
+        let waiters = arrivalWaiters
+        arrivalWaiters = []
+        waiters.forEach { $0.resume(returning: arrived) }
+    }
+
+    /// 試験の側: 開けて、止めていた読み取りを進める
+    func open() {
+        isOpen = true
+        let waiters = openWaiters
+        openWaiters = []
+        waiters.forEach { $0.resume() }
     }
 }
