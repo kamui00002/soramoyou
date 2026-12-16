@@ -361,10 +361,13 @@ class FirestoreService: FirestoreServiceProtocol {
     /// そのため ID の並びの途中から読むと、ランダムに取り出したのと同じになる（`SkyGazeFeed` が使う）。
     ///
     /// - Note: 索引を足さずに済む理由: 条件は `visibility == public` の一致 1 つ、並びは文書 ID の昇順だけにしている。
-    ///   この形は 1 つのフィールドの自動の索引で動く見込みで、複合インデックスを足さずに済む。
-    ///   ただし公式ドキュメントに明言は無く、Emulator は索引の不足を教えないので、
-    ///   本番で 1 回読めることを確かめる（sky-gaze の tasks.md 3.1）。
+    ///   この形は 1 つのフィールドの自動の索引で動くので、複合インデックスを足さずに済む。
+    ///   公式ドキュメントに明言は無く、Emulator は索引の不足を教えないため、
+    ///   本番で読めることを 2026-12-16 に確かめた（sky-gaze の tasks.md 3.1）。形を変えたら確かめ直すこと。
     ///   ⚠️ ここへ別の条件や並び替えを足すと複合インデックスが要るようになるので、足さないこと。
+    /// - Note: サーバーからだけ読む（`getDocuments(source: .server)`）。圏外では失敗として throw する。
+    ///   既定の取得元だと、圏外では端末の写しが 0 件・「続きなし」の成功として返り、
+    ///   呼び手が「失敗（やり直すボタン）」でなく「0 件」や「1 巡した」と取り違えるため（要件 12.3・12.4）。
     /// - Important: 開始位置は `lastDocument` が `from` より優先する。Firestore の開始位置は
     ///   後から付けた指定が前の指定を上書きするため、両方は付けない。
     ///   `before` は続きのページでも必ず付ける（付け忘れると、後半の読みが前半の範囲まで読み進んでしまう）。
@@ -395,7 +398,9 @@ class FirestoreService: FirestoreServiceProtocol {
                 query = query.end(before: [before])
             }
 
-            let snapshot = try await query.getDocuments()
+            // ⚠️ `.server` を外さないこと。既定のままだと、圏外では端末の写し（無ければ 0 件）が成功として返り、
+            //    「続きなし」と「圏外」の区別がつかなくなる（MusicCatalogService.fetchAll と同じ理由）
+            let snapshot = try await query.getDocuments(source: .server)
 
             // 壊れた投稿は 1 件だけ飛ばし、ページ全体は落とさない。
             // ドキュメントの ID と中身の postId が食い違うドキュメントも、壊れた投稿として飛ばす。
