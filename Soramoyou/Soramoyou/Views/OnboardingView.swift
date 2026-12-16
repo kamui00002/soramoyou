@@ -197,6 +197,8 @@ struct OnboardingView: View {
             // 3. それでも入らない画面: 縮めた形をスクロールで全部読めるようにする
             ScrollView(.vertical, showsIndicators: false) {
                 pageContent(for: page, layout: .compact)
+                    // 幅いっぱいに広げる: 付けないと ScrollView が文字の幅しか持たず、横向きで左右の端をなぞっても動かない
+                    .frame(maxWidth: .infinity)
             }
         }
         .padding(.horizontal, DesignTokens.Spacing.xl)
