@@ -157,6 +157,38 @@
         let holdThresholds: [Double]
     }
 
+    // MARK: - 2 本の線の数え方（タスク 17.7 の後の測り直し）
+
+    /// 2 本の線の行。空の面積の線と空・雲のラベルの線を動かし、両方が届いた写真だけを「空」と数える。
+    /// 振り分けの順は、出荷版の規則（SkyCombinedVerdictPolicy・規則の版 2）と同じ。
+    /// 屋内・書類の線と保留の線は固定する
+    struct SkyLabPoCLineRow: Codable, Equatable, Sendable {
+        /// 屋内・書類と空・雲のラベルを取った revision（どちらも同じ revision のラベルだけを見る）
+        let visionRevision: Int
+        let size: SkyLabPoCImageSize
+        let exclusionThreshold: Double
+        /// 空・雲のラベルがこれに届かなければ、空にも保留にもしない（固定）
+        let holdThreshold: Double
+        /// 空の面積の線（動かす）
+        let coverageThreshold: Double
+        /// 空・雲のラベルの線（動かす。保留の線より低い値は作らない）
+        let skyLabelThreshold: Double
+        /// 比べる集合（2.2）の枚数。評価の行と同じ集合
+        let comparableCount: Int
+        /// SkyLabTruth.allCases の順・3 つ全部（0 件の区分も出す）。この行での 4 つの意味は、
+        /// excluded＝屋内・書類で外れた／sky＝面積とラベルの両方が線に届いた／
+        /// held＝ラベルは保留の線に届いたが、空にならなかった（＝空から落ちた写真はここに入る）／rest＝残り
+        let counts: [SkyLabPoCHoldCounts]
+    }
+
+    /// 2 本の線の行を作るときに固定する値と、動かす 2 本の線
+    struct SkyLabPoCLinePlan: Sendable {
+        let exclusionThreshold: Double
+        let holdThreshold: Double
+        let coverageThresholds: [Double]
+        let skyLabelThresholds: [Double]
+    }
+
     // MARK: - 掃引の計画
 
     struct SkyLabPoCEvaluationPlan: Sendable {
@@ -377,6 +409,112 @@
                 }
             }
             return result
+        }
+
+        // MARK: - 2 本の線（タスク 17.7 の後の測り直し）
+
+        /// 屋内・書類の線と保留の線は出荷版の設定から取る（ここに写しを持たない）。
+        /// 保留の線より低いラベルの線は、保留の線と同じ結果になるので作らない
+        static let defaultLinePlan: SkyLabPoCLinePlan = {
+            let lines = SkyAlbumConfiguration.current.classifier.thresholds
+            return SkyLabPoCLinePlan(
+                exclusionThreshold: lines.exclusion,
+                holdThreshold: lines.hold,
+                coverageThresholds: defaultThresholds,
+                skyLabelThresholds: defaultThresholds.filter { $0 >= lines.hold }
+            )
+        }()
+
+        /// 2 本の線を動かす前に、写真 1 枚について 1 回だけ取っておく点数
+        private struct LineScores {
+            let truth: SkyLabTruth
+            /// 屋内・書類の点数
+            let exclusion: Double
+            /// 空・雲のラベルの点数
+            let skyLabel: Double
+            /// 空の面積
+            let coverage: Double
+        }
+
+        /// 大きさ（samples に出てくる順）× combinedRevisions の順 × 面積の線の順 × ラベルの線の順で、行を全部作る。
+        /// 出す条件は保留の行と同じ（面積と、空・雲と屋内・書類の両方のラベルを使うため）。
+        /// 語の照合は重いので、点数を写真ごとに 1 回だけ取ってから線を動かす（マスごとに照合しない）。
+        /// ラベルの線は Float に丸めて比べ、空の面積は Double のまま比べる（ほかの行と同じ）
+        static func lineRows(
+            samples: [SkyLabPoCSample], plan: SkyLabPoCEvaluationPlan, linePlan: SkyLabPoCLinePlan
+        ) -> [SkyLabPoCLineRow] {
+            guard plan.measuresCoverage else { return [] }
+
+            var sizes: [SkyLabPoCImageSize] = []
+            for sample in samples where !sizes.contains(sample.size) {
+                sizes.append(sample.size)
+            }
+
+            var result: [SkyLabPoCLineRow] = []
+            for size in sizes {
+                let comparable = comparableSamples(samples, size: size, plan: plan)
+                for revision in plan.combinedRevisions {
+                    let scores = comparable.map { sample -> LineScores in
+                        let labels = sample.visionLabels[revision] ?? [:]
+                        return LineScores(
+                            truth: sample.truth,
+                            exclusion: exclusionScore(labels, exclusionMatcher: plan.exclusionMatcher),
+                            skyLabel: visionSkyScore(labels, skyMatcher: plan.skyMatcher),
+                            coverage: sample.skyCoverage ?? 0
+                        )
+                    }
+                    for coverageThreshold in linePlan.coverageThresholds {
+                        for skyLabelThreshold in linePlan.skyLabelThresholds {
+                            result.append(SkyLabPoCLineRow(
+                                visionRevision: revision, size: size,
+                                exclusionThreshold: linePlan.exclusionThreshold,
+                                holdThreshold: linePlan.holdThreshold,
+                                coverageThreshold: coverageThreshold, skyLabelThreshold: skyLabelThreshold,
+                                comparableCount: comparable.count,
+                                counts: lineCounts(
+                                    scores, coverageThreshold: coverageThreshold,
+                                    skyLabelThreshold: skyLabelThreshold, linePlan: linePlan
+                                )
+                            ))
+                        }
+                    }
+                }
+            }
+            return result
+        }
+
+        /// 1 枚を、屋内・書類 → 保留の線 → 面積とラベルの 2 本の線 の順に振り分ける（出荷版の規則と同じ順）
+        private static func lineOutcome(
+            _ scores: LineScores, coverageThreshold: Double, skyLabelThreshold: Double, linePlan: SkyLabPoCLinePlan
+        ) -> HoldOutcome {
+            if meetsThreshold(scores.exclusion, labelThreshold(linePlan.exclusionThreshold)) { return .excluded }
+            guard meetsThreshold(scores.skyLabel, labelThreshold(linePlan.holdThreshold)) else { return .rest }
+            if meetsThreshold(scores.coverage, coverageThreshold),
+               meetsThreshold(scores.skyLabel, labelThreshold(skyLabelThreshold))
+            {
+                return .sky
+            }
+            return .held
+        }
+
+        private static func lineCounts(
+            _ scores: [LineScores], coverageThreshold: Double, skyLabelThreshold: Double, linePlan: SkyLabPoCLinePlan
+        ) -> [SkyLabPoCHoldCounts] {
+            SkyLabTruth.allCases.map { truth in
+                let outcomes = scores.filter { $0.truth == truth }.map {
+                    lineOutcome(
+                        $0, coverageThreshold: coverageThreshold, skyLabelThreshold: skyLabelThreshold,
+                        linePlan: linePlan
+                    )
+                }
+                return SkyLabPoCHoldCounts(
+                    truth: truth,
+                    excluded: outcomes.filter { $0 == .excluded }.count,
+                    sky: outcomes.filter { $0 == .sky }.count,
+                    held: outcomes.filter { $0 == .held }.count,
+                    rest: outcomes.filter { $0 == .rest }.count
+                )
+            }
         }
 
         // MARK: - 内部

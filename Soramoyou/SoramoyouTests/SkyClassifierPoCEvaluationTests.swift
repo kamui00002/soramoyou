@@ -578,6 +578,318 @@
                 XCTAssertEqual(rows.count, 8)
             }
         }
+
+        // MARK: - E11 2 本の線（タスク 17.7 の後の測り直し）
+
+        /// 2 本の線の見本の種類。revision 2 の行を、面積の線 0.4・ラベルの線 0.7（屋内・書類 0.3・保留 0.10）で数える。
+        /// どの種類も、条件を 1 つ壊すと行き先が変わるように作ってある
+        private enum LineKind {
+            /// 面積 0.8・空のラベル 0.9 → 空
+            case bothStrong
+            /// 面積ちょうど 0.4・雲のラベルちょうど 0.7 → 空（`>` や Float に丸めない比べ方では保留になる）
+            case bothAtLine
+            /// 面積 0.9・空のラベル 0.3 → 保留（面積だけで空にすると空になる）
+            case wideWeakLabel
+            /// 面積 0.1・空のラベル 0.95 → 保留（ラベルだけで空にすると空になる）
+            case smallStrongLabel
+            /// 面積 0.9・空のラベル 0.05 → 残り（保留の線を見ないと保留に、面積を先に見ると空になる）
+            case wideBelowHold
+            /// 面積 0.1・空のラベルちょうど 0.1 → 保留（`>` では残りになる）
+            case atHoldLine
+            /// 面積 0.9・空のラベル 0.9・屋内ちょうど 0.3 → 屋内・書類（見ないと空になる）
+            case excludedStrong
+            /// 面積 0.9・revision 1 だけ空のラベル 0.95 → revision 2 では残り（別の revision を見ると空になる）
+            case revisionDiffers
+            /// 面積が測れなかった（比べる集合の外）・空のラベル 0.9
+            case notComparable
+        }
+
+        private func lineSample(_ truth: SkyLabTruth, _ kind: LineKind) -> SkyLabPoCSample {
+            let (revision1, revision2, coverage): ([String: Float], [String: Float], Double?) = switch kind {
+            case .bothStrong: (["blue_sky": 0.9], ["blue_sky": 0.9], 0.8)
+            case .bothAtLine: (["cloudy": 0.7], ["cloudy": 0.7], 0.4)
+            case .wideWeakLabel: (["sky": 0.3], ["sky": 0.3], 0.9)
+            case .smallStrongLabel: (["sky": 0.95], ["sky": 0.95], 0.1)
+            case .wideBelowHold: (["sky": 0.05], ["sky": 0.05], 0.9)
+            case .atHoldLine: (["sky": 0.1], ["sky": 0.1], 0.1)
+            case .excludedStrong: (["indoor": 0.3, "sky": 0.9], ["indoor": 0.3, "sky": 0.9], 0.9)
+            case .revisionDiffers: (["sky": 0.95], ["dog": 0.9], 0.9)
+            case .notComparable: (["blue_sky": 0.9], ["blue_sky": 0.9], nil)
+            }
+            return SkyLabPoCSample(
+                truth: truth, size: Self.size, visionLabels: [1: revision1, 2: revision2], skyCoverage: coverage
+            )
+        }
+
+        /// 主体 5 枚：空 3・保留 2 ／ 一部 6 枚：空 1・保留 4・残り 1 ／
+        /// 空でない 7 枚：屋内・書類 2・空 1・保留 1・残り 3 と、比べる集合の外の 1 枚
+        private var lineSamples: [SkyLabPoCSample] {
+            [
+                lineSample(.skyMain, .bothStrong), lineSample(.skyMain, .bothStrong),
+                lineSample(.skyMain, .bothAtLine),
+                lineSample(.skyMain, .wideWeakLabel), lineSample(.skyMain, .smallStrongLabel),
+                lineSample(.skyPartial, .bothStrong),
+                lineSample(.skyPartial, .wideWeakLabel), lineSample(.skyPartial, .wideWeakLabel),
+                lineSample(.skyPartial, .smallStrongLabel), lineSample(.skyPartial, .atHoldLine),
+                lineSample(.skyPartial, .revisionDiffers),
+                lineSample(.noSky, .excludedStrong), lineSample(.noSky, .excludedStrong),
+                lineSample(.noSky, .bothAtLine), lineSample(.noSky, .wideWeakLabel),
+                lineSample(.noSky, .wideBelowHold), lineSample(.noSky, .wideBelowHold),
+                lineSample(.noSky, .wideBelowHold),
+                lineSample(.noSky, .notComparable),
+            ]
+        }
+
+        private static let linePlan = SkyLabPoCLinePlan(
+            exclusionThreshold: 0.3, holdThreshold: 0.10, coverageThresholds: [0.4], skyLabelThresholds: [0.7]
+        )
+
+        /// 手の計算：revision 2・面積 0.4・ラベル 0.7 の、区分ごとの [屋内・書類, 空, 保留, 残り]
+        private static let expectedLineRevision2: [[Int]] = [[0, 3, 2, 0], [0, 1, 4, 1], [2, 1, 1, 3]]
+        /// 手の計算：revision 1 では、版ちがいの 1 枚（一部）が空になる
+        private static let expectedLineRevision1: [[Int]] = [[0, 3, 2, 0], [0, 2, 4, 0], [2, 1, 1, 3]]
+
+        private func assertLineRevision2(
+            _ counts: [SkyLabPoCHoldCounts], comparable: Int, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(counts.map(\.truth), SkyLabTruth.allCases, file: file, line: line)
+            XCTAssertEqual(holdTable(counts), Self.expectedLineRevision2, file: file, line: line)
+            XCTAssertEqual(comparable, 18, file: file, line: line)
+        }
+
+        private func brokenLineRevision2(_ kind: BrokenLine.Kind) -> (counts: [SkyLabPoCHoldCounts], comparable: Int) {
+            BrokenLine.counts(
+                lineSamples, size: Self.size, revision: 2, coverageThreshold: 0.4, skyLabelThreshold: 0.7,
+                plan: holdEvaluationPlan(), linePlan: Self.linePlan, kind
+            )
+        }
+
+        func testLineRowsMatchHandCalculation() throws {
+            let rows = SkyLabPoCEvaluator.lineRows(
+                samples: lineSamples, plan: holdEvaluationPlan(), linePlan: Self.linePlan
+            )
+            XCTAssertEqual(rows.map(\.visionRevision), [1, 2])
+            let revision2 = try XCTUnwrap(rows.first { $0.visionRevision == 2 })
+            assertLineRevision2(revision2.counts, comparable: revision2.comparableCount)
+            XCTAssertEqual(revision2.exclusionThreshold, 0.3)
+            XCTAssertEqual(revision2.holdThreshold, 0.10)
+            XCTAssertEqual(revision2.coverageThreshold, 0.4)
+            XCTAssertEqual(revision2.skyLabelThreshold, 0.7)
+            let revision1 = try XCTUnwrap(rows.first { $0.visionRevision == 1 })
+            XCTAssertEqual(holdTable(revision1.counts), Self.expectedLineRevision1)
+        }
+
+        /// 壊さない写しは手の計算に合う（写しが古いと、下の陽性対照がどれも赤になって意味が無くなるため）
+        func testBrokenLineWithoutBreakMatchesHandCalculation() {
+            let unbroken = brokenLineRevision2(.none)
+            assertLineRevision2(unbroken.counts, comparable: unbroken.comparable)
+        }
+
+        /// 陽性対照：条件を 1 つずつ壊した作りでは、どれも手の計算と合わない
+        func testLinePositiveControlsEachBreakFails() {
+            for kind in BrokenLine.Kind.allCases where kind != .none {
+                let broken = brokenLineRevision2(kind)
+                XCTExpectFailure("壊した作り（\(kind)）では手の計算と合わないはず") {
+                    assertLineRevision2(broken.counts, comparable: broken.comparable)
+                }
+            }
+        }
+
+        // MARK: 出荷版の規則との突き合わせ
+
+        /// 今の線（出荷版の設定の値）のマスの振り分けと、出荷版の規則の区分が食い違う組の名前を返す。
+        /// 屋内 4 通り × 面積 5 通り × 空のラベル 5 通り＝100 組。1 枚ずつの行を作り、行の数から区分を読む。
+        /// 「屋内・書類」と「残り」は非該当、「空」は空、「保留」は保留に当たる
+        private func shippedRuleDifferences(_ policy: any SkyVerdictPolicy) -> (differences: [String], cases: Int) {
+            let lines = SkyAlbumConfiguration.current.classifier.thresholds
+            let linePlan = SkyLabPoCLinePlan(
+                exclusionThreshold: lines.exclusion, holdThreshold: lines.hold,
+                coverageThresholds: [lines.coverage], skyLabelThresholds: [lines.hold]
+            )
+            let evaluationPlan = SkyLabPoCEvaluationPlan(
+                measuredVisionRevisions: [2], visionRevisionsWithSkyLabels: [2], combinedRevisions: [2],
+                measuresCoverage: true,
+                skyMatcher: SkyLabPoCConfiguration.default.skyMatcher,
+                exclusionMatcher: SkyLabPoCConfiguration.default.exclusionMatcher,
+                thresholds: [0.5], exclusionThresholds: [0.5]
+            )
+            var differences: [String] = []
+            var cases = 0
+            for indoor in [nil, 0.29, 0.3, 0.9] as [Float?] {
+                for coverage in [0.0, 0.0499, 0.05, 0.3, 0.9] {
+                    for sky in [nil, 0.05, 0.09, 0.1, 0.9] as [Float?] {
+                        cases += 1
+                        var labels: [String: Float] = [:]
+                        if let indoor { labels["indoor"] = indoor }
+                        if let sky { labels["blue_sky"] = sky }
+                        let sample = SkyLabPoCSample(
+                            truth: .noSky, size: Self.size, visionLabels: [2: labels], skyCoverage: coverage
+                        )
+                        let row = SkyLabPoCEvaluator.lineRows(
+                            samples: [sample], plan: evaluationPlan, linePlan: linePlan
+                        ).first
+                        let counts = row?.counts.first { $0.truth == .noSky }
+                        let counted: SkyVerdict? = switch (counts?.excluded, counts?.sky, counts?.held, counts?.rest) {
+                        case (1, 0, 0, 0), (0, 0, 0, 1): .nonSky
+                        case (0, 1, 0, 0): .sky
+                        case (0, 0, 1, 0): .hold
+                        default: nil
+                        }
+                        let signals = SkySignals(labelConfidences: labels, skyCoverage: coverage, maskConfidence: nil)
+                        if counted != policy.classify(signals).verdict {
+                            differences.append(
+                                "屋内\(indoor.map { "\($0)" } ?? "なし")・面積\(coverage)・空\(sky.map { "\($0)" } ?? "なし")"
+                            )
+                        }
+                    }
+                }
+            }
+            return (differences, cases)
+        }
+
+        /// 今の線のマスの数は、出荷版の規則が出す区分の数と同じ（違えば、この表から出荷版の線を選べない）
+        func testLineRowAtCurrentLinesAgreesWithShippedPolicy() {
+            let policy = SkyCombinedVerdictPolicy(
+                mode: .combined(visionRevision: 2),
+                thresholds: SkyAlbumConfiguration.current.classifier.thresholds,
+                rulesVersion: SkyAlbumConfiguration.current.classifier.rulesVersion
+            )
+            let result = shippedRuleDifferences(policy)
+            XCTAssertEqual(result.cases, 100)
+            XCTAssertEqual(result.differences, [])
+        }
+
+        /// 陽性対照：面積を先に見て空にする規則（規則の版 1 の順）とは食い違って赤になる
+        func testLineRowAgreementPositiveControlVersion1RuleFails() {
+            let result = shippedRuleDifferences(
+                BrokenLine.Version1Policy(thresholds: SkyAlbumConfiguration.current.classifier.thresholds)
+            )
+            XCTExpectFailure("版 1 の順の規則とは一致しないはず") {
+                XCTAssertEqual(result.differences, [])
+            }
+        }
+
+        // MARK: 表の全体の決まり
+
+        /// 線を動かしても変わらない数と、線を上げたときの向き。
+        /// ① 4 つの合計は区分の枚数 ② 屋内・書類と残りはどのマスでも同じ ③ どちらかの線を上げて空が増えることは無い
+        private func assertLineInvariants(
+            _ rows: [SkyLabPoCLineRow], file: StaticString = #filePath, line: UInt = #line
+        ) {
+            for (index, truth) in SkyLabTruth.allCases.enumerated() {
+                let counts = rows.map { $0.counts[index] }
+                XCTAssertEqual(
+                    Set(counts.map { $0.excluded + $0.sky + $0.held + $0.rest }), [[5, 6, 7][index]],
+                    "\(truth) の合計", file: file, line: line
+                )
+                XCTAssertEqual(Set(counts.map(\.excluded)).count, 1, "\(truth) の屋内・書類", file: file, line: line)
+                XCTAssertEqual(Set(counts.map(\.rest)).count, 1, "\(truth) の残り", file: file, line: line)
+                let increased = rows.contains { lower in
+                    rows.contains { upper in
+                        upper.coverageThreshold >= lower.coverageThreshold
+                            && upper.skyLabelThreshold >= lower.skyLabelThreshold
+                            && upper.counts[index].sky > lower.counts[index].sky
+                    }
+                }
+                XCTAssertFalse(increased, "\(truth)：線を上げたら空が増えた", file: file, line: line)
+            }
+        }
+
+        private func defaultLineRowsForRevision2() -> [SkyLabPoCLineRow] {
+            SkyLabPoCEvaluator.lineRows(
+                samples: lineSamples, plan: holdEvaluationPlan(), linePlan: SkyLabPoCEvaluator.defaultLinePlan
+            ).filter { $0.visionRevision == 2 }
+        }
+
+        func testDefaultLineRowsKeepInvariants() {
+            let rows = defaultLineRowsForRevision2()
+            // 面積 19 段 × ラベル 18 段（0.10〜0.95）
+            XCTAssertEqual(rows.count, 342)
+            assertLineInvariants(rows)
+            // 全部のマスが同じ数だと、上の確かめは何も見ていないことになる
+            XCTAssertGreaterThan(Set(rows.map { $0.counts.map(\.sky) }).count, 1)
+        }
+
+        /// 陽性対照：面積を先に見て空にする作りでは、残りの数がマスごとに変わって赤になる
+        func testLineInvariantsPositiveControlVersion1OrderFails() {
+            let plan = SkyLabPoCEvaluator.defaultLinePlan
+            let broken = plan.coverageThresholds.flatMap { coverage in
+                plan.skyLabelThresholds.map { label -> SkyLabPoCLineRow in
+                    let result = BrokenLine.counts(
+                        lineSamples, size: Self.size, revision: 2, coverageThreshold: coverage,
+                        skyLabelThreshold: label, plan: holdEvaluationPlan(), linePlan: plan, .coverageFirst
+                    )
+                    return SkyLabPoCLineRow(
+                        visionRevision: 2, size: Self.size, exclusionThreshold: 0.3, holdThreshold: 0.10,
+                        coverageThreshold: coverage, skyLabelThreshold: label,
+                        comparableCount: result.comparable, counts: result.counts
+                    )
+                }
+            }
+            XCTExpectFailure("面積を先に見る作りでは、残りの数が変わるはず") {
+                assertLineInvariants(broken)
+            }
+        }
+
+        // MARK: 既定の線と、行の並び
+
+        private func assertDefaultLinePlan(_ plan: SkyLabPoCLinePlan, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(plan.exclusionThreshold, 0.3, file: file, line: line)
+            XCTAssertEqual(plan.holdThreshold, 0.10, file: file, line: line)
+            XCTAssertEqual(plan.coverageThresholds, Self.expectedDefaultThresholds, file: file, line: line)
+            XCTAssertEqual(plan.skyLabelThresholds, Array(Self.expectedDefaultThresholds.dropFirst()), file: file, line: line)
+        }
+
+        func testDefaultLinePlanStartsSkyLabelAtHoldLine() {
+            assertDefaultLinePlan(SkyLabPoCEvaluator.defaultLinePlan)
+        }
+
+        /// 陽性対照：保留の線より低いラベルの線（0.05）も作る計画では、確かめが失敗する
+        func testDefaultLinePlanPositiveControlBelowHoldLineFails() {
+            let broken = SkyLabPoCLinePlan(
+                exclusionThreshold: 0.3, holdThreshold: 0.10,
+                coverageThresholds: SkyLabPoCEvaluator.defaultThresholds,
+                skyLabelThresholds: SkyLabPoCEvaluator.defaultThresholds
+            )
+            XCTExpectFailure("保留の線より低い線を作る計画では確かめが失敗するはず") {
+                assertDefaultLinePlan(broken)
+            }
+        }
+
+        private static let lineOrderPlan = SkyLabPoCLinePlan(
+            exclusionThreshold: 0.3, holdThreshold: 0.10, coverageThresholds: [0.2, 0.5], skyLabelThresholds: [0.3, 0.6]
+        )
+
+        func testLineRowsAreOrderedBySizeThenRevisionThenCoverageThenLabel() {
+            let other = SkyLabPoCImageSize(longSide: 768, acceptsDegraded: true)
+            let rows = SkyLabPoCEvaluator.lineRows(
+                samples: holdOrderSamples(otherSize: other), plan: holdEvaluationPlan(), linePlan: Self.lineOrderPlan
+            )
+            // 大きさ 2 つ × revision 2 つ × 面積の線 2 つ × ラベルの線 2 つ
+            XCTAssertEqual(rows.count, 16)
+            XCTAssertEqual(rows.map(\.size), Array(repeating: Self.size, count: 8) + Array(repeating: other, count: 8))
+            XCTAssertEqual(rows.prefix(8).map(\.visionRevision), [1, 1, 1, 1, 2, 2, 2, 2])
+            XCTAssertEqual(rows.prefix(4).map(\.coverageThreshold), [0.2, 0.2, 0.5, 0.5])
+            XCTAssertEqual(rows.prefix(4).map(\.skyLabelThreshold), [0.3, 0.6, 0.3, 0.6])
+        }
+
+        /// 陽性対照：大きさを 1 つに潰すと、行の数が合わない
+        func testLineRowsPositiveControlMergingSizesFails() {
+            let rows = SkyLabPoCEvaluator.lineRows(
+                samples: holdOrderSamples(otherSize: Self.size), plan: holdEvaluationPlan(), linePlan: Self.lineOrderPlan
+            )
+            XCTExpectFailure("大きさを潰す作りでは行が 16 にならないはず") {
+                XCTAssertEqual(rows.count, 16)
+            }
+        }
+
+        /// 面積を測らない回では行を出さない（組み合わせの行が出る条件と同じ）
+        func testLineRowsAreEmptyWithoutCoverage() {
+            let withoutCoverage = plan(measured: [1, 2], withSky: [1, 2], combined: [], coverage: false)
+            XCTAssertEqual(
+                SkyLabPoCEvaluator.lineRows(samples: lineSamples, plan: withoutCoverage, linePlan: Self.linePlan), []
+            )
+        }
     }
 
     // MARK: - 壊した作り（このファイルの中だけ）
@@ -679,6 +991,109 @@
                 let sky = SkyLabPoCEvaluator.visionSkyScore(labels, skyMatcher: plan.skyMatcher)
                 if meets(sky, labelCut(holdThreshold)) { return .held }
                 return .rest
+            }
+
+            let counts = SkyLabTruth.allCases.map { truth -> SkyLabPoCHoldCounts in
+                let outcomes = set.filter { $0.truth == truth }.map(outcome)
+                return SkyLabPoCHoldCounts(
+                    truth: truth,
+                    excluded: outcomes.filter { $0 == .excluded }.count,
+                    sky: outcomes.filter { $0 == .sky }.count,
+                    held: outcomes.filter { $0 == .held }.count,
+                    rest: outcomes.filter { $0 == .rest }.count
+                )
+            }
+            return (counts, set.count)
+        }
+    }
+
+    /// 壊した 2 本の線の数え方（陽性対照用）。本体の振り分けを書き直し、1 か所ずつ壊したもの。
+    /// `.none` は壊さない写しで、写しが古くなっていないことの確かめに使う
+    private enum BrokenLine {
+        enum Kind: CaseIterable {
+            case none
+            /// 面積の条件を外す（ラベルだけで空）
+            case dropCoverage
+            /// ラベルの線を外す（保留の線と面積だけで空）
+            case dropSkyLabel
+            /// どちらか片方が届けば空
+            case eitherIsEnough
+            /// 保留の線を見ない（残りが出ない）
+            case dropHoldLine
+            /// 面積を先に見て空にする（規則の版 1 の順）
+            case coverageFirst
+            /// 屋内・書類を見ない
+            case dropExclusion
+            /// `>` で比べる
+            case strictlyGreater
+            /// ラベルの線を Float に丸めない
+            case noFloatRounding
+            /// 面積の線とラベルの線を取り違える
+            case swappedLines
+            /// 別の revision（1）のラベルを見る
+            case otherRevision
+            /// 比べる集合を見ない
+            case ignoreComparableSet
+        }
+
+        /// 規則の版 1 の順（面積が届けば、ラベルを見ずに空）の規則
+        struct Version1Policy: SkyVerdictPolicy {
+            let thresholds: SkyVerdictThresholds
+            var version: SkyClassifierVersion {
+                SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 1)
+            }
+
+            func classify(_ signals: SkySignals) -> SkyClassification {
+                let labels = signals.labelConfidences
+                let excluded = SkyLabPoCEvaluator.exclusionScore(labels, exclusionMatcher: .indoorDocument)
+                let sky = SkyLabPoCEvaluator.visionSkyScore(labels, skyMatcher: .skyCloud)
+                let verdict: SkyVerdict = if excluded >= Double(Float(thresholds.exclusion)) {
+                    .nonSky
+                } else if (signals.skyCoverage ?? 0) >= thresholds.coverage {
+                    .sky
+                } else if sky >= Double(Float(thresholds.hold)) {
+                    .hold
+                } else {
+                    .nonSky
+                }
+                return SkyClassification(verdict: verdict, isHighConfidence: false)
+            }
+        }
+
+        static func counts(
+            _ samples: [SkyLabPoCSample], size: SkyLabPoCImageSize, revision: Int,
+            coverageThreshold: Double, skyLabelThreshold: Double,
+            plan: SkyLabPoCEvaluationPlan, linePlan: SkyLabPoCLinePlan, _ kind: Kind
+        ) -> (counts: [SkyLabPoCHoldCounts], comparable: Int) {
+            let set = kind == .ignoreComparableSet
+                ? samples.filter { $0.size == size }
+                : SkyLabPoCEvaluator.comparableSamples(samples, size: size, plan: plan)
+
+            func meets(_ score: Double, _ threshold: Double) -> Bool {
+                kind == .strictlyGreater ? score > threshold : score >= threshold
+            }
+            func labelCut(_ threshold: Double) -> Double {
+                kind == .noFloatRounding ? threshold : Double(Float(threshold))
+            }
+            func outcome(_ sample: SkyLabPoCSample) -> SkyLabPoCEvaluator.HoldOutcome {
+                let labels = sample.visionLabels[kind == .otherRevision ? 1 : revision] ?? [:]
+                let excluded = SkyLabPoCEvaluator.exclusionScore(labels, exclusionMatcher: plan.exclusionMatcher)
+                let sky = SkyLabPoCEvaluator.visionSkyScore(labels, skyMatcher: plan.skyMatcher)
+                let coverageLine = kind == .swappedLines ? skyLabelThreshold : coverageThreshold
+                let labelLine = kind == .swappedLines ? coverageThreshold : skyLabelThreshold
+                let wide = meets(sample.skyCoverage ?? 0, coverageLine)
+                let strong = meets(sky, labelCut(labelLine))
+
+                if kind != .dropExclusion, meets(excluded, labelCut(linePlan.exclusionThreshold)) { return .excluded }
+                if kind == .coverageFirst, wide { return .sky }
+                if kind != .dropHoldLine, !meets(sky, labelCut(linePlan.holdThreshold)) { return .rest }
+                let isSky = switch kind {
+                case .dropCoverage: strong
+                case .dropSkyLabel: wide
+                case .eitherIsEnough: wide || strong
+                default: wide && strong
+                }
+                return isSky ? .sky : .held
             }
 
             let counts = SkyLabTruth.allCases.map { truth -> SkyLabPoCHoldCounts in

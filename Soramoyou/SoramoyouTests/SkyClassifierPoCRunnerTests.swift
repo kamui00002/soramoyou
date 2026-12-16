@@ -257,6 +257,7 @@
                 formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
                 device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
                 sizeCounts: result.sizeCounts, rows: result.rows, holdRows: result.holdRows,
+                lineRows: result.lineRows,
                 timings: result.timings, memory: result.memory,
                 notes: result.notes + extra
             )
@@ -423,6 +424,7 @@
                 formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
                 device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
                 sizeCounts: result.sizeCounts, rows: result.rows, holdRows: holdRows,
+                lineRows: result.lineRows,
                 timings: result.timings, memory: result.memory, notes: result.notes
             )
         }
@@ -449,7 +451,8 @@
         func testResultCarriesHoldRowsWithGate6Lines() async throws {
             let result = await run(coverage: PoCFakeCoverage(coverage: 0.01))
             assertHoldRowsWithGate6Lines(result)
-            XCTAssertEqual(result.formatVersion, 2)
+            // 2 → 3：2 本の線の行を足した（2026-12-16 に利用者が承認）
+            XCTAssertEqual(result.formatVersion, 3)
             XCTAssertTrue(try json(result).contains("\"holdRows\""))
         }
 
@@ -459,6 +462,57 @@
             let broken = withHoldRows(result, [])
             XCTExpectFailure("保留の行を入れない作りでは 19 行にならないはず") {
                 assertHoldRowsWithGate6Lines(broken)
+            }
+        }
+
+        // MARK: - R12 2 本の線の行（タスク 17.7 の後の測り直し）
+
+        /// 壊した作り（陽性対照用）：2 本の線の行だけを差し替えた結果（ほかは元のまま）
+        private func withLineRows(_ result: SkyLabPoCResult, _ lineRows: [SkyLabPoCLineRow]) -> SkyLabPoCResult {
+            SkyLabPoCResult(
+                formatVersion: result.formatVersion, startedAt: result.startedAt, finishedAt: result.finishedAt,
+                device: result.device, status: result.status, selection: result.selection, catalogs: result.catalogs,
+                sizeCounts: result.sizeCounts, rows: result.rows, holdRows: result.holdRows,
+                lineRows: lineRows,
+                timings: result.timings, memory: result.memory, notes: result.notes
+            )
+        }
+
+        /// 既定の設定で、面積 0.5・空のラベル 0.8・屋内 0.1 の 4 枚を流した結果。
+        /// 面積の線 0.50・ラベルの線 0.80 までは 4 枚とも空、どちらかを 1 段上げると 4 枚とも保留
+        private func assertLineRowsWithCurrentLines(
+            _ result: SkyLabPoCResult, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(result.lineRows.count, 342, file: file, line: line)
+            XCTAssertTrue(
+                result.lineRows.allSatisfy {
+                    $0.visionRevision == 1 && $0.size == PoCFixture.size256 && $0.exclusionThreshold == 0.3
+                        && $0.holdThreshold == 0.10 && $0.comparableCount == 4
+                },
+                file: file, line: line
+            )
+            func row(_ coverage: Double, _ label: Double) -> SkyLabPoCLineRow? {
+                result.lineRows.first {
+                    abs($0.coverageThreshold - coverage) < 1e-9 && abs($0.skyLabelThreshold - label) < 1e-9
+                }
+            }
+            XCTAssertEqual(row(0.5, 0.8)?.counts.map(\.sky), [2, 1, 1], file: file, line: line)
+            XCTAssertEqual(row(0.55, 0.8)?.counts.map(\.held), [2, 1, 1], file: file, line: line)
+            XCTAssertEqual(row(0.5, 0.85)?.counts.map(\.held), [2, 1, 1], file: file, line: line)
+        }
+
+        func testResultCarriesLineRows() async throws {
+            let result = await run(coverage: PoCFakeCoverage(coverage: 0.5))
+            assertLineRowsWithCurrentLines(result)
+            XCTAssertTrue(try json(result).contains("\"lineRows\""))
+        }
+
+        /// 陽性対照：2 本の線の行を結果に入れない作りでは、確かめが失敗する
+        func testLineRowsPositiveControlResultWithoutLineRowsFails() async {
+            let result = await run(coverage: PoCFakeCoverage(coverage: 0.5))
+            let broken = withLineRows(result, [])
+            XCTExpectFailure("2 本の線の行を入れない作りでは 342 行にならないはず") {
+                assertLineRowsWithCurrentLines(broken)
             }
         }
 

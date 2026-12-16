@@ -38,6 +38,8 @@
         var exclusionThresholds: [Double]
         /// 保留の行（タスク 5.3）に固定する屋内・書類の線・空の面積の線と、動かす保留のしきい値
         var holdPlan: SkyLabPoCHoldPlan
+        /// 2 本の線の行に固定する屋内・書類の線・保留の線と、動かす面積の線・ラベルの線
+        var linePlan: SkyLabPoCLinePlan
 
         static let defaultAlbumTitles: [SkyLabTruth: String] = [
             .skyMain: "空判定の評価・空が主体",
@@ -63,7 +65,8 @@
             exclusionMatcher: defaultExclusionMatcher,
             thresholds: SkyLabPoCEvaluator.defaultThresholds,
             exclusionThresholds: SkyLabPoCEvaluator.defaultExclusionThresholds,
-            holdPlan: SkyLabPoCEvaluator.defaultHoldPlan
+            holdPlan: SkyLabPoCEvaluator.defaultHoldPlan,
+            linePlan: SkyLabPoCEvaluator.defaultLinePlan
         )
     }
 
@@ -212,6 +215,8 @@
         let rows: [SkyLabPoCEvaluationRow]
         /// 保留の行（タスク 5.3・formatVersion 2 から）。組み合わせの行が出ない回は空
         let holdRows: [SkyLabPoCHoldRow]
+        /// 2 本の線の行（formatVersion 3 から）。組み合わせの行が出ない回は空
+        let lineRows: [SkyLabPoCLineRow]
         /// visionLabels と skyCoverage は部品の時間。combined は同じ写真の vision(r)＋coverage の和
         let timings: [SkyLabPoCTiming]
         let memory: SkyLabPoCMemoryRecord
@@ -438,6 +443,9 @@
             let holdRows = SkyLabPoCEvaluator.holdRows(
                 samples: state.samples, plan: plan, holdPlan: configuration.holdPlan
             )
+            let lineRows = SkyLabPoCEvaluator.lineRows(
+                samples: state.samples, plan: plan, linePlan: configuration.linePlan
+            )
 
             // 6. 終わりの時刻・メモリの最後の値
             let finishedAt = now()
@@ -490,7 +498,7 @@
                 : nil
 
             return SkyLabPoCResult(
-                formatVersion: 2,
+                formatVersion: 3,
                 startedAt: startedAt,
                 finishedAt: finishedAt,
                 device: deviceInfo,
@@ -502,6 +510,7 @@
                 sizeCounts: sizeCounts,
                 rows: rows,
                 holdRows: holdRows,
+                lineRows: lineRows,
                 timings: timings,
                 memory: SkyLabPoCMemoryRecord(
                     maxDeltaBytesByMethod: deltas,
@@ -677,6 +686,8 @@
                 "比べる集合は、大きさごとに、この回に測ったすべての信号がそろった写真だけ（方式ごとに別の集合にしない）",
                 "保留の行は、屋内・書類の線と面積の線を固定し、門番で外れず面積が線未満で、同じ revision の方式A の点数が保留のしきい値以上の写真を保留と数える。"
                     + "区分ごとの 4 つの数（門番・空・保留・残り）は重ならない",
+                "2 本の線の行は、屋内・書類の線と保留の線を固定し、面積の線とラベルの線を動かす。屋内・書類で外れず、ラベルが保留の線に届いた写真のうち、"
+                    + "面積とラベルの両方が線に届いたものを空、届かなかったものを保留と数える（出荷版の規則と同じ順）",
             ]
         }
     }

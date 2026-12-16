@@ -173,6 +173,124 @@
                 assertChoices(BrokenPresentation.choicesMissingCoverageOnly(measurableRevisions: [1, 2]))
             }
         }
+
+        // MARK: - V6 2 本の線の表
+
+        private static let shippedSize = SkyLabPoCImageSize(longSide: 768, acceptsDegraded: false)
+        private static let shippedDegraded = SkyLabPoCImageSize(longSide: 768, acceptsDegraded: true)
+
+        /// 主体 空 84・保留 11 ／ 一部 空 40・保留 21・残り 1 ／ 空でない 屋内・書類 82・空 3・保留 2・残り 4
+        private func lineRow(
+            revision: Int, size: SkyLabPoCImageSize, coverage: Double, label: Double
+        ) -> SkyLabPoCLineRow {
+            SkyLabPoCLineRow(
+                visionRevision: revision, size: size, exclusionThreshold: 0.3, holdThreshold: 0.1,
+                coverageThreshold: coverage, skyLabelThreshold: label, comparableCount: 248,
+                counts: [
+                    SkyLabPoCHoldCounts(truth: .skyMain, excluded: 0, sky: 84, held: 11, rest: 0),
+                    SkyLabPoCHoldCounts(truth: .skyPartial, excluded: 0, sky: 40, held: 21, rest: 1),
+                    SkyLabPoCHoldCounts(truth: .noSky, excluded: 82, sky: 3, held: 2, rest: 4),
+                ]
+            )
+        }
+
+        /// 形 3 つ（rev 1・長辺 256／rev 2・長辺 768／rev 2・長辺 768 の縮小版可）。rev 2・768 だけ面積 2 段 × ラベル 2 段
+        private var lineRows: [SkyLabPoCLineRow] {
+            [
+                lineRow(revision: 1, size: Self.small, coverage: 0.05, label: 0.1),
+                lineRow(revision: 2, size: Self.shippedSize, coverage: 0.05, label: 0.1),
+                lineRow(revision: 2, size: Self.shippedSize, coverage: 0.05, label: 0.15),
+                lineRow(revision: 2, size: Self.shippedSize, coverage: 0.1, label: 0.1),
+                lineRow(revision: 2, size: Self.shippedSize, coverage: 0.1, label: 0.15),
+                lineRow(revision: 2, size: Self.shippedDegraded, coverage: 0.05, label: 0.1),
+            ]
+        }
+
+        private static let shippedForm = SkyLabPoCLineForm(visionRevision: 2, size: shippedSize)
+        private static let lineFormOrder = [
+            SkyLabPoCLineForm(visionRevision: 1, size: small), shippedForm,
+            SkyLabPoCLineForm(visionRevision: 2, size: shippedDegraded),
+        ]
+
+        func testLineFormsInFirstSeenOrderWithoutDuplicates() {
+            XCTAssertEqual(SkyLabPoCPresentation.lineForms(in: lineRows), Self.lineFormOrder)
+        }
+
+        /// 陽性対照：重なりを除かない作りでは、同じ形が何度も出て失敗する
+        func testLineFormsPositiveControlWithoutDedupFails() {
+            let broken = lineRows.map { SkyLabPoCLineForm(visionRevision: $0.visionRevision, size: $0.size) }
+            XCTExpectFailure("重なりを除かない作りでは、形の確かめが失敗するはず") {
+                XCTAssertEqual(broken, Self.lineFormOrder)
+            }
+        }
+
+        private func assertInitialLineForm(
+            _ pick: ([SkyLabPoCLineForm], SkyClassifierSettings) -> SkyLabPoCLineForm?,
+            file: StaticString = #filePath, line: UInt = #line
+        ) {
+            // iOS 17 以上の出荷版は revision 2・長辺 768
+            let shipping = SkyAlbumConfiguration.decided(runsIOS17OrLater: true).classifier
+            XCTAssertEqual(pick(Self.lineFormOrder, shipping), Self.shippedForm, file: file, line: line)
+            // 出荷版の形が無ければ初めの形・何も無ければ nil
+            XCTAssertEqual(pick([Self.lineFormOrder[0]], shipping), Self.lineFormOrder[0], file: file, line: line)
+            XCTAssertNil(pick([], shipping), file: file, line: line)
+        }
+
+        func testInitialLineFormIsTheShippingForm() {
+            assertInitialLineForm { SkyLabPoCPresentation.initialLineForm(in: $0, shipping: $1) }
+        }
+
+        /// 陽性対照：いつも初めの形を出す作りでは、出荷版と違う数を読むことになり失敗する
+        func testInitialLineFormPositiveControlAlwaysFirstFails() {
+            XCTExpectFailure("いつも初めの形を出す作りでは、出荷版の形の確かめが失敗するはず") {
+                assertInitialLineForm { forms, _ in forms.first }
+            }
+        }
+
+        private func assertLineBlocks(
+            _ blocks: [SkyLabPoCLineBlock], file: StaticString = #filePath, line: UInt = #line
+        ) {
+            XCTAssertEqual(blocks.map(\.coverageThreshold), [0.05, 0.1], file: file, line: line)
+            XCTAssertEqual(blocks.map { $0.rows.map(\.skyLabelThreshold) }, [[0.1, 0.15], [0.1, 0.15]], file: file, line: line)
+            XCTAssertTrue(
+                blocks.allSatisfy { block in
+                    block.rows.allSatisfy {
+                        $0.visionRevision == 2 && $0.size == Self.shippedSize
+                            && $0.coverageThreshold == block.coverageThreshold
+                    }
+                },
+                file: file, line: line
+            )
+        }
+
+        func testLineBlocksGroupByCoverageForOneForm() {
+            assertLineBlocks(SkyLabPoCPresentation.lineBlocks(lineRows, form: Self.shippedForm))
+        }
+
+        /// 陽性対照：縮小版を許した回を見分けない作りでは、別の形の行が混ざって失敗する
+        func testLineBlocksPositiveControlIgnoringDegradedFails() {
+            XCTExpectFailure("縮小版の回を混ぜる作りでは、まとまりの確かめが失敗するはず") {
+                assertLineBlocks(BrokenPresentation.lineBlocksIgnoringDegraded(lineRows, Self.shippedForm))
+            }
+        }
+
+        private func assertLineCellText(
+            _ text: (SkyLabPoCLineRow) -> String, file: StaticString = #filePath, line: UInt = #line
+        ) {
+            let row = lineRow(revision: 2, size: Self.shippedSize, coverage: 0.05, label: 0.15)
+            XCTAssertEqual(text(row), "0.15   84/ 11   40/ 21    3/  2", file: file, line: line)
+        }
+
+        func testLineCellTextShowsSkyThenHoldInTruthOrder() {
+            assertLineCellText(SkyLabPoCPresentation.lineCellText)
+        }
+
+        /// 陽性対照：空と保留を逆に出す作りでは、文字の確かめが失敗する
+        func testLineCellTextPositiveControlSwappedSkyAndHoldFails() {
+            XCTExpectFailure("空と保留を逆に出す作りでは、文字の確かめが失敗するはず") {
+                assertLineCellText(BrokenPresentation.lineCellTextSwapped)
+            }
+        }
     }
 
     // MARK: - わざと壊した作り（陽性対照だけで使う）
@@ -220,6 +338,24 @@
         /// 方式B だけの選びを落とす
         static func choicesMissingCoverageOnly(measurableRevisions: [Int]) -> [SkyLabPoCChoice] {
             [.all] + measurableRevisions.map { SkyLabPoCChoice.visionOnly(revision: $0) }
+        }
+
+        /// revision と長辺だけを見て、縮小版を許した回かどうかを見ない
+        static func lineBlocksIgnoringDegraded(
+            _ rows: [SkyLabPoCLineRow], _ form: SkyLabPoCLineForm
+        ) -> [SkyLabPoCLineBlock] {
+            let matched = rows.filter {
+                $0.visionRevision == form.visionRevision && $0.size.longSide == form.size.longSide
+            }
+            return [0.05, 0.1].map { line in
+                SkyLabPoCLineBlock(coverageThreshold: line, rows: matched.filter { $0.coverageThreshold == line })
+            }
+        }
+
+        /// 空と保留を逆に出す
+        static func lineCellTextSwapped(_ row: SkyLabPoCLineRow) -> String {
+            String(format: "%.2f", row.skyLabelThreshold)
+                + row.counts.map { String(format: "  %3ld/%3ld", $0.held, $0.sky) }.joined()
         }
     }
 #endif

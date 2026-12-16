@@ -87,6 +87,20 @@
         case coverageOnly
     }
 
+    // MARK: - 2 本の線の表の型
+
+    /// 2 本の線の表を選ぶ形（どの revision・どの大きさで測った数か）
+    struct SkyLabPoCLineForm: Hashable, Sendable {
+        let visionRevision: Int
+        let size: SkyLabPoCImageSize
+    }
+
+    /// 空の面積の線 1 つぶんのまとまり（中はラベルの線の順）
+    struct SkyLabPoCLineBlock: Equatable, Sendable {
+        let coverageThreshold: Double
+        let rows: [SkyLabPoCLineRow]
+    }
+
     // MARK: - 表示用の関数（入出力を持たない・テストする）
 
     enum SkyLabPoCPresentation {
@@ -136,6 +150,49 @@
             _ rows: [SkyLabPoCEvaluationRow], method: SkyLabPoCMethodKey, size: SkyLabPoCImageSize
         ) -> [SkyLabPoCEvaluationRow] {
             rows.filter { $0.method == method && $0.size == size }
+        }
+
+        // MARK: 2 本の線の表（結果のファイルを端末の外に出さず、この表を画面で読む）
+
+        /// 行に出てくる形（初めに出てきた順・重なりなし）
+        static func lineForms(in rows: [SkyLabPoCLineRow]) -> [SkyLabPoCLineForm] {
+            var seen: [SkyLabPoCLineForm] = []
+            for row in rows {
+                let form = SkyLabPoCLineForm(visionRevision: row.visionRevision, size: row.size)
+                if !seen.contains(form) { seen.append(form) }
+            }
+            return seen
+        }
+
+        /// 初めに出す形＝出荷版の判定と同じ revision・長辺（縮小版を許さない回）。無ければ初めの形。
+        /// 出荷版は、まず高画質で頼み、端末に無いときだけ縮小版を使う（D14）ので、ふだんの写真は縮小版を許さない回と同じになる
+        static func initialLineForm(
+            in forms: [SkyLabPoCLineForm], shipping: SkyClassifierSettings
+        ) -> SkyLabPoCLineForm? {
+            let shippingForm = SkyLabPoCLineForm(
+                visionRevision: shipping.visionRevision,
+                size: SkyLabPoCImageSize(longSide: shipping.inputLongSide, acceptsDegraded: false)
+            )
+            return forms.contains(shippingForm) ? shippingForm : forms.first
+        }
+
+        /// 形が合う行を、空の面積の線ごとにまとめる（どちらも元の順のまま）
+        static func lineBlocks(_ rows: [SkyLabPoCLineRow], form: SkyLabPoCLineForm) -> [SkyLabPoCLineBlock] {
+            let matched = rows.filter { $0.visionRevision == form.visionRevision && $0.size == form.size }
+            var lines: [Double] = []
+            for row in matched where !lines.contains(row.coverageThreshold) {
+                lines.append(row.coverageThreshold)
+            }
+            return lines.map { line in
+                SkyLabPoCLineBlock(coverageThreshold: line, rows: matched.filter { $0.coverageThreshold == line })
+            }
+        }
+
+        /// 1 行の文字。「ラベルの線  主体の空/保留  一部の空/保留  空でないの空/保留」。
+        /// 読み写しで列がずれないよう、枚数は 3 桁にそろえる
+        static func lineCellText(_ row: SkyLabPoCLineRow) -> String {
+            String(format: "%.2f", row.skyLabelThreshold)
+                + row.counts.map { String(format: "  %3ld/%3ld", $0.sky, $0.held) }.joined()
         }
 
         // MARK: 文言（テストしない＝陽性対照なし）
@@ -232,6 +289,26 @@
                 + "\n誤り：\(errors)"
         }
 
+        static func lineFormTitle(_ form: SkyLabPoCLineForm) -> String {
+            "rev \(form.visionRevision)・\(sizeTitle(form.size))"
+        }
+
+        /// 2 本の線を動かしても変わらない数（どの行から作っても同じ）。
+        /// 「空＋保留」は、表から読み写した数の検算に使う
+        static func lineFixedCountsLine(_ row: SkyLabPoCLineRow) -> String {
+            row.counts.map { counts in
+                "\(truthTitle(counts.truth)) \(counts.excluded + counts.sky + counts.held + counts.rest) 枚"
+                    + "＝空＋保留 \(counts.sky + counts.held)・屋内と書類 \(counts.excluded)・残り \(counts.rest)"
+            }.joined(separator: "\n")
+        }
+
+        /// 表の読み方。今の出荷版の線の値は設定から取る（ここに写しを持たない）
+        static func lineTableGuide(_ lines: SkyVerdictThresholds) -> String {
+            let columns = SkyLabTruth.allCases.map(truthTitle).joined(separator: "・")
+            return "左から、ラベルの線・\(columns)。数はどれも 空/保留 の枚数。"
+                + String(format: "今の出荷版は、面積の線 %.2f・ラベルの線 %.2f のマス。", lines.coverage, lines.hold)
+        }
+
         static func millisecondsTitle(_ stats: SkyLabPoCStats?) -> String {
             guard let stats else { return "—" }
             return String(
@@ -278,6 +355,8 @@
         @Published private(set) var saveFailed = false
         @Published var methodFilter: SkyLabPoCMethodKey?
         @Published var sizeFilter: SkyLabPoCImageSize?
+        /// 2 本の線の表に出す形
+        @Published var lineFormFilter: SkyLabPoCLineForm?
 
         let device: SkyLabPoCDeviceInfo
         let measurableRevisions: [Int]
@@ -332,6 +411,10 @@
                 result = finished
                 methodFilter = SkyLabPoCPresentation.methods(in: finished.rows).first
                 sizeFilter = SkyLabPoCPresentation.sizes(in: finished.rows).first
+                lineFormFilter = SkyLabPoCPresentation.initialLineForm(
+                    in: SkyLabPoCPresentation.lineForms(in: finished.lineRows),
+                    shipping: SkyAlbumConfiguration.current.classifier
+                )
                 do {
                     let directory = try SkyLabPoCResultWriter.liveDirectory()
                     savedFileName = try SkyLabPoCResultWriter.write(finished, to: directory).lastPathComponent
@@ -508,6 +591,7 @@
                 }
             }
 
+            lineSection(result)
             catalogSection(result)
             metricsSection(result)
             countsSection(result)
@@ -581,6 +665,44 @@
                         }
                     }
                 }
+            }
+        }
+
+        /// 2 本の線の表（タスク 17.7 の後の測り直し）。結果のファイルを端末の外に出さず、この表を画面で読む。
+        /// 面積の線 1 つぶんを 1 つの等幅の文字にまとめる（読み写すときに行が画面の境目で切れにくいように）
+        @ViewBuilder
+        private func lineSection(_ result: SkyLabPoCResult) -> some View {
+            let forms = SkyLabPoCPresentation.lineForms(in: result.lineRows)
+            Section {
+                if forms.isEmpty {
+                    Text("表の行は無い（写真を読めなかったか、ラベルと空の面積の両方を測っていない）")
+                        .foregroundColor(.secondary)
+                } else {
+                    Picker("形", selection: $model.lineFormFilter) {
+                        ForEach(forms, id: \.self) { form in
+                            Text(SkyLabPoCPresentation.lineFormTitle(form)).tag(Optional(form))
+                        }
+                    }
+                    if let form = model.lineFormFilter {
+                        let blocks = SkyLabPoCPresentation.lineBlocks(result.lineRows, form: form)
+                        if let row = blocks.first?.rows.first {
+                            Text("比べた \(row.comparableCount) 枚\n\(SkyLabPoCPresentation.lineFixedCountsLine(row))")
+                                .font(.footnote)
+                        }
+                        ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(String(format: "空の面積の線 %.2f", block.coverageThreshold))
+                                    .font(.subheadline.weight(.semibold))
+                                Text(verbatim: block.rows.map(SkyLabPoCPresentation.lineCellText).joined(separator: "\n"))
+                                    .font(.system(.footnote, design: .monospaced))
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("2 本の線の表")
+            } footer: {
+                Text(SkyLabPoCPresentation.lineTableGuide(SkyAlbumConfiguration.current.classifier.thresholds))
             }
         }
 
