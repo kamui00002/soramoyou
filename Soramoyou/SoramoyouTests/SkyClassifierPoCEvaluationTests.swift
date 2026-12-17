@@ -716,7 +716,8 @@
             var differences: [String] = []
             var cases = 0
             for indoor in [nil, 0.29, 0.3, 0.9] as [Float?] {
-                for coverage in [0.0, 0.0499, 0.05, 0.3, 0.9] {
+                // 面積は、今の出荷版の線 0.50（2026-12-17 の見直し・D15）の両側を通る
+                for coverage in [0.0, 0.4999, 0.5, 0.7, 0.9] {
                     for sky in [nil, 0.05, 0.09, 0.1, 0.9] as [Float?] {
                         cases += 1
                         var labels: [String: Float] = [:]
@@ -1141,7 +1142,8 @@
             var shipped: [String] = []
             var cases = 0
             for indoor in [nil, 0.29, 0.3, 0.9] as [Float?] {
-                for coverage in [0.0, 0.0499, 0.05, 0.3, 0.9] {
+                // 面積は、今の出荷版の線 0.50（2026-12-17 の見直し・D15）の両側を通る
+                for coverage in [0.0, 0.4999, 0.5, 0.7, 0.9] {
                     for sky in [nil, 0.05, 0.09, 0.1, 0.9] as [Float?] {
                         cases += 1
                         var labels: [String: Float] = ["people": people]
@@ -1211,7 +1213,8 @@
                 })
                 XCTAssertEqual(unlimited.counts.map(\.sky), [0, 0, 0], "\(group)・上限なし", file: file, line: line)
             }
-            let shippedRow = try XCTUnwrap(lineRows.first { $0.coverageThreshold == 0.05 })
+            // 今の出荷版の面積の線（2026-12-17 の見直し・D15 で 0.50）
+            let shippedRow = try XCTUnwrap(lineRows.first { $0.coverageThreshold == 0.50 })
             XCTAssertEqual(table.shippedCounts, shippedRow.counts, file: file, line: line)
         }
 
@@ -1340,7 +1343,8 @@
             _ plan: SkyLabPoCObjectPlan, file: StaticString = #filePath, line: UInt = #line
         ) {
             XCTAssertEqual(
-                [plan.exclusionThreshold, plan.holdThreshold, plan.coverageThreshold], [0.3, 0.10, 0.05],
+                // 面積の線は 2026-12-17 の見直し（D15）で 0.05 から 0.50
+                [plan.exclusionThreshold, plan.holdThreshold, plan.coverageThreshold], [0.3, 0.10, 0.50],
                 file: file, line: line
             )
             XCTAssertEqual(plan.groups, SkyLabPoCObjectGroup.allCases, file: file, line: line)
@@ -1356,8 +1360,9 @@
 
         /// 陽性対照：0.1 を掛けて作る作りでは、浮動小数の誤差で値が合わない
         func testDefaultObjectPlanPositiveControlMultipliedByFractionFails() {
+            // 掛け算の誤差だけで落ちるよう、3 本の線は答えと同じにする
             let broken = SkyLabPoCObjectPlan(
-                exclusionThreshold: 0.3, holdThreshold: 0.10, coverageThreshold: 0.05,
+                exclusionThreshold: 0.3, holdThreshold: 0.10, coverageThreshold: 0.50,
                 groups: SkyLabPoCObjectGroup.allCases,
                 objectThresholds: (0 ... 9).map { Double($0) * 0.1 }, coverageLimits: [0.3, 0.4, 0.5, 0.6, 0.7, nil]
             )

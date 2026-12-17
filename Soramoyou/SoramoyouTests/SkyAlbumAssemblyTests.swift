@@ -94,7 +94,7 @@ final class SkyAlbumAssemblyVision: SkyLabVisionClassifying, @unchecked Sendable
     }
 }
 
-/// 空の領域の部品の偽物。どの画像も空の面積 0.5（設定の空の面積の線 0.05 より上）
+/// 空の領域の部品の偽物。どの画像も空の面積 0.5（設定の空の面積の線 0.50 ちょうど＝届く）
 final class SkyAlbumAssemblyCoverage: SkyMaskProviderProtocol {
     func makeSkyMask(for image: CIImage, quality _: SkyMaskQuality) async throws -> SkyMask {
         SkyMask(mask: CIImage(color: CIColor.white).cropped(to: image.extent), skyCoverage: 0.5, confidence: 0.5)
@@ -113,8 +113,8 @@ enum SkyAlbumAssemblyFixture {
         return value
     }()
 
-    /// 組んだ判定の版（設定の revision 2・規則の版 2。偽物の Vision の一覧に屋内・書類のラベルがあるので組み合わせ）
-    static let builtVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 2)
+    /// 組んだ判定の版（設定の revision 2・規則の版 3。偽物の Vision の一覧に屋内・書類のラベルがあるので組み合わせ）
+    static let builtVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 3)
 
     /// 偽物の写真ライブラリの写真（新しい順）
     static let photos = [SkyFixture.photo(1), SkyFixture.photo(2)]

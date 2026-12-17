@@ -134,8 +134,9 @@ struct VisionLabelSignalExtractor: SkySignalExtracting {
     /// 分類の口（本物か偽物）
     let vision: any SkyLabVisionClassifying
 
-    // init は internal（テストの壊した作りが直接作るため）。
-    // PoC の流れは prepare だけを使う（確かめを通らずに部品を作らないため）
+    // init は internal（テストの壊した作りと、試作が直接作るため）。
+    // 出荷版の組み方は prepare だけを使う（確かめを通らずに部品を作らないため）。
+    // 試作は、prepare で確かめた後に、同じラベルの一覧で部品を作り直す（物の語に当たるラベルも返すため）
 
     /// 部品を用意する。
     /// revision が vision.supportedRevisions() に無ければ、supportedIdentifiers を呼ばずに

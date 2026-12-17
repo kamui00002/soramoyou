@@ -623,7 +623,8 @@ final class SkyPhotoClassifierTests: XCTestCase {
 
             var differences: [String] = []
             for indoor in [nil, 0.29, 0.3] as [Float?] {
-                for coverage in [nil, 0.0, 0.0499, 0.05, 0.5] as [Double?] {
+                // 面積は、今の出荷版の線 0.50（2026-12-17 の見直し・D15）の両側を通る
+                for coverage in [nil, 0.0, 0.4999, 0.5, 0.9] as [Double?] {
                     for sky in [nil, 0.09, 0.10, 0.9] as [Float?] {
                         var labels: [String: Float] = [:]
                         if let indoor { labels["indoor"] = indoor }
@@ -654,7 +655,7 @@ final class SkyPhotoClassifierTests: XCTestCase {
         private static var decidedPoCDifferences: [String] {
             var names: [String] = []
             for indoor in [nil, 0.29] as [Float?] {
-                for coverage in [0.05, 0.5] as [Double?] {
+                for coverage in [0.5, 0.9] as [Double?] {
                     for sky in [nil, 0.09] as [Float?] {
                         names.append("\(pocCaseName(indoor: indoor, coverage: coverage, sky: sky))：sky→nonSky")
                     }

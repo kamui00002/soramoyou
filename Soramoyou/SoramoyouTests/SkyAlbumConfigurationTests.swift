@@ -7,7 +7,7 @@
 //  - 決めた値の表・OS ごとの revision・設定の値が判定の組み方まで届くか、の 3 つを見る
 //  - どのテストにも「わざと壊した作りで赤になる」陽性対照を同じファイルに置く。
 //    名前に PositiveControl が付くテストが陽性対照（XCTExpectFailure で「失敗すること」を確かめる）
-//  - このファイルの数字（0.3・0.05・0.10・768 など）は答え合わせの見本で、設定の値の写しではない
+//  - このファイルの数字（0.3・0.50・0.10・768 など）は答え合わせの見本で、設定の値の写しではない
 //  - 本物の Vision と本物の空の領域の部品は呼ばない（このファイルの偽物に替える）
 //  - 見本のラベル名は読める語にする（ランダムに見える文字列は GitGuardian が止める）
 //
@@ -30,11 +30,12 @@ final class SkyAlbumConfigurationTests: XCTestCase {
         if classifier.visionRevision != 2 { problems.append("revision が 2 でない") }
         if classifier.inputLongSide != 768 { problems.append("長辺が 768 でない") }
         if classifier.thresholds.exclusion != 0.3 { problems.append("屋内・書類の線が 0.3 でない") }
-        if classifier.thresholds.coverage != 0.05 { problems.append("空の面積の線が 0.05 でない") }
+        // 2026-12-17 の見直し（D15）で 0.05 から 0.50 に上げた（空の範囲が画面の半分以上の写真だけを空にする）
+        if classifier.thresholds.coverage != 0.50 { problems.append("空の面積の線が 0.50 でない") }
         if classifier.thresholds.hold != 0.10 { problems.append("保留の線が 0.10 でない") }
         if classifier.thresholds.highConfidenceCoverage != nil { problems.append("高信頼度の線が空でない") }
-        // 2026-12-16 の規則の見直し（D15）で 1 から 2 に上げた
-        if classifier.rulesVersion != 2 { problems.append("規則の版が 2 でない") }
+        // 2026-12-16 の規則の見直し（D15）で 1 から 2、2026-12-17 の空の面積の線の見直し（D15）で 2 から 3 に上げた
+        if classifier.rulesVersion != 3 { problems.append("規則の版が 3 でない") }
 
         let scope = configuration.scanScope
         if !scope.includesLivePhotos { problems.append("Live Photo を入れていない") }
@@ -68,9 +69,11 @@ final class SkyAlbumConfigurationTests: XCTestCase {
             ("長辺を 384 に", { $0.classifier.inputLongSide = 384 }),
             ("屋内・書類の線を 0.5 に", { $0.classifier.thresholds.exclusion = 0.5 }),
             ("空の面積の線を 0.25 に", { $0.classifier.thresholds.coverage = 0.25 }),
+            ("空の面積の線を 0.05（12-17 の見直しの前の線）に", { $0.classifier.thresholds.coverage = 0.05 }),
             ("保留の線を 0.05 に", { $0.classifier.thresholds.hold = 0.05 }),
             ("高信頼度の線を 0.25 に", { $0.classifier.thresholds.highConfidenceCoverage = 0.25 }),
-            ("規則の版を 1（見直しの前の版）に", { $0.classifier.rulesVersion = 1 }),
+            ("規則の版を 1（12-16 の見直しの前の版）に", { $0.classifier.rulesVersion = 1 }),
+            ("規則の版を 2（12-17 の見直しの前の版）に", { $0.classifier.rulesVersion = 2 }),
             ("Live Photo を外す", { $0.scanScope.includesLivePhotos = false }),
             ("スクリーンショットを入れる", { $0.scanScope.excludesScreenshots = false }),
             ("期間の上限を付ける", { $0.scanScope.createdOnOrAfter = Date(timeIntervalSince1970: 0) }),
@@ -174,38 +177,39 @@ final class SkyAlbumConfigurationTests: XCTestCase {
         let expected: SkyVerdict
     }
 
-    /// 線の境目の 6 つ（屋内・書類 0.3・空の面積 0.05・空と保留のラベル 0.10 の両側）。
-    /// 空は、面積とラベルの両方が届いたときだけ（2026-12-16 の見直し・D15）
+    /// 線の境目の 6 つ（屋内・書類 0.3・空の面積 0.50・空と保留のラベル 0.10 の両側）。
+    /// 空は、面積とラベルの両方が届いたときだけ（2026-12-16 の見直し・D15）。
+    /// 面積の線は 2026-12-17 の見直し（D15）で 0.50。面積の境目を見ない例は、線ちょうどに乗らないよう 0.9 にする
     private static let cases: [Case] = [
         Case(
-            name: "面積 0.05・空 0.10（どちらもちょうど）", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.10)],
-            coverage: 0.05, expected: .sky
+            name: "面積 0.50・空 0.10（どちらもちょうど）", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.10)],
+            coverage: 0.50, expected: .sky
         ),
         Case(
-            name: "面積 0.5・空 0.09", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.09)],
-            coverage: 0.5, expected: .nonSky
+            name: "面積 0.9・空 0.09", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.09)],
+            coverage: 0.9, expected: .nonSky
         ),
         Case(
-            name: "面積 0.0499・空 0.10", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.10)],
-            coverage: 0.0499, expected: .hold
+            name: "面積 0.4999・空 0.10", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.10)],
+            coverage: 0.4999, expected: .hold
         ),
         Case(
-            name: "面積 0.0499・空 0.09", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.09)],
-            coverage: 0.0499, expected: .nonSky
+            name: "面積 0.4999・空 0.09", labels: [SkyLabLabelScore(identifier: "blue_sky", confidence: 0.09)],
+            coverage: 0.4999, expected: .nonSky
         ),
         Case(
-            name: "屋内 0.3・面積 0.5・空 0.5",
+            name: "屋内 0.3・面積 0.9・空 0.5",
             labels: [
                 SkyLabLabelScore(identifier: "indoor", confidence: 0.3), SkyLabLabelScore(identifier: "blue_sky", confidence: 0.5),
             ],
-            coverage: 0.5, expected: .nonSky
+            coverage: 0.9, expected: .nonSky
         ),
         Case(
-            name: "屋内 0.29・面積 0.5・空 0.5",
+            name: "屋内 0.29・面積 0.9・空 0.5",
             labels: [
                 SkyLabLabelScore(identifier: "indoor", confidence: 0.29), SkyLabLabelScore(identifier: "blue_sky", confidence: 0.5),
             ],
-            coverage: 0.5, expected: .sky
+            coverage: 0.9, expected: .sky
         ),
     ]
 
@@ -221,7 +225,7 @@ final class SkyAlbumConfigurationTests: XCTestCase {
     /// 設定の値の判定を組み、版・長辺・呼んだ revision と、境目の 6 つの区分を見る
     private func wiringMismatches(_ build: Build) async throws -> [String] {
         let settings = SkyAlbumConfiguration.decided(runsIOS17OrLater: true).classifier
-        let expectedVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 2)
+        let expectedVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 3)
         var problems: [String] = []
         for testCase in Self.cases {
             let vision = FakeVision(
@@ -232,7 +236,7 @@ final class SkyAlbumConfigurationTests: XCTestCase {
             let mask = FakeMaskProvider(coverage: testCase.coverage)
             let classifier = try build(settings, vision, mask)
             if classifier.version != expectedVersion {
-                problems.append("\(testCase.name)：版が組み合わせ・revision 2・規則の版 2 でない")
+                problems.append("\(testCase.name)：版が組み合わせ・revision 2・規則の版 3 でない")
             }
             if classifier.inputLongSide != 768 {
                 problems.append("\(testCase.name)：長辺が 768 でない")

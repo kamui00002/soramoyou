@@ -430,7 +430,7 @@
         }
 
         /// 既定の設定（門 6 の線）で、面積 0.01・空のラベル 0.8・屋内 0.1 の 4 枚を流した結果。
-        /// 門番（0.3）で外れず、面積（0.05）で空にならないので、保留のしきい値 0.8 までは 4 枚とも保留、0.85 からは残り
+        /// 門番（0.3）で外れず、面積（0.50・2026-12-17 の見直し）で空にならないので、保留のしきい値 0.8 までは 4 枚とも保留、0.85 からは残り
         private func assertHoldRowsWithGate6Lines(
             _ result: SkyLabPoCResult, file: StaticString = #filePath, line: UInt = #line
         ) {
@@ -438,7 +438,7 @@
             XCTAssertTrue(
                 result.holdRows.allSatisfy {
                     $0.visionRevision == 1 && $0.size == PoCFixture.size256 && $0.exclusionThreshold == 0.3
-                        && $0.coverageThreshold == 0.05 && $0.comparableCount == 4
+                        && $0.coverageThreshold == 0.50 && $0.comparableCount == 4
                 },
                 file: file, line: line
             )
@@ -555,7 +555,7 @@
             XCTAssertEqual(table?.size, PoCFixture.size256, file: file, line: line)
             XCTAssertEqual(table?.exclusionThreshold, 0.3, file: file, line: line)
             XCTAssertEqual(table?.holdThreshold, 0.10, file: file, line: line)
-            XCTAssertEqual(table?.coverageThreshold, 0.05, file: file, line: line)
+            XCTAssertEqual(table?.coverageThreshold, 0.50, file: file, line: line)
             XCTAssertEqual(table?.comparableCount, 4, file: file, line: line)
             XCTAssertEqual(table?.alsoInMainCount, 0, file: file, line: line)
             XCTAssertEqual(table?.shippedCounts.map(\.sky), [2, 1, 1], file: file, line: line)

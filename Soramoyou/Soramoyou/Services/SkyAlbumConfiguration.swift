@@ -4,7 +4,8 @@
 //
 //  空写真の自動アルバムの設定の値（Kiro sky-photo-auto-album タスク 7.3・設計の「設定の値」の節）
 //
-//  - 門 6（2026-11-25）までに決めた値を、ここ 1 か所に置く。判定の部品・試作・スキャンは、ここから値を読む
+//  - 門 6（2026-11-25）までに決めた値と、その後に見直した値（D15）を、ここ 1 か所に置く。
+//    判定の部品・試作・スキャンは、ここから値を読む
 //    （同じ値の写しをほかのファイルに作らない。テストの中の数字は答え合わせの見本なので別）
 //  - 判定の版（SkyClassifierVersion）はここに持たない。実際の版は、組んだ判定が決める
 //    （屋内・書類のラベルが無い端末では「空の面積・revision なし」になるため。タスク 7.2 の決め事①）。
@@ -119,7 +120,8 @@ extension SkyAlbumConfiguration {
         return decided(runsIOS17OrLater: false)
     }
 
-    /// 決めた値（門 6・2026-11-23 と 11-25 の決定）。OS の分岐だけを引数で受ける（iOS 16 の道をテストで通すため）
+    /// 決めた値（門 6・2026-11-23 と 11-25 の決定。判定の規則は 2026-12-16 と 12-17 に見直した・D15）。
+    /// OS の分岐だけを引数で受ける（iOS 16 の道をテストで通すため）
     static func decided(runsIOS17OrLater: Bool) -> SkyAlbumConfiguration {
         SkyAlbumConfiguration(
             classifier: SkyClassifierSettings(
@@ -127,12 +129,14 @@ extension SkyAlbumConfiguration {
                 inputLongSide: 768,
                 thresholds: SkyVerdictThresholds(
                     exclusion: 0.3,
-                    coverage: 0.05,
+                    // 画面の半分。空が主役の写真だけを空にし、空が一部の写真は保留へ回す（2026-12-17 の見直し・D15）
+                    coverage: 0.50,
                     hold: 0.10,
                     highConfidenceCoverage: nil
                 ),
                 // 1＝門 6 の規則（面積だけで空）・2＝2026-12-16 の見直し（面積と空・雲のラベルの両方で空・D15）
-                rulesVersion: 2
+                // 3＝2026-12-17 の見直し（空の面積の線を 0.05 から 0.50 へ・D15）
+                rulesVersion: 3
             ),
             scanScope: SkyScanScope(
                 includesLivePhotos: true,
