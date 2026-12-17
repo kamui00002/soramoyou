@@ -52,6 +52,20 @@ struct OnboardingView: View {
                 Color(red: 0.93, green: 0.52, blue: 0.39)
             ]
         ),
+        // ⭐️ 1.19.0: 投稿に曲をつけられる・聴ける（docs/plan-music.md の PR 7）。新規ユーザーには What's New が出ないので、ここで案内する。
+        //    「自由に編集」の次に置き、投稿するときの手順（撮る → 編集 → 曲 → 共有）と同じ並びにする。「みんなと共有」と
+        //    「そらとも」は続けて読む並びなので、間には入れない（文・置き場所は利用者の決定 2026-12-17）。
+        //    題は投稿情報の画面の欄の見出し（PostInfoView の「空を奏でる」）と同じ。アイコン・配色は What's New の曲の 1 枚と揃えている。
+        // ⚠️ 曲が 1 曲も公開されていないと、出荷版には曲の欄が出ない。本番で曲を公開してから、この版を提出する（docs/design-music.md §5）。
+        OnboardingPage(
+            icon: "music.note",
+            title: "空を奏でる",
+            description: "投稿に、空に合う曲をつけられます\n開いて再生ボタンを押すと流れます\n曲は AI で作ったオリジナルです",
+            gradientColors: [
+                Color(red: 0.97, green: 0.68, blue: 0.72),
+                Color(red: 0.48, green: 0.40, blue: 0.78)
+            ]
+        ),
         OnboardingPage(
             icon: "square.and.arrow.up",
             title: "みんなと共有",
