@@ -64,6 +64,7 @@
   - rewrite は、本文が空なら元の編集できる属性が写る。本文を渡すと、それが行き先の属性になる。省いた項目がどうなるかは書かれていない。
   - `ifGenerationMatch=0` は、行き先に無いときだけ成功する。条件が合わないときは 412 `conditionNotMet`。
   - `File.copy` は、渡したオプションを本文として送り、`preconditionOpts.ifGenerationMatch` と `File` の `generation`（`sourceGeneration`）を条件にする。
+  - 2026-12-18 の実測（段 0）: 手元の 8.4.0 も、写しに `sourceGeneration` と `ifGenerationMatch`、削除に `ifGenerationMatch` を載せて送った（エミュレーターに届いた要求で見た）。要確認 3 は外れたので、本番で条件が合わないときの 412 は、上の公式のページを根拠にする。
 - **Implications**: 「ライブラリがこうするはず」を前提にしない。属性は全部を明示して渡し、写した先を読み戻して決める（要確認 2・3）。
 
 ### Storage: ソフト削除

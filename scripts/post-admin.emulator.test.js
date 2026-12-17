@@ -1,0 +1,619 @@
+//
+// 通報された投稿にすぐ対応する道具（scripts/post-admin.js）の段 0: 設計の前提を、エミュレーターで実測する ⭐️☁️
+// spec: .kiro/specs/post-moderation/（tasks.md の 1.1〜1.4・design.md の「エミュレーター」「写真 1 枚の移し方・戻し方」「要確認」）
+//
+// 実行（functions/ の npm run test:emulator に登録。--project demo-soramoyou-security で起きる）。単体ならリポジトリの根で:
+//   JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" PATH="$JAVA_HOME/bin:$PATH" \
+//     firebase emulators:exec --only firestore,storage --project demo-soramoyou-security \
+//     "NODE_PATH=functions/node_modules node --test --test-concurrency=1 scripts/post-admin.emulator.test.js"
+//
+// ■ 何を確かめるか（テスト名の頭の番号は tasks.md の小見出し）
+//   1.1 柵: 宛先がループバックでない・プロジェクトが demo- で始まらないと、firebase-admin を読む前に止まる。
+//       対照: 正しい宛先とプロジェクトなら通る
+//   1.2 E1（要確認 1）: 運営だけの写真の場所（moderation/）と控え（moderationRecords）を、本人・他人・未ログインが
+//       読めない・書けない・一覧できない。
+//       対照: 公開の写真と投稿は読める／本人は自分の非公開を読める・他人は読めない／本人は自分の場所へ書ける
+//       （「読めない」だけだと、ルールが載っていない・uid が通っていない、でも緑になるため）
+//   1.3 E2 の土台（要確認 2）: 写真 1 枚を運営だけの場所へ写して元を消し、また元の場所へ戻す（今の形と古い形）。
+//       写した先に鍵が無い・前の URL で読めない（今の形の公開は 404・古い形は 403）・戻すと同じ URL で読め、属性と中身が前と同じ
+//   1.4 要確認 8: 無い文書への update() の code と、文書が作られないこと
+//   ※ 1.4 の要確認 3（世代の条件）は外れた（2026-12-18）。利用者の決定で、エミュレーターでは測らない。
+//     世代の条件で断られたときの動きは、偽のゲートウェイを使う単体の試験で見る（tasks.md の 2.4・3.3）
+//
+// ■ 書き方の約束
+//   - 1.2 の要求は firebase-admin でなく、アプリの SDK と同じ REST の入口に fetch で送る（firebase-admin はルールを通らない）。
+//     ID トークンはエミュレーターが受け付ける署名なしの JWT（rules の request.auth.uid は user_id から入る）
+//   - 1.3 の写す・消すは、道具と同じ firebase-admin で行う。下ごしらえも firebase-admin（ルールを通らない）
+//   - 断る側は、断らない対照と必ず組にする（design.md の「断る試験と、断らない対照」）
+//   - 作り物の ID だけを使う。鍵は、見ただけで作り物と分かる aaaaaaaa-… の形
+//   - リポジトリの firestore.rules と storage.rules をそのまま使う（写しを作らない・変えない）
+//   - 登場人物の uid は実行ごとに変える（同じエミュレーターで何度流しても前の回と混ざらない）
+//
+// ⚠️ 本番へ要求を送る事故の柵: Firestore と Storage の宛先がループバック（127.0.0.1・localhost・[::1]）で、
+//    プロジェクト ID が demo- で始まるときだけ動く。違えば、firebase-admin を読む前に終了コード 1 で止める。
+//    skip にはしない（skip は「何も確かめていない緑」に化けるため）。postsFollowersStorage.emulator.test.js の柵と同じ型。
+//
+// 【結果 2026-12-18】リポジトリの firestore.rules・storage.rules のまま、demo-soramoyou-security のエミュレーターで流した:
+//   1.1 柵 5 本・1.2 E1 50 本・1.3 18 本・1.4 要確認 8 3 本が緑。
+//   陽性対照: この試験は触らず、1 か所ずつ壊した写し 15 本を流した。上の 76 本が、全部どれかの写しで 1 回赤になった
+//   （柵は、外した条件と同じ 1 本だけが赤）。
+//
+
+"use strict";
+
+// MARK: - 柵（ここより前で firebase-admin を読まない・通信しない）
+
+/** 1.1 の柵の試しで、子プロセスが「柵を通った」ことを知らせる目印 */
+const FENCE_PASSED_MARK = "POST_ADMIN_FENCE_PASSED";
+
+const FIRESTORE_HOST = process.env.FIRESTORE_EMULATOR_HOST;
+const STORAGE_HOST = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+// @google-cloud/storage はこちらを読む（firebase-admin は、これが無いときだけ上の値から作る）。あれば、同じくループバックに限る
+const STORAGE_URL = process.env.STORAGE_EMULATOR_HOST;
+const PROJECT_ID = process.env.GCLOUD_PROJECT;
+const LOOPBACK = /^(127\.0\.0\.1|localhost|\[::1\]):\d+$/;
+const LOOPBACK_URL = /^(http:\/\/)?(127\.0\.0\.1|localhost|\[::1\]):\d+\/?$/;
+
+const fenceProblems = [];
+if (!FIRESTORE_HOST || !LOOPBACK.test(FIRESTORE_HOST)) {
+  fenceProblems.push(`firestore=${FIRESTORE_HOST ?? "(未設定)"}`);
+}
+if (!STORAGE_HOST || !LOOPBACK.test(STORAGE_HOST)) {
+  fenceProblems.push(`storage=${STORAGE_HOST ?? "(未設定)"}`);
+}
+if (STORAGE_URL !== undefined && !LOOPBACK_URL.test(STORAGE_URL)) {
+  fenceProblems.push(`storage(gcs)=${STORAGE_URL}`);
+}
+if (!PROJECT_ID || !PROJECT_ID.startsWith("demo-")) {
+  fenceProblems.push(`project=${PROJECT_ID ?? "(未設定)"}（demo- で始まらない）`);
+}
+if (fenceProblems.length > 0) {
+  console.error(`エミュレーターを指していないため中止した（本番へ要求を送らないため）: ${fenceProblems.join(" ")}`);
+  process.exit(1);
+}
+
+// 1.1 の柵の試しが子プロセスで使う: 柵を通ったことだけを知らせ、何も読まずに終わる（試験の本体を流し直さない）
+if (process.env.POST_ADMIN_FENCE_ONLY === "1") {
+  console.log(FENCE_PASSED_MARK);
+  process.exit(0);
+}
+
+const { describe, test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const { initializeApp, deleteApp } = require("firebase-admin/app");
+const { getFirestore } = require("firebase-admin/firestore");
+const { getStorage } = require("firebase-admin/storage");
+
+/** 試験のバケット（エミュレーターの上だけにある） */
+const BUCKET = `${PROJECT_ID}.appspot.com`;
+const app = initializeApp({ projectId: PROJECT_ID, storageBucket: BUCKET }, "postAdminEmulatorTest");
+const db = getFirestore(app);
+const bucket = getStorage(app).bucket(BUCKET);
+
+/** アプリの SDK と同じ Storage の入口（ダウンロードの URL もここ） */
+const STORAGE_V0 = `http://${STORAGE_HOST}/v0/b/${BUCKET}/o`;
+const DOCUMENTS = `projects/${PROJECT_ID}/databases/(default)/documents`;
+const FIRESTORE = `http://${FIRESTORE_HOST}/v1/${DOCUMENTS}`;
+
+after(async () => {
+  await deleteApp(app);
+});
+
+// MARK: - 登場人物（実行ごとに uid を変える）
+
+const RUN = Date.now().toString(36);
+const OWNER = `owner-${RUN}`; // 投稿の持ち主（運営だけの場所の uid の段と同じ）
+const STRANGER = `stranger-${RUN}`; // ログインしている他人
+/** 隠す投稿の ID（作り物） */
+const POST = `post-${RUN}`;
+/** 作り物の読み取り用の鍵（写真の URL の token=）。見ただけで作り物と分かる形 */
+const TOKEN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+/** JPEG の頭に見立てたバイト（ルールは中身を見ない） */
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+
+const ROLES = [
+  ["本人", OWNER],
+  ["他人", STRANGER],
+  ["未ログイン", null],
+];
+
+// MARK: - 道具（アプリと同じ入口へ送る）
+
+/** エミュレーターが受け付ける署名なしの ID トークン（メールとパスワードでログインした人の形） */
+function idToken(uid) {
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    iss: `https://securetoken.google.com/${PROJECT_ID}`,
+    aud: PROJECT_ID,
+    auth_time: now,
+    user_id: uid,
+    sub: uid,
+    iat: now,
+    exp: now + 3600,
+    firebase: { identities: {}, sign_in_provider: "password" },
+  };
+  return `${b64({ alg: "none", typ: "JWT" })}.${b64(payload)}.`;
+}
+
+/** Storage の認証のヘッダー。null は未ログイン（ヘッダーなし） */
+function storageAuth(who) {
+  return who ? { Authorization: `Firebase ${idToken(who)}` } : {};
+}
+
+/** Firestore の認証のヘッダー。null は未ログイン（ヘッダーなし） */
+function firestoreAuth(who) {
+  return who ? { Authorization: `Bearer ${idToken(who)}` } : {};
+}
+
+/** 写真を 1 枚置く（multipart の 1 回の要求。アプリの SDK の uploadBytes と同じ入口）。HTTP の状態を返す */
+async function uploadStatus(path, who) {
+  const boundary = "post-admin-test-boundary";
+  const meta = JSON.stringify({ name: path, contentType: "image/jpeg" });
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=utf-8\r\n\r\n${meta}\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Type: image/jpeg\r\n\r\n`),
+    JPEG,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const res = await fetch(`${STORAGE_V0}?name=${encodeURIComponent(path)}`, {
+    method: "POST",
+    headers: {
+      ...storageAuth(who),
+      "x-goog-upload-protocol": "multipart",
+      "Content-Type": `multipart/related; boundary=${boundary}`,
+    },
+    body,
+  });
+  await res.arrayBuffer();
+  return res.status;
+}
+
+/** 写真の中身を取る（鍵は付けない＝必ずルールを通る）。HTTP の状態を返す */
+async function getStatus(path, who) {
+  const res = await fetch(`${STORAGE_V0}/${encodeURIComponent(path)}?alt=media`, { headers: storageAuth(who) });
+  await res.arrayBuffer();
+  return res.status;
+}
+
+/** フォルダの中身の一覧（アプリの SDK の listAll と同じ入口）。HTTP の状態を返す */
+async function listStatus(prefix, who) {
+  const res = await fetch(`${STORAGE_V0}?${new URLSearchParams({ prefix, delimiter: "/" })}`, {
+    headers: storageAuth(who),
+  });
+  await res.arrayBuffer();
+  return res.status;
+}
+
+/** 写真を消す。HTTP の状態を返す */
+async function deleteStatus(path, who) {
+  const res = await fetch(`${STORAGE_V0}/${encodeURIComponent(path)}`, {
+    method: "DELETE",
+    headers: storageAuth(who),
+  });
+  await res.arrayBuffer();
+  return res.status;
+}
+
+/** アプリが持っている形のダウンロードの URL（鍵つき）を、だれでも開く。状態と中身を返す */
+async function openUrl(path, token) {
+  const res = await fetch(`${STORAGE_V0}/${encodeURIComponent(path)}?alt=media&token=${encodeURIComponent(token)}`);
+  return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+}
+
+/** Firestore の REST へ送る（アプリの SDK と同じ入口）。HTTP の状態を返す */
+async function firestoreStatus(method, url, who, body) {
+  const res = await fetch(url, {
+    method,
+    headers: { ...firestoreAuth(who), ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  await res.arrayBuffer();
+  return res.status;
+}
+
+/** 1 つの項目が等しい、という問い合わせ（runQuery）。HTTP の状態を返す */
+async function queryStatus(collectionId, field, value, who) {
+  return firestoreStatus("POST", `http://${FIRESTORE_HOST}/v1/${DOCUMENTS}:runQuery`, who, {
+    structuredQuery: {
+      from: [{ collectionId }],
+      where: { fieldFilter: { field: { fieldPath: field }, op: "EQUAL", value: { stringValue: value } } },
+    },
+  });
+}
+
+const str = (v) => ({ stringValue: v });
+
+/** 失敗を値として受け取る（成功なら null） */
+async function failureOf(promise) {
+  return promise.then(
+    () => null,
+    (err) => err
+  );
+}
+
+// MARK: - 1.1 柵
+
+describe("1.1 柵", () => {
+  /** この試験のファイルを、変数を差し替えた子プロセスで流す（柵を通ったら何もせずに 0 で終わる） */
+  function runFenceOnly(overrides) {
+    const env = { ...process.env, ...overrides, POST_ADMIN_FENCE_ONLY: "1" };
+    delete env.NODE_TEST_CONTEXT; // 子は node --test の子として動かさない
+    const r = spawnSync(process.execPath, [__filename], { env, encoding: "utf8", timeout: 30_000 });
+    return { status: r.status, passed: (r.stdout ?? "").includes(FENCE_PASSED_MARK) };
+  }
+
+  // 外す値は、本番にも外にも届かない作り物（.invalid は名前が引けない・プロジェクトは作り物の名前）
+  test("1.1 柵: Firestore の宛先がループバックでなければ、終了コード 1 で止まる", () => {
+    const r = runFenceOnly({ FIRESTORE_EMULATOR_HOST: "example.invalid:8080" });
+    assert.equal(r.status, 1);
+    assert.equal(r.passed, false, "柵を通ってしまった");
+  });
+
+  test("1.1 柵: Storage の宛先がループバックでなければ、終了コード 1 で止まる", () => {
+    const r = runFenceOnly({ FIREBASE_STORAGE_EMULATOR_HOST: "example.invalid:9199" });
+    assert.equal(r.status, 1);
+    assert.equal(r.passed, false, "柵を通ってしまった");
+  });
+
+  test("1.1 柵: GCS の宛先（STORAGE_EMULATOR_HOST）がループバックでなければ、終了コード 1 で止まる", () => {
+    const r = runFenceOnly({ STORAGE_EMULATOR_HOST: "http://example.invalid:9199" });
+    assert.equal(r.status, 1);
+    assert.equal(r.passed, false, "柵を通ってしまった");
+  });
+
+  test("1.1 柵: プロジェクトが demo- で始まらなければ、終了コード 1 で止まる", () => {
+    const r = runFenceOnly({ GCLOUD_PROJECT: "fake-project-aaaa" });
+    assert.equal(r.status, 1);
+    assert.equal(r.passed, false, "柵を通ってしまった");
+  });
+
+  test("1.1 柵の対照: 正しい宛先とプロジェクトなら、柵を通る", () => {
+    const r = runFenceOnly({});
+    assert.equal(r.status, 0);
+    assert.equal(r.passed, true, "柵を通れなかった");
+  });
+});
+
+// MARK: - 1.2 E1 運営だけの場所と控えが、今の Rules で閉じている（要確認 1）
+
+describe("1.2 E1 運営だけの場所と控え", () => {
+  /** 運営だけの場所の写真（今の形と古い形）。design.md の「写真 1 枚の移し方・戻し方」の先の形 */
+  const MOD_PHOTOS = [
+    ["今の形", `moderation/${OWNER}/${POST}/posts/public/p1.jpg`],
+    ["古い形", `moderation/${OWNER}/${POST}/posts/p1.jpg`],
+  ];
+  /** 新しく置こうとする場所（無いファイル） */
+  const MOD_NEW_PHOTO = `moderation/${OWNER}/${POST}/posts/public/new.jpg`;
+  /** 一覧しようとする場所（持ち主の段と、写真の段） */
+  const MOD_PREFIXES = [`moderation/${OWNER}/`, `moderation/${OWNER}/${POST}/posts/public/`];
+  /** 控えの集まり */
+  const RECORDS = "moderationRecords";
+
+  // 対照に使う、ふつうの場所
+  const PUBLIC_PHOTO = `posts/${OWNER}/public/c1.jpg`;
+  const PRIVATE_PHOTO = `posts/${OWNER}/private/c1.jpg`;
+  const PUBLIC_POST = `public-${RUN}`;
+  const PRIVATE_POST = `private-${RUN}`;
+
+  before(async () => {
+    for (const [, path] of MOD_PHOTOS) {
+      await bucket.file(path).save(JPEG, { contentType: "image/jpeg", resumable: false });
+    }
+    await bucket.file(PUBLIC_PHOTO).save(JPEG, { contentType: "image/jpeg", resumable: false });
+    await bucket.file(PRIVATE_PHOTO).save(JPEG, { contentType: "image/jpeg", resumable: false });
+    await db.doc(`${RECORDS}/${POST}`).set({ postId: POST, ownerId: OWNER, originalVisibility: "public" });
+    await db.doc(`posts/${PUBLIC_POST}`).set({ userId: OWNER, visibility: "public" });
+    await db.doc(`posts/${PRIVATE_POST}`).set({ userId: OWNER, visibility: "private" });
+  });
+
+  // Storage: 読む・置く・消す・一覧する
+  for (const [label, who] of ROLES) {
+    for (const [shape, path] of MOD_PHOTOS) {
+      test(`1.2 E1: ${label}は、運営だけの場所の写真（${shape}）を読めない`, async () => {
+        assert.equal(await getStatus(path, who), 403);
+      });
+
+      test(`1.2 E1: ${label}は、運営だけの場所の写真（${shape}）を消せない`, async () => {
+        assert.equal(await deleteStatus(path, who), 403);
+      });
+    }
+
+    test(`1.2 E1: ${label}は、運営だけの場所へ写真を置けない`, async () => {
+      assert.equal(await uploadStatus(MOD_NEW_PHOTO, who), 403);
+    });
+
+    for (const prefix of MOD_PREFIXES) {
+      test(`1.2 E1: ${label}は、運営だけの場所（${prefix.split("/").length - 1} 段）を一覧できない`, async () => {
+        assert.equal(await listStatus(prefix, who), 403);
+      });
+    }
+  }
+
+  // Firestore: 読む・書き換える・作る・消す・一覧する・問い合わせる
+  for (const [label, who] of ROLES) {
+    test(`1.2 E1: ${label}は、控えを読めない`, async () => {
+      assert.equal(await firestoreStatus("GET", `${FIRESTORE}/${RECORDS}/${POST}`, who), 403);
+    });
+
+    test(`1.2 E1: ${label}は、控えを書き換えられない`, async () => {
+      const body = { fields: { postId: str(POST), ownerId: str(OWNER), originalVisibility: str("private") } };
+      assert.equal(await firestoreStatus("PATCH", `${FIRESTORE}/${RECORDS}/${POST}`, who, body), 403);
+    });
+
+    test(`1.2 E1: ${label}は、控えを新しく作れない`, async () => {
+      const docId = `new-${label.length}-${RUN}`;
+      const body = { fields: { postId: str(docId), ownerId: str(who ?? "none") } };
+      assert.equal(
+        await firestoreStatus("POST", `${FIRESTORE}/${RECORDS}?documentId=${encodeURIComponent(docId)}`, who, body),
+        403
+      );
+    });
+
+    test(`1.2 E1: ${label}は、控えを消せない`, async () => {
+      assert.equal(await firestoreStatus("DELETE", `${FIRESTORE}/${RECORDS}/${POST}`, who), 403);
+    });
+
+    test(`1.2 E1: ${label}は、控えを一覧できない`, async () => {
+      assert.equal(await firestoreStatus("GET", `${FIRESTORE}/${RECORDS}`, who), 403);
+    });
+
+    test(`1.2 E1: ${label}は、控えを持ち主で問い合わせできない`, async () => {
+      assert.equal(await queryStatus(RECORDS, "ownerId", OWNER, who), 403);
+    });
+  }
+
+  test("1.2 E1: 断られた要求の後も、控えと運営だけの場所の写真は元のまま残っている", async () => {
+    const snap = await db.doc(`${RECORDS}/${POST}`).get();
+    assert.equal(snap.exists, true, "控えが消えた");
+    assert.equal(snap.get("originalVisibility"), "public", "控えが書き換わった");
+    for (const [shape, path] of MOD_PHOTOS) {
+      const [exists] = await bucket.file(path).exists();
+      assert.equal(exists, true, `${shape}の写真が消えた`);
+    }
+    const [newExists] = await bucket.file(MOD_NEW_PHOTO).exists();
+    assert.equal(newExists, false, "運営だけの場所に写真が置かれた");
+  });
+
+  // 対照（ルールが載っていて、uid が通っていることも見る）
+  test("1.2 対照: 未ログインでも、公開の写真は読める", async () => {
+    assert.equal(await getStatus(PUBLIC_PHOTO, null), 200);
+  });
+
+  test("1.2 対照: 本人は、自分の非公開の写真を読める", async () => {
+    assert.equal(await getStatus(PRIVATE_PHOTO, OWNER), 200);
+  });
+
+  test("1.2 対照: 他人は、非公開の写真を読めない", async () => {
+    assert.equal(await getStatus(PRIVATE_PHOTO, STRANGER), 403);
+  });
+
+  test("1.2 対照: 本人は、自分の公開の場所へ写真を置ける", async () => {
+    assert.equal(await uploadStatus(`posts/${OWNER}/public/w1.jpg`, OWNER), 200);
+  });
+
+  test("1.2 対照: 本人は、自分の写真の場所を一覧できる", async () => {
+    assert.equal(await listStatus(`posts/${OWNER}/public/`, OWNER), 200);
+  });
+
+  test("1.2 対照: 未ログインでも、公開の投稿は読める", async () => {
+    assert.equal(await firestoreStatus("GET", `${FIRESTORE}/posts/${PUBLIC_POST}`, null), 200);
+  });
+
+  test("1.2 対照: 本人は、自分の非公開の投稿を読める", async () => {
+    assert.equal(await firestoreStatus("GET", `${FIRESTORE}/posts/${PRIVATE_POST}`, OWNER), 200);
+  });
+
+  test("1.2 対照: 他人は、非公開の投稿を読めない", async () => {
+    assert.equal(await firestoreStatus("GET", `${FIRESTORE}/posts/${PRIVATE_POST}`, STRANGER), 403);
+  });
+
+  test("1.2 対照: 公開の投稿は、公開範囲で問い合わせできる", async () => {
+    assert.equal(await queryStatus("posts", "visibility", "public", null), 200);
+  });
+
+  test("1.2 対照: ログインした人は、自分の名前で通報を作れる", async () => {
+    const docId = `report-${RUN}`;
+    const body = {
+      fields: {
+        postId: str(PUBLIC_POST),
+        reporterId: str(STRANGER),
+        reportedUserId: str(OWNER),
+        reason: str("other"),
+        createdAt: { timestampValue: new Date().toISOString() },
+      },
+    };
+    assert.equal(
+      await firestoreStatus("POST", `${FIRESTORE}/reports?documentId=${encodeURIComponent(docId)}`, STRANGER, body),
+      200
+    );
+  });
+});
+
+// MARK: - 1.3 写真を写す・戻す（要確認 2）
+
+/** 比べる属性（世代・時刻・etag など、置き直すと変わるものは除く） */
+function comparable(meta) {
+  return {
+    size: String(meta.size),
+    crc32c: meta.crc32c,
+    md5Hash: meta.md5Hash,
+    contentType: meta.contentType,
+    cacheControl: meta.cacheControl,
+    contentDisposition: meta.contentDisposition,
+    contentEncoding: meta.contentEncoding,
+    contentLanguage: meta.contentLanguage,
+    metadata: meta.metadata ?? {},
+  };
+}
+
+/** 写すときに明示して渡す属性（design.md の「写すときの決まり」の 2）。カスタム属性は custom に差し替える */
+function copyOptions(meta, custom) {
+  return {
+    contentType: meta.contentType,
+    cacheControl: meta.cacheControl,
+    contentDisposition: meta.contentDisposition,
+    contentEncoding: meta.contentEncoding,
+    contentLanguage: meta.contentLanguage,
+    metadata: custom,
+    preconditionOpts: { ifGenerationMatch: 0 },
+  };
+}
+
+/**
+ * 運営だけの場所へ写して、元を消す（design.md の「写すときの決まり」の 1〜5 を、試験に要る分だけ）。
+ * 鍵は付けずに、別名（heldDownloadTokens）で持つ。読み戻しの確かめは試験の側で行う。
+ */
+async function moveToModeration(source, destination) {
+  const [meta] = await bucket.file(source).getMetadata();
+  const custom = { ...(meta.metadata ?? {}) };
+  const tokens = custom.firebaseStorageDownloadTokens;
+  delete custom.firebaseStorageDownloadTokens;
+  if (tokens) custom.heldDownloadTokens = tokens;
+  await bucket.file(source, { generation: meta.generation }).copy(bucket.file(destination), copyOptions(meta, custom));
+  return meta;
+}
+
+/** 元を、読んだ世代を条件にして消す */
+async function deleteAtGeneration(path, generation) {
+  await bucket.file(path).delete({ ifGenerationMatch: generation });
+}
+
+/** 運営だけの場所から元の場所へ写して、運営だけの場所を消す。鍵は前の値に戻す */
+async function restoreFromModeration(moderationPath, original) {
+  const [meta] = await bucket.file(moderationPath).getMetadata();
+  const custom = { ...(meta.metadata ?? {}) };
+  const held = custom.heldDownloadTokens;
+  delete custom.heldDownloadTokens;
+  if (held) custom.firebaseStorageDownloadTokens = held;
+  await bucket.file(moderationPath, { generation: meta.generation }).copy(bucket.file(original), copyOptions(meta, custom));
+  await deleteAtGeneration(moderationPath, meta.generation);
+}
+
+describe("1.3 E2 の土台 写真を写す・戻す", () => {
+  // 今の形（公開範囲の段がある）と、古い形（2026-01-16 より前の投稿。公開範囲の段が無い）
+  const SHAPES = [
+    ["今の形", `posts/${OWNER}/public/m1.jpg`, `moderation/${OWNER}/${POST}/posts/public/m1.jpg`],
+    ["古い形", `posts/${OWNER}/m2.jpg`, `moderation/${OWNER}/${POST}/posts/m2.jpg`],
+  ];
+  /** 写す前の属性（比べる元） */
+  const before0 = new Map();
+
+  before(async () => {
+    for (const [shape, original] of SHAPES) {
+      // アプリが置いた写真に見立てる: 鍵・種類・キャッシュの設定・表示の仕方・言語・ほかのカスタム属性
+      await bucket.file(original).save(JPEG, {
+        resumable: false,
+        contentType: "image/jpeg",
+        metadata: {
+          cacheControl: "public, max-age=31536000",
+          contentDisposition: "inline",
+          contentLanguage: "ja",
+          metadata: { firebaseStorageDownloadTokens: TOKEN, note: `seed-${shape}` },
+        },
+      });
+      const [meta] = await bucket.file(original).getMetadata();
+      before0.set(shape, comparable(meta));
+    }
+  });
+
+  for (const [shape, original, moderation] of SHAPES) {
+    test(`1.3 対照（${shape}）: 写す前は、アプリの URL で読める`, async () => {
+      const r = await openUrl(original, TOKEN);
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.body, JPEG);
+    });
+
+    test(`1.3（${shape}）: 写して元を消せる`, async () => {
+      const meta = await moveToModeration(original, moderation);
+      await deleteAtGeneration(original, meta.generation);
+      const [originalExists] = await bucket.file(original).exists();
+      assert.equal(originalExists, false, "元が残っている");
+    });
+
+    test(`1.3（${shape}）: 写した先に、読み取り用の鍵が無い（鍵は別名で持つ）`, async () => {
+      const [meta] = await bucket.file(moderation).getMetadata();
+      assert.equal(meta.metadata?.firebaseStorageDownloadTokens, undefined, "写した先に鍵が付いている");
+      assert.equal(meta.metadata?.heldDownloadTokens, TOKEN, "鍵が別名で残っていない");
+    });
+
+    test(`1.3（${shape}）: 写した先の中身と属性は、元と同じ（鍵の持ち方だけが違う）`, async () => {
+      const [meta] = await bucket.file(moderation).getMetadata();
+      const expected = before0.get(shape);
+      const { firebaseStorageDownloadTokens, ...restCustom } = expected.metadata;
+      assert.deepEqual(comparable(meta), {
+        ...expected,
+        metadata: { ...restCustom, heldDownloadTokens: firebaseStorageDownloadTokens },
+      });
+      const [bytes] = await bucket.file(moderation).download();
+      assert.deepEqual(bytes, JPEG);
+    });
+
+    test(`1.3（${shape}）: 運営だけの場所は、前の鍵を付けても読めない`, async () => {
+      const r = await openUrl(moderation, TOKEN);
+      assert.equal(r.status, 403);
+    });
+
+    if (shape === "今の形") {
+      test(`1.3（${shape}）: 前の URL は 404（見つからない）になる`, async () => {
+        const r = await openUrl(original, TOKEN);
+        assert.equal(r.status, 404);
+      });
+    } else {
+      // 古い形は Rules に行が無い（鍵でしか読めない）。鍵が合わないと「有無」より先に「許可」で断られるので、404 でなく 403。
+      // 「前の URL で読めない（今の形の公開は 404・古い形は 403）」として通す（2026-12-18 に利用者が決めた）
+      test(`1.3（${shape}）: 前の URL は 403 で読めない`, async () => {
+        const r = await openUrl(original, TOKEN);
+        assert.equal(r.status, 403);
+      });
+    }
+
+    test(`1.3（${shape}）: 戻すと、同じ URL で読める`, async () => {
+      await restoreFromModeration(moderation, original);
+      const r = await openUrl(original, TOKEN);
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.body, JPEG);
+    });
+
+    test(`1.3（${shape}）: 戻した写真の属性と中身は、写す前と同じ（鍵も前の値）`, async () => {
+      const [meta] = await bucket.file(original).getMetadata();
+      assert.deepEqual(comparable(meta), before0.get(shape));
+      assert.equal(meta.metadata?.heldDownloadTokens, undefined, "別名の鍵が残っている");
+    });
+
+    test(`1.3（${shape}）: 戻した後、運営だけの場所に写真が残っていない`, async () => {
+      const [exists] = await bucket.file(moderation).exists();
+      assert.equal(exists, false);
+    });
+  }
+});
+
+// MARK: - 1.4 無い文書を直したときの答え（要確認 8）
+
+describe("1.4 要確認 8 無い文書への update()", () => {
+  const MISSING_USER = `users/missing-${RUN}`;
+  const EXISTING_USER = `users/existing-${RUN}`;
+
+  before(async () => {
+    await db.doc(EXISTING_USER).set({ postsCount: 3 });
+  });
+
+  test("1.4 要確認 8: 無い文書への update() は、code 5 で失敗する", async (t) => {
+    const err = await failureOf(db.doc(MISSING_USER).update({ postsCount: 0 }));
+    assert.ok(err, "失敗しなかった");
+    t.diagnostic(`code=${err.code}`);
+    assert.equal(err.code, 5);
+  });
+
+  test("1.4 要確認 8: 失敗した update() は、文書を新しく作っていない", async () => {
+    const snap = await db.doc(MISSING_USER).get();
+    assert.equal(snap.exists, false);
+  });
+
+  test("1.4 要確認 8 の対照: ある文書への update() は通る", async () => {
+    await db.doc(EXISTING_USER).update({ postsCount: 0 });
+    const snap = await db.doc(EXISTING_USER).get();
+    assert.equal(snap.get("postsCount"), 0);
+  });
+});
