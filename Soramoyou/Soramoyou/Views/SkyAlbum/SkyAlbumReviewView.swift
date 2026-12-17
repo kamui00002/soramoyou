@@ -6,7 +6,7 @@
 //
 //  - 件数の画面の「アルバムに入れる写真を確かめる」（SkyAlbumOverviewView の NavigationLink）から開く。出すものは ViewModel の display で決める
 //    - 読み込み中：文なしの ProgressView（読み込み中の文のキーは無いので、文を足さない）
-//    - 一覧：区画「空 N 枚」と「保留 N 枚（空かもしれない写真）」。どちらも 3 列の格子で、縮小画像の下にボタン
+//    - 一覧：区画「空 N 枚」と「保留 N 枚（空が少しだけの写真や、空かもしれない写真）」。どちらも 3 列の格子で、縮小画像の下にボタン
 //      （2026-12-06 の問3 で利用者が決めた）。候補が 0 枚の区画は見出しだけ（「候補がありません」の文は無い＝限り）
 //    - 読めない：理由の文（文言の errorKey。理由が無い・文の無い理由ならもう一度を促す文）
 //  - 1 枚の見た目とボタンは、ViewModel の cell（6 マスの表）で決める。外した空は薄く、採った保留は印つき（共通の印 checkmark.circle.fill。
@@ -165,7 +165,7 @@ struct SkyAlbumReviewView: View {
             .accessibilityAddTraits(.isHeader)
 
             if section == .hold {
-                // 保留の注（空かもしれない写真）
+                // 保留の注（空が少しだけの写真や、空かもしれない写真）
                 Text(SkyAlbumCopy.text(.holdSectionNote))
                     .font(.system(size: 13, weight: .regular, design: .rounded))
                     .foregroundColor(DesignTokens.Colors.textSecondary)

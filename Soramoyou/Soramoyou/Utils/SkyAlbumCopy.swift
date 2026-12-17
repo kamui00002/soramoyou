@@ -371,7 +371,9 @@ enum SkyAlbumCopy {
         // 候補の確認
         case .skySectionTitle: "空"
         case .holdSectionTitle: "保留"
-        case .holdSectionNote: "空かもしれない写真"
+        // 空の面積の線を 0.50 にした（規則の版 3）ので、保留には「空が画面の半分より狭い写真」が多く入る。
+        // その写真が保留にいる理由が分かるように、2 種類（空が狭い・空か自信がない）を両方言う（2026-12-18 の利用者の決定）
+        case .holdSectionNote: "空が少しだけの写真や、空かもしれない写真"
         case .dropButton: "入れない"
         case .dropHint: "この写真をアルバムに入れません。写真はそのまま残ります"
         case .adoptButton: "入れる"
