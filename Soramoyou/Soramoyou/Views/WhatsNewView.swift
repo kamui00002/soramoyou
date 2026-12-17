@@ -116,12 +116,12 @@ struct WhatsNewView: View {
                 pageContent(for: page, layout: .compact)
             }
         }
-        .padding(.horizontal, DesignTokens.Spacing.xl)
-        .frame(maxWidth: maxContentWidth)
-        .frame(maxWidth: .infinity)
     }
 
     /// 1 ページぶんの中身（アイコン＋新機能バッジ＋タイトル＋説明）
+    ///
+    /// 左右の余白と幅の制限は、`pageView` でなくここに付ける。外側に付けると ScrollView が文字の幅しか持たず、
+    /// 横向きで左右の端をなぞっても動かない。
     private func pageContent(for page: WhatsNewPage, layout: PageLayout) -> some View {
         VStack(spacing: layout.spacing) {
             // minLength 0: 入るかを測るとき、空きの分を数えないため（nil だと既定の間隔ぶんを残す）
@@ -161,6 +161,9 @@ struct WhatsNewView: View {
             Spacer(minLength: 0)
             Spacer(minLength: 0)
         }
+        .padding(.horizontal, DesignTokens.Spacing.xl)
+        .frame(maxWidth: maxContentWidth)
+        .frame(maxWidth: .infinity)
     }
 
     /// アイコン（グロー付き・光の円 200pt が基準の大きさ）。撮り方の図解を持つページは図解を表示する。
