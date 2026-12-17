@@ -110,7 +110,7 @@ iOS と Android のビルドは CI に無い。PR 3〜8 は、ビルドと試験
   - `Views/PostInfoView.swift` — `musicSection`
   - `ViewModels/PostViewModel.swift` — `selectedMusicTrack`・`didTouchMusic`・`resolvedMusicTrackId`・`post_completed` の項目
   - `SoramoyouTests/MusicPlayerTests.swift`（新規）、`SoramoyouTests/PostViewModelMusicTests.swift`（新規）
-- 文言は設計書の図のとおり: 「曲」「曲をつける」「変更」「曲をえらぶ」「曲なし」「キャンセル」「完了」「新着」「曲は AI で作成しています」「曲を読み込めませんでした」。
+- 文言は設計書の図のとおり: 「曲」「曲をつける」「変更」「曲をえらぶ」「曲なし」「キャンセル」「完了」「新着」「曲は AI で作ったオリジナルです」「曲を読み込めませんでした」。
 - 確かめ方:
   - Xcode でビルドと `SoramoyouTests` が通る
   - **実機・実データで 1 回通す**（Firebase のエミュレータか、開発ビルドで下書きの曲を使う）: 曲を選んで投稿 → Firestore のドキュメントに `musicTrackId` が入っている／再編集で触らずに保存 → 残っている／「曲なし」にして保存 → キーが消えている
@@ -142,7 +142,7 @@ iOS と Android のビルドは CI に無い。PR 3〜8 は、ビルドと試験
 ## PR 7: iOS — 公開の支度
 
 - ブランチ: `改善-曲-7-公開の支度`
-- 前提: PR 6 と PR 8 がマージ済み・rules が deploy 済み・本番に曲が 10 曲公開されている・Android の聴ける版が公開済み（設計書 §5）。**どれかが欠けていたら、始めずに利用者に伝える。**
+- 前提: PR 6 と PR 8 がマージ済み・rules が deploy 済み・本番に曲が 10 曲公開されている・Android の聴ける版が公開済み（設計書 §5）。**どれかが欠けていたら、始めずに利用者に伝える。**（2026-12-17: 順番を「10 曲そろう → 曲を公開 → すぐ版を提出」に変えたので、この PR は曲の公開より前に作ってマージする。曲の公開の後にするのは審査への提出だけ。設計書 §5）
 - 読むもの: 計画書 §5「PR 7」、`docs/pre-release-checklist.md`、`docs/appstore-release-automation.md`、`Services/WhatsNewContent.swift`
 - 触るファイル:
   - `Services/WhatsNewContent.swift` — `currentID` を新しい ID に変え（過去の ID と重ならないこと。`WhatsNewGateTests` が見ている）、ページを差し替える
