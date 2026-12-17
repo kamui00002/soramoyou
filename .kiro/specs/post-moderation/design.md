@@ -1,0 +1,552 @@
+# 技術設計: 通報された投稿にすぐ対応する道具（post-moderation）
+
+## Overview
+
+**Purpose**: 通報された投稿を、運営者が 1 行ずつの命令で、見る・隠す・止める・戻す・消す・結果を書く、まで終えられるようにする。
+**Users**: 運営者（開発者 1 人）。
+**Impact**: 運営の道具 1 本・手順書 1 枚・通報の知らせの項目 1 つを足す。アプリの画面・Firestore と Storage の Rules・複合インデックスは変えない。
+
+**変更レベルは L4**（個人情報に触れる・戻せない操作を含む）。本番に触れる段は、読むだけのものも含めて、どれも **利用者の GO** を取ってから行う。
+
+### Goals
+
+- 投稿 ID 1 つで、隠すと止めるを 1 行で済ませる。途中で止まっても、同じ 1 行で続きから動く。
+- 隠した投稿を、写真・公開範囲・並び順とも元どおりに戻せる。
+- 消す前に必ず一覧を見せ、確認の無い削除をしない。
+- 隠したままの投稿と、結果の無い通報を、一覧で見落とさない。
+
+### Non-Goals
+
+要件書の「対象外」のとおり。自動で隠す・画像の自動判定・コメントやプロフィールへの対応・通報の記録を 3 年で消す仕組みは作らない。
+
+## 守る境界（実装する人へ・迷ったらここ）
+
+| 決まり | 関わる要件 |
+|---|---|
+| `scripts/soratomo-admin.js` と `functions/soratomoStorage.js` は変えない | 11.5 |
+| 「隠しているか」の正本は控え（`moderationRecords/{postId}`）。投稿の文書に印を足さない | 3.1, 3.3 |
+| 投稿の文書で書き換えるのは `visibility` だけ。`updatedAt`・`createdAt` に触らない | 3.5 |
+| 写真は、移した先を読み戻して確かめるまで、元を消さない | 4.5 |
+| `delete` は、合言葉が合うまで何も書かない（控えも作らない） | 6.1, 6.2, 6.3 |
+| 読み込みの失敗を、0 件・「無い」と読み替えない。「無い」と読むのは、無いことを表す答えだけ | 5.6 |
+| 読み取り用の鍵の値・写真の URL・キャプション・表示名・位置情報は、画面・ログ・控えに出さない | 8.5 |
+| `reports` の文書を消さない。アプリが書いた 5 項目を書き換えない | 7.6 |
+
+## Architecture
+
+- `scripts/soratomo-admin.js` の形（引数の解釈は純関数・処理は `cmd*(deps, args)`・`firebase-admin` は `main` の中でだけ読む）を踏襲し、`EXPECTED_PROJECT_ID`・`EXPECTED_BUCKET`・`isUid`・`isPrintableId`・`findEmulatorEnv`・`functionsRequire` を借りる。`functions/reportDiscord.js` からは `REPORT_REASON_LABELS`・`firestoreConsoleUrl`・`POST_ID_PATTERN` を借りる。
+- 新しい依存は足さない。Node.js 22・`firebase-admin` 14.5.0・`@google-cloud/firestore` 9.4.0・`@google-cloud/storage` 8.4.0（`functions/package-lock.json` の版）。
+- 投稿の更新・削除で動く Functions は無いので、`visibility` を変えても通知は飛ばない。
+- 道具は `scripts/` に置く（`functions/` の中は反映の対象になるため）。
+
+| ファイル | 種類 | 受け持つこと・変えること |
+|---|---|---|
+| `scripts/post-admin.js` | 新規 | 引数・出力・`cmd*`・`main`。下の 2 つと、Firestore・Auth を使う |
+| `scripts/postModerationCore.js` | 新規 | 写真の集め方・指紋・状態の判定・今の結果・期限・合言葉（純関数。`firebase-admin` に触れない） |
+| `scripts/postModerationStorage.js` | 新規 | 写真 1 枚の読む・写す・消す・一覧。渡された bucket だけを使う |
+| `scripts/` の試験 4 本 | 新規 | 上の 3 つの単体と、`post-admin.emulator.test.js` |
+| `docs/post-moderation-manual.md` | 新規 | 手順書 |
+| `functions/reportDiscord.js` と試験 | 変更 | 「まず流す 1 行」を足す。`POST_ID_PATTERN` を export に足す |
+| `functions/package.json` | 変更 | `lint`・`test`・`test:emulator` に登録（CI の security-tests が流す） |
+| `docs/account-deletion-manual.md` | 変更 | Storage の一覧と削除の並びに `moderation`、Firestore の表に `moderationRecords`（`ownerId == uid`）、「保全中なら、窓口の案内が出るまで残す」を足す |
+| `docs/firestore-schema.md` | 変更 | `reports` の 2 項目と `moderationRecords` を足す |
+| `SettingsView.swift` の `privacyPolicyText`・`hosting/` の 2 ページ | 変更 | 公開の文（後の「公開の文の直し」） |
+
+## コマンド
+
+どれもリポジトリの直下で `node scripts/post-admin.js <コマンド> …`。終了コードは **0＝済んだ・1＝断った／失敗／途中・2＝引数の形が違う**。
+
+| コマンド | 動き | 前提（合わなければ断る） | 済んだときの状態 |
+|---|---|---|---|
+| `show <postId>` | 見る（読むだけ） | なし | 何も変わらない |
+| `takedown <postId>` | 隠す＋止める | 投稿がある | 非公開・控えあり・写真は運営だけの場所・アカウントは無効 |
+| `hide <postId>` | 隠すだけ | 投稿がある | 上のうち、アカウントは変えない |
+| `stop <postId>` | 止めるだけ | 投稿がある | アカウントは無効。投稿は変えない |
+| `restore <postId>` | 投稿を戻す | 保全中でない・控えのときと中身が同じ | 元の公開範囲・写真は元の場所・控えなし |
+| `restore <postId> --accept <合言葉>` | 中身が変わった投稿を、今の中身のまま戻す（判断 A） | 保全中でない・合言葉が合う | 同上 |
+| `unstop <postId>` ／ `unstop --uid <uid>` | アカウントを戻す | アカウントがある | 有効。投稿は変えない |
+| `posts <postId>` ／ `posts --uid <uid>` | 同じ人の投稿の一覧（読むだけ） | 相手が分かる | 何も変わらない |
+| `delete <postId>` | 消すものの一覧と合言葉を出す（読むだけ） | 保全中でない・消すものがある | 何も変わらない |
+| `delete <postId> --confirm <合言葉>` | 消す | 上に加えて、合言葉が合う・形が合わない写真が無い | 写真・運営だけの場所・文書・控えが 0 |
+| `delete <postId> --confirm <合言葉> --leave-skipped` | 形が合わない写真を残すと決めたうえで消す | 上と同じ | 上と同じ。形が合わない写真だけが残り、件数を出して 1 |
+| `review <postId> --result no_violation\|violation\|hold` | 結果を書く | 通報か控えがある | `reports` の全件と控えに、同じ結果と日時 |
+| `pending` | 残りの一覧（読むだけ） | なし | 何も変わらない |
+
+### 途中で止まったときの続き方
+
+| コマンド | 続き方 | 頼りにするもの |
+|---|---|---|
+| `takedown`・`hide` | 同じ 1 行をもう一度。控えは書き直さず、残りの写真だけを移す | 控えと、Storage に実在するか |
+| `stop`・`unstop` | 同じ 1 行をもう一度。もうその状態なら書かない | Auth の `disabled` |
+| `restore` | 同じ 1 行をもう一度。`restoredAt` があれば後始末だけ | 控えの `restoredAt` と、Storage に実在するか |
+| `delete` | `delete <postId>` からやり直す。残りの一覧と、新しい合言葉が出る | 控えと、Storage に実在するか |
+| `review` | 同じ 1 行をもう一度。1 つの batch なので、半分だけ書けた状態は無い | — |
+
+### 相手の決め方
+
+- `takedown`・`stop` の相手は、投稿の文書の `userId` だけ。文書が無ければ何も止めない。
+- `unstop`・`posts` は、投稿の文書の `userId` → 控えの `ownerId` → `--uid` の順。どれも無ければ断る。
+- 止めたときに、`unstop --uid <uid>` と `posts --uid <uid>` の 1 行を出す。投稿と控えが無くなった後の入口になる。
+- 通報の `reportedUserId` と文書の `userId` が違えば、違うことだけを知らせる（値は並べない）。`takedown` では、隠した後に確かめる。
+
+## System Flows
+
+### takedown（`hide` は「止める」を飛ばす）
+
+1. 投稿と控えを読む。投稿が無ければ、何も止めずに理由を出して 1。
+2. 控えと `visibility: "private"` を、1 つのトランザクションで書く。失敗したら、先へ進まずに 1。
+3. アカウントを止める。
+4. 写真を 1 枚ずつ移し、元の場所と移した先を読み直す。
+5. 投稿数を数え直し、済んだことと、まだのことを分けて出す。
+
+- 3 から後は、1 つ失敗しても残りを試す。1 つでも「まだ」があれば 1 で終わる。形が合わない写真が残るときも 1（手で行うことがあるため）。
+- もう一度 `hide`: 控えがあれば `originalVisibility`・`hiddenAt`・`fieldHashes` は書き換えない。文書が `private` でなければ `private` に直し、控えに無い写真は `photos` に足して移す。
+- 止めた後は、今から 1 時間後の時刻（日本時間）を出す。もう止めてあったときも、今から 1 時間後を出す。
+
+### restore
+
+```mermaid
+flowchart TB
+    S0[控え 投稿 今の結果を読む] --> S1{控えがあるか}
+    S1 -->|無い| SA[戻すものが無いと出して 0 で終わる]
+    S1 -->|ある| S2{保全中か}
+    S2 -->|はい| SB[断って 1 で終わる]
+    S2 -->|いいえ| S3{restoredAt があるか}
+    S3 -->|ある| S8
+    S3 -->|無い| S4{投稿が控えのときと同じか}
+    S4 -->|無い または 違う| SC[違う項目の名前を出して 1 で終わる]
+    S4 -->|同じ| S5[写真を元の場所へ写して 読み戻す]
+    S5 --> S6{全部そろったか}
+    S6 -->|いいえ| SD[公開範囲は変えずに 1 で終わる]
+    S6 -->|はい| S7[もう一度比べて 公開範囲と restoredAt を 1 つのトランザクションで書く]
+    S7 --> S8[移した先を消す 投稿数を数え直す 控えを消す]
+    S8 --> S9[読み直して 残りが 0 であることを出す]
+```
+
+- 「同じ」とは、文書があり・`visibility` が `private` で・`fieldHashes` が全部同じこと。いいねとコメントの数は比べない。
+- 違うときは、違う項目の名前と、今の中身で作った合言葉、`restore <postId> --accept <合言葉>` の 1 行を出す（判断 A）。
+- `--accept` は、今の文書が使っている写真だけを元の場所へ戻す。使われなくなった写真は、後始末で運営だけの場所から消す。その枚数は、合言葉と一緒に先に見せる。控えに無い写真の置き場所の公開範囲が、戻す公開範囲と違えば断る（戻しても、ほかの人に写真が出ないため。コンソールで直す）。公開範囲の段が無い古い形は、この比べから外す。
+- 数え直しに失敗したら控えを消さない。控えが残っていれば、同じ 1 行で後始末をやり直せる。
+
+### delete
+
+1 回目（合言葉なし）は読むだけ。保全中なら断る。文書も控えも無ければ「消すものが見つからない」で 1。2 回目（`--confirm`）の順番:
+
+1. 保全中でないことを確かめ、一覧と合言葉を作り直す。渡された合言葉と違えば、消さずに新しい一覧と新しい合言葉を出して 1。形が合わない写真があるのに `--leave-skipped` が無ければ、何も消さずに件数と位置を出して 1。
+2. 控えが無ければ、`hide` と同じトランザクションで控えを作り `private` にする。写真は移さない。
+3. 元の場所の写真を、一覧のときの世代を条件にして消す。
+4. 運営だけの場所の写真を、同じように消す。
+5. 元の場所と運営だけの場所を読み直す。1 枚でも残っていれば、文書を消さずに 1。
+6. トランザクションで文書の中身を一覧のときと比べ、同じなら消す。違えば消さずに 1。
+7. 投稿数を数え直す。失敗したら控えを残して 1。
+8. 控えを消す。写真・運営だけの場所・文書・控えを読み直し、0 を出す。残っていれば件数を出して 1。最後に `posts --uid <uid>` と `unstop --uid <uid>` の 1 行を出す（3.8, 5.3）。
+
+- 文書が先に無くなっているときは、控えの `ownerId`・`photos` と `moderation/{ownerId}/{postId}/` の一覧から、同じ順番で消す（6.8）。
+- 形が合わない写真は、道具では消さない。文書を消すとその写真の位置をたどれなくなるので、ふつうの `--confirm` では文書も消さない（6.4）。コンソールで見て、残すと決めたときだけ `--leave-skipped` を足す。そのときも、残った件数と位置を出して 1 で終わる（6.6）。
+
+合言葉は、対象の写真の置き場所と世代・文書の指紋を並べた文字の sha256 の頭 8 桁。`delete` 用と `--accept` 用は、先頭に付ける語を変えて別の値にする。いいねの数だけの変化では変わらない。
+
+## 写真 1 枚の移し方・戻し方
+
+- 元の場所: `{posts|thumbnails|originals}/{uid}/{public|followers|private}/{ファイル名}`（**今の形**）。2026-01-16 より前の投稿は、公開範囲の段が無い `{posts|thumbnails}/{uid}/{ファイル名}`（**古い形**。`PostImageSource.swift` の注記と、当時の `PostViewModel.swift` の書き込みで確かめた）
+- 先（運営だけの場所）: `moderation/{uid}/{postId}/` の下に、元の場所から uid の段を抜いたもの。今の形は `moderation/{uid}/{postId}/posts/public/{ファイル名}`、古い形は `moderation/{uid}/{postId}/posts/{ファイル名}` のようになり、段の数で元の場所に戻せる。Rules に書いていないので、既定で拒否される見込み（要確認 1）。先頭を uid にするのは、退会の手順書の一覧に `moderation` を足すだけで済むため。
+
+### 状態の表
+
+| 元 | 先 | 移す（`hide`・`takedown`） | 戻す（`restore`） |
+|---|---|---|---|
+| あり | なし | 写す → 読み戻す → 元を消す → 元が無いことを読み直す | 何もしない（移す前に止まった分。元のまま使える） |
+| あり | あり（中身が同じ） | 下の 4 の確かめをしてから、元を消す → 読み直す。先に鍵が付いていたら、先を消して写し直す | 何もしない（先は後始末で消す） |
+| あり | あり（中身が違う） | その写真は触らずに知らせる。ほかの写真は続ける。1 で終わる | 公開範囲を変えずに 1 で終わる |
+| なし | あり | 済み（`moved`） | 写す → 読み戻す |
+| なし | なし | `missing` と書く | 控えが `missing` なら飛ばす。それ以外なら、公開範囲を変えずに 1 で終わる（隠す途中で止まっていた場合は、`hide` をもう一度流して `missing` を書いてから `restore` を流す。その 2 行を出す） |
+
+- 「中身が同じ」は、大きさと crc32c が同じこと。md5Hash は両方にあるときだけ比べる。
+- 続きからの判定は、控えの `state` でなく、Storage に実在するかで決める。`state` を判定に使うのは、戻すときの「両方なし」だけ。
+
+### 写すときの決まり
+
+1. 元の属性を読む（世代・大きさ・crc32c・md5Hash・contentType・cacheControl・contentDisposition・contentEncoding・contentLanguage・カスタム属性）。
+2. 元の世代を固定し（`sourceGeneration`）、行き先は「まだ無いとき」だけ（`ifGenerationMatch: 0`）にして写す。属性は全部を明示して渡す。
+3. 移すときは、読み取り用の鍵（`firebaseStorageDownloadTokens`）を付けず、値を先の別名のカスタム属性（`heldDownloadTokens`）に持つ。戻すときは逆にする。元に鍵が無かった写真には付けない（4.2・3.5）。
+4. 行き先を読み戻し、中身と属性が期待どおりであることを確かめる。移すときは鍵が無いこと、戻すときは鍵が前の値と同じことも見る。違えば、元を消さずに止める。
+5. 元を、1 で読んだ世代を条件にして消す。条件に合わなければ「変わっていた」として、その写真は「まだ」に入れる。
+
+## Requirements Traceability
+
+U・E は後の「Testing Strategy」の試験。D は文書の読み合わせ、P は「要確認」の番号。
+
+| 要件 | 受け持つ部品・コマンド | 確かめ方 |
+|---|---|---|
+| 1.1, 1.2, 1.4, 1.6 | `show`・`deadlineOf`・`latestResult` | U5, U6, U14, E8 |
+| 1.3, 1.5 | `show`（`readAccountState`・コンソールの場所） | U14, P4 |
+| 1.7, 1.8 | `show`（読む口だけを使う） | U14, E6 |
+| 2.1, 2.2, 2.3, 2.7 | `takedown`・`hide`・`stop`（順番・段ごとの結果） | U15, U16, E4 |
+| 2.4, 2.5, 2.6 | `stop`・`takedown`（相手の決め方） | U16 |
+| 2.8 | 状態の表・途中で止まったときの続き方 | U4, U15, U16, U17, E4 |
+| 3.1, 3.2, 3.3 | 隠すトランザクション・控え | U15, E1, E4 |
+| 3.4, 3.5 | `restore`・写すときの決まり | U17, E2, E4, P5 |
+| 3.6, 3.7 | `restore`（`fingerprintFields`・`diffFields`・`latestResult`） | U3, U5, U17 |
+| 3.8 | `unstop`（投稿と別・`--uid`） | U16 |
+| 4.1, 4.4 | `collectPhotos` | U1, U15, E2 |
+| 4.2 | 写すときの決まり（鍵・元を消す） | U9, E2, P5 |
+| 4.3 | 運営だけの場所 | E1 |
+| 4.5 | 状態の表・`PostPhotoGateway` | U4, U9, U10, E3 |
+| 4.6, 4.7 | 移した後の読み直し・`restore` と `delete` の後始末 | U15, E4, E5 |
+| 5.1, 5.2, 5.3, 5.6 | `posts`（控え・`--uid` からも引く） | U20, E8 |
+| 5.4 | `stop`・`takedown` の出力 | U16 |
+| 5.5 | 全コマンド（通報の有無を前提にしない） | U14, U15, U18, U19 |
+| 6.1, 6.2, 6.3 | `delete` の 1 回目・`confirmWord` | U7, U18, E5 |
+| 6.4, 6.5, 6.6 | `delete` の 2 回目の順番 | U18, E5 |
+| 6.7, 6.8 | `delete`（`latestResult`・控えから消す） | U5, U18, E6 |
+| 7.1, 7.3, 7.6 | `review` | U19, E9 |
+| 7.2, 7.4, 7.5 | `parseArgs`（3 種類だけ）・`latestResult`・`review`（控えにも書く） | U5, U12, U17, U18, U19 |
+| 7.7, 7.8 | `pending` | U19, E8 |
+| 8.1, 8.2, 8.3, 8.4 | `main`・`parseArgs`・`findEmulatorEnv` | U12, U13 |
+| 8.5, 8.6, 8.7 | 出力の組み立て・`errorKind` | U21 |
+| 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8 | 手順書の章立て | D, P7 |
+| 10.1, 10.2, 10.3, 10.4, 10.5 | `buildReportPayload`・反映の順番（道具は知らせに頼らない） | U22, D |
+| 11.1, 11.2 | ファイルの表（アプリの処理と Rules は無い） | E1, D |
+| 11.3, 11.5, 11.6 | 守る境界。おすすめ・そらとも・退会のコードは変えず、`functions/` で変えるのは知らせの本文だけ | 今ある試験が、期待を変えずに通る（`reportDiscord.test.js` だけは後の表のとおり）, D |
+| 11.4 | `recountPosts` | U15, E7 |
+| 11.7 | 試験の柵（ループバックと `demo-`） | U13, E1 |
+| 11.8 | 「断る試験と、断らない対照」の表 | U12, U13, U16, U17, U18 |
+
+## Components and Interfaces
+
+### postModerationCore（純関数）
+
+```js
+/**
+ * @typedef {"posts"|"thumbnails"|"originals"} PhotoKind
+ * @typedef {"public"|"followers"|"private"} Visibility
+ * @typedef {"no_violation"|"violation"|"hold"} ReviewResult
+ * @typedef {"planned"|"moved"|"missing"} PhotoState
+ * @typedef {{ kind: PhotoKind, path: string, heldPath: string }} PhotoRef
+ * @typedef {{ path: string, generation: string, size: number, crc32c: string, md5Hash: string|null,
+ *   headers: { contentType?: string, cacheControl?: string, contentDisposition?: string,
+ *              contentEncoding?: string, contentLanguage?: string },
+ *   custom: Record<string, string> }} PhotoObject
+ */
+/** 文書から写真を集める。skipped は、形が合わない物の位置の名前だけ（値は入れない）
+ *  @returns {{ photos: PhotoRef[], skipped: string[] }} */
+function collectPhotos(postData, { ownerId, postId, bucketName }) {}
+/** 運営だけの場所の名前から、元の場所の名前を作る（heldPath の逆）。形が違えば null @returns {string|null} */
+function originalPathOf(heldPath) {}
+/** 最上位の項目ごとの指紋（likesCount・commentsCount・visibility は除く） @returns {Record<string, string>} */
+function fingerprintFields(postData) {}
+/** 違う項目。知っている名前だけを返し、ほかは数だけ @returns {{ names: string[], otherCount: number }} */
+function diffFields(before, after) {}
+/** 状態の表。original・held は、無ければ null
+ *  @param {{ direction: "hold"|"restore", original: PhotoObject|null, held: PhotoObject|null, recordedState: PhotoState }} input
+ *  @returns {"copy"|"finish"|"done"|"missing"|"conflict"} */
+function decidePhotoStep(input) {}
+/** 移す・戻すときのカスタム属性（鍵の付け替え） @returns {Record<string, string>} */
+function heldCustom(custom) {}
+function restoredCustom(custom) {}
+/** 今の結果。同じ時刻で食い違う・値が壊れているときは hold とし、broken を true にする
+ *  @returns {{ result: ReviewResult|null, reviewedAtMs: number|null, broken: boolean }} */
+function latestResult(entries) {}
+/** 結果の無い通報のうち、いちばん早いものの 24 時間の期限（無ければ null） @returns {number|null} */
+function deadlineOf(reports) {}
+/** 合言葉（16 進の 8 桁） @param {"delete"|"accept"} purpose @returns {string} */
+function confirmWord(purpose, { objects, fieldHashes }) {}
+```
+
+**集め方の決まり**（4.1, 4.4）
+
+- `images[]` の `storagePath` と `url`、`thumbnailStoragePath` と `thumbnail`、`originalImages[]` の `storagePath` と `url`。書かれた置き場所と URL の両方から集め、重なりを除く。空文字と、サムネイルの欄が無いことは「無い」と扱う。
+- URL は、`firebasestorage.googleapis.com` と、渡された `bucketName` のものだけを解く。
+- 上の「今の形」（4 段）か「古い形」（3 段）にちょうど合い、2 段目が `ownerId` のものだけを `photos` に入れる。ほかは `skipped`。iOS の退会の部品（`AccountStoragePaths`）は 4 段だけを見るので、そのまま写さない（4.1）。本体の置き場所も URL も無い写真は `skipped` に数える。
+
+**指紋の決まり**（3.6）: キーを文字の順に並べ、型の印を付けて文字にしてから sha256 を取る。配列の順は保つ。Timestamp は秒とナノ秒、位置は緯度と経度、参照は置き場所で表す。Firestore の値の型は、クラスでなく形で見分ける（`firebase-admin` を読まないため）。
+
+### postModerationStorage（写真のゲートウェイ）
+
+```js
+/**
+ * @typedef {{
+ *   stat(path: string): Promise<PhotoObject|null>,
+ *   list(prefix: string): AsyncIterable<string>,
+ *   copy(src: PhotoObject, destPath: string, custom: Record<string, string>): Promise<"copied"|"exists"|"changed">,
+ *   remove(path: string, generation: string): Promise<"deleted"|"absent"|"changed">
+ * }} PostPhotoGateway
+ */
+/** @param {{ bucket: object, pageSize?: number }} options @returns {PostPhotoGateway} */
+function createPostPhotoGateway({ bucket, pageSize }) {}
+```
+
+- `stat` が `null` を返すのは 404 だけ。`remove` の `absent` も 404 だけ。条件が合わない（412）は、`copy` なら行き先の有無で `exists`、`remove` なら `changed`。元の世代がもう無いときの `copy` は `changed`。ほかの失敗は投げ直す。
+- `list` の接頭辞は末尾が `/` のものだけ（`functions/soratomoStorage.js` と同じ）。固定のバケット名はここに書かず、`bucket` は `main` か試験が渡す。
+
+### post-admin
+
+```js
+/**
+ * @typedef {{
+ *   db: FirebaseFirestore.Firestore,
+ *   auth: { getUser(uid: string): Promise<{ disabled: boolean }>,
+ *           updateUser(uid: string, p: { disabled: boolean }): Promise<unknown> },
+ *   photos: PostPhotoGateway,
+ *   projectId: string, bucketName: string,
+ *   nowMs: () => number, serverTimestamp: () => unknown
+ * }} PostAdminDeps
+ * @typedef {{ lines: string[], exitCode: 0|1 }} CommandResult
+ */
+/** 足りない・余る・形の違う引数は、何も読み書きする前に ok: false */
+function parseArgs(argv) {}
+/** cmdShow・cmdTakedown・cmdHide・cmdStop・cmdRestore・cmdUnstop・cmdPosts・cmdDelete・cmdReview・cmdPending は同じ形
+ *  @param {PostAdminDeps} deps @returns {Promise<CommandResult>} */
+async function cmdShow(deps, { postId }) {}
+/** アカウントの状態。「無い」は auth/user-not-found だけ。ほかの失敗は投げ直す @returns {Promise<"usable"|"stopped"|"missing">} */
+async function readAccountState(auth, uid) {}
+/** users は全部・publicProfiles は公開だけを数えて update する。記録が無ければ作らない
+ *  @returns {Promise<{ users: "updated"|"no_record", publicProfiles: "updated"|"no_record" }>} */
+async function recountPosts(db, uid) {}
+/** env と loadDeps は試験で差し替える。柵を通るまで loadDeps を呼ばない */
+async function main(argv, { env, loadDeps } = {}) {}
+```
+
+| 決まり | 中身 |
+|---|---|
+| 引数の形 | 投稿 ID は `POST_ID_PATTERN`（アプリの投稿 ID は 36 文字の UUID）、uid は `isUid`。どちらも先頭が `-` のものは断る。合言葉は 16 進の小文字 8 桁 |
+| `main` の順番 | 引数 → エミュレーターの環境変数 → `loadDeps`（ここで初めて `firebase-admin` を読む）→ `cmd*` |
+| 接続 | `applicationDefault()` と固定のプロジェクト・バケットだけ。鍵ファイルやプロジェクト名を受け取る引数は作らない |
+| 止める・戻す | `updateUser(uid, { disabled: true })`・`{ disabled: false }`。書き換えるのは `disabled` だけ |
+| 数え直し | `count()` で数えて `update()`。記録が無い人は「記録が無いので数えない」、ほかの失敗は「まだ」 |
+
+出すもの（日時はどれも日本時間）:
+
+- `show`: 通報の件数・理由・受け付けた時刻、期限までの残り、今の結果と日時、投稿の作成日時・公開範囲・写真の枚数・隠しているか（控えがあるのに公開範囲が `private` でなければ、それも出して `hide` の 1 行を添える）、アカウントの状態、文書と写真のコンソールの場所（移した後は移した先）、次に流す 1 行。
+- `takedown`・`hide`: 移した枚数・元の場所に残っている枚数・形が合わない枚数と位置。
+- `posts`: 投稿ごとに、投稿 ID・作成日時・公開範囲・写真の枚数だけ。最後に合計の件数。
+- `pending`: 隠している投稿（投稿 ID・隠した日時・今の結果・文書の有無・公開範囲が `private` のままか・後始末が残っているか）と、結果の無い通報（投稿 ID・理由・期限までの残り。期限の早い順）。投稿 ID が無い・形が合わない通報は件数だけを出し、コンソールの手へ回す。
+
+### 通報の知らせ（functions/reportDiscord.js）
+
+- `buildReportPayload` の `fields` の最後に `{ name: "まず流す 1 行（リポジトリの直下で）", value: "node scripts/post-admin.js show <postId>", inline: false }` を足す。
+- 投稿 ID が無い・形が合わない・先頭が `-` のときは、この項目ごと足さない。今の 3 項目・題・脚注・送り先は変えない。
+- 載せる値は、今も載せている投稿 ID だけ。ポリシーの Discord の文は変えなくてよい。
+
+### 手順書（docs/post-moderation-manual.md）の章立て
+
+| 章 | 中身 |
+|---|---|
+| 0. 始める前に | 本番に流すのは、読むだけでも GO を取ってから。ADC のログイン。実際の ID・中身・日時は書かない |
+| 1. 判断の基準 | 利用規約の第 3 条（禁止事項）の 11 項目 |
+| 2. 手の順番 | 見る → 隠す＋止める → ほかの投稿を見る → 違反なら消す／違反でなければ戻す → 結果を書く → 1 時間後にもう一度一覧。各手に 1 行を添える。見た時点で違反でなければ `review … no_violation` で終える。通報の無い投稿は、消すか戻すかした後は結果を書く所が無いので、書かずに終える |
+| 3. 18 歳未満に見えるとき | 消さずに `takedown` → `review … hold` → 専門の窓口へ知らせる → 消す時期は窓口の案内に従う。窓口の欄は、公式の案内で確かめるまで「案」。確かめたら日付を添える |
+| 4. 戻す | `restore` と `unstop` は別。`restore` が「違う」で止まったとき（判断 A） |
+| 5. 消す前に | 形が合わない写真があれば、文書を消す前にコンソールで見る。その投稿者の写真なら手で消してから、`--leave-skipped` を足して文書を消す |
+| 6. 道具が使えないとき | 下の箇条書き。利用者の端末に残った写真の写しまでは消せないこと |
+| 7. 残りを見る | `pending` を見る日を決める。投稿 ID の無い通報は、コンソールで確かめて結果の 2 項目を手で書く |
+
+6 章（コンソールで行うとき）の中身:
+
+- 隠す＝`posts/{postId}` の `visibility` を `private` にし、元の値を手元のメモに書く（写真は移せない）。戻す＝メモの値に直す。止める・戻す＝Authentication で、その uid を無効・有効にする。
+- 消す＝写真（投稿・サムネイル・元の写真）→ 文書の順。結果を書く＝`reports` の該当の全部の文書に、`reviewResult`（3 種類の値）と `reviewedAt`（日時）を足す。
+- あとで道具が使えるようになったら、`hide` を流すと写真を移せる。控えの「元の公開範囲」は `private` になるので、`restore` の後にコンソールで元の値にする。
+
+## Data Models
+
+### 控え `moderationRecords/{postId}`（Rules に書いていないので、既定で拒否される見込み。要確認 1）
+
+| 項目 | 型 | いつ書くか | 書き換えてよいか |
+|---|---|---|---|
+| `postId` | string | 隠すトランザクション | いいえ |
+| `ownerId` | string | 同上（文書の `userId`） | いいえ |
+| `originalVisibility` | `public`・`followers`・`private` | 同上 | いいえ |
+| `hiddenAt` | Timestamp（サーバーの時刻） | 同上 | いいえ |
+| `fieldHashes` | map（項目の名前 → 指紋） | 同上 | いいえ |
+| `photos` | array of `{ path, state }` | 同上（`planned`）。写真を移し終えたときに `moved`・`missing` | 足す・`state` を進めるだけ |
+| `skippedCount` | number | 隠すたび | はい |
+| `restoredAt` | Timestamp（任意） | 公開範囲を戻すトランザクション | いいえ |
+| `reviewResult` | 3 種類（任意） | `review` | はい（最後の結果） |
+| `reviewedAt` | Timestamp（任意） | `review` | はい |
+
+- 控えを作る書き込みと `visibility: "private"` は、1 つのトランザクション（3.2）。読むのを先、書くのを後にする。
+- 控えを消すのは、`restore` と `delete` の最後だけ。だから控えがある間は「対応が終わっていない」と読める。
+- `restoredAt` がある控えは「隠していない・後始末が残っている」。この状態で `hide` を流したら、新しく隠すものとして控えを書き直す（`photos` は前の分も残し、結果の 2 項目は引き継ぐ）。
+
+### 通報の記録 `reports/{reportId}`（項目を 2 つ足す）
+
+- `reviewResult`（`no_violation`・`violation`・`hold`）と `reviewedAt`（サーバーの時刻）。書くのは `review` だけ。名前はそらともの `soratomoReports` と同じ。通報の全件と控えを、1 つの batch・同じ時刻で書く。
+- **今の結果**＝通報と控えのうち、`reviewedAt` がいちばん新しいもの。同じ時刻で食い違う・値が壊れているときは「保全中」として扱う（戻す・消すを断る側）。
+
+### 問い合わせ（複合インデックスは増やさない）
+
+| 使う所 | 形 |
+|---|---|
+| `show`・`review`・`restore`・`delete` | `reports where postId ==` |
+| `pending` の通報 | `reports` を、要る項目だけ `select` して全件（`functions/dailyPick.js` に前例） |
+| `pending` の控え | `moderationRecords` を全件。投稿の文書は有無だけを見る |
+| `posts` | `posts where userId ==` を並び順なしで読み、手元で新しい順に並べる。`createdAt` の無い文書も落とさない |
+| 数え直し | `posts where userId ==`（全部）と、`visibility == public` を足したもの（公開だけ）の `count()`。アプリと同じ条件 |
+| 受け付けた時刻 | `createdAt`。壊れていたら、文書の作成時刻（`createTime`） |
+
+## Error Handling
+
+| 起きること | 道具の動き | 終了コード |
+|---|---|---|
+| 引数の形が違う | 使い方を出す。何も読まない | 2 |
+| エミュレーターの環境変数がある | 名前だけを出して止まる。`firebase-admin` を読まない | 1 |
+| 投稿が無い（`takedown`・`hide`・`stop`） | 何も書かず、止めず、理由を出す。控えが残っていれば `delete` の 1 行を添える | 1 |
+| 投稿の持ち主か公開範囲の形が壊れている・持ち主が控えの `ownerId` と違う | 書かずに止まり、手順書のコンソールの章を案内する | 1 |
+| 隠すトランザクションの失敗 | 止める・移すへ進まない | 1 |
+| アカウントがもう無い（`stop`・`takedown`） | 止める必要が無いと出し、残りを続ける | 0（ほかに「まだ」が無ければ） |
+| 写真の一部が移せない・形が合わない写真がある | 残りを続け、「まだ」と位置を出す | 1 |
+| コマンドの表の「前提」に合わない（保全中・中身が違う・合言葉が違う・書く所が無い） | 書かずに、理由と次の 1 行を出す | 1 |
+| `show` の途中でアカウントだけ読めない | 読めた分は出し、読めなかったことと種類を出す | 1 |
+| 一覧・検索の失敗 | 0 件と出さず、失敗と種類を出す | 1 |
+
+- 自前の `PostAdminError` は固定の文言だけを持ち、本文を出す。ほかのエラーは `code`（無ければ名前）だけを出す。
+- 記録の値は、形を確かめてから出す。合わなければ「（形が合わない）」。知らない項目の名前は数だけ。ファイル名は、英数字と `.`・`_`・`-` だけのときに出す。
+
+## 公開の文の直し
+
+原本は `SettingsView.swift` の `privacyPolicyText`。`hosting/privacy/index.html` は `scripts/build-privacy-policy-html.py` で作る。最終更新日も直す。反映は、`review` を本番で使い始める前。**別の GO**。
+
+| 場所 | 今の文 | 新しい文（案） |
+|---|---|---|
+| ポリシー「9. 通報の記録」 | 投稿を通報したときの記録（通報した人と投稿した人の内部 ID、通報された投稿の内部 ID、通報の理由、受け付けた時刻） | 投稿を通報したときの記録（通報した人と投稿した人の内部 ID、通報された投稿の内部 ID、通報の理由、受け付けた時刻、**開発者が確かめた日時と結果**） |
+| ポリシー「8. そらとも」（判断 C） | 通報の記録（通報した人と投稿した人の内部 ID、通報の理由、受け付けた時刻） | 通報の記録（通報した人と投稿した人の内部 ID、通報の理由、受け付けた時刻、**開発者が確かめた日時と結果**） |
+| ポリシー「データの保存期間」（1 行足す） | （無い） | 通報などの対応のために非公開にした投稿の写真と、元に戻すための控え：対応が終わるまで、開発者だけが見られる場所で保存し、終わったら元に戻すか削除します。対応の間にアカウントが削除された場合も、対応が終わったときに削除します。専門の窓口に相談している場合は、窓口の案内に従う時期まで保存します |
+| 削除の受付ページ「5. 削除の後も保持するデータ」 | 通報の記録（そらともの通報を含む。通報された投稿・通報した人と通報された人・理由・日時） | 通報の記録（そらともの通報を含む。通報された投稿・通報した人と通報された人・理由・日時・**開発者が確かめた日時と結果**） |
+| 同じ節（1 行足す・英語の要約にも 1 文） | （無い） | 通報などの対応のために非公開にした投稿の写真と控え：対応が終わるまで保持し、その後に削除します |
+
+## Security Considerations
+
+- 接続先は 1 つのプロジェクトと 1 つのバケットに固定。認証は ADC だけ。
+- 道具は Admin SDK で動き、Rules を通らない。そのため、断る判定はすべて道具の中で行い、書く前に終える。
+- 控えと運営だけの場所は、対応が終わったら空にする。控えには写真・キャプション・鍵の値を入れない（項目の指紋だけ）。
+- L4 の操作なので、実装の後に `/review-full`、続けて `/security-review` を流す。
+
+### リスクの表
+
+| 起きること | 気づき方 | 防ぎ方 | 戻し方 |
+|---|---|---|---|
+| 別の投稿・別の人を隠す・止める | `show` と出力の投稿 ID・uid | 相手は投稿の文書からだけ決める。手順書は「見る」を先にする | `restore <postId>`・`unstop --uid <uid>` |
+| 写真を移す途中で止まる | 出力の「まだ」と終了コード 1 | 読み戻すまで元を消さない | 同じ 1 行をもう一度 |
+| 戻したのに、アプリで写真が出ない | 戻すときの読み戻し・本番の 1 往復（要確認 5） | そろうまで公開範囲を変えない・先を消さない | 先が残っていれば、同じ 1 行をもう一度 |
+| 消してはいけないものを消す | 1 回目の一覧 | 2 回流し・保全中は断る・対象が変われば断る | **文書は戻せない**。写真はバケットの設定しだい（要確認 6・判断 B） |
+| 消し残す | 最後の読み直しと終了コード 1 | 写真が残れば文書を消さない | `delete <postId>` からやり直す |
+| 隠したまま忘れる | `pending` | 控えを、対応が終わるまで残す | `restore` か `delete` |
+| 隠している間に、本人が投稿やアカウントを消す | `pending` の「投稿の文書なし」 | 控えだけで消せるようにする | `delete <postId>` |
+| 投稿数がずれる | 出力の「まだ」 | アプリと同じ数え方 | 同じ 1 行。アプリもプロフィールを開いたときに数え直す |
+| 知らせの直しで、通報の知らせが届かなくなる | 反映の後に、試しの通報で 1 回見る | 単体の試験。今の 3 項目は変えない | 直しを取り消して、もう一度反映（GO） |
+| ポリシーより先に結果を書き始める | 反映の順番の表 | 段 2 の前に `review` を本番で流さない | 足した 2 項目を、コンソールで消す |
+
+## Testing Strategy
+
+どの試験も、わざと壊して赤くなることを 1 回確かめてから「通った」と書く。作り物の ID だけを使い、本番の文書の写しを置かない。
+
+### 単体（`npm test`・Firebase に触らない）
+
+| 記号 | 見ること |
+|---|---|
+| U1 | 写真の集め方。置き場所だけ・URL だけ・両方・空文字・サムネイル・元の写真・古い形（3 段）。段の数・種類・持ち主・公開範囲・バケットが違うものは位置だけ |
+| U2 | 元の場所と運営だけの場所の名前が、往復で同じになる（今の形と古い形） |
+| U3 | 指紋。キーの順が違っても同じ／Timestamp が 1 ナノ秒違えば違う／配列の順が違えば違う／いいね・コメントの数と公開範囲は入らない |
+| U4 | 状態の表の全部の行（移す・戻すの両方） |
+| U5 | 今の結果。後から書いた方が勝つ・同じ時刻で食い違う・壊れた値・まだ無い |
+| U6 | 期限。結果の無いものの中で最も早い・過ぎた・`createdAt` が壊れている・全部に結果がある |
+| U7 | 合言葉。同じ対象なら同じ／世代が 1 つ違えば違う／いいねの数だけなら同じ／`delete` 用と `--accept` 用は違う |
+| U8 | 日本時間の表し方（日付をまたぐ場合） |
+| U9 | 写しの要求に、世代の固定・行き先の条件・全部の属性が入り、鍵が別名になる |
+| U10 | 404 と 412 の読み分け。403・500・code なしは投げ直す |
+| U11 | 一覧のページ送り・末尾が `/` でない接頭辞を断る |
+| U12 | `parseArgs`。全コマンドの、通る形と断る形 |
+| U13 | `main`。環境変数があれば `loadDeps` を 1 回も呼ばない・無ければ呼ぶ。接続先は固定の値 |
+| U14 | `show`。通報あり・なし・投稿なし・隠した後。書く口を 1 回も呼ばない |
+| U15 | `takedown`・`hide`。順番・隠すのに失敗したら進まない・途中の失敗で残りを試す・もう一度流す・控えの最初の値が変わらない |
+| U16 | `stop`・`unstop`。相手の決め方・食い違い・もう止めてある・投稿が無くなった後の `--uid` |
+| U17 | `restore`。断る・通す・途中から・`--accept` |
+| U18 | `delete`。2 回流し・途中の失敗・文書が先に無い・保全中・形が合わない写真と `--leave-skipped` |
+| U19 | `review`・`pending`。通報だけ・控えだけ・両方・どちらも無い。期限の早い順・投稿 ID の無い通報の数 |
+| U20 | `posts`。0 件と失敗を分ける・控えと `--uid` から引く・`createdAt` の無い文書も並ぶ |
+| U21 | 全コマンドの出力に、目印のキャプション・表示名・URL・鍵・位置・エラーの本文が 1 度も出ない |
+| U22 | 知らせ。項目が足される・ID が使えないときは足されない・今の 3 項目の値は同じ |
+
+### 断る試験と、断らない対照（要件 11.8）
+
+断る側だけでは「いつも断る」でも緑になる。必ず 2 つを組にし、断る側では**書く口と消す口が 1 回も呼ばれない**ことを見る。
+
+| 断る場面 | 断る側 | 断らない側（対照） |
+|---|---|---|
+| 投稿が無い | `takedown`・`stop` → `updateUser` 0 回・1 | 投稿がある → 1 回・0 |
+| 保全中 | 最後の結果が `hold` → `restore`・`delete` とも 1 | 最後の結果が `no_violation`・`violation` → 進む |
+| 保全中（通報なし） | 控えだけに `hold` → 1 | 控えに結果なし → 進む |
+| 確認が無い | `delete <postId>` だけ → 消す口 0 回・合言葉が出る | 出た合言葉を付ける → 全部消えて 0 |
+| 形が合わない写真 | 1 枚ある・`--leave-skipped` なし → 消す口 0 回・1 | `--leave-skipped` あり → ほかは消え、残りの件数を出して 1。1 枚も無い → 全部消えて 0 |
+| 対象が変わった | 一覧の後に写真の世代・文書を変える → 1・新しい合言葉 | いいねの数だけ変える → 消える |
+| 中身が変わった | キャプションを変える → `restore` は 1・`caption` の名前だけ出る | 変えない → 戻る |
+| 引数の形 | 足りない・余る・先頭が `-`・知らない結果 → 2・`loadDeps` 0 回 | 正しい形 → `cmd*` に届く |
+| エミュレーターの設定 | `_EMULATOR_HOST` で終わる変数が 1 つ → 1・`loadDeps` 0 回 | 変数なし → `loadDeps` 1 回 |
+
+### エミュレーター（`npm run test:emulator`・`demo-` のプロジェクト）
+
+先頭に柵を置く: Firestore と Storage の宛先がループバックで、プロジェクトが `demo-` で始まるときだけ動く。違えば、`firebase-admin` を読む前に失敗で止める。`FIREBASE_AUTH_EMULATOR_HOST` は立たないので、Auth は偽物（`getUser`・`updateUser`）を差し込む。`bucketName` は試験のものを渡す。
+
+| 記号 | 見ること | 要確認 |
+|---|---|---|
+| E1 | `moderation/` と `moderationRecords` を、本人・他人・未ログインが読めない・書けない・一覧できない。対照: 公開の写真と投稿は読める | 1 |
+| E2 | 移すと、前の URL が 404・先に鍵が無い。戻すと、同じ URL で読め、contentType と中身が同じ。今の形と、URL しか書かれていない古い形の両方 | 2 |
+| E3 | 世代の条件が合わない写し・削除が断られる。対照: 合えば通る | 3 |
+| E4 | `takedown` → もう一度 → `restore` で、文書が元と全部同じ（`createdAt`・`updatedAt` を含む）。控えと運営だけの場所が 0 | — |
+| E5 | `delete` の 2 回流し。途中で失敗させて続きから。最後に写真・文書・控えが 0 | — |
+| E6 | 隠した後に文書が無くなっても、`show`・`pending`・`delete` が動く | — |
+| E7 | 投稿数が正しい。記録の無い人では文書を作らず、失敗にしない | 8 |
+| E8 | `reports`・`posts` の問い合わせ。`createdAt` の無い投稿も並ぶ | — |
+| E9 | `review` が全件と控えに同じ時刻で書き、元の 5 項目と文書の数が変わらない | — |
+
+### 期待を変える試験（旧 → 新）
+
+| 試験 | 旧 | 新 | 理由 |
+|---|---|---|---|
+| `functions/reportDiscord.test.js`「送るもの」の項目名の並び | `理由`・`投稿ID`・`Firebase コンソール` の 3 つ | 最後に「まず流す 1 行（リポジトリの直下で）」を足した 4 つ | 要件 10.1 で項目を足すため。変えるのはこの 1 か所だけ。2026-12-18 に、設計の承認と一緒に利用者が承認した |
+
+## Migration Strategy（反映の順番と戻し方）
+
+| 段 | すること | 本番に触れるか | 戻し方 |
+|---|---|---|---|
+| 0 | エミュレーターの実測（要確認 1・2・3・8）。外れたら設計を直して、利用者へ戻す | 触れない | — |
+| 1 | PR: 道具・試験・手順書・退会の手順書・スキーマ・`POST_ID_PATTERN` の export | 触れない | PR を取り消す |
+| 2 | PR: 公開の文。その後、Hosting に反映 | **利用者の GO** | 前の文に戻して、もう一度反映（GO） |
+| 3 | 読むだけの確かめ: `show`・`posts`・`pending`。バケットの設定（要確認 6） | **利用者の GO** | 書かないので不要 |
+| 4 | 試しの投稿で `hide` → `restore` の 1 往復（要確認 5）。試験用のアカウントで `stop` → `unstop`（要確認 9） | **利用者の GO** | `restore`・`unstop`。駄目ならコンソールで直す |
+| 5 | 使い始める。`review` は段 2 の後だけ。`delete` は 1 件ごとに GO | **利用者の GO** | リスクの表 |
+| 6 | PR: 通報の知らせ。その後、Functions に反映 | **利用者の GO** | PR を取り消して、もう一度反映（GO） |
+
+- `functions/` の変更は、main に入ると、別の用件の Functions の反映にも乗る。段 6 の PR は、反映する日が決まってからマージする。段 1 の export だけなら、知らせの動きは変わらない。
+- アプリの中のポリシーの文は、次の iOS 版で変わる。道具は、アプリの新しい版を待たない。
+- 段 5 の最初の `pending` には、今までの通報が全部「結果なし」で並ぶ。1 件ずつ `review` で結果を書く。
+- 道具を使うのをやめるときは、先に `pending` の「隠している投稿」を 0 件にする。
+
+## 要確認（まだ確かめていないこと）
+
+| # | 項目 | だれが・いつ・どう | 外れたときの代わり |
+|---|---|---|---|
+| 1 | 運営だけの場所と控えが、今の Rules で閉じている | 実装の担当・段 0・E1 | Rules の変更が要る（要件 11.2 と当たる）。止めて利用者に聞く |
+| 2 | 写した先に鍵が無い・前の URL が 404・戻すと同じ URL で読める・属性と中身が同じ | 実装の担当・段 0・E2。本番は #5 | 写した後に属性を書き直してから読み戻す。それでも違えば、元を消さずに止める |
+| 3 | 世代の条件が、エミュレーターで効く | 実装の担当・段 0・E3 | 試験は偽のゲートウェイで行い、本番の 412 は公式文書を根拠にする |
+| 4 | コンソールの Storage のフォルダの URL の形。鍵の無い写真をコンソールで見られるか。コンソールで開くと、写真に鍵が自動で付くことがあるか | 利用者・実装のとき・1 回開く | URL でなく置き場所の文字を出す。Google Cloud のコンソールの場所を手順書に書く。鍵が付く場合は、戻すときに前の値へ直るので、動きは変えない |
+| 5 | 本番の 1 往復（前の URL が読めない → 戻すと、URL・アプリの表示・並び順が前と同じ） | 利用者・段 4・自分の試しの投稿・**GO**。`stop` は自分のアカウントでは試さない | 使い始めずに直す。写真は運営だけの場所からコンソールで戻す |
+| 6 | 本番のバケットの、ソフト削除と版の保存の設定 | 利用者・段 3・**GO** | 判断 B を、設定を見てから決める |
+| 7 | 専門の窓口の名前と電話番号 | 利用者・手順書を書くとき・公式の案内 | 「案」のまま、確かめていないと書く |
+| 8 | 無い文書への `update()` の失敗が `code` 5 で返る | 実装の担当・段 0・E7 | 実測の値に合わせる |
+| 9 | 本物の Auth での `stop` → `unstop`（エミュレーターの試験は偽物の Auth） | 利用者・段 4・試験用のアカウント・**GO** | コンソールで無効・有効にする |
+
+## 利用者が決めたこと（2026-12-18）
+
+設計の承認と一緒に決まった。判断 A・C は **（ア）**。判断 B は、本番の設定を見てから決める（要確認 6）。ほかに、次の 2 つも決まった。
+
+- 古い形（3 段）の写真も、隠す・戻す・消すの対象に入れる。
+- 形が合わない写真が残る投稿は、何も消さずに止まる。残すと決めたときだけ `--leave-skipped` を足す。
+
+設計の本文は、どれも（ア）で書いた。要件に無く、設計で補った 7 つの点は `research.md` の「設計で補ったこと」に並べた。
+
+| 判断 | （ア） | （イ） |
+|---|---|---|
+| **A**: 隠した後に投稿の中身が変わっていて、違反でもないときの進め方 | 消すときと同じ 2 回流し。今の中身を見たうえで `restore <postId> --accept <合言葉>` を流す。変えるのは公開範囲と写真の場所だけ。利点: 写真まで道具で戻せる。欠点: 道具が少し大きくなる | 道具には入れず、コンソールで手で直す。利点: 道具が小さい。欠点: 写真を 1 枚ずつ手で戻す |
+| **B**: バケットの「消した物を数日とっておく設定」（ソフト削除。公式の既定は 7 日・本番の設定は未確認） | 設定は変えない。手順書とポリシーに「消した後も数日はバックアップに残ることがある」と書くかを、設定を見てから決める。利点: 誤って消した写真を運営だけが戻せる。欠点: 消した写真が数日残る | 設定を切る。利点: すぐに消える。欠点: ほかの写真も含めて、消した物を戻せなくなる |
+| **C**: そらともの通報の記録にも、確かめた日時と結果の項目が既にあるのに、ポリシーの列挙には無い | 同じ文の直しで一緒に足す。利点: 1 回の反映で済む。欠点: 直す範囲が少し広がる | 別の作業にする。利点: この作業の範囲が狭い。欠点: 食い違いがその間残る |
