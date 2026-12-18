@@ -251,6 +251,11 @@ function latestResult(entries) {}
 function deadlineOf(reports) {}
 /** 合言葉（16 進の 8 桁） @param {"delete"|"accept"} purpose @returns {string} */
 function confirmWord(purpose, { objects, fieldHashes }) {}
+/** 読める時刻なら秒とナノ秒の組、読めなければ null（コンソールで書いた map は読めない）。post-admin が日時を出す前にも使う
+ *  @returns {{ seconds: number, nanoseconds: number }|null} */
+function readTime(value) {}
+/** 読める時刻をミリ秒にする @returns {number} */
+function millisOf(time) {}
 ```
 
 **集め方の決まり**（4.1, 4.4）
@@ -304,8 +309,8 @@ async function readAccountState(auth, uid) {}
 /** users は全部・publicProfiles は公開だけを数えて update する。記録が無ければ作らない
  *  @returns {Promise<{ users: "updated"|"no_record", publicProfiles: "updated"|"no_record" }>} */
 async function recountPosts(db, uid) {}
-/** env と loadDeps は試験で差し替える。柵を通るまで loadDeps を呼ばない */
-async function main(argv, { env, loadDeps } = {}) {}
+/** env・loadDeps・commands（コマンドの名前 → cmd* の表）は試験で差し替える。柵を通るまで loadDeps を呼ばない */
+async function main(argv, { env, loadDeps, commands } = {}) {}
 ```
 
 | 決まり | 中身 |
@@ -554,6 +559,14 @@ async function main(argv, { env, loadDeps } = {}) {}
 作業 2 の後（2026-12-18）に、次の 1 つも決まった。
 
 - 写真の属性に世代や大きさが無い・形が違うときは、`stat` が投げて止まる（「postModerationStorage」の節）。
+
+作業 3.1 の前（2026-12-18）に、次の 1 つも決まった。
+
+- `main` に、試験で差し替えるコマンドの表（`commands`）の口を足す（「post-admin」の節）。3.1 の時点でコマンドの処理が無くても、「正しい形 → その処理に届く」を端から端まで試し、4〜8 でコマンドを作っても試験を書き換えずに済ませるため。
+
+作業 3.2 の前（2026-12-18）に、次の 1 つも決まった。
+
+- 「読める時刻」の判定（`readTime`・`millisOf`）は Core から貸し、`post-admin` に写しを書かない（「postModerationCore」の節）。日時を出す判定と、今の結果・期限の判定を 1 つにして、食い違わないようにするため。
 
 | 判断 | （ア） | （イ） |
 |---|---|---|

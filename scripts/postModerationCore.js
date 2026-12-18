@@ -1125,4 +1125,7 @@ module.exports = {
   latestResult,
   deadlineOf,
   confirmWord,
+  // 作業 3.2: post-admin.js が記録の日時を出す前の確かめに使う（「読める時刻」の判定を 1 つにするため。2026-12-18 利用者の決定）
+  readTime,
+  millisOf,
 };
