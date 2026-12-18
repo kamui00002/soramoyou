@@ -308,9 +308,13 @@ function parseArgs(argv) {}
 /** cmdShow・cmdTakedown・cmdHide・cmdStop・cmdRestore・cmdUnstop・cmdPosts・cmdDelete・cmdReview・cmdPending は同じ形
  *  @param {PostAdminDeps} deps @returns {Promise<CommandResult>} */
 async function cmdShow(deps, { postId }) {}
-/** アカウントの状態。「無い」は auth/user-not-found だけ。ほかの失敗は投げ直す @returns {Promise<"usable"|"stopped"|"missing">} */
+/** アカウントの状態。「無い」は auth/user-not-found だけ。ほかの失敗は投げ直す。disabled が true・false のどちらでもなければ、分けずに TypeError。
+ *  uid が isUid の形でなければ、何も読まずに TypeError @returns {Promise<"usable"|"stopped"|"missing">} */
 async function readAccountState(auth, uid) {}
-/** users は全部・publicProfiles は公開だけを数えて update する。記録が無ければ作らない
+/** users は全部・publicProfiles は公開だけを数えて update する。記録が無ければ作らない。2 つとも数え終えてから、users → publicProfiles の順に書く。
+ *  no_record は update の失敗の code が数の 5 のときだけ（数える側の失敗は、code が何でも投げる）。users が no_record でも publicProfiles は書く。
+ *  users の書き込みが 5 以外で失敗したら、publicProfiles は試さずに投げる。件数が 0 以上の整数でなければ、何も書かずに TypeError。
+ *  uid が isUid の形でなければ、何も読まずに TypeError
  *  @returns {Promise<{ users: "updated"|"no_record", publicProfiles: "updated"|"no_record" }>} */
 async function recountPosts(db, uid) {}
 /** 写真 1 枚を運営だけの場所へ移す（「写真 1 枚の移し方・戻し方」）。path と heldPath が同じ写真の組でなければ、何も読まずに TypeError。
@@ -330,7 +334,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | `main` の順番 | 引数 → エミュレーターの環境変数 → `loadDeps`（ここで初めて `firebase-admin` を読む）→ `cmd*` |
 | 接続 | `applicationDefault()` と固定のプロジェクト・バケットだけ。鍵ファイルやプロジェクト名を受け取る引数は作らない |
 | 止める・戻す | `updateUser(uid, { disabled: true })`・`{ disabled: false }`。書き換えるのは `disabled` だけ |
-| 数え直し | `count()` で数えて `update()`。記録が無い人は「記録が無いので数えない」、ほかの失敗は「まだ」 |
+| 数え直し | `count()` で数えて `update()`。記録が無い人は「記録が無いので数えない」、ほかの失敗は「まだ」（`recountPosts` は投げるだけで、「まだ」と出すのは呼ぶ側）。`users`・`publicProfiles` の書き換えで動く Functions は 2 つある（ブロックの一覧・おすすめの欄だけを見る）が、`postsCount` だけの書き換えでは何もしない（アプリの数え直しも同じ書き換えをしている） |
 | 写真 1 枚の答え | 閉じた語だけ（置き場所・鍵・ファイル名を入れない）。`moved`＝元が無く先がある／`missing`（移す）＝両方無い（控えに `missing` と書く）／`restored`＝元の場所にそろった／`absent`＝控えが `missing` で両方無い（飛ばす）／`missing`（戻す）＝有るはずの写真が両方に無い／`conflict`＝両方にあって中身が違う（触らない）／`pending` の理由は `changed`（世代が変わった・知らない答え）・`mismatch`（4 の確かめが合わない）・`remains`（消した後も元がある） |
 
 出すもの（日時はどれも日本時間）:

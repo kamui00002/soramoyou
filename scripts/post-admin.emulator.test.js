@@ -21,6 +21,8 @@
 //       投稿の文書から collectPhotos で組を作るところから始める（今の形と、URL しか書かれていない古い形）。
 //       移すと前の URL で読めない・先に鍵が無い、戻すと同じ URL で読め、属性と中身が前と同じ。
 //       もう一度流しても同じ答えで、何も変えない。先（運営だけの場所）を消すのは後始末（作業 6.2）なので、ここでは見ない
+//   3.4 E7: 道具の数え直し（post-admin.js の recountPosts）で、users に全部・publicProfiles に公開だけの件数が入る。
+//       記録の無い人では文書を作らず、失敗にしない（要確認 8 の code 5 の上で）。有無の組 4 通りと、もう一度流したとき
 //   ※ 1.4 の要確認 3（世代の条件）は外れた（2026-12-18）。利用者の決定で、エミュレーターでは測らない。
 //     世代の条件で断られたときの動きは、偽のゲートウェイを使う単体の試験で見る（tasks.md の 2.4・3.3）
 //
@@ -44,6 +46,9 @@
 // 【結果 2026-12-18・作業 3.3】3.3 E2 の 18 本を足して、このファイルだけで 94 本が緑。
 //   陽性対照: 道具（post-admin.js・postModerationCore.js）かこの試験を 1 か所ずつ壊した写し 7 本を流した。
 //   E2 の 18 本が、全部どれかの写しで 1 回 not ok になった（before が落ちて cancelled になっただけの写しは数えない）。
+// 【結果 2026-12-19・作業 3.4】3.4 E7 の 4 本を足して、このファイルだけで 98 本が緑。
+//   陽性対照: 道具（post-admin.js）を 1 か所ずつ壊した写し 5 本を流した。E7 の 4 本が、全部どれかの写しで 1 回 not ok になり、
+//   ほかの 94 本はどの写しでも緑だった。「無い」の code を文字の "not-found" にした写しが赤になる＝実物の答えは数の 5。
 //
 
 "use strict";
@@ -749,4 +754,77 @@ describe("3.3 E2 写真 1 枚を移す・戻す（道具の手順）", () => {
       assert.equal(after.generation, before.generation);
     });
   }
+});
+
+// MARK: - 3.4 E7 投稿数の数え直し（道具の recountPosts で）
+//
+// ⚠️ エミュレーターは複合インデックスを強制しないので、ここでは「インデックスが要らない」ことは確かめない。
+//    同じ形（userId の等式・それに visibility の等式を足した count()）を、アプリが本番で流していることが根拠
+//    （Soramoyou の FirestoreService.recountPostsCount）。
+
+const { recountPosts } = require("./post-admin");
+
+describe("3.4 E7 投稿数の数え直し（recountPosts）", () => {
+  // 実行ごとに変わる作り物の uid（isUid の形。「/」を含まない）
+  /** users と publicProfiles の両方がある人 */
+  const BOTH = `e7-both-${RUN}`;
+  /** どちらの記録も無い人（投稿はある） */
+  const NONE = `e7-none-${RUN}`;
+  /** users だけある人 */
+  const USERS_ONLY = `e7-users-${RUN}`;
+  /** publicProfiles だけある人 */
+  const PROFILE_ONLY = `e7-profile-${RUN}`;
+  /** 数えてはいけない、別の人（公開の投稿を 2 件持つ） */
+  const OTHER = `e7-other-${RUN}`;
+  /**
+   * 本人の投稿の公開範囲（undefined は、公開範囲の欄が無い投稿）。全部 7・公開だけ 3。
+   * 別の人の 2 件を足すと、持ち主を見ない全部は 9・公開だけは 5 になり、どの数も、記録の最初の値（40・41）とも違う
+   */
+  const OWN_VISIBILITIES = ["public", "public", "public", "followers", "followers", "private", undefined];
+
+  before(async () => {
+    // 下ごしらえは firebase-admin で直に置く（ルールを通らない。数え直しの答えだけを見るため）
+    const batch = db.batch();
+    let n = 0;
+    for (const uid of [BOTH, NONE, USERS_ONLY, PROFILE_ONLY]) {
+      for (const visibility of OWN_VISIBILITIES) {
+        const data = { userId: uid, caption: "E7 の種" };
+        if (visibility !== undefined) data.visibility = visibility;
+        batch.set(db.collection("posts").doc(`e7-post-${RUN}-${n++}`), data);
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      batch.set(db.collection("posts").doc(`e7-post-${RUN}-${n++}`), { userId: OTHER, visibility: "public" });
+    }
+    for (const uid of [BOTH, USERS_ONLY]) batch.set(db.doc(`users/${uid}`), { postsCount: 40, bio: "E7 の種" });
+    for (const uid of [BOTH, PROFILE_ONLY]) batch.set(db.doc(`publicProfiles/${uid}`), { postsCount: 41, displayName: "E7 の種" });
+    await batch.commit();
+  });
+
+  test("3.4 E7: 両方の記録がある人は、users に全部の 7・publicProfiles に公開だけの 3。ほかの項目は変わらない", async () => {
+    assert.deepEqual(await recountPosts(db, BOTH), { users: "updated", publicProfiles: "updated" });
+    assert.deepEqual((await db.doc(`users/${BOTH}`).get()).data(), { postsCount: 7, bio: "E7 の種" });
+    assert.deepEqual((await db.doc(`publicProfiles/${BOTH}`).get()).data(), { postsCount: 3, displayName: "E7 の種" });
+  });
+
+  test("3.4 E7: 記録が無い人では、文書を作らずに no_record（失敗にしない）", async () => {
+    assert.deepEqual(await recountPosts(db, NONE), { users: "no_record", publicProfiles: "no_record" });
+    assert.equal((await db.doc(`users/${NONE}`).get()).exists, false);
+    assert.equal((await db.doc(`publicProfiles/${NONE}`).get()).exists, false);
+  });
+
+  test("3.4 E7: users だけ・publicProfiles だけある人は、ある側だけを数え直し、無い側は作らない", async () => {
+    assert.deepEqual(await recountPosts(db, USERS_ONLY), { users: "updated", publicProfiles: "no_record" });
+    assert.equal((await db.doc(`users/${USERS_ONLY}`).get()).get("postsCount"), 7);
+    assert.equal((await db.doc(`publicProfiles/${USERS_ONLY}`).get()).exists, false);
+    assert.deepEqual(await recountPosts(db, PROFILE_ONLY), { users: "no_record", publicProfiles: "updated" });
+    assert.equal((await db.doc(`users/${PROFILE_ONLY}`).get()).exists, false);
+    assert.equal((await db.doc(`publicProfiles/${PROFILE_ONLY}`).get()).get("postsCount"), 3);
+  });
+
+  test("3.4 E7: もう一度流しても、同じ値のまま", async () => {
+    assert.deepEqual(await recountPosts(db, BOTH), { users: "updated", publicProfiles: "updated" });
+    assert.equal((await db.doc(`users/${BOTH}`).get()).get("postsCount"), 7);
+    assert.equal((await db.doc(`publicProfiles/${BOTH}`).get()).get("postsCount"), 3);
+  });
 });

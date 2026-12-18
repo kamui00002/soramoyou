@@ -5,7 +5,8 @@
  * spec: .kiro/specs/post-moderation/（design.md の「コマンド」「post-admin」「守る境界」・tasks.md の 3〜8）
  *
  * ■ 今あるもの: 引数の解釈・本番へつなぐ前の柵・接続（作業 3.1）と、出力とエラーの決まり（作業 3.2）と、
- *   写真 1 枚を移す・戻す手順（holdPhoto・restorePhoto。作業 3.3）。
+ *   写真 1 枚を移す・戻す手順（holdPhoto・restorePhoto。作業 3.3）と、
+ *   アカウントの状態・投稿数の数え直し（readAccountState・recountPosts。作業 3.4）。
  *   コマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -570,6 +571,117 @@ async function restorePhoto(photos, options) {
   return isRestoredAsExpected(held, await photos.stat(path)) ? { outcome: "restored" } : pendingPhoto("mismatch");
 }
 
+// MARK: - アカウントの状態と、投稿数の数え直し（作業 3.4・design.md「post-admin」の readAccountState・recountPosts）
+//
+// ⚠️ 「無い」と読むのは、無いことを表す答えだけ（守る境界・要件 5.6）。
+//    アカウント: getUser の失敗の code が "auth/user-not-found" のときだけ。
+//    投稿者の記録: update() の失敗の code が数の 5 のときだけ（要確認 8 で、無い文書への update() が 5 で返ると実測）。
+//    それ以外の失敗は、そのまま投げる。「まだ」「読めなかった」と出すのは、呼ぶ側（作業 4〜8 のコマンド）。
+// ⚠️ 答えは閉じた語だけ（getUser の答え・uid・件数を外へ出さない・要件 8.5）。
+
+/** uid の引数が違うときの文言（固定。値を入れない＝作り物でない uid や、uid に紛れた文字を出さないため） */
+const UID_ARG_MESSAGE = "post-admin: アカウントと投稿数の手順の uid は、isUid の形の文字列にする";
+/** getUser の答えの disabled が真偽値でないときの文言（固定） */
+const ACCOUNT_SHAPE_MESSAGE = "post-admin: アカウントの disabled が真偽値でないので、状態を分けられない";
+/** 数えた投稿の件数が 0 以上の整数でないときの文言（固定） */
+const COUNT_SHAPE_MESSAGE = "post-admin: 数えた投稿の件数が 0 以上の整数でない";
+
+/** Auth の「アカウントが無い」の code（firebase-admin 14.5.0 の FirebaseAuthError は、頭に "auth/" を付けて持つ） */
+const AUTH_USER_NOT_FOUND = "auth/user-not-found";
+/** Firestore の「文書が無い」の code（gRPC の NOT_FOUND。要確認 8 の実測は数の 5。文字の "5" や "not-found" は別物として扱う） */
+const FIRESTORE_NOT_FOUND = 5;
+
+/**
+ * uid を、読む前に確かめる。「/」入りの uid は doc() で別の場所を指すので、何も読まずに投げる。
+ * @param {unknown} uid
+ * @throws {TypeError} 文言は固定（UID_ARG_MESSAGE）
+ */
+function assertUid(uid) {
+  if (!isUid(uid)) throw new TypeError(UID_ARG_MESSAGE);
+}
+
+/**
+ * アカウントの状態を、使える（usable）・止めている（stopped）・無い（missing）の 3 つに分ける（要件 1.3）。
+ *   - missing は、getUser の失敗の code が "auth/user-not-found" のときだけ。ほかの失敗（通信・権限・上限）は投げ直す
+ *     （読めなかったのに「無い」と出すと、止める必要が無いと誤って読める・守る境界）
+ *   - disabled が true／false のどちらでもない答えは、分けずに投げる（使える・止めている、のどちらとも決めない。
+ *     写真の stat が、形の違う属性で投げるのと同じ向き）
+ * @param {{ getUser(uid: string): Promise<{ disabled: boolean }> }} auth
+ * @param {string} uid
+ * @returns {Promise<"usable"|"stopped"|"missing">}
+ * @throws {TypeError} uid の形が違う（getUser を呼ばない）・disabled が真偽値でない。getUser のほかの失敗は、そのまま投げる
+ */
+async function readAccountState(auth, uid) {
+  assertUid(uid);
+  let user;
+  try {
+    user = await auth.getUser(uid);
+  } catch (err) {
+    if (err && err.code === AUTH_USER_NOT_FOUND) return "missing";
+    throw err;
+  }
+  const disabled = user !== null && typeof user === "object" ? user.disabled : undefined;
+  if (disabled === true) return "stopped";
+  if (disabled === false) return "usable";
+  throw new TypeError(ACCOUNT_SHAPE_MESSAGE);
+}
+
+/**
+ * 問い合わせの件数を、サーバーで数える（count()。文書の中身は読まない）。
+ * 件数が 0 以上の安全な整数でなければ投げる（形の違う数を、投稿数として書かないため）。
+ * 数える側の失敗は、code が何でも（5 でも）そのまま投げる。「記録が無い」と読むのは update() の失敗だけ。
+ * @param {Object} query Firestore の問い合わせ
+ * @returns {Promise<number>}
+ */
+async function countOf(query) {
+  const snapshot = await query.count().get();
+  const count = snapshot.data().count;
+  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError(COUNT_SHAPE_MESSAGE);
+  return count;
+}
+
+/**
+ * 1 つの記録の postsCount だけを update() で書く。文書が無い（code が数の 5）なら、作らずに "no_record"。
+ * set・merge は使わない（無い記録を新しく作らないため・要件 11.4）。
+ * @param {Object} ref 文書の参照
+ * @param {number} count
+ * @returns {Promise<"updated"|"no_record">}
+ */
+async function updatePostsCount(ref, count) {
+  try {
+    await ref.update({ postsCount: count });
+    return "updated";
+  } catch (err) {
+    if (err && err.code === FIRESTORE_NOT_FOUND) return "no_record";
+    throw err;
+  }
+}
+
+/**
+ * 投稿者の投稿数を、アプリの投稿の削除と同じ条件で数え直す（要件 11.4・E7）。
+ * アプリの FirestoreService.recountPostsCount と同じ形:
+ *   - users/{uid}.postsCount         ＝ posts where userId == uid の件数（非公開・フォロワー限定を含む全部）
+ *   - publicProfiles/{uid}.postsCount ＝ 上に visibility == "public" を足した件数（公開だけ）
+ * 順番: 2 つとも数え終えてから書く（数える途中で失敗したら、何も書かない）。書くのは users → publicProfiles（アプリと同じ）。
+ * 記録が無い側は、作らずに "no_record"（失敗にしない）。users が no_record でも publicProfiles は書く。
+ * users の書き込みが 5 以外で失敗したら、publicProfiles は試さずに投げる（どちらも、同じ 1 行をもう一度流せば書き直る）。
+ * @param {Object} db Firestore
+ * @param {string} uid 投稿者の uid
+ * @returns {Promise<{ users: "updated"|"no_record", publicProfiles: "updated"|"no_record" }>}
+ * @throws {TypeError} uid の形が違う（何も読まない）・件数の形が違う（何も書かない）。読み書きのほかの失敗は、そのまま投げる
+ */
+async function recountPosts(db, uid) {
+  assertUid(uid);
+  // 1. 数える（書く前に、2 つとも数え終える）
+  const ownPosts = db.collection("posts").where("userId", "==", uid);
+  const allCount = await countOf(ownPosts);
+  const publicCount = await countOf(ownPosts.where("visibility", "==", "public"));
+  // 2. 書く（postsCount だけ。記録が無ければ作らない）
+  const users = await updatePostsCount(db.collection("users").doc(uid), allCount);
+  const publicProfiles = await updatePostsCount(db.collection("publicProfiles").doc(uid), publicCount);
+  return { users, publicProfiles };
+}
+
 // MARK: - 本体
 
 /**
@@ -647,5 +759,7 @@ module.exports = {
   errorKind,
   holdPhoto,
   restorePhoto,
+  readAccountState,
+  recountPosts,
   main,
 };

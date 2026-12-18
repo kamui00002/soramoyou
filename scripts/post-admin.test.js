@@ -1,7 +1,8 @@
 //
 // post-admin.js の単体テスト（node:test・firebase-admin 非依存・本番に触れない）☁️⭐️
-// spec: .kiro/specs/post-moderation/（tasks.md の 3.1・3.2・3.3・design.md の「post-admin」「Error Handling」「断る試験と、断らない対照」
-//       の U12・U13、「Testing Strategy」の U8・U21、「写真 1 枚の移し方・戻し方」の状態の表と U9 の残り・E3）
+// spec: .kiro/specs/post-moderation/（tasks.md の 3.1・3.2・3.3・3.4・design.md の「post-admin」「Error Handling」「断る試験と、断らない対照」
+//       の U12・U13、「Testing Strategy」の U8・U21、「写真 1 枚の移し方・戻し方」の状態の表と U9 の残り・E3、
+//       「post-admin」の readAccountState・recountPosts と E7 の単体の分）
 //
 // U21（出してはいけないものが出ない）の決まり: 作業 4〜8 でコマンドを作ったら、そのコマンドの場面を U21_SCENES に足す。
 //   足さないと「足し忘れの止め」の試験が赤になる。場面の偽物は、目印入りの記録（markerPostData など）から作る。
@@ -1678,6 +1679,390 @@ test("3.3（目印）: 鍵・カスタム属性・置き場所に目印を入れ
   const typeError = await admin.holdPhoto(fakePhotoWorld().photos, { path: markerPath, heldPath: ref.heldPath }).catch((err) => err);
   assert.ok(typeError instanceof TypeError);
   assert.deepEqual(findMarkers([JSON.stringify(answers), typeError.message, String(typeError)]), []);
+});
+
+// MARK: - アカウントの状態と、投稿数の数え直し（作業 3.4・design.md「post-admin」の readAccountState・recountPosts）
+
+/** uid として通さない形（isUid の外。「/」入りは doc() で別の場所を指す） */
+const BAD_UIDS = [
+  ["空", ""],
+  ["「/」入り", `${UID}/x`],
+  ["129 文字", "a".repeat(129)],
+  ["null", null],
+  ["無い", undefined],
+  ["数", 123],
+];
+
+/** uid の形が違うときの TypeError か（文言は固定） */
+const isUidArgError = (err) => err instanceof TypeError && /^post-admin: アカウントと投稿数の手順の uid/.test(err.message);
+
+// --- readAccountState
+
+/**
+ * 偽の Auth（readAccountState が使う getUser だけを持つ。updateUser などは持たない＝呼べば赤）。
+ * 答えか失敗を 1 つ決めて渡す。呼ばれた uid を calls に残す。
+ * @param {{ user?: unknown, error?: unknown }} behavior error があれば、その値で失敗する（null や文字も、そのまま投げる）
+ */
+function fakeAuth(behavior) {
+  const calls = [];
+  const auth = {
+    async getUser(uid) {
+      calls.push(uid);
+      if (Object.hasOwn(behavior, "error")) throw behavior.error;
+      return behavior.user;
+    },
+  };
+  return { auth, calls };
+}
+
+test("3.4 readAccountState: disabled が false なら usable、true なら stopped。getUser は渡した uid で 1 回だけ", async () => {
+  for (const [disabled, expected] of [
+    [false, "usable"],
+    [true, "stopped"],
+  ]) {
+    const { auth, calls } = fakeAuth({ user: { uid: UID, disabled } });
+    assert.equal(await admin.readAccountState(auth, UID), expected);
+    assert.deepEqual(calls, [UID]);
+  }
+});
+
+test("3.4 readAccountState: getUser の失敗の code が auth/user-not-found のときだけ missing", async () => {
+  const { auth, calls } = fakeAuth({ error: Object.assign(new Error("偽の失敗"), { code: "auth/user-not-found" }) });
+  assert.equal(await admin.readAccountState(auth, UID), "missing");
+  assert.deepEqual(calls, [UID]);
+});
+
+test("3.4 readAccountState（断る側）: ほかの失敗は「無い」と読まず、同じ失敗をそのまま投げる", async () => {
+  /** [説明, 投げる値] どれも「アカウントが無い」の答えではない（似た語・似た数を含む） */
+  const errors = [
+    ["頭の無い user-not-found", Object.assign(new Error("偽の失敗"), { code: "user-not-found" })],
+    ["大文字の code", Object.assign(new Error("偽の失敗"), { code: "AUTH/USER-NOT-FOUND" })],
+    ["内部の失敗", Object.assign(new Error("偽の失敗"), { code: "auth/internal-error" })],
+    ["数の 404", Object.assign(new Error("偽の失敗"), { code: 404 })],
+    ["数の 5", Object.assign(new Error("偽の失敗"), { code: 5 })],
+    ["本文にだけ、その語がある", new Error("auth/user-not-found")],
+    ["code の無い失敗", new Error("偽の失敗")],
+    ["その語を、文字のまま投げる", "auth/user-not-found"],
+    ["null を投げる", null],
+  ];
+  for (const [label, error] of errors) {
+    const { auth } = fakeAuth({ error });
+    await assert.rejects(admin.readAccountState(auth, UID), (thrown) => thrown === error, label);
+  }
+});
+
+test("3.4 readAccountState（断る側）: disabled が真偽値でない答えは、使える・止めているのどちらとも決めずに TypeError", async () => {
+  const answers = [
+    ["disabled が無い", { uid: UID }],
+    ["文字の false", { uid: UID, disabled: "false" }],
+    ["数の 0", { uid: UID, disabled: 0 }],
+    ["数の 1", { uid: UID, disabled: 1 }],
+    ["disabled が null", { uid: UID, disabled: null }],
+    ["答えが null", null],
+    ["答えが無い", undefined],
+  ];
+  for (const [label, user] of answers) {
+    const { auth } = fakeAuth({ user });
+    await assert.rejects(
+      admin.readAccountState(auth, UID),
+      (err) => err instanceof TypeError && /^post-admin: アカウントの disabled/.test(err.message),
+      label
+    );
+  }
+});
+
+test("3.4 readAccountState（断る側）: uid の形が違えば、getUser を呼ばずに TypeError。対照: 正しい形なら呼ぶ", async () => {
+  for (const [label, uid] of BAD_UIDS) {
+    const { auth, calls } = fakeAuth({ user: { disabled: false } });
+    await assert.rejects(admin.readAccountState(auth, uid), isUidArgError, label);
+    assert.deepEqual(calls, [], label);
+  }
+  const { auth, calls } = fakeAuth({ user: { disabled: false } });
+  assert.equal(await admin.readAccountState(auth, UID), "usable");
+  assert.deepEqual(calls, [UID]);
+});
+
+test("3.4 readAccountState（目印）: 目印入りのアカウントでも、答えは閉じた語だけ。投げる文にも目印が出ない", async () => {
+  const answer = await admin.readAccountState(fakeAuth({ user: markerAuthUser() }).auth, UID);
+  assert.equal(answer, "usable");
+  const uidError = await admin
+    .readAccountState(fakeAuth({ user: markerAuthUser() }).auth, `${MARKERS.caption}/${MARKERS.email}`)
+    .catch((err) => err);
+  assert.ok(isUidArgError(uidError));
+  const shapeError = await admin
+    .readAccountState(fakeAuth({ user: { ...markerAuthUser(), disabled: MARKERS.caption } }).auth, UID)
+    .catch((err) => err);
+  assert.ok(shapeError instanceof TypeError);
+  assert.deepEqual(findMarkers([answer, uidError.message, String(uidError), shapeError.message, String(shapeError)]), []);
+});
+
+// --- recountPosts
+
+/** 本人でない作り物の uid（数え直しで数えてはいけない投稿の持ち主） */
+const OTHER_UID = "cccccccccccccccccccccccccccc";
+
+/**
+ * 数え直しの試験の投稿（作り物）。数が全部違うように並べる（絞り込みを外す・取り違える壊し方で、数が変わるように）:
+ *   本人の全部 7・本人の公開だけ 3・持ち主を見ない全部 9・持ち主を見ない公開だけ 5・記録の最初の値 40／41
+ */
+const RECOUNT_POSTS = Object.freeze([
+  ...["public", "public", "public", "followers", "followers", "private"].map((visibility) => ({ userId: UID, visibility })),
+  // 公開範囲の欄が無い投稿（公開には数えない。アプリの数え方と同じ）
+  { userId: UID },
+  { userId: OTHER_UID, visibility: "public" },
+  { userId: OTHER_UID, visibility: "public" },
+]);
+
+/**
+ * 本人の users と publicProfiles の記録。最初の postsCount は、数え直しの答え（7・3）と違う値にしておく。
+ * @param {Array<"users"|"publicProfiles">} [which] 置く記録（既定は両方）
+ */
+function recountRecords(which = ["users", "publicProfiles"]) {
+  const records = {};
+  if (which.includes("users")) records[`users/${UID}`] = { postsCount: 40, bio: "種の自己紹介" };
+  if (which.includes("publicProfiles")) records[`publicProfiles/${UID}`] = { postsCount: 41, displayName: "種の表示名" };
+  return records;
+}
+
+/**
+ * 偽の Firestore（recountPosts が使う口だけ）。
+ *   - collection("posts").where(…).count().get() は、手元の投稿を where の条件で本当に絞って数える
+ *   - doc().update() は、記録があれば中身に重ね、無ければ code が数の 5 の Error で失敗する（作らない。要確認 8 の実測と同じ答え）
+ *   - 使わない口（set・create・delete・文書と問い合わせの get・add・batch・runTransaction など）は、呼ばれたら投げる
+ *   - 呼ばれた口を calls に順に残す（where の中身・数えた条件・書いた置き場所と中身）
+ * hooks で、失敗や形の違う数を差し込む: countError(filters)・countValue(n, filters)・updateError(docPath)
+ * （どれも undefined を返せば、差し込まない）。
+ * @param {{ posts?: Object[], records?: Record<string, Object>, hooks?: Object }} [options]
+ */
+function fakeFirestore({ posts = RECOUNT_POSTS, records = {}, hooks = {} } = {}) {
+  const store = new Map(Object.entries(records).map(([docPath, data]) => [docPath, structuredClone(data)]));
+  const calls = [];
+  const forbidden = (name) => () => {
+    throw new Error(`偽の Firestore: ${name} は、数え直しでは呼ばない口`);
+  };
+  const query = (collection, filters) => ({
+    where(field, operator, value) {
+      calls.push({ op: "where", collection, field, operator, value });
+      return query(collection, [...filters, { field, operator, value }]);
+    },
+    count() {
+      return {
+        async get() {
+          calls.push({ op: "count", collection, filters });
+          const error = hooks.countError ? hooks.countError(filters) : undefined;
+          if (error !== undefined) throw error;
+          const matched =
+            collection === "posts"
+              ? posts.filter((post) => filters.every((f) => f.operator === "==" && post[f.field] === f.value)).length
+              : 0;
+          const count = hooks.countValue ? hooks.countValue(matched, filters) : matched;
+          return { data: () => ({ count }) };
+        },
+      };
+    },
+    get: forbidden("問い合わせの get"),
+    orderBy: forbidden("orderBy"),
+    limit: forbidden("limit"),
+    select: forbidden("select"),
+  });
+  const db = {
+    collection(collection) {
+      return {
+        ...query(collection, []),
+        doc(id) {
+          const docPath = `${collection}/${id}`;
+          return {
+            path: docPath,
+            async update(data) {
+              calls.push({ op: "update", path: docPath, data: structuredClone(data) });
+              const error = hooks.updateError ? hooks.updateError(docPath) : undefined;
+              if (error !== undefined) throw error;
+              if (!store.has(docPath)) throw Object.assign(new Error("偽の Firestore: 文書が無い"), { code: 5 });
+              store.set(docPath, { ...store.get(docPath), ...data });
+            },
+            set: forbidden("set"),
+            create: forbidden("create"),
+            delete: forbidden("delete"),
+            get: forbidden("文書の get"),
+          };
+        },
+        add: forbidden("add"),
+      };
+    },
+    doc: forbidden("db.doc"),
+    batch: forbidden("batch"),
+    runTransaction: forbidden("runTransaction"),
+  };
+  return { db, store, calls };
+}
+
+/** 書いた口だけを、置き場所と中身で並べる */
+const updatesOf = (calls) => calls.filter((call) => call.op === "update").map(({ path, data }) => ({ path, data }));
+
+/** 「文書が無い」に似ているが、要確認 8 で測った答え（数の 5）ではない失敗の code */
+const NOT_NOT_FOUND_CODES = [
+  ["文字の 5", "5"],
+  ["数の 404", 404],
+  ["not-found", "not-found"],
+  ["NOT_FOUND", "NOT_FOUND"],
+  ["権限（7）", 7],
+  ["通信（14）", 14],
+  ["code なし", undefined],
+];
+
+/** code を付けた偽の失敗（code が undefined なら、code の欄を持たない） */
+const codedError = (code) => Object.assign(new Error("偽の失敗"), code === undefined ? {} : { code });
+
+test("3.4 recountPosts: 本人の全部（7）を users に、公開だけ（3）を publicProfiles に書く。数え終えてから書き、書くのは postsCount だけ", async () => {
+  const { db, store, calls } = fakeFirestore({ records: recountRecords() });
+  assert.deepEqual(await admin.recountPosts(db, UID), { users: "updated", publicProfiles: "updated" });
+  assert.deepEqual(store.get(`users/${UID}`), { postsCount: 7, bio: "種の自己紹介" });
+  assert.deepEqual(store.get(`publicProfiles/${UID}`), { postsCount: 3, displayName: "種の表示名" });
+  // 数えた条件は、アプリの recountPostsCount と同じ 2 つ（持ち主・持ち主＋公開）
+  const userFilter = { field: "userId", operator: "==", value: UID };
+  assert.deepEqual(
+    calls.filter((call) => call.op === "count").map((call) => ({ collection: call.collection, filters: call.filters })),
+    [
+      { collection: "posts", filters: [userFilter] },
+      { collection: "posts", filters: [userFilter, { field: "visibility", operator: "==", value: "public" }] },
+    ]
+  );
+  // 書いたのは users → publicProfiles の順に、postsCount だけ
+  assert.deepEqual(updatesOf(calls), [
+    { path: `users/${UID}`, data: { postsCount: 7 } },
+    { path: `publicProfiles/${UID}`, data: { postsCount: 3 } },
+  ]);
+  // 2 つとも数え終えてから書いている
+  const ops = calls.map((call) => call.op);
+  assert.ok(ops.lastIndexOf("count") < ops.indexOf("update"), "書いた後に数えている");
+});
+
+test("3.4 recountPosts: 記録が無い側は、作らずに no_record（失敗にしない）。ある側は数え直す（有無の組 4 通り）", async () => {
+  const cases = [
+    [["users", "publicProfiles"], { users: "updated", publicProfiles: "updated" }],
+    [[], { users: "no_record", publicProfiles: "no_record" }],
+    [["users"], { users: "updated", publicProfiles: "no_record" }],
+    [["publicProfiles"], { users: "no_record", publicProfiles: "updated" }],
+  ];
+  for (const [which, expected] of cases) {
+    const label = which.join("・") || "両方無い";
+    const { db, store, calls } = fakeFirestore({ records: recountRecords(which) });
+    assert.deepEqual(await admin.recountPosts(db, UID), expected, label);
+    // 文書を新しく作っていない（置き場所の組が前と同じ）
+    assert.deepEqual([...store.keys()].sort(), Object.keys(recountRecords(which)).sort(), label);
+    if (which.includes("users")) assert.equal(store.get(`users/${UID}`).postsCount, 7, label);
+    if (which.includes("publicProfiles")) assert.equal(store.get(`publicProfiles/${UID}`).postsCount, 3, label);
+    // users が無くても、publicProfiles を書きに行く
+    assert.deepEqual(
+      updatesOf(calls).map((update) => update.path),
+      [`users/${UID}`, `publicProfiles/${UID}`],
+      label
+    );
+  }
+});
+
+test("3.4 recountPosts: 投稿が 0 件の人は、0 を書く（0 は形の合う件数）", async () => {
+  const { db, store } = fakeFirestore({ posts: [], records: recountRecords() });
+  assert.deepEqual(await admin.recountPosts(db, UID), { users: "updated", publicProfiles: "updated" });
+  assert.equal(store.get(`users/${UID}`).postsCount, 0);
+  assert.equal(store.get(`publicProfiles/${UID}`).postsCount, 0);
+});
+
+test("3.4 recountPosts: もう一度流しても、同じ値を書くだけ（文書は増えない）", async () => {
+  const { db, store } = fakeFirestore({ records: recountRecords() });
+  await admin.recountPosts(db, UID);
+  const first = structuredClone(Object.fromEntries(store));
+  assert.deepEqual(await admin.recountPosts(db, UID), { users: "updated", publicProfiles: "updated" });
+  assert.deepEqual(Object.fromEntries(store), first);
+});
+
+test("3.4 recountPosts（断る側）: 書くときの失敗が数の 5 でなければ、「記録が無い」と読まずに同じ失敗を投げる。users で失敗したら publicProfiles は書かない", async () => {
+  for (const [label, code] of NOT_NOT_FOUND_CODES) {
+    for (const target of ["users", "publicProfiles"]) {
+      const error = codedError(code);
+      const { db, store, calls } = fakeFirestore({
+        records: recountRecords(),
+        hooks: { updateError: (docPath) => (docPath === `${target}/${UID}` ? error : undefined) },
+      });
+      await assert.rejects(admin.recountPosts(db, UID), (thrown) => thrown === error, `${label}・${target}`);
+      assert.deepEqual(
+        updatesOf(calls).map((update) => update.path),
+        target === "users" ? [`users/${UID}`] : [`users/${UID}`, `publicProfiles/${UID}`],
+        `${label}・${target}`
+      );
+      // 失敗した側は、前の値のまま
+      assert.equal(store.get(`${target}/${UID}`).postsCount, target === "users" ? 40 : 41, `${label}・${target}`);
+    }
+  }
+});
+
+test("3.4 recountPosts（断る側）: 数えるのに失敗したら、code が 5 でも「記録が無い」と読まず、何も書かずに同じ失敗を投げる", async () => {
+  for (const nth of [1, 2]) {
+    for (const [label, code] of [["数の 5", 5], ...NOT_NOT_FOUND_CODES]) {
+      const error = codedError(code);
+      let seen = 0;
+      const { db, calls } = fakeFirestore({
+        records: recountRecords(),
+        hooks: { countError: () => (++seen === nth ? error : undefined) },
+      });
+      await assert.rejects(admin.recountPosts(db, UID), (thrown) => thrown === error, `${nth} つ目・${label}`);
+      assert.deepEqual(updatesOf(calls), [], `${nth} つ目・${label}`);
+    }
+  }
+});
+
+test("3.4 recountPosts（断る側）: 数えた件数が 0 以上の整数でなければ、何も書かずに TypeError", async () => {
+  const values = [
+    ["負の数", -1],
+    ["小数", 1.5],
+    ["文字", "7"],
+    ["null", null],
+    ["無い", undefined],
+    ["NaN", Number.NaN],
+    ["安全な整数の外", 2 ** 53],
+    ["BigInt", 7n],
+  ];
+  for (const nth of [1, 2]) {
+    for (const [label, value] of values) {
+      let seen = 0;
+      const { db, calls } = fakeFirestore({
+        records: recountRecords(),
+        hooks: { countValue: (matched) => (++seen === nth ? value : matched) },
+      });
+      await assert.rejects(
+        admin.recountPosts(db, UID),
+        (err) => err instanceof TypeError && /^post-admin: 数えた投稿の件数/.test(err.message),
+        `${nth} つ目・${label}`
+      );
+      assert.deepEqual(updatesOf(calls), [], `${nth} つ目・${label}`);
+    }
+  }
+});
+
+test("3.4 recountPosts（断る側）: uid の形が違えば、何も読み書きせずに TypeError。対照: 正しい形なら数えて書く", async () => {
+  for (const [label, uid] of BAD_UIDS) {
+    const { db, calls } = fakeFirestore({ records: recountRecords() });
+    await assert.rejects(admin.recountPosts(db, uid), isUidArgError, label);
+    assert.deepEqual(calls, [], label);
+  }
+  const { db, calls } = fakeFirestore({ records: recountRecords() });
+  await admin.recountPosts(db, UID);
+  assert.equal(updatesOf(calls).length, 2);
+});
+
+test("3.4 recountPosts（目印）: 目印入りの記録でも、答えは閉じた語だけ。書くのは postsCount の数だけ。投げる文にも目印が出ない", async () => {
+  const { db, calls } = fakeFirestore({
+    records: { [`users/${UID}`]: markerUserData(), [`publicProfiles/${UID}`]: markerUserData() },
+  });
+  const answer = await admin.recountPosts(db, UID);
+  assert.deepEqual(answer, { users: "updated", publicProfiles: "updated" });
+  assert.deepEqual(
+    updatesOf(calls).map((update) => update.data),
+    [{ postsCount: 7 }, { postsCount: 3 }]
+  );
+  const uidError = await admin.recountPosts(db, `${MARKERS.caption}/x`).catch((err) => err);
+  assert.ok(isUidArgError(uidError));
+  assert.deepEqual(findMarkers([JSON.stringify(answer), uidError.message, String(uidError)]), []);
 });
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）
