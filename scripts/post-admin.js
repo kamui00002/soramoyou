@@ -4,7 +4,8 @@
  * 通報された投稿にすぐ対応する運営の道具 ⭐️☁️
  * spec: .kiro/specs/post-moderation/（design.md の「コマンド」「post-admin」「守る境界」・tasks.md の 3〜8）
  *
- * ■ 今あるもの: 引数の解釈・本番へつなぐ前の柵・接続（作業 3.1）と、出力とエラーの決まり（作業 3.2）。
+ * ■ 今あるもの: 引数の解釈・本番へつなぐ前の柵・接続（作業 3.1）と、出力とエラーの決まり（作業 3.2）と、
+ *   写真 1 枚を移す・戻す手順（holdPhoto・restorePhoto。作業 3.3）。
  *   コマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -61,8 +62,16 @@ const {
 // 投稿 ID の形は、通報の知らせと同じものを使う（作業 2.5 で export を足した）。理由の表示名も同じ表を使う
 const { POST_ID_PATTERN, REPORT_REASON_LABELS } = require("../functions/reportDiscord");
 const { createPostPhotoGateway } = require("./postModerationStorage");
-// 「読める時刻」の判定は Core と同じものを使う（今の結果・期限の判定と食い違わないため。作業 3.2・利用者の決定）
-const { readTime, millisOf } = require("./postModerationCore");
+// 「読める時刻」の判定は Core と同じものを使う（今の結果・期限の判定と食い違わないため。作業 3.2・利用者の決定）。
+// 写真の手順（作業 3.3）は、状態の表・鍵の付け替え・置き場所の行き来も Core から借りる（判定の写しを書かない）
+const {
+  readTime,
+  millisOf,
+  decidePhotoStep,
+  heldCustom,
+  restoredCustom,
+  originalPathOf,
+} = require("./postModerationCore");
 
 // MARK: - 定数
 
@@ -376,6 +385,191 @@ function errorKind(err) {
   return "不明なエラー";
 }
 
+// MARK: - 写真 1 枚を移す・戻す（作業 3.3・design.md「写真 1 枚の移し方・戻し方」）
+//
+// 順番は「読む → 決める → 写す → 読み戻す → 元を消す → 読み直す」（戻すときは「元を消す」から後が無い）。
+// ⚠️ 元を消してよいのは、写した先を読み戻して「期待どおり」と確かめた後だけ（守る境界・要件 4.5）。
+//    写しの答え（"copied"・"exists"）を門にしない。確かめが通らなければ、元を消さずに「まだ」で返す。
+// ⚠️ 写す元と消す世代は、最初に stat で読んだ物をそのまま渡す（stat が世代の形を確かめている。
+//    ゲートウェイの copy・remove には確かめを足さない。作業 3.3 の前の利用者の決定）。
+// ⚠️ 答えは閉じた語だけ（置き場所・鍵・ファイル名を入れない・要件 8.5）。ゲートウェイの失敗（403・500 など）は
+//    そのまま投げる。呼ぶ側（作業 5・6 のコマンド）が 1 枚ずつ受けて、種類だけを出し、残りの写真を続ける。
+
+/** 写真の手順の引数が違うときの文言（固定。置き場所の値を入れない＝uid やファイル名を出さないため） */
+const PHOTO_ARGS_MESSAGE =
+  "post-admin: 写真の手順の引数は、ゲートウェイと { path, heldPath } で、heldPath は path の運営だけの場所にする";
+
+/** 写しの答えのうち、読み戻しの確かめへ進んでよいもの（"exists" は、送り直しで 1 回目が通っていた場合を含む） */
+const COPY_REACHED = new Set(["copied", "exists"]);
+/** 消す答えのうち、「もう無い」と読んでよいもの（"changed" と知らない語は、消せていない側に倒す） */
+const REMOVE_GONE = new Set(["deleted", "absent"]);
+
+/**
+ * まだ（pending）の答えを作る。reason は閉じた語だけ:
+ *   - changed: 世代が変わっていた（読んだ後に置き直された）か、ゲートウェイの答えが知らない語だった
+ *   - mismatch: 写した先（戻すなら元の場所）の中身・属性・鍵が、期待と違った（「写すときの決まり」の 4）
+ *   - remains: 元を消した後に読み直したら、元の場所にまだ写真があった
+ * @param {"changed"|"mismatch"|"remains"} reason
+ * @returns {{ outcome: "pending", reason: "changed"|"mismatch"|"remains" }}
+ */
+function pendingPhoto(reason) {
+  return { outcome: "pending", reason };
+}
+
+/**
+ * 2 つの記録（ヘッダー・カスタム属性）が、キーの組も値もちょうど同じか。値は === で比べる。
+ * どちらかが配列でないオブジェクトでなければ「違う」（元を消さない側に倒す）。
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
+function sameEntries(a, b) {
+  const isRecordLike = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!isRecordLike(a) || !isRecordLike(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key]);
+}
+
+/**
+ * 運営だけの場所の写真が、元から写したときの期待どおりか（「写すときの決まり」の 4・移す向き）。
+ *   - 中身が同じで、先に生の鍵が無い（decidePhotoStep の移す向きの "finish"。「同じ」の決まりを写し書きしないため）
+ *   - ヘッダー 5 つが元と同じ
+ *   - カスタム属性が heldCustom(元の custom) とちょうど同じ（別名の鍵が元の鍵と同じ値であることも、ここに入る）
+ * @param {Object} original 元（最初に stat で読んだ物）
+ * @param {Object|null} held 運営だけの場所を stat で読んだ物（無ければ null）
+ * @returns {boolean}
+ */
+function isHeldAsExpected(original, held) {
+  if (held === null) return false;
+  if (decidePhotoStep({ direction: "hold", original, held }) !== "finish") return false;
+  return sameEntries(held.headers, original.headers) && sameEntries(held.custom, heldCustom(original.custom));
+}
+
+/**
+ * 元の場所の写真が、運営だけの場所から戻したときの期待どおりか（「写すときの決まり」の 4・戻す向き）。
+ *   - 中身が同じ（decidePhotoStep の戻す向きで、両方あるときの "done"）
+ *   - ヘッダー 5 つが先と同じ
+ *   - カスタム属性が restoredCustom(先の custom) とちょうど同じ（鍵が前の値に戻っていることも、ここに入る）
+ * @param {Object} held 運営だけの場所（stat で読んだ物）
+ * @param {Object|null} original 元の場所を stat で読んだ物（無ければ null）
+ * @returns {boolean}
+ */
+function isRestoredAsExpected(held, original) {
+  if (original === null) return false;
+  if (decidePhotoStep({ direction: "restore", original, held }) !== "done") return false;
+  return sameEntries(original.headers, held.headers) && sameEntries(original.custom, restoredCustom(held.custom));
+}
+
+/**
+ * 写真の手順の引数を確かめる。path と heldPath が、同じ写真の「元の場所」と「運営だけの場所」の組であること。
+ * 組が違うと、ほかの写真を運営だけの場所へ写したり、ほかの場所の写真を消したりするので、何も読む前に投げる。
+ * @param {unknown} photos PostPhotoGateway
+ * @param {unknown} options
+ * @throws {TypeError} 文言は固定（PHOTO_ARGS_MESSAGE）
+ */
+function assertPhotoArgs(photos, options) {
+  if (photos === null || typeof photos !== "object") throw new TypeError(PHOTO_ARGS_MESSAGE);
+  if (options === null || typeof options !== "object") throw new TypeError(PHOTO_ARGS_MESSAGE);
+  const { path, heldPath } = options;
+  if (typeof path !== "string" || originalPathOf(heldPath) !== path) throw new TypeError(PHOTO_ARGS_MESSAGE);
+}
+
+/**
+ * 写真 1 枚を、運営だけの場所へ移す（hide・takedown の写真の手）。design.md「状態の表」の「移す」の列のとおり:
+ *   | 元   | 先                     | すること |
+ *   | あり | なし                   | 写す → 読み戻す → 元を消す → 読み直す |
+ *   | あり | あり・同じ・鍵なし     | 先を確かめる → 元を消す → 読み直す（前の回が、写した後で止まった分） |
+ *   | あり | あり・同じ・先に鍵あり | 先を消して写し直す（その後は 1 行目と同じ） |
+ *   | あり | あり・違う             | 触らない（conflict） |
+ *   | なし | あり                   | 済み（moved） |
+ *   | なし | なし                   | missing（控えに missing と書くのは呼ぶ側） |
+ *
+ * @param {Object} photos PostPhotoGateway（stat・copy・remove を使う）
+ * @param {{ path: string, heldPath: string }} options path: 元の場所。heldPath: その運営だけの場所
+ * @returns {Promise<{ outcome: "moved"|"missing"|"conflict" } | { outcome: "pending", reason: "changed"|"mismatch"|"remains" }>}
+ * @throws {TypeError} 引数の組が違う（何も読まない）。ゲートウェイの失敗は、そのまま投げる（元は消していない）
+ */
+async function holdPhoto(photos, options) {
+  assertPhotoArgs(photos, options);
+  const { path, heldPath } = options;
+
+  // 1. 読む（元と先の両方。続きからの判定は、控えの state でなく Storage に実在するかで決める）
+  const original = await photos.stat(path);
+  const held = await photos.stat(heldPath);
+
+  // 2. 決める
+  const step = decidePhotoStep({ direction: "hold", original, held });
+  if (step === "done") return { outcome: "moved" };
+  if (step === "missing") return { outcome: "missing" };
+  if (step === "conflict") return { outcome: "conflict" };
+
+  if (step === "copy") {
+    if (held !== null) {
+      // 先に生の鍵が付いている（中身は同じ）。前の値でない鍵で読めてしまうので、先を消してから写し直す。
+      // 消すのは、いま読んだ先の世代だけ（読んだ後に置き直されていたら消さずに「まだ」）
+      if (!REMOVE_GONE.has(await photos.remove(heldPath, held.generation))) return pendingPhoto("changed");
+    }
+    // 3. 写す（元の世代を固定・行き先はまだ無いときだけ・鍵は別名に持ちかえる）
+    const copied = await photos.copy(original, heldPath, heldCustom(original.custom));
+    if (!COPY_REACHED.has(copied)) return pendingPhoto("changed");
+    // 4. 読み戻して確かめる（これが元を消す門）
+    if (!isHeldAsExpected(original, await photos.stat(heldPath))) return pendingPhoto("mismatch");
+  } else if (!isHeldAsExpected(original, held)) {
+    // "finish"（前の回が写した後で止まった）。いま読んだ先で、同じ 4 の確かめをしてから元を消す
+    return pendingPhoto("mismatch");
+  }
+
+  // 5. 元を、最初に読んだ世代を条件にして消す（読んだ後に置き直されていたら消さずに「まだ」）
+  if (!REMOVE_GONE.has(await photos.remove(path, original.generation))) return pendingPhoto("changed");
+  // 6. 読み直す（元の場所に写真が残っていないこと）
+  if ((await photos.stat(path)) !== null) return pendingPhoto("remains");
+  return { outcome: "moved" };
+}
+
+/**
+ * 写真 1 枚を、元の場所へ戻す（restore の写真の手）。design.md「状態の表」の「戻す」の列のとおり:
+ *   | 元   | 先         | すること |
+ *   | あり | なし       | 何もしない（移す前に止まった分。restored） |
+ *   | あり | あり・同じ | 元の属性と鍵が、先から戻したときと同じかを確かめる（作業 3.3 の前の利用者の決定）。違えば「まだ」 |
+ *   | あり | あり・違う | 触らない（conflict） |
+ *   | なし | あり       | 写す → 読み戻す（鍵は前の値へ戻す） |
+ *   | なし | なし       | 控えが missing なら absent（飛ばす）。それ以外は missing（公開範囲を変えずに止めるのは呼ぶ側） |
+ * 先（運営だけの場所）は消さない。消すのは、公開範囲を戻した後の後始末（作業 6.2）。
+ *
+ * @param {Object} photos PostPhotoGateway（stat・copy を使う。remove は呼ばない）
+ * @param {{ path: string, heldPath: string, recordedState: unknown }} options recordedState: 控えのその写真の state
+ * @returns {Promise<{ outcome: "restored"|"absent"|"missing"|"conflict" } | { outcome: "pending", reason: "changed"|"mismatch" }>}
+ * @throws {TypeError} 引数の組が違う（何も読まない）。ゲートウェイの失敗は、そのまま投げる
+ */
+async function restorePhoto(photos, options) {
+  assertPhotoArgs(photos, options);
+  const { path, heldPath, recordedState } = options;
+
+  // 1. 読む
+  const original = await photos.stat(path);
+  const held = await photos.stat(heldPath);
+
+  // 2. 決める
+  const step = decidePhotoStep({ direction: "restore", original, held, recordedState });
+  if (step === "missing") return { outcome: "missing" };
+  if (step === "conflict") return { outcome: "conflict" };
+  if (step === "done") {
+    // 両方無い（控えが missing）: もともと無かった写真。戻すものが無い
+    if (original === null) return { outcome: "absent" };
+    // 先が無い: 移す前に止まった分。元のまま使える
+    if (held === null) return { outcome: "restored" };
+    // 両方あって中身が同じ: 元の鍵と属性も見る。確かめずに「済み」とすると、後始末で鍵の唯一の控え（先）を消しうる
+    return isRestoredAsExpected(held, original) ? { outcome: "restored" } : pendingPhoto("mismatch");
+  }
+
+  // 3. 写す（先の世代を固定・元の場所はまだ無いときだけ・鍵は前の名前へ戻す）
+  const copied = await photos.copy(held, path, restoredCustom(held.custom));
+  if (!COPY_REACHED.has(copied)) return pendingPhoto("changed");
+  // 4. 読み戻して確かめる（同じ URL で読めるのは、鍵が前の値に戻っているときだけ）
+  return isRestoredAsExpected(held, await photos.stat(path)) ? { outcome: "restored" } : pendingPhoto("mismatch");
+}
+
 // MARK: - 本体
 
 /**
@@ -451,5 +645,7 @@ module.exports = {
   loadProductionDeps,
   PostAdminError,
   errorKind,
+  holdPhoto,
+  restorePhoto,
   main,
 };

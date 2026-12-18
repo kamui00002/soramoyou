@@ -17,6 +17,10 @@
 //   1.3 E2 の土台（要確認 2）: 写真 1 枚を運営だけの場所へ写して元を消し、また元の場所へ戻す（今の形と古い形）。
 //       写した先に鍵が無い・前の URL で読めない（今の形の公開は 404・古い形は 403）・戻すと同じ URL で読め、属性と中身が前と同じ
 //   1.4 要確認 8: 無い文書への update() の code と、文書が作られないこと
+//   3.3 E2 の本体: 道具の手順（post-admin.js の holdPhoto・restorePhoto）で、写真 1 枚を移して戻す。
+//       投稿の文書から collectPhotos で組を作るところから始める（今の形と、URL しか書かれていない古い形）。
+//       移すと前の URL で読めない・先に鍵が無い、戻すと同じ URL で読め、属性と中身が前と同じ。
+//       もう一度流しても同じ答えで、何も変えない。先（運営だけの場所）を消すのは後始末（作業 6.2）なので、ここでは見ない
 //   ※ 1.4 の要確認 3（世代の条件）は外れた（2026-12-18）。利用者の決定で、エミュレーターでは測らない。
 //     世代の条件で断られたときの動きは、偽のゲートウェイを使う単体の試験で見る（tasks.md の 2.4・3.3）
 //
@@ -37,6 +41,9 @@
 //   1.1 柵 5 本・1.2 E1 50 本・1.3 18 本・1.4 要確認 8 3 本が緑。
 //   陽性対照: この試験は触らず、1 か所ずつ壊した写し 15 本を流した。上の 76 本が、全部どれかの写しで 1 回赤になった
 //   （柵は、外した条件と同じ 1 本だけが赤）。
+// 【結果 2026-12-18・作業 3.3】3.3 E2 の 18 本を足して、このファイルだけで 94 本が緑。
+//   陽性対照: 道具（post-admin.js・postModerationCore.js）かこの試験を 1 か所ずつ壊した写し 7 本を流した。
+//   E2 の 18 本が、全部どれかの写しで 1 回 not ok になった（before が落ちて cancelled になっただけの写しは数えない）。
 //
 
 "use strict";
@@ -616,4 +623,130 @@ describe("1.4 要確認 8 無い文書への update()", () => {
     const snap = await db.doc(EXISTING_USER).get();
     assert.equal(snap.get("postsCount"), 0);
   });
+});
+
+// MARK: - 3.3 E2 写真 1 枚を移す・戻す（道具の手順で）
+
+// 道具の部品は、柵を通った後でだけ読む（どれも firebase-admin を読まない。post-admin.js も一番上では読まない）
+const { collectPhotos } = require("./postModerationCore");
+const { createPostPhotoGateway } = require("./postModerationStorage");
+const { holdPhoto, restorePhoto } = require("./post-admin");
+
+describe("3.3 E2 写真 1 枚を移す・戻す（道具の手順）", () => {
+  /** E2 の投稿 ID（1.3 と別。実行ごとに変わる） */
+  const E2_POST = `post-e2-${RUN}`;
+  /** 道具と同じゲートウェイ（試験のバケットを渡す） */
+  const photos = createPostPhotoGateway({ bucket });
+  /** アプリが文書に書く写真の URL（鍵つき）。ホストは本番と同じ（collectPhotos はこのホストだけを解く） */
+  const appUrl = (path) =>
+    `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(path)}?alt=media&token=${TOKEN}`;
+  /** [形, 元の場所, 投稿の文書の写真の欄, 移した後の前の URL の状態（2026-12-18 に利用者が決めた 404 と 403）] */
+  const SHAPES = [
+    [
+      "今の形",
+      `posts/${OWNER}/public/e2-current.jpg`,
+      (path) => ({ images: [{ storagePath: path, url: appUrl(path) }] }),
+      404,
+    ],
+    ["古い形（URL だけ）", `posts/${OWNER}/e2-legacy.jpg`, (path) => ({ images: [{ url: appUrl(path) }] }), 403],
+  ];
+  /** 移す前の属性（比べる元） */
+  const before0 = new Map();
+  /** collectPhotos で作った写真の組（形ごと） */
+  const refs = new Map();
+
+  before(async () => {
+    for (const [shape, original] of SHAPES) {
+      // アプリが置いた写真に見立てる（1.3 と同じ属性。カスタム属性の値だけ変える）
+      await bucket.file(original).save(JPEG, {
+        resumable: false,
+        contentType: "image/jpeg",
+        metadata: {
+          cacheControl: "public, max-age=31536000",
+          contentDisposition: "inline",
+          contentLanguage: "ja",
+          metadata: { firebaseStorageDownloadTokens: TOKEN, note: `e2-${shape}` },
+        },
+      });
+      const [meta] = await bucket.file(original).getMetadata();
+      before0.set(shape, comparable(meta));
+    }
+  });
+
+  for (const [shape, original, postData, oldUrlStatus] of SHAPES) {
+    test(`3.3 E2（${shape}）: 投稿の文書から、写真 1 枚の組を集められる`, () => {
+      const { photos: collected, skipped } = collectPhotos(postData(original), {
+        ownerId: OWNER,
+        postId: E2_POST,
+        bucketName: BUCKET,
+      });
+      assert.deepEqual(skipped, []);
+      assert.equal(collected.length, 1);
+      assert.equal(collected[0].path, original);
+      refs.set(shape, collected[0]);
+    });
+
+    test(`3.3 E2 の対照（${shape}）: 移す前は、アプリの URL で読める`, async () => {
+      const r = await openUrl(original, TOKEN);
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.body, JPEG);
+    });
+
+    test(`3.3 E2（${shape}）: 道具の手順で移すと moved。元の場所に写真が無い`, async () => {
+      assert.deepEqual(await holdPhoto(photos, refs.get(shape)), { outcome: "moved" });
+      const [exists] = await bucket.file(original).exists();
+      assert.equal(exists, false, "元が残っている");
+    });
+
+    test(`3.3 E2（${shape}）: 移した先に、読み取り用の鍵が無い。中身と属性は元と同じ（鍵の持ち方だけが違う）`, async () => {
+      const { heldPath } = refs.get(shape);
+      const [meta] = await bucket.file(heldPath).getMetadata();
+      const expected = before0.get(shape);
+      const { firebaseStorageDownloadTokens, ...restCustom } = expected.metadata;
+      assert.equal(meta.metadata?.firebaseStorageDownloadTokens, undefined, "移した先に鍵が付いている");
+      assert.deepEqual(comparable(meta), {
+        ...expected,
+        metadata: { ...restCustom, heldDownloadTokens: firebaseStorageDownloadTokens },
+      });
+      const [bytes] = await bucket.file(heldPath).download();
+      assert.deepEqual(bytes, JPEG);
+    });
+
+    test(`3.3 E2（${shape}）: 前の URL で読めない（${oldUrlStatus}）。運営だけの場所は、前の鍵を付けても読めない`, async () => {
+      assert.equal((await openUrl(original, TOKEN)).status, oldUrlStatus);
+      assert.equal((await openUrl(refs.get(shape).heldPath, TOKEN)).status, 403);
+    });
+
+    test(`3.3 E2（${shape}）: もう一度移しても moved で、移した先を置き直さない`, async () => {
+      const { heldPath } = refs.get(shape);
+      const [before] = await bucket.file(heldPath).getMetadata();
+      assert.deepEqual(await holdPhoto(photos, refs.get(shape)), { outcome: "moved" });
+      const [after] = await bucket.file(heldPath).getMetadata();
+      assert.equal(after.generation, before.generation);
+    });
+
+    test(`3.3 E2（${shape}）: 道具の手順で戻すと restored。同じ URL で読める`, async () => {
+      assert.deepEqual(await restorePhoto(photos, { ...refs.get(shape), recordedState: "moved" }), {
+        outcome: "restored",
+      });
+      const r = await openUrl(original, TOKEN);
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.body, JPEG);
+    });
+
+    test(`3.3 E2（${shape}）: 戻した写真の属性と中身は、移す前と同じ（鍵も前の値・別名の鍵は無い）`, async () => {
+      const [meta] = await bucket.file(original).getMetadata();
+      assert.deepEqual(comparable(meta), before0.get(shape));
+      assert.equal(meta.metadata?.heldDownloadTokens, undefined, "別名の鍵が残っている");
+    });
+
+    test(`3.3 E2（${shape}）: もう一度戻しても restored（元と先の両方にある状態で、元の鍵と属性を確かめて通る）`, async () => {
+      const [before] = await bucket.file(original).getMetadata();
+      assert.deepEqual(await restorePhoto(photos, { ...refs.get(shape), recordedState: "moved" }), {
+        outcome: "restored",
+      });
+      const [after] = await bucket.file(original).getMetadata();
+      assert.equal(after.generation, before.generation);
+    });
+  }
 });

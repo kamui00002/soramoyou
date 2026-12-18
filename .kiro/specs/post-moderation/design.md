@@ -156,7 +156,7 @@ flowchart TB
 | 元 | 先 | 移す（`hide`・`takedown`） | 戻す（`restore`） |
 |---|---|---|---|
 | あり | なし | 写す → 読み戻す → 元を消す → 元が無いことを読み直す | 何もしない（移す前に止まった分。元のまま使える） |
-| あり | あり（中身が同じ） | 下の 4 の確かめをしてから、元を消す → 読み直す。先に鍵が付いていたら、先を消して写し直す | 何もしない（先は後始末で消す） |
+| あり | あり（中身が同じ） | 下の 4 の確かめをしてから、元を消す → 読み直す。先に鍵が付いていたら、先を消して写し直す | 元の属性と鍵が、先から戻したときと同じかを、下の 4 と同じ比べ方で確かめる。同じなら何もしない（先は後始末で消す）。違えば「まだ」にして、公開範囲を変えない |
 | あり | あり（中身が違う） | その写真は触らずに知らせる。ほかの写真は続ける。1 で終わる | 公開範囲を変えずに 1 で終わる |
 | なし | あり | 済み（`moved`） | 写す → 読み戻す |
 | なし | なし | `missing` と書く | 控えが `missing` なら飛ばす。それ以外なら、公開範囲を変えずに 1 で終わる（隠す途中で止まっていた場合は、`hide` をもう一度流して `missing` を書いてから `restore` を流す。その 2 行を出す） |
@@ -171,6 +171,10 @@ flowchart TB
 3. 移すときは、読み取り用の鍵（`firebaseStorageDownloadTokens`）を付けず、値を先の別名のカスタム属性（`heldDownloadTokens`）に持つ。戻すときは逆にする。元に鍵が無かった写真には付けない（4.2・3.5）。
 4. 行き先を読み戻し、中身と属性が期待どおりであることを確かめる。移すときは鍵が無いこと、戻すときは鍵が前の値と同じことも見る。違えば、元を消さずに止める。
 5. 元を、1 で読んだ世代を条件にして消す。条件に合わなければ「変わっていた」として、その写真は「まだ」に入れる。
+
+- 元を消す門は、4 の確かめだけ。写しの答えが「行き先あり」（412 で行き先がある）でも 4 へ進み、確かめが通れば、写せたときと同じに扱う（SDK の送り直しで 1 回目が通っていた場合を含む）。写しの答えが「変わっていた」か知らない語なら、元を消さずに「まだ」。
+- 写す元と消す世代は、1 で読んだ物（`stat` の答え）をそのまま渡す。`stat` が世代の形を確かめているので、ゲートウェイの `copy`・`remove` には確かめを足さない（作業 3.3 の前に利用者が決めた）。
+- 4 の比べ方: 中身（大きさと crc32c が同じ。md5Hash は両方にあるときだけ）・ヘッダー 5 つ（有無と値）・カスタム属性（キーの組と値が、移すなら `heldCustom`、戻すなら `restoredCustom` の答えとちょうど同じ）。移すときに先へ生の鍵が無いこと、戻すときに鍵が前の値であることも、この比べに入る。
 
 ## Requirements Traceability
 
@@ -309,6 +313,13 @@ async function readAccountState(auth, uid) {}
 /** users は全部・publicProfiles は公開だけを数えて update する。記録が無ければ作らない
  *  @returns {Promise<{ users: "updated"|"no_record", publicProfiles: "updated"|"no_record" }>} */
 async function recountPosts(db, uid) {}
+/** 写真 1 枚を運営だけの場所へ移す（「写真 1 枚の移し方・戻し方」）。path と heldPath が同じ写真の組でなければ、何も読まずに TypeError。
+ *  ゲートウェイの失敗はそのまま投げる（呼ぶ側が 1 枚ずつ受けて、残りを続ける）
+ *  @returns {Promise<{ outcome: "moved"|"missing"|"conflict" } | { outcome: "pending", reason: "changed"|"mismatch"|"remains" }>} */
+async function holdPhoto(photos, { path, heldPath }) {}
+/** 写真 1 枚を元の場所へ戻す。先は消さない（後始末は restore の仕事）。recordedState は控えの state
+ *  @returns {Promise<{ outcome: "restored"|"absent"|"missing"|"conflict" } | { outcome: "pending", reason: "changed"|"mismatch" }>} */
+async function restorePhoto(photos, { path, heldPath, recordedState }) {}
 /** env・loadDeps・commands（コマンドの名前 → cmd* の表）は試験で差し替える。柵を通るまで loadDeps を呼ばない */
 async function main(argv, { env, loadDeps, commands } = {}) {}
 ```
@@ -320,6 +331,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | 接続 | `applicationDefault()` と固定のプロジェクト・バケットだけ。鍵ファイルやプロジェクト名を受け取る引数は作らない |
 | 止める・戻す | `updateUser(uid, { disabled: true })`・`{ disabled: false }`。書き換えるのは `disabled` だけ |
 | 数え直し | `count()` で数えて `update()`。記録が無い人は「記録が無いので数えない」、ほかの失敗は「まだ」 |
+| 写真 1 枚の答え | 閉じた語だけ（置き場所・鍵・ファイル名を入れない）。`moved`＝元が無く先がある／`missing`（移す）＝両方無い（控えに `missing` と書く）／`restored`＝元の場所にそろった／`absent`＝控えが `missing` で両方無い（飛ばす）／`missing`（戻す）＝有るはずの写真が両方に無い／`conflict`＝両方にあって中身が違う（触らない）／`pending` の理由は `changed`（世代が変わった・知らない答え）・`mismatch`（4 の確かめが合わない）・`remains`（消した後も元がある） |
 
 出すもの（日時はどれも日本時間）:
 
@@ -567,6 +579,11 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 作業 3.2 の前（2026-12-18）に、次の 1 つも決まった。
 
 - 「読める時刻」の判定（`readTime`・`millisOf`）は Core から貸し、`post-admin` に写しを書かない（「postModerationCore」の節）。日時を出す判定と、今の結果・期限の判定を 1 つにして、食い違わないようにするため。
+
+作業 3.3 の前（2026-12-18）に、次の 2 つも決まった。
+
+- 写真の手順は、`stat` の答えをそのまま `copy`・`remove` に渡す。ゲートウェイ（`postModerationStorage`）は直さない（「写すときの決まり」）。
+- 戻すときの「元あり・先あり・中身が同じ」でも、元の属性と鍵を確かめる（「状態の表」）。確かめないと、後始末で鍵の唯一の控え（先）を消すおそれがあるため。
 
 | 判断 | （ア） | （イ） |
 |---|---|---|

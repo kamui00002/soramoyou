@@ -1,7 +1,7 @@
 //
 // post-admin.js の単体テスト（node:test・firebase-admin 非依存・本番に触れない）☁️⭐️
-// spec: .kiro/specs/post-moderation/（tasks.md の 3.1・3.2・design.md の「post-admin」「Error Handling」「断る試験と、断らない対照」
-//       の U12・U13、「Testing Strategy」の U8・U21）
+// spec: .kiro/specs/post-moderation/（tasks.md の 3.1・3.2・3.3・design.md の「post-admin」「Error Handling」「断る試験と、断らない対照」
+//       の U12・U13、「Testing Strategy」の U8・U21、「写真 1 枚の移し方・戻し方」の状態の表と U9 の残り・E3）
 //
 // U21（出してはいけないものが出ない）の決まり: 作業 4〜8 でコマンドを作ったら、そのコマンドの場面を U21_SCENES に足す。
 //   足さないと「足し忘れの止め」の試験が赤になる。場面の偽物は、目印入りの記録（markerPostData など）から作る。
@@ -37,6 +37,8 @@ const util = require("node:util");
 
 const admin = require("./post-admin");
 const soratomoAdmin = require("./soratomo-admin");
+// 作業 3.3 の U9 の残り: 本物のゲートウェイに偽の bucket を渡して、写しの要求まで見る（firebase-admin は読まない）
+const { createPostPhotoGateway } = require("./postModerationStorage");
 
 /** 作り物の投稿 ID（アプリの投稿 ID と同じ 36 文字の UUID の形） */
 const POST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -905,6 +907,777 @@ test("U21（目印の形）: 目印の鍵と URL は、作り物と分かる形�
     assert.equal(marker.includes(POST), false, marker);
     assert.equal(marker.includes(UID), false, marker);
   }
+});
+
+// MARK: - 写真 1 枚を移す・戻す（作業 3.3・状態の表の手順・U9 の残り・E3）
+
+/** 作り物の写真の組（元の場所と運営だけの場所）。今の形（公開範囲の段あり） */
+const CURRENT_REF = Object.freeze({
+  path: `posts/${UID}/public/aaaa.jpg`,
+  heldPath: `moderation/${UID}/${POST}/posts/public/aaaa.jpg`,
+});
+/** 古い形（2026-01-16 より前の投稿。公開範囲の段が無い） */
+const LEGACY_REF = Object.freeze({
+  path: `posts/${UID}/aaab.jpg`,
+  heldPath: `moderation/${UID}/${POST}/posts/aaab.jpg`,
+});
+const PHOTO_SHAPES = [
+  ["今の形", CURRENT_REF],
+  ["古い形", LEGACY_REF],
+];
+
+/** 作り物の読み取り用の鍵（見ただけで作り物と分かる形）。OTHER_TOKEN は「鍵が違う」場面に使う */
+const PHOTO_TOKEN = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const OTHER_TOKEN = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+/** 移した先のカスタム属性の期待（鍵は別名で持つ）と、戻した元の期待（鍵は前の名前・前の値） */
+const HELD_CUSTOM = Object.freeze({ note: "seed", heldDownloadTokens: PHOTO_TOKEN });
+const RESTORED_CUSTOM = Object.freeze({ note: "seed", firebaseStorageDownloadTokens: PHOTO_TOKEN });
+
+/**
+ * アプリが置いた写真（元の場所）に見立てた PhotoObject（stat が返す形）。鍵とほかのカスタム属性を持つ。
+ * @param {string} path
+ * @param {Object} [overrides]
+ */
+function appPhoto(path, overrides = {}) {
+  return {
+    path,
+    generation: "111",
+    size: 10,
+    crc32c: "AAAAAA==",
+    md5Hash: "AAAAAAAAAAAAAAAAAAAAAA==",
+    headers: { contentType: "image/jpeg", cacheControl: "public, max-age=31536000" },
+    custom: { ...RESTORED_CUSTOM },
+    ...overrides,
+  };
+}
+
+/**
+ * 運営だけの場所へ移した後の写真（鍵は別名）。世代は元と別の値にする（消す世代の取り違えを見分けるため）。
+ * @param {string} heldPath
+ * @param {Object} [overrides]
+ */
+function heldPhoto(heldPath, overrides = {}) {
+  return appPhoto(heldPath, { generation: "500", custom: { ...HELD_CUSTOM }, ...overrides });
+}
+
+/** オブジェクトから 1 つのキーを抜いた写し */
+function omitKey(record, key) {
+  const { [key]: _omitted, ...rest } = record;
+  return rest;
+}
+
+/**
+ * 偽のゲートウェイ（Storage を手元の Map で真似る）。呼ばれ方を calls に順に残す（stat は返した物も残す＝=== を見るため）。
+ *   - stat: あれば写し（呼び手が書き換えても Map は変わらない）、無ければ null
+ *   - copy: 元の世代が合わなければ "changed"、行き先があれば "exists"、それ以外は写して "copied"
+ *           （写した先は、元の中身とヘッダー・渡された custom・新しい世代）
+ *   - remove: 無ければ "absent"、世代が合わなければ "changed"、合えば消して "deleted"
+ * hooks で口ごとに答えを差し替える（undefined を返せば、ふつうの動きに進む）。
+ *   hooks.stat(path, n, world) の n は、その置き場所を読んだ回数（1 から）。投げれば、その失敗になる。
+ *   hooks.copy(src, destPath, custom, world)・hooks.remove(path, generation, world) も同じ。
+ *   world.realCopy(src, destPath, custom) で、ふつうの写しをその場で行える（送り直しの場面を作るため）
+ * @param {Object[]} initial 最初に置いておく写真
+ * @param {Object} [hooks]
+ */
+function fakePhotoWorld(initial = [], hooks = {}) {
+  const store = new Map(initial.map((photo) => [photo.path, structuredClone(photo)]));
+  const calls = [];
+  const statCount = new Map();
+  let nextGeneration = 900;
+  const world = {
+    store,
+    calls,
+    realCopy(src, destPath, custom) {
+      const current = store.get(src.path);
+      if (!current || current.generation !== src.generation) return "changed";
+      if (store.has(destPath)) return "exists";
+      store.set(destPath, {
+        ...structuredClone(current),
+        path: destPath,
+        generation: String(nextGeneration++),
+        custom: structuredClone(custom),
+      });
+      return "copied";
+    },
+  };
+  world.photos = {
+    async stat(path) {
+      const n = (statCount.get(path) ?? 0) + 1;
+      statCount.set(path, n);
+      let result = hooks.stat ? await hooks.stat(path, n, world) : undefined;
+      if (result === undefined) result = store.has(path) ? structuredClone(store.get(path)) : null;
+      calls.push({ op: "stat", path, result });
+      return result;
+    },
+    async list() {
+      throw new Error("偽のゲートウェイ: 写真の手順は list を呼ばない");
+    },
+    async copy(src, destPath, custom) {
+      calls.push({ op: "copy", src, destPath, custom: structuredClone(custom) });
+      const hooked = hooks.copy ? await hooks.copy(src, destPath, custom, world) : undefined;
+      return hooked !== undefined ? hooked : world.realCopy(src, destPath, custom);
+    },
+    async remove(path, generation) {
+      calls.push({ op: "remove", path, generation });
+      const hooked = hooks.remove ? await hooks.remove(path, generation, world) : undefined;
+      if (hooked !== undefined) return hooked;
+      const current = store.get(path);
+      if (!current) return "absent";
+      if (current.generation !== generation) return "changed";
+      store.delete(path);
+      return "deleted";
+    },
+  };
+  return world;
+}
+
+/**
+ * 呼ばれた順を、読める短い形にする（元＝元の場所・先＝運営だけの場所）。
+ * @param {ReturnType<typeof fakePhotoWorld>} world
+ * @param {{ path: string, heldPath: string }} ref
+ * @returns {string[]}
+ */
+function opsOf(world, ref) {
+  const label = (path) => (path === ref.path ? "元" : path === ref.heldPath ? "先" : "ほか");
+  return world.calls.map((call) =>
+    call.op === "copy" ? `copy ${label(call.src.path)}→${label(call.destPath)}` : `${call.op} ${label(call.path)}`
+  );
+}
+
+/** 呼ばれた中に「元を消す」があるか（元を消す門の確かめ） */
+function removedOriginal(world, ref) {
+  return world.calls.some((call) => call.op === "remove" && call.path === ref.path);
+}
+
+/** 読み戻した物の中身を 1 項目ずつ壊す（移す・戻すの両方。どれでも「中身が違う」になる） */
+const CONTENT_BREAKS = [
+  ["大きさが違う", (p) => ({ ...p, size: p.size + 1 })],
+  ["crc32c が違う", (p) => ({ ...p, crc32c: "BBBBBB==" })],
+  ["md5Hash が違う（両方にある）", (p) => ({ ...p, md5Hash: "BBBBBBBBBBBBBBBBBBBBBB==" })],
+];
+
+/** 中身は同じまま、ヘッダーとカスタム属性を 1 項目ずつ壊す（移す・戻すの両方） */
+const HEADER_AND_CUSTOM_BREAKS = [
+  ["ヘッダーの値が違う", (p) => ({ ...p, headers: { ...p.headers, contentType: "image/png" } })],
+  ["ヘッダーが 1 つ足りない", (p) => ({ ...p, headers: omitKey(p.headers, "cacheControl") })],
+  ["ヘッダーが 1 つ多い", (p) => ({ ...p, headers: { ...p.headers, contentLanguage: "ja" } })],
+  ["カスタム属性が 1 つ多い", (p) => ({ ...p, custom: { ...p.custom, extra: "x" } })],
+  ["カスタム属性が 1 つ足りない", (p) => ({ ...p, custom: omitKey(p.custom, "note") })],
+];
+
+/** 移した先の鍵の壊し方（生の鍵は「先に鍵あり」の行へ行くので、finish の壊し方には入れない） */
+const HELD_TOKEN_BREAKS = [
+  ["別名の鍵の値が違う", (p) => ({ ...p, custom: { ...p.custom, heldDownloadTokens: OTHER_TOKEN } })],
+  ["別名の鍵が無い", (p) => ({ ...p, custom: omitKey(p.custom, "heldDownloadTokens") })],
+];
+
+/** 戻した元の鍵の壊し方 */
+const RESTORED_TOKEN_BREAKS = [
+  ["鍵の値が違う", (p) => ({ ...p, custom: { ...p.custom, firebaseStorageDownloadTokens: OTHER_TOKEN } })],
+  ["鍵が無い", (p) => ({ ...p, custom: omitKey(p.custom, "firebaseStorageDownloadTokens") })],
+  ["別名の鍵が残っている", (p) => ({ ...p, custom: { ...p.custom, heldDownloadTokens: PHOTO_TOKEN } })],
+];
+
+// --- 移す（holdPhoto）
+
+for (const [shape, ref] of PHOTO_SHAPES) {
+  test(`3.3 移す（${shape}・元あり・先なし）: 読む → 写す → 読み戻す → 元を消す → 読み直す の順で moved。先は鍵なし・鍵は別名`, async () => {
+    const world = fakePhotoWorld([appPhoto(ref.path)]);
+    assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "moved" });
+    assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先", "copy 元→先", "stat 先", "remove 元", "stat 元"]);
+    // 写す元は、最初に読んだ物そのもの。消す世代も、最初に読んだ元の世代（stat の答えだけを渡す・利用者の決定）
+    const firstStat = world.calls[0].result;
+    const copyCall = world.calls.find((call) => call.op === "copy");
+    const removeCall = world.calls.find((call) => call.op === "remove");
+    assert.equal(copyCall.src, firstStat);
+    assert.equal(removeCall.generation, "111");
+    // 鍵の付け替え（U9 の残り）: 写しの custom に生の鍵が無く、同じ値を別名で持つ
+    assert.deepEqual(copyCall.custom, HELD_CUSTOM);
+    assert.equal(world.store.has(ref.path), false);
+    assert.deepEqual(world.store.get(ref.heldPath).custom, HELD_CUSTOM);
+  });
+}
+
+test("3.3 移す（元あり・先あり・同じ・先に鍵なし＝前の回が写した後で止まった）: 写さずに確かめて、元を消して moved", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path), heldPhoto(ref.heldPath)]);
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "moved" });
+  assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先", "remove 元", "stat 元"]);
+  assert.equal(world.calls[2].generation, "111");
+});
+
+test("3.3 移す（元あり・先あり・同じ・先に生の鍵あり）: 先をその世代で消して写し直し、元を消して moved。先に生の鍵は残らない", async () => {
+  const ref = CURRENT_REF;
+  const tokened = heldPhoto(ref.heldPath, { custom: { ...HELD_CUSTOM, firebaseStorageDownloadTokens: OTHER_TOKEN } });
+  const world = fakePhotoWorld([appPhoto(ref.path), tokened]);
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "moved" });
+  assert.deepEqual(opsOf(world, ref), [
+    "stat 元",
+    "stat 先",
+    "remove 先",
+    "copy 元→先",
+    "stat 先",
+    "remove 元",
+    "stat 元",
+  ]);
+  assert.equal(world.calls[2].generation, "500");
+  assert.deepEqual(world.store.get(ref.heldPath).custom, HELD_CUSTOM);
+});
+
+test("3.3 移す（元あり・先あり・中身が違う）: conflict。写さず、どちらも消さない", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path), heldPhoto(ref.heldPath, { crc32c: "BBBBBB==" })]);
+  const before = structuredClone([...world.store]);
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "conflict" });
+  assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先"]);
+  assert.deepEqual([...world.store], before);
+});
+
+test("3.3 移す（元なし・先あり）は moved・（元なし・先なし）は missing。どちらも読むだけ", async () => {
+  const ref = CURRENT_REF;
+  const moved = fakePhotoWorld([heldPhoto(ref.heldPath)]);
+  assert.deepEqual(await admin.holdPhoto(moved.photos, ref), { outcome: "moved" });
+  assert.deepEqual(opsOf(moved, ref), ["stat 元", "stat 先"]);
+  const missing = fakePhotoWorld([]);
+  assert.deepEqual(await admin.holdPhoto(missing.photos, ref), { outcome: "missing" });
+  assert.deepEqual(opsOf(missing, ref), ["stat 元", "stat 先"]);
+});
+
+test("3.3 移す: 写しの答えが exists（送り直しで 1 回目が通っていた）でも、読み戻しが期待どおりなら元を消して moved", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path)], {
+    copy: (src, destPath, custom, w) => {
+      w.realCopy(src, destPath, custom);
+      return "exists";
+    },
+  });
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "moved" });
+  assert.equal(removedOriginal(world, ref), true);
+});
+
+test("3.3 移す（E3・412 の代わり）: 写しの答えが exists で、行き先がほかの写真なら、上書きせず元も消さずに pending（mismatch）", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path)], {
+    copy: (_src, destPath, _custom, w) => {
+      w.store.set(destPath, heldPhoto(destPath, { crc32c: "BBBBBB==" }));
+      return "exists";
+    },
+  });
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "pending", reason: "mismatch" });
+  assert.equal(removedOriginal(world, ref), false);
+  assert.equal(world.store.has(ref.path), true);
+  assert.equal(world.store.get(ref.heldPath).crc32c, "BBBBBB==");
+});
+
+test("3.3 移す（E3）: 読んだ後に元が置き直されたら、写しは changed。元を消さずに pending（changed）", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path)], {
+    copy: (_src, _destPath, _custom, w) => {
+      w.store.get(ref.path).generation = "112";
+      return undefined;
+    },
+  });
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "pending", reason: "changed" });
+  assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先", "copy 元→先"]);
+  assert.equal(world.store.has(ref.path), true);
+});
+
+test("3.3 移す（E3）: 写した後に元が置き直されたら、元を最初の世代で消そうとして changed。元を消さずに pending（changed）", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path)], {
+    copy: (src, destPath, custom, w) => {
+      const answer = w.realCopy(src, destPath, custom);
+      w.store.get(ref.path).generation = "112";
+      return answer;
+    },
+  });
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "pending", reason: "changed" });
+  assert.equal(world.calls.find((call) => call.op === "remove").generation, "111");
+  assert.equal(world.store.get(ref.path).generation, "112");
+});
+
+test("3.3 移す（E3）: 先に生の鍵があって、先を消す答えが changed なら、写さず元も消さずに pending（changed）", async () => {
+  const ref = CURRENT_REF;
+  const tokened = heldPhoto(ref.heldPath, { custom: { ...HELD_CUSTOM, firebaseStorageDownloadTokens: OTHER_TOKEN } });
+  const world = fakePhotoWorld([appPhoto(ref.path), tokened], {
+    remove: (path) => (path === ref.heldPath ? "changed" : undefined),
+  });
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "pending", reason: "changed" });
+  assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先", "remove 先"]);
+});
+
+test("3.3 移す: 元を消す答えが absent（もう無かった）なら、読み直して無ければ moved", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path)], {
+    remove: (path, _generation, w) => {
+      if (path !== ref.path) return undefined;
+      w.store.delete(path);
+      return "absent";
+    },
+  });
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "moved" });
+});
+
+test("3.3 移す: 元を消した後に読み直して、元の場所に写真があれば pending（remains）", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path)], {
+    stat: (path, n) => (path === ref.path && n === 2 ? appPhoto(ref.path, { generation: "222" }) : undefined),
+  });
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "pending", reason: "remains" });
+  assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先", "copy 元→先", "stat 先", "remove 元", "stat 元"]);
+});
+
+test("3.3 移す: ゲートウェイの答えが知らない語なら、消せていない側に倒して pending（changed）。対照は上の各試験", async () => {
+  const ref = CURRENT_REF;
+  const tokened = heldPhoto(ref.heldPath, { custom: { ...HELD_CUSTOM, firebaseStorageDownloadTokens: OTHER_TOKEN } });
+  const cases = [
+    ["写しの答え", [appPhoto(ref.path)], { copy: () => "done" }, false],
+    ["元を消す答え", [appPhoto(ref.path)], { remove: (path) => (path === ref.path ? null : undefined) }, true],
+    ["先を消す答え", [appPhoto(ref.path), tokened], { remove: (path) => (path === ref.heldPath ? "ok" : undefined) }, false],
+  ];
+  for (const [label, initial, hooks, removeCalled] of cases) {
+    const world = fakePhotoWorld(initial, hooks);
+    assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "pending", reason: "changed" }, label);
+    assert.equal(removedOriginal(world, ref), removeCalled, label);
+    // 元を消す答えが知らない語のときは、読み直しへ進まない（消せたとみなさない）
+    assert.equal(opsOf(world, ref).filter((op) => op === "stat 元").length, 1, label);
+  }
+});
+
+test("3.3 移す: 読み戻した先が期待と 1 項目でも違えば、元を消さずに pending（mismatch）", async () => {
+  const ref = CURRENT_REF;
+  const breaks = [
+    ...CONTENT_BREAKS,
+    ...HEADER_AND_CUSTOM_BREAKS,
+    ...HELD_TOKEN_BREAKS,
+    ["生の鍵が付いている", (p) => ({ ...p, custom: { ...p.custom, firebaseStorageDownloadTokens: PHOTO_TOKEN } })],
+    ["読み戻すと無い", () => null],
+  ];
+  for (const [label, breakIt] of breaks) {
+    const world = fakePhotoWorld([appPhoto(ref.path)], {
+      stat: (path, n, w) => (path === ref.heldPath && n === 2 ? breakIt(structuredClone(w.store.get(path))) : undefined),
+    });
+    assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "pending", reason: "mismatch" }, label);
+    assert.equal(removedOriginal(world, ref), false, label);
+    assert.equal(world.store.has(ref.path), true, label);
+  }
+});
+
+test("3.3 移す（対照）: md5Hash は両方にあるときだけ比べる。読み戻した先に md5Hash が無ければ、ほかが同じなら moved", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path)], {
+    stat: (path, n, w) => (path === ref.heldPath && n === 2 ? { ...structuredClone(w.store.get(path)), md5Hash: null } : undefined),
+  });
+  assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "moved" });
+});
+
+test("3.3 移す（元あり・先あり・同じ・先に鍵なし）: 先のヘッダー・カスタム属性・別名の鍵が期待と違えば、元を消さずに pending（mismatch）", async () => {
+  const ref = CURRENT_REF;
+  for (const [label, breakIt] of [...HEADER_AND_CUSTOM_BREAKS, ...HELD_TOKEN_BREAKS]) {
+    const world = fakePhotoWorld([appPhoto(ref.path), breakIt(heldPhoto(ref.heldPath))]);
+    assert.deepEqual(await admin.holdPhoto(world.photos, ref), { outcome: "pending", reason: "mismatch" }, label);
+    assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先"], label);
+  }
+});
+
+test("3.3 移す: ゲートウェイが投げたら同じエラーを投げる。元を消す前の失敗なら、元を消していない", async () => {
+  const ref = CURRENT_REF;
+  /** [どこで投げるか, hooks, 元を消す口まで届くか] */
+  const points = [
+    ["元を読む", (boom) => ({ stat: (path, n) => (path === ref.path && n === 1 ? Promise.reject(boom) : undefined) }), false],
+    ["先を読む", (boom) => ({ stat: (path, n) => (path === ref.heldPath && n === 1 ? Promise.reject(boom) : undefined) }), false],
+    ["写す", (boom) => ({ copy: () => Promise.reject(boom) }), false],
+    ["読み戻す", (boom) => ({ stat: (path, n) => (path === ref.heldPath && n === 2 ? Promise.reject(boom) : undefined) }), false],
+    ["元を消す", (boom) => ({ remove: () => Promise.reject(boom) }), true],
+    ["読み直す", (boom) => ({ stat: (path, n) => (path === ref.path && n === 2 ? Promise.reject(boom) : undefined) }), true],
+  ];
+  for (const [label, makeHooks, reachesRemove] of points) {
+    const boom = Object.assign(new Error(`偽の失敗（${label}）`), { code: 503 });
+    const world = fakePhotoWorld([appPhoto(ref.path)], makeHooks(boom));
+    await assert.rejects(admin.holdPhoto(world.photos, ref), (err) => err === boom, label);
+    assert.equal(removedOriginal(world, ref), reachesRemove, label);
+  }
+});
+
+// --- 戻す（restorePhoto）
+
+for (const [shape, ref] of PHOTO_SHAPES) {
+  test(`3.3 戻す（${shape}・元なし・先あり）: 読む → 写す → 読み戻す で restored。鍵は前の名前・前の値。先は消さない`, async () => {
+    const world = fakePhotoWorld([heldPhoto(ref.heldPath)]);
+    assert.deepEqual(await admin.restorePhoto(world.photos, { ...ref, recordedState: "moved" }), {
+      outcome: "restored",
+    });
+    assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先", "copy 先→元", "stat 元"]);
+    const copyCall = world.calls.find((call) => call.op === "copy");
+    assert.equal(copyCall.src, world.calls[1].result);
+    assert.deepEqual(copyCall.custom, RESTORED_CUSTOM);
+    assert.deepEqual(world.store.get(ref.path).custom, RESTORED_CUSTOM);
+    assert.equal(world.store.has(ref.heldPath), true);
+  });
+}
+
+test("3.3 戻す（元あり・先なし＝移す前に止まった分）: 何もせず restored", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path)]);
+  assert.deepEqual(await admin.restorePhoto(world.photos, { ...ref, recordedState: "planned" }), {
+    outcome: "restored",
+  });
+  assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先"]);
+});
+
+test("3.3 戻す（元あり・先あり・同じ）: 元の属性と鍵が、先から戻したときと同じなら、何もせず restored", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path), heldPhoto(ref.heldPath)]);
+  assert.deepEqual(await admin.restorePhoto(world.photos, { ...ref, recordedState: "moved" }), {
+    outcome: "restored",
+  });
+  assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先"]);
+});
+
+test("3.3 戻す（元あり・先あり・同じ）: 元のヘッダー・カスタム属性・鍵が期待と違えば、書かずに pending（mismatch）（作業 3.3 の前の利用者の決定）", async () => {
+  const ref = CURRENT_REF;
+  for (const [label, breakIt] of [...HEADER_AND_CUSTOM_BREAKS, ...RESTORED_TOKEN_BREAKS]) {
+    const world = fakePhotoWorld([breakIt(appPhoto(ref.path)), heldPhoto(ref.heldPath)]);
+    assert.deepEqual(
+      await admin.restorePhoto(world.photos, { ...ref, recordedState: "moved" }),
+      { outcome: "pending", reason: "mismatch" },
+      label
+    );
+    assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先"], label);
+  }
+});
+
+test("3.3 戻す（元あり・先あり・中身が違う）: conflict。何も書かない", async () => {
+  const ref = CURRENT_REF;
+  const world = fakePhotoWorld([appPhoto(ref.path), heldPhoto(ref.heldPath, { size: 11 })]);
+  assert.deepEqual(await admin.restorePhoto(world.photos, { ...ref, recordedState: "moved" }), {
+    outcome: "conflict",
+  });
+  assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先"]);
+});
+
+test("3.3 戻す（元なし・先なし）: 控えが missing なら absent（飛ばす）。それ以外の state は missing。どちらも読むだけ", async () => {
+  const ref = CURRENT_REF;
+  const cases = [
+    ["missing", "absent"],
+    ["planned", "missing"],
+    ["moved", "missing"],
+    [undefined, "missing"],
+    [null, "missing"],
+    ["MISSING", "missing"],
+  ];
+  for (const [recordedState, outcome] of cases) {
+    const world = fakePhotoWorld([]);
+    assert.deepEqual(await admin.restorePhoto(world.photos, { ...ref, recordedState }), { outcome }, String(recordedState));
+    assert.deepEqual(opsOf(world, ref), ["stat 元", "stat 先"], String(recordedState));
+  }
+});
+
+test("3.3 戻す: 写しの答えが exists でも、読み戻しが期待どおりなら restored。ほかの写真なら pending（mismatch）", async () => {
+  const ref = CURRENT_REF;
+  const retried = fakePhotoWorld([heldPhoto(ref.heldPath)], {
+    copy: (src, destPath, custom, w) => {
+      w.realCopy(src, destPath, custom);
+      return "exists";
+    },
+  });
+  assert.deepEqual(await admin.restorePhoto(retried.photos, { ...ref, recordedState: "moved" }), {
+    outcome: "restored",
+  });
+  const someoneElse = fakePhotoWorld([heldPhoto(ref.heldPath)], {
+    copy: (_src, destPath, _custom, w) => {
+      w.store.set(destPath, appPhoto(destPath, { crc32c: "BBBBBB==" }));
+      return "exists";
+    },
+  });
+  assert.deepEqual(await admin.restorePhoto(someoneElse.photos, { ...ref, recordedState: "moved" }), {
+    outcome: "pending",
+    reason: "mismatch",
+  });
+  assert.equal(someoneElse.store.get(ref.path).crc32c, "BBBBBB==");
+});
+
+test("3.3 戻す（E3）: 読んだ後に先が置き直されたら changed で pending（changed）。知らない答えも pending（changed）", async () => {
+  const ref = CURRENT_REF;
+  const changed = fakePhotoWorld([heldPhoto(ref.heldPath)], {
+    copy: (_src, _destPath, _custom, w) => {
+      w.store.get(ref.heldPath).generation = "501";
+      return undefined;
+    },
+  });
+  assert.deepEqual(await admin.restorePhoto(changed.photos, { ...ref, recordedState: "moved" }), {
+    outcome: "pending",
+    reason: "changed",
+  });
+  assert.equal(changed.store.has(ref.path), false);
+  const unknown = fakePhotoWorld([heldPhoto(ref.heldPath)], { copy: () => "ok" });
+  assert.deepEqual(await admin.restorePhoto(unknown.photos, { ...ref, recordedState: "moved" }), {
+    outcome: "pending",
+    reason: "changed",
+  });
+});
+
+test("3.3 戻す: 読み戻した元が期待と 1 項目でも違えば pending（mismatch）", async () => {
+  const ref = CURRENT_REF;
+  const breaks = [...CONTENT_BREAKS, ...HEADER_AND_CUSTOM_BREAKS, ...RESTORED_TOKEN_BREAKS, ["読み戻すと無い", () => null]];
+  for (const [label, breakIt] of breaks) {
+    const world = fakePhotoWorld([heldPhoto(ref.heldPath)], {
+      stat: (path, n, w) => (path === ref.path && n === 2 ? breakIt(structuredClone(w.store.get(path))) : undefined),
+    });
+    assert.deepEqual(
+      await admin.restorePhoto(world.photos, { ...ref, recordedState: "moved" }),
+      { outcome: "pending", reason: "mismatch" },
+      label
+    );
+  }
+});
+
+test("3.3 戻す: どの場面でも remove を 1 回も呼ばない（先を消すのは後始末の仕事）", async () => {
+  const ref = CURRENT_REF;
+  const scenes = [
+    [[heldPhoto(ref.heldPath)], {}],
+    [[appPhoto(ref.path)], {}],
+    [[appPhoto(ref.path), heldPhoto(ref.heldPath)], {}],
+    [[appPhoto(ref.path), heldPhoto(ref.heldPath, { size: 11 })], {}],
+    [[RESTORED_TOKEN_BREAKS[0][1](appPhoto(ref.path)), heldPhoto(ref.heldPath)], {}],
+    [[], {}],
+  ];
+  for (const [initial, hooks] of scenes) {
+    const world = fakePhotoWorld(initial, hooks);
+    await admin.restorePhoto(world.photos, { ...ref, recordedState: "moved" });
+    assert.equal(
+      world.calls.some((call) => call.op === "remove"),
+      false
+    );
+  }
+});
+
+test("3.3 戻す: ゲートウェイが投げたら、同じエラーのまま投げる", async () => {
+  const ref = CURRENT_REF;
+  const points = [
+    ["元を読む", (boom) => ({ stat: (path, n) => (path === ref.path && n === 1 ? Promise.reject(boom) : undefined) })],
+    ["先を読む", (boom) => ({ stat: (path, n) => (path === ref.heldPath && n === 1 ? Promise.reject(boom) : undefined) })],
+    ["写す", (boom) => ({ copy: () => Promise.reject(boom) })],
+    ["読み戻す", (boom) => ({ stat: (path, n) => (path === ref.path && n === 2 ? Promise.reject(boom) : undefined) })],
+  ];
+  for (const [label, makeHooks] of points) {
+    const boom = Object.assign(new Error(`偽の失敗（${label}）`), { code: 503 });
+    const world = fakePhotoWorld([heldPhoto(ref.heldPath)], makeHooks(boom));
+    await assert.rejects(admin.restorePhoto(world.photos, { ...ref, recordedState: "moved" }), (err) => err === boom, label);
+  }
+});
+
+// --- 引数の組
+
+test("3.3: path と heldPath が同じ写真の組でなければ、何も読まずに TypeError（文言は固定）。対照: 正しい組なら読む", async () => {
+  const ref = CURRENT_REF;
+  const wrong = [
+    ["ゲートウェイが null", null, ref],
+    ["引数が null", "world", null],
+    ["path が文字列でない", "world", { path: 1, heldPath: ref.heldPath }],
+    // originalPathOf は形の合わない heldPath に null を返すので、path も null だと「組が合う」に化ける
+    ["path も heldPath の答えも null", "world", { path: null, heldPath: "moderation/x" }],
+    ["heldPath がほかのファイル", "world", { path: ref.path, heldPath: ref.heldPath.replace("aaaa.jpg", "aaac.jpg") }],
+    ["heldPath が古い形（path は今の形）", "world", { path: ref.path, heldPath: LEGACY_REF.heldPath }],
+    ["heldPath が運営だけの場所の形でない", "world", { path: ref.path, heldPath: ref.path }],
+    ["heldPath が無い", "world", { path: ref.path }],
+  ];
+  for (const fn of [admin.holdPhoto, admin.restorePhoto]) {
+    for (const [label, gatewayKind, options] of wrong) {
+      const world = fakePhotoWorld([appPhoto(ref.path)]);
+      const gateway = gatewayKind === "world" ? world.photos : gatewayKind;
+      await assert.rejects(
+        fn(gateway, options),
+        (err) => err instanceof TypeError && /^post-admin: 写真の手順の引数は/.test(err.message),
+        `${fn.name}: ${label}`
+      );
+      assert.equal(world.calls.length, 0, `${fn.name}: ${label}`);
+    }
+    const world = fakePhotoWorld([appPhoto(ref.path)]);
+    await fn(world.photos, { ...ref, recordedState: "moved" });
+    assert.ok(world.calls.length > 0, `${fn.name}: 対照`);
+  }
+});
+
+// --- 本物のゲートウェイを通す（U9 の残り・E3 の 412）
+
+/**
+ * 偽の bucket（@google-cloud/storage の Bucket の口のうち、ゲートウェイが使う物だけ）。手元の Map で真似て、
+ * 写しと削除の要求を requests に残す。答えは本物と同じ形（404・412 は code が数値の Error）。
+ *   - copy: 元の世代（file の第 2 引数の generation）が無ければ 404。ifGenerationMatch: 0 で行き先があれば 412。
+ *           通れば、行き先は元の中身（大きさ・crc32c・md5Hash）と、要求で渡したヘッダーと metadata になる
+ *   - delete: 無ければ 404。ifGenerationMatch が合わなければ 412
+ * hooks.beforeCopy(store)・hooks.afterCopy(store) で、写しの前後に世界を変えられる（E3 の場面）。
+ * @param {Record<string, Object>} objects 置き場所 → getMetadata の属性
+ * @param {Object} [hooks]
+ */
+function fakeBucket(objects, hooks = {}) {
+  const store = new Map(Object.entries(objects).map(([name, meta]) => [name, structuredClone(meta)]));
+  const requests = { copy: [], delete: [] };
+  let nextGeneration = 700;
+  const statusError = (code) => Object.assign(new Error(`偽の bucket: ${code}`), { code });
+  const bucket = {
+    file(name, opts) {
+      return {
+        name,
+        async getMetadata() {
+          if (!store.has(name)) throw statusError(404);
+          return [structuredClone(store.get(name))];
+        },
+        async copy(dest, options) {
+          requests.copy.push({ source: name, sourceGeneration: opts?.generation, dest: dest.name, options: structuredClone(options) });
+          if (hooks.beforeCopy) hooks.beforeCopy(store);
+          const source = store.get(name);
+          if (!source || source.generation !== opts?.generation) throw statusError(404);
+          if (options?.preconditionOpts?.ifGenerationMatch === 0 && store.has(dest.name)) throw statusError(412);
+          const { metadata, preconditionOpts: _preconditionOpts, ...headers } = options;
+          store.set(dest.name, {
+            name: dest.name,
+            generation: String(nextGeneration++),
+            size: source.size,
+            crc32c: source.crc32c,
+            md5Hash: source.md5Hash,
+            ...headers,
+            metadata,
+          });
+          if (hooks.afterCopy) hooks.afterCopy(store);
+          return [dest, {}];
+        },
+        async delete(options) {
+          requests.delete.push({ name, options: structuredClone(options) });
+          const current = store.get(name);
+          if (!current) throw statusError(404);
+          if (options?.ifGenerationMatch !== undefined && current.generation !== options.ifGenerationMatch) {
+            throw statusError(412);
+          }
+          store.delete(name);
+          return [{}];
+        },
+      };
+    },
+    async getFiles() {
+      throw new Error("偽の bucket: 写真の手順は一覧を呼ばない");
+    },
+  };
+  return { bucket, store, requests };
+}
+
+/** 本物の getMetadata が返す形の属性（世代と大きさは文字列・カスタム属性は metadata の中） */
+function bucketMeta(name, overrides = {}) {
+  return {
+    name,
+    generation: "111",
+    size: "10",
+    crc32c: "AAAAAA==",
+    md5Hash: "AAAAAAAAAAAAAAAAAAAAAA==",
+    contentType: "image/jpeg",
+    cacheControl: "public, max-age=31536000",
+    metadata: { ...RESTORED_CUSTOM },
+    ...overrides,
+  };
+}
+
+test("3.3 U9 の残り（本物のゲートウェイ）: 移すときの写しの要求は、元の世代の固定・行き先の条件・ヘッダー・別名の鍵。消す要求は最初の世代", async () => {
+  const ref = CURRENT_REF;
+  const world = fakeBucket({ [ref.path]: bucketMeta(ref.path) });
+  const photos = createPostPhotoGateway({ bucket: world.bucket });
+  assert.deepEqual(await admin.holdPhoto(photos, ref), { outcome: "moved" });
+  assert.equal(world.requests.copy.length, 1);
+  const [copy] = world.requests.copy;
+  assert.equal(copy.source, ref.path);
+  assert.equal(copy.sourceGeneration, "111");
+  assert.equal(copy.dest, ref.heldPath);
+  assert.deepEqual(copy.options, {
+    contentType: "image/jpeg",
+    cacheControl: "public, max-age=31536000",
+    metadata: HELD_CUSTOM,
+    preconditionOpts: { ifGenerationMatch: 0 },
+  });
+  assert.equal(Object.hasOwn(copy.options.metadata, "firebaseStorageDownloadTokens"), false);
+  assert.deepEqual(world.requests.delete, [{ name: ref.path, options: { ifGenerationMatch: "111" } }]);
+  assert.equal(world.store.has(ref.path), false);
+});
+
+test("3.3 U9 の残り（本物のゲートウェイ）: 戻すときの写しの要求は、鍵を前の名前・前の値へ。削除の要求は出さない", async () => {
+  const ref = CURRENT_REF;
+  const world = fakeBucket({ [ref.heldPath]: bucketMeta(ref.heldPath, { generation: "500", metadata: { ...HELD_CUSTOM } }) });
+  const photos = createPostPhotoGateway({ bucket: world.bucket });
+  assert.deepEqual(await admin.restorePhoto(photos, { ...ref, recordedState: "moved" }), { outcome: "restored" });
+  assert.equal(world.requests.copy.length, 1);
+  assert.equal(world.requests.copy[0].sourceGeneration, "500");
+  assert.deepEqual(world.requests.copy[0].options.metadata, RESTORED_CUSTOM);
+  assert.equal(Object.hasOwn(world.requests.copy[0].options.metadata, "heldDownloadTokens"), false);
+  assert.deepEqual(world.requests.delete, []);
+});
+
+test("3.3 E3（本物のゲートウェイ・412）: 写す直前に行き先へほかの写真が置かれたら、412 → 上書きせず元も消さずに pending（mismatch）", async () => {
+  const ref = CURRENT_REF;
+  const world = fakeBucket(
+    { [ref.path]: bucketMeta(ref.path) },
+    {
+      beforeCopy: (store) => {
+        if (!store.has(ref.heldPath)) store.set(ref.heldPath, bucketMeta(ref.heldPath, { generation: "600", crc32c: "BBBBBB==" }));
+      },
+    }
+  );
+  const photos = createPostPhotoGateway({ bucket: world.bucket });
+  assert.deepEqual(await admin.holdPhoto(photos, ref), { outcome: "pending", reason: "mismatch" });
+  assert.deepEqual(world.requests.delete, []);
+  assert.equal(world.store.get(ref.heldPath).crc32c, "BBBBBB==");
+  assert.equal(world.store.has(ref.path), true);
+});
+
+test("3.3 E3（本物のゲートウェイ・412）: 写した後に元が置き直されたら、最初の世代での削除が 412 → 元を消さずに pending（changed）", async () => {
+  const ref = CURRENT_REF;
+  const world = fakeBucket(
+    { [ref.path]: bucketMeta(ref.path) },
+    {
+      afterCopy: (store) => {
+        store.get(ref.path).generation = "112";
+      },
+    }
+  );
+  const photos = createPostPhotoGateway({ bucket: world.bucket });
+  assert.deepEqual(await admin.holdPhoto(photos, ref), { outcome: "pending", reason: "changed" });
+  assert.deepEqual(world.requests.delete, [{ name: ref.path, options: { ifGenerationMatch: "111" } }]);
+  assert.equal(world.store.get(ref.path).generation, "112");
+});
+
+test("3.3 E3（本物のゲートウェイ）: 写す直前に元が置き直されたら（固定した世代が無い・404）、写さず元も消さずに pending（changed）", async () => {
+  const ref = CURRENT_REF;
+  const world = fakeBucket(
+    { [ref.path]: bucketMeta(ref.path) },
+    {
+      beforeCopy: (store) => {
+        store.get(ref.path).generation = "112";
+      },
+    }
+  );
+  const photos = createPostPhotoGateway({ bucket: world.bucket });
+  assert.deepEqual(await admin.holdPhoto(photos, ref), { outcome: "pending", reason: "changed" });
+  assert.equal(world.store.has(ref.heldPath), false);
+  assert.deepEqual(world.requests.delete, []);
+});
+
+// --- 出してはいけないもの
+
+test("3.3（目印）: 鍵・カスタム属性・置き場所に目印を入れても、答えと投げる文に目印が出ない", async () => {
+  const ref = CURRENT_REF;
+  const markerCustom = { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption };
+  const answers = [];
+  const hold = fakePhotoWorld([appPhoto(ref.path, { custom: markerCustom })]);
+  answers.push(await admin.holdPhoto(hold.photos, ref));
+  const restore = fakePhotoWorld([heldPhoto(ref.heldPath, { custom: { note: MARKERS.caption, heldDownloadTokens: MARKERS.token } })]);
+  answers.push(await admin.restorePhoto(restore.photos, { ...ref, recordedState: "moved" }));
+  const mismatch = fakePhotoWorld([appPhoto(ref.path, { custom: markerCustom }), heldPhoto(ref.heldPath, { crc32c: "BBBBBB==" })]);
+  answers.push(await admin.holdPhoto(mismatch.photos, ref));
+  assert.deepEqual(answers.map((answer) => answer.outcome), ["moved", "restored", "conflict"]);
+  // 引数の組が違うときの TypeError の文も、置き場所（目印入り）を入れない
+  const markerPath = `posts/${UID}/public/${MARKERS.caption}.jpg`;
+  const typeError = await admin.holdPhoto(fakePhotoWorld().photos, { path: markerPath, heldPath: ref.heldPath }).catch((err) => err);
+  assert.ok(typeError instanceof TypeError);
+  assert.deepEqual(findMarkers([JSON.stringify(answers), typeError.message, String(typeError)]), []);
 });
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）
