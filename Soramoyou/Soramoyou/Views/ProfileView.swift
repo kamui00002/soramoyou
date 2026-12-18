@@ -454,6 +454,30 @@ struct ProfileView: View {
                         .fill(.ultraThinMaterial)
                 )
             }
+
+            // 空写真の自動アルバムへの導線 ⭐️（Kiro sky-photo-auto-album・2026-12-18 の画面の直し④・利用者が選んだ）
+            // 入口が設定の 3 つ目の区画だけで見つけにくかったので、ほかの導線と同じ見た目でここにも置く（設定の入口も残す）。
+            // 文言と印は SkyAlbumCopy からだけ読む（本機能の決まり）。行き先の画面の init は係に触らない
+            // （NavigationLink は行き先の init を描画のたびに呼ぶので、プロフィールを描いただけで本番の係を作らないため）
+            NavigationLink {
+                SkyAlbumHomeView()
+            } label: {
+                HStack {
+                    Image(systemName: SkyAlbumCopy.symbol(.settingsSection))
+                    Text(SkyAlbumCopy.text(.featureName))
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(DesignTokens.Colors.textPrimary)
+                .padding(DesignTokens.Spacing.md)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.xl)
+                        .fill(.ultraThinMaterial)
+                )
+            }
+            .buttonStyle(.plain)
         }
     }
 

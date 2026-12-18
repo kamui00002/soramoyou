@@ -65,7 +65,7 @@
 | 1.20, 1.22, 1.23, 1.24, 1.25 | 書き込みの試作と片付け | SkyAlbumWriteProbe | 0 |
 | 2.1, 2.2, 2.7, 2.8, 2.9, 2.10, 2.11 | 4つの区分と版の記録・範囲・位置情報なし・Live Photo・スクリーンショット | SkyPhotoScanner・SkyPhotoLibraryReading.scanTargets・SkyScanScope | 1 |
 | 2.3, 2.4, 2.5, 2.6 | 出口の切り離し | SkyCandidateExit・PhotosAlbumExit | 1 |
-| 3.1, 3.2, 3.3, 3.4 | 入口・既定はOFF・説明が先 | SettingsView・SkyAlbumSettingsEntry・SkyAlbumIntroView・SkyAlbumCopy | 1 |
+| 3.1, 3.2, 3.3, 3.4 | 入口・既定はOFF・説明が先 | SettingsView・SkyAlbumSettingsEntry・ProfileView（プロフィールにも入口・2026-12-18の画面の直し）・SkyAlbumIntroView・SkyAlbumCopy | 1 |
 | 3.5, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12 | ON・OFF・操作を並べる・記録の消去・退会とログアウト | SkyAlbumCoordinator.setEnabled・SkyAlbumHomeView・SkyAlbumRecordStoring.eraseAll・既存の退会の処理（D5）。追加済み・除外の一覧の入口は、件数の画面に 1 枚以上のときだけ出す（SkyAlbumHomeViewModel.overviewContent・3.8 からのずれ＝案で利用者が承認した・タスク15.8）。再スキャンの操作（「もう一度ぜんぶ判定する」）は、判定の版が上がったときだけ、知らせと一緒に件数の画面に出す（SkyAlbumHomeViewModel.offersRescan・OverviewExtras・3.8 からのずれ＝2026-12-05 に利用者が決めた・タスク15.5） | 1・2 |
 | 4.1, 4.2, 4.3, 4.4 | 理由の後で求める・ほかの時機で求めない | SkyAlbumPermissionView・SkyLibraryPermissionProviding・許可の門 | 1 |
 | 4.5, 4.6, 4.7, 4.8, 4.9, 4.10, 4.11 | 状態ごとの表示・復帰で確かめ直す | 許可の状態の表・SkyAlbumHomeViewModel・SkyAlbumCoordinator.handleBecameActive | 1 |
@@ -864,6 +864,7 @@ enum SkyAlbumCopy {
 | `ViewModels/SettingsViewModel.swift:263-266`・`:305-308`（と、口の宣言・初期化の引数） | 1 | 退会で本機能の記録を消し、OFFに戻す（D5・3.12）。呼ぶのは差し替えのできる口で、既定は本番の係の`eraseRecords`（既存の退会のテストが本物の記録を消さないため。案で利用者が承認した・タスク14.6） |
 | `Services/WhatsNewContent.swift` | 1 | 新機能の案内（`docs/pre-release-checklist.md`の§4） |
 | `Views/OnboardingView.swift` | 1 | 新規の利用者への案内が要るかを判断し、要るときだけ足す（同§4） |
+| `Views/ProfileView.swift` | 1 | 自分のプロフィールの導線の並び（「空カレンダーを見る」の下）に、本機能の入口を足す。見た目はほかの導線と同じで、文言と印は`SkyAlbumCopy`から読む。設定の区画の入口も残す（入口は2つ）。案内の文（オンボーディング・What's New）の最後の行は「プロフィールから」にした（2026-12-18の画面の直し・入口の置き場と案内の文は利用者が選んだ） |
 
 ### 回帰の対象（変えないが確かめる）
 
