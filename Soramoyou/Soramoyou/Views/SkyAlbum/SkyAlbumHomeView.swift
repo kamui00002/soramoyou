@@ -27,6 +27,8 @@
 //    付ける（途中で許可が下がると、表示が許可の画面へ替わる）。消去の窓と同じ ZStack に 2 つ重ねず、switch を包む content に付ける
 //    （同じ部品に窓を 2 つ付けると片方しか出ない OS があるため・Claudeが決めた）
 //  - 開いたら ViewModel の open を呼ぶ（係の refreshOnOpen は ViewModel が 1 回だけ呼ぶ）
+//  - この画面を出したまま、アプリが裏（background）から戻ったら、ViewModel の refreshAfterReturn を呼ぶ（2026-12-18 の画面の直し⑥・
+//    利用者が選んだ）。確認の画面・一覧の画面へ進んでいる間と、裏へ回らずに戻ったとき（コントロールセンターなど）は呼ばない
 //  - ViewModel は @StateObject の autoclosure で作る。この画面の init は係に触らない
 //    （NavigationLink は行き先の画面の init を設定画面の描画のたびに呼ぶので、設定を開いただけで本番の係を作らないため）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
@@ -40,6 +42,12 @@ struct SkyAlbumHomeView: View {
 
     /// 画面の状態（本番の係で作る。作るのはこの画面が出たとき）
     @StateObject private var viewModel = SkyAlbumHomeViewModel()
+    /// アプリが前にいるか・裏にいるか（裏から戻ったときに比べ直す・2026-12-18 の画面の直し⑥）
+    @Environment(\.scenePhase) private var scenePhase
+    /// この画面が見えているか（確認の画面・一覧の画面へ進んでいる間は、戻っても比べ直さない）
+    @State private var isShown = false
+    /// 最後に裏へ回ったか（コントロールセンターを引いた・通知を見ただけの「前→一時→前」では比べ直さない）
+    @State private var wentToBackground = false
 
     // MARK: - Body
 
@@ -83,8 +91,29 @@ struct SkyAlbumHomeView: View {
         .navigationTitle(SkyAlbumCopy.text(.featureName))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            isShown = true
             // 開いたときの読み（係の refreshOnOpen は ViewModel が 1 回だけ呼ぶ。待たない）
             viewModel.open()
+        }
+        .onDisappear {
+            isShown = false
+        }
+        .onChange(of: scenePhase) { phase in
+            // この画面を出したまま、アプリが裏から戻ったら、開いたときと同じ比較をもう 1 回する（写真アプリでアルバムを消して
+            // 戻ったときに、開き直さずに「見つかりません」を出すため・2026-12-18 の画面の直し⑥・利用者が選んだ）。待たない
+            switch phase {
+            case .background:
+                wentToBackground = true
+            case .active:
+                if wentToBackground, isShown {
+                    viewModel.refreshAfterReturn()
+                }
+                wentToBackground = false
+            case .inactive:
+                break
+            @unknown default:
+                break
+            }
         }
     }
 

@@ -21,13 +21,22 @@
 //    （R3 は緑）／オンにした後の見比べを待たず、件数の状態が流れるたびに下ろす → R3 と R4 が赤。壊した形はどこにも残していない
 //  - 限り：添え物の読みの答えが nil のとき（件数の画面のときは、係は返さない見込み）は、場面を置いていない（検証済みとは言わない）。
 //    画面がボタンの代わりに回る印を出すことと、戻ったときに先頭へ送ることは、このテストでは流れない（シミュレーターで見る）
+//  - R5〜R7（2026-12-18 の画面の直し⑥・利用者が「画面を出したまま戻ったら見比べる」を選んだ）：最初の画面を出したまま、アプリが裏から
+//    戻ったとき（refreshAfterReturn）に、開いたときと同じ比較をもう 1 回する
+//    - R5 写真アプリでアルバムを消して戻ると、開き直さずにアルバムが消えた画面になる
+//    - R6 戻ったときの比較の間は、件数の画面のボタンを出さない（比べた結果で行やボタンが変わりうるため・R1〜R4 と同じ決まり）
+//    - R7 開いたときの読みが終わる前は、比べ直さない（その読みがもう比べている）
+//    - 止め方：開いたときの比較がアルバムを読むのが 1 回目、戻ったときの比較が 2 回目（台本の「アルバムを読んだ回数」と同じ数え方）
+//    - 陽性対照：書いた後、何もしない形で R5・R6 が赤、開いた読みの前でも比べ・比べる間の印を立てない形で R6・R7 が赤になるのを
+//      手で確かめてから戻した（壊した形は残していない）
+//    - 限り：画面が「裏から戻った」と「この画面が見えている」を見分けること（scenePhase・onAppear）は、このテストでは流れない
 //
 
 import Foundation
 @testable import Soramoyou
 import XCTest
 
-/// 件数の画面のボタンを出してよいかのテスト（R1〜R4）
+/// 件数の画面のボタンを出してよいか（R1〜R4）と、画面を出したまま戻ったときの比較（R5〜R7）のテスト
 @MainActor
 final class SkyAlbumHomeActionsReadyTests: XCTestCase {
     private typealias Script = SkyAlbumCoordinatorScript
@@ -57,7 +66,7 @@ final class SkyAlbumHomeActionsReadyTests: XCTestCase {
         await hold.reached.wait(upTo: Script.waitSeconds)
 
         var problems: [String] = []
-        if !hold.reached.hasFired || !Self.isOverview(model.display) {
+        if !hold.arrived || !Self.isOverview(model.display) {
             problems.append("R1 前提：件数の画面で添え物の読みを止められていない")
         }
         if model.actionsReady {
@@ -99,7 +108,7 @@ final class SkyAlbumHomeActionsReadyTests: XCTestCase {
         }
         await ScanScript.wait(model.rescan(), upTo: Script.streamTimeoutSeconds)
         await hold.reached.wait(upTo: Script.waitSeconds)
-        if !hold.reached.hasFired || !Self.isOverview(model.display) {
+        if !hold.arrived || !Self.isOverview(model.display) {
             problems.append("R2 前提：再スキャンの後の件数の画面で、添え物の読みを止められていない")
         }
         if model.actionsReady {
@@ -171,7 +180,7 @@ final class SkyAlbumHomeActionsReadyTests: XCTestCase {
         await hold.reached.wait(upTo: Script.waitSeconds)
         // 見比べを止めている間に、添え物の読みが終わるまで待つ（終わっていないと、見比べを待つ決まりの確かめにならない）
         await waitForDetails(model, upTo: Script.waitSeconds)
-        if !hold.reached.hasFired || !Self.isOverview(model.display) || model.overviewExtras.storageBytes == nil {
+        if !hold.arrived || !Self.isOverview(model.display) || model.overviewExtras.storageBytes == nil {
             problems.append("R4 前提：件数の画面で、添え物を読み終え、見比べを止めた形になっていない")
         }
         if model.actionsReady {
@@ -185,6 +194,105 @@ final class SkyAlbumHomeActionsReadyTests: XCTestCase {
         }
         if !model.actionsReady {
             problems.append("R4 見比べの後：ボタンを出していない")
+        }
+        rig.library.setCallHook(nil)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// R5：写真アプリでアルバムを消して戻ると、開き直さずにアルバムが消えた画面になる
+    func testReturnFindsDeletedAlbum() async {
+        let rig = makeRig(storeState: OpenScript.onState, records: [OpenScript.added(1)], albumTitle: HomeScript.renamedTitle)
+        let model = makeModel(rig)
+        await ScanScript.wait(model.open(), upTo: Script.streamTimeoutSeconds)
+        await waitForDetails(model)
+
+        var problems: [String] = []
+        if !Self.isOverview(model.display) {
+            problems.append("R5 前提：件数の画面から始まっていない")
+        }
+        // 写真アプリでアルバム（a01）を消した形
+        rig.library.deleteAlbum(SkyFixture.album(1))
+        if let comparing = model.refreshAfterReturn() {
+            await ScanScript.wait(comparing, upTo: Script.streamTimeoutSeconds)
+        }
+        if model.display != .albumMissing {
+            problems.append("R5 戻った後：アルバムが消えた画面になっていない")
+        }
+        XCTAssertEqual(problems, [])
+    }
+
+    /// R6：戻ったときの比較の間は、件数の画面のボタンを出さない
+    func testHiddenWhileComparingAfterReturn() async {
+        let rig = makeRig(storeState: OpenScript.onState, records: [OpenScript.added(1)], albumTitle: HomeScript.renamedTitle)
+        // 1 回目のアルバムの読みは開いたときの比較、2 回目が戻ったときの比較
+        let hold = Hold()
+        rig.library.setCallHook { call in
+            guard case .album = call, hold.count() == 2 else {
+                return
+            }
+            await hold.stop()
+        }
+        let model = makeModel(rig)
+        await ScanScript.wait(model.open(), upTo: Script.streamTimeoutSeconds)
+        await waitForDetails(model)
+
+        var problems: [String] = []
+        if !model.actionsReady {
+            problems.append("R6 開いて読み終えた後：ボタンを出していない")
+        }
+        let comparing = model.refreshAfterReturn()
+        await hold.reached.wait(upTo: Script.waitSeconds)
+        if !hold.arrived || !Self.isOverview(model.display) {
+            problems.append("R6 前提：件数の画面で、戻ったときの比較を止められていない")
+        }
+        if model.actionsReady {
+            problems.append("R6 比較の途中：ボタンを出している")
+        }
+        hold.release.fire()
+        if let comparing {
+            await ScanScript.wait(comparing, upTo: Script.streamTimeoutSeconds)
+        }
+        if !model.actionsReady {
+            problems.append("R6 比較の後：ボタンを出していない")
+        }
+        rig.library.setCallHook(nil)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// R7：開いたときの読みが終わる前は、比べ直さない
+    func testNoCompareBeforeOpenFinishes() async {
+        let rig = makeRig(storeState: OpenScript.onState, records: [OpenScript.added(1)], albumTitle: HomeScript.renamedTitle)
+        // 開いたときの比較を、アルバムを読む所（1 回目）で止める
+        let hold = Hold()
+        rig.library.setCallHook { call in
+            guard case .album = call, hold.count() == 1 else {
+                return
+            }
+            await hold.stop()
+        }
+        let model = makeModel(rig)
+        let opening = model.open()
+        await hold.reached.wait(upTo: Script.waitSeconds)
+
+        var problems: [String] = []
+        if !hold.arrived {
+            problems.append("R7 前提：開いたときの比較を止められていない")
+        }
+        let comparing = model.refreshAfterReturn()
+        if comparing != nil {
+            problems.append("R7 読みの途中：比べ直しを並べた")
+        }
+        hold.release.fire()
+        await ScanScript.wait(opening, upTo: Script.streamTimeoutSeconds)
+        if let comparing {
+            await ScanScript.wait(comparing, upTo: Script.streamTimeoutSeconds)
+        }
+        let albumReads = rig.library.calls.filter { call in
+            if case .album = call { return true }
+            return false
+        }.count
+        if albumReads != 1 {
+            problems.append("R7 読み終えた後：アルバムを読んだ回数が 1 でない")
         }
         rig.library.setCallHook(nil)
         XCTAssertEqual(problems, [])
@@ -270,13 +378,22 @@ final class SkyAlbumHomeActionsReadyTests: XCTestCase {
 }
 
 /// 門のある口の呼び出しを数え、決めた回で止める（止めた所に届いたら reached が鳴り、release が鳴るまで返さない）
+///
+/// 合図の wait(upTo:) は、時間切れになると自分で鳴る（SkyAlbumCoordinatorSignal の上限の安全網）。そのため、届いたかは reached の
+/// hasFired でなく arrived で見る（hasFired だと、届かずに時間切れになっても真になり、前提の確かめが空になる）
 private final class Hold: @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
-    /// 止めた所に届いた
+    private var didArrive = false
+    /// 止めた所に届いた（待つための合図。時間切れでも鳴る）
     let reached = SkyAlbumCoordinatorSignal()
     /// 止めた呼び出しを放す
     let release = SkyAlbumCoordinatorSignal()
+
+    /// 止めた所に本当に届いたか（時間切れでは立たない）
+    var arrived: Bool {
+        lock.withLock { didArrive }
+    }
 
     /// 数えた呼び出しの番号（1 から）を返す
     func count() -> Int {
@@ -286,8 +403,9 @@ private final class Hold: @unchecked Sendable {
         }
     }
 
-    /// 届いたことを知らせ、放すまで待つ（上限つき。放し忘れても止まらない）
+    /// 届いたことを覚えて知らせ、放すまで待つ（上限つき。放し忘れても止まらない）
     func stop() async {
+        lock.withLock { didArrive = true }
         reached.fire()
         await release.wait(upTo: SkyAlbumCoordinatorScript.streamTimeoutSeconds)
     }

@@ -60,7 +60,8 @@
 //      許可を求め直して件数の画面に戻ったときは、開き直すまで名前の行が出ない
 //  - 件数の画面のボタンを出してよいか（actionsReady・2026-12-18 の画面の直し・利用者が「ボタンだけ後から出す」を選んだ）：添え物と
 //    オンに戻した後の今の名前は件数の画面が出た後に届き、行が足されてボタンが下へずれる（2026-12-16 の実機で押し間違えた）。
-//    添え物の読みを始めたら下ろし、返ったら（答えが nil でも）立てる。オンにした後の比較の間も下ろしたまま。件数から件数への流れでは
+//    添え物の読みを始めたら下ろし、返ったら（答えが nil でも）立てる。オンにした後の比較・画面を出したまま戻ったときの比較（⑥）の
+//    間も下ろしたまま。件数から件数への流れでは
 //    読まないので下ろさない。画面は下りている間、ボタンの場所に回る印を出す（件数の行は待たずに出す＝問3 は変えない）
 //  - 最後の回（係の lastScan）は、次の回を始めたとき・オフ・記録の消去で消え、記録には残らない（アプリを閉じると消える）。
 //    画面を開き直しても、消えるまでは出る。初回の途中で止めた後にアプリを開き直すと、初回の前の画面（案内と「写真をスキャン」）に
@@ -86,7 +87,9 @@
 //    設定アプリから戻ったときに表示を今に合わせるのは、タスク16.2 の復帰の処理（2026-12-05 の問2 で利用者が決めた）
 //  - 係がもう off 以外を持っていれば、読みの終わりを待たずに出す（問3。開いたときの読みは走っているスキャンの後ろに並び、
 //    スキャンは温度の一時停止で終わりが無いこともあるので、待って表示を止めない＝タスク14.3・14.4 の申し送り）
-//  - 開いたときは係の refreshOnOpen を 1 回だけ呼ぶ（タスク14.4 の申し送り。この ViewModel が生きている間に 1 回）
+//  - 開いたときは係の refreshOnOpen を 1 回だけ呼ぶ（タスク14.4 の申し送り。この ViewModel が生きている間に 1 回）。
+//    ただし、画面を出したままアプリが裏から戻ったときは、もう 1 回呼ぶ（refreshAfterReturn・2026-12-18 の画面の直し⑥・利用者が選んだ。
+//    写真アプリでアルバムを消して戻ったときに、開き直さずに気づくため。開いたときの読みが終わる前は呼ばない）
 //  - 表示（display）と名前（albumName）は、計算で出さず @Published の持ち物にし、係の $state・$albumTitle の購読で書き直す。
 //    計算プロパティにすると、係が変わっても画面に知らせが届かず描き直されない（テストは計算を読むので緑のまま）ため
 //  - 名前の文に渡す名前は、係の今の名前（写真アプリでの名前・要件8.13）があればそれ、無ければ設定の決まった名前
@@ -299,8 +302,9 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private(set) var detailsTask: Task<Void, Never>?
     /// 最後に始めた添え物の読みが返ったか（読みを始めたら下ろし、返ったら答えが nil でも立てる・2026-12-18 の画面の直し）
     private var detailsSettled = false
-    /// 走っている「オンにする」の数（オンにした後の見比べが終わるまで、件数の画面のボタンを出さない・2026-12-18 の画面の直し）
-    private var enablesInFlight = 0
+    /// 走っている比較の数（「オンにする」の後の比較と、画面を出したまま戻ったときの比較。終わるまで件数の画面のボタンを出さない・
+    /// 2026-12-18 の画面の直し②⑥）
+    private var comparesInFlight = 0
     /// 開いたときの読みが終わったか
     private var hasLoaded = false
     /// 押した後の印（スキャンを始める操作で立て、係の状態が次に流れてきたときに下ろす・タスク15.4）
@@ -449,9 +453,9 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 比較が終わるまで、件数の画面のボタンを出さない（比較で今の名前が届くと、名前の行が足されてボタンが下へずれるため・
     /// 2026-12-18 の画面の直し）。件数の画面にならなかったときも、返るときに数を戻して決め直す
     func enable() async {
-        enablesInFlight += 1
+        comparesInFlight += 1
         defer {
-            enablesInFlight -= 1
+            comparesInFlight -= 1
             redecideExtras()
         }
         await coordinator.setEnabled(true)
@@ -459,6 +463,28 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             return
         }
         await coordinator.refreshOnOpen().value
+    }
+
+    /// 最初の画面を出したまま、アプリが裏から戻った（画面が呼ぶ・2026-12-18 の画面の直し⑥・利用者が「画面を出したまま戻ったら
+    /// 見比べる」を選んだ）
+    ///
+    /// - 開いたときと同じ比較（係の refreshOnOpen）をもう 1 回並べる。写真アプリでアルバムを消して戻ったときに、開き直さずに
+    ///   アルバムが消えた画面を出すため（今までは、開き直すまで気づかなかった）。アプリ全体の復帰の処理（許可の確かめ直しだけ）は変えない
+    /// - 開いたときの読みが終わる前は呼ばない（その読みがもう比べている）
+    /// - 比べている間は、件数の画面のボタンを出さない（比べた結果で行やボタンが変わりうるため・オンにした後の比較と同じ決まり）
+    /// - Returns: 比較の終わりを待つ Task（画面は待たない。テストはこれで終わりを待つ）。比べなかったときは nil
+    @discardableResult
+    func refreshAfterReturn() -> Task<Void, Never>? {
+        guard hasLoaded else {
+            return nil
+        }
+        comparesInFlight += 1
+        redecideExtras()
+        let comparing = coordinator.refreshOnOpen()
+        return Task { [weak self] in
+            await comparing.value
+            self?.finishComparing()
+        }
     }
 
     /// 許可の理由の画面の「続ける」（要件4.2・タスク15.2）
@@ -1122,6 +1148,12 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         return false
     }
 
+    /// 戻ったときの比較が返った（数を戻して、件数の画面のボタンを出すかを決め直す・2026-12-18 の画面の直し⑥）
+    private func finishComparing() {
+        comparesInFlight -= 1
+        redecideExtras()
+    }
+
     /// 作り直しが返った（窓に出す失敗だけを持ち、印を下ろす・タスク15.8）
     /// - Parameter failure: 係の recreateAlbum の返り値
     private func finishRecreate(_ failure: SkyAlbumError?) {
@@ -1157,7 +1189,7 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             lowPower: coordinator.needsLowPowerNotice(before: .rescan),
             albumTitle: followedAlbumTitle
         )
-        // 件数の画面のボタンは、添え物の読みが返り、オンにした後の見比べも終わってから出す（2026-12-18 の画面の直し）
-        actionsReady = detailsSettled && enablesInFlight == 0
+        // 件数の画面のボタンは、添え物の読みが返り、オンにした後・戻ったときの比較も終わってから出す（2026-12-18 の画面の直し②⑥）
+        actionsReady = detailsSettled && comparesInFlight == 0
     }
 }
