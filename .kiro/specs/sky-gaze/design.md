@@ -54,6 +54,7 @@ graph TB
 | `Services/SkyGazeFeed.swift` | ランダムな位置から 1 巡する読み方 | 5 | 1 |
 | `ViewModels/SkyGazeViewModel.swift` | 並び・今の位置・状態・ブロック・撮った人 | 3, 5, 6, 11, 12 | 1 |
 | `Views/SkyGaze/SkyGazePager.swift` | 縦のページ送り（UIKit の包み） | 3, 13 | 2 |
+| `Views/SkyGaze/SkyGazeHorizontalPager.swift` | 中の横めくり（UIKit の包み。縦寄りの払いを中で断る） | 3 | 2 |
 | `Views/SkyGaze/SkyGazeSlideView.swift` | 1 枚の中身（写真・余白・横めくり） | 3, 4 | 2 |
 | `Views/SkyGaze/SkyGazeBackdrop.swift` | 余白の色を決める純関数 | 4 | 2 |
 | `Views/SkyGaze/SkyGazeView.swift` | 画面の全体。シート・全面の画面・案内 | 1, 7, 10 | 2〜4 |
@@ -139,11 +140,11 @@ enum SkyGazePhase { case loading, ready, empty, failed(Error) }
 守ること:
 
 1. ページの正体は `SkyGazePage`（ID）で持つ。番号で持たない（読み足し・ブロックで番号がずれるため）。
-2. 「止まった」は `didFinishAnimating` の `completed == true` だけで決め、そこで `currentPage` を 1 回だけ変える。曲・計測・読み足しは、すべてこの 1 か所から始める。
-3. `updateUIViewController` で、見ているページが同じなら `setViewControllers` を呼ばない。払っている途中は、並びの変更を終わるまで待たせる。
+2. 「止まった」は、`didFinishAnimating` の `completed == true` か、静まったときに見えているページを測った結果で決める。知らせる口は `onSettle` 1 つで、1 回の停止につき 1 回だけ呼び、そこで `currentPage` を変える。曲・計測・読み足しは、すべてこの 1 つの口から始める。速い連続の払いでは `didFinishAnimating` が来ないことがあり、静まった後も今のページの記録が見えているページより 1 枚手前のまま残ることを、12/17 にシミュレーターで測ったため。iOS 27 のシミュレーターで、合わせ直しが起きた 8 回とも `viewControllers` の先頭が見えているページより 1 枚古かった（なぜ古く残るか、UIKit の中の理由は未確認）。
+3. `updateUIViewController` で、見えているページも `UIPageViewController` の記録も同じなら `setViewControllers` を呼ばない。払っている途中は、並びの変更を終わるまで待たせる。
 4. 前後のページは `UIPageViewController` が覚えている。読み足しの前に「次は無い」と覚えられると進めなくなるので、並びが変わったら `dataSource` を入れ直す。
 5. 中身の `UIHostingController` に `LikeManager`・`FavoriteManager` を渡す。安全領域は中身の側で扱う。
-6. 中の横めくりは `TabView(.page)`。2 枚以上の投稿だけに使う。
+6. 中の横めくりは自前の `SkyGazeHorizontalPager`（`UIScrollView` のページ送りの包み）。2 枚以上の投稿だけに使う。`TabView(.page)` では縦から 30〜40 度の速い払いが縦にも横にも動かないことがあったため、中のスクロールが縦寄り（縦から 45 度未満）の払いを自分の pan の始まりで断り、外の縦のページ送りに渡す。12/17 にシミュレーターで測ると、30・40 度は `TabView(.page)` では縦に 1 回も進まず、自前の形では 18 回とも縦に進んだ（iPhone の指では未測定）。
 
 **PR 2 の最初に、見本の色の画面で 1〜4 と横めくりを確かめる。** iOS 16 のシミュレーターと実機で、速い連続の払い・斜めの払い・読み足しの直後の払いが 1 枚に止まらなければ、`UICollectionView` に替えてから先へ進む。
 

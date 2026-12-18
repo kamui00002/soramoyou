@@ -99,6 +99,10 @@ struct SoramoyouApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+            #if DEBUG
+                // ⭐️ 起動の引数 -SkyGazePreview のときだけ、ContentView の代わりに「空を仰ぐ」の見本を出す（sky-gaze 4.1）
+                .modifier(SkyGazePreviewSwitch())
+            #endif
                 .environmentObject(authViewModel)
                 .environmentObject(likeManager)
                 .environmentObject(favoriteManager)
@@ -187,3 +191,27 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
         }
     }
 }
+
+#if DEBUG
+
+    // MARK: - 「空を仰ぐ」の見本への切り替え ⭐️（DEBUG だけ）
+
+    /// 起動の引数 `-SkyGazePreview` があるときだけ、中身（ContentView）を「空を仰ぐ」の見本に差し替える
+    ///
+    /// sky-gaze の 4.1（めくりの形を見本の色の画面で決める）用。同じ引数を 5.4 で本物の画面へ差し替えて使い、8.7 で消す。
+    /// ContentView だけを差し替えるので、外側の environmentObject・文字サイズの計測・接続先の目印はそのまま効く。
+    /// 引数が無ければ中身をそのまま返すので、ふだんの Debug 実行の動きは変わらない。
+    private struct SkyGazePreviewSwitch: ViewModifier {
+        /// 見本を出す起動の引数
+        private static let argument = "-SkyGazePreview"
+
+        @ViewBuilder
+        func body(content: Content) -> some View {
+            if ProcessInfo.processInfo.arguments.contains(Self.argument) {
+                SkyGazePagerSampleView()
+            } else {
+                content
+            }
+        }
+    }
+#endif
