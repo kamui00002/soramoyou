@@ -30,6 +30,8 @@
 //    （NavigationLink は行き先の init を描画のたびに呼ぶので、件数の画面を描いただけで本番の係に触らないため。設定の区画と同じ形）
 //  - 「もう一度ぜんぶ判定する」も呼び手に返す（タスク15.5）。見た目は普通のボタンで、確認の窓は挟まない（「中断」で止められる・
 //    Claudeが決めた）。アルバムの今の名前と記録の大きさは、見出しを上、値を下の 2 段の行で出す（利用者が決めた）
+//  - 件数の画面では、後から届く行がそろうまで、ボタンの代わりに回る印を出す（呼び手が actionsPending を渡す）。確認の画面・一覧の画面
+//    から戻ったときは、離れている間に中身が変わっていれば先頭へ送る（どちらも 2026-12-18 の画面の直しで、利用者が選んだ）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
 //
 
@@ -62,39 +64,76 @@ struct SkyAlbumOverviewView: View {
     let onRecreate: () -> Void
     /// 全部の操作を押せなくするか（作り直しの間・タスク15.8。アルバムが消えた画面だけが渡す）
     var actionsDisabled = false
+    /// 操作のボタンの代わりに回る印を出すか（件数の画面で、後から届く行がそろうまで＝SkyAlbumHomeViewModel.actionsReady の逆。
+    /// 2026-12-18 の画面の直し。件数の画面だけが渡し、ほかの画面は既定の false）
+    var actionsPending = false
 
     /// 記録の消去の確定の確認を出しているか
     @State private var confirmingErase = false
+    /// 確認の画面・一覧の画面へ進んだときの中身（戻ったときに、離れている間に中身が変わったかを見る・2026-12-18 の画面の直し）
+    @State private var contentWhenLeft: SkyAlbumHomeViewModel.ScanContent?
+
+    /// 先頭の印（戻ったときに先頭へ送る的）
+    private static let topAnchor = "skyAlbumOverviewTop"
 
     // MARK: - Body
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-                // 題（スキャン中・終わった直後・中断・止まった直後だけ。ほかはナビの題が本機能の名前）
-                if let title = content.title {
-                    Text(SkyAlbumCopy.text(title))
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
-                        .foregroundColor(DesignTokens.Colors.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                    // 題（スキャン中・終わった直後・中断・止まった直後だけ。ほかはナビの題が本機能の名前）
+                    if let title = content.title {
+                        Text(SkyAlbumCopy.text(title))
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundColor(DesignTokens.Colors.textPrimary)
+                            .accessibilityAddTraits(.isHeader)
+                    }
 
-                // 行（中身の順に）
-                card {
-                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                        ForEach(content.lines, id: \.self) { line in
-                            lineView(line)
+                    // 行（中身の順に）
+                    card {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+                            ForEach(content.lines, id: \.self) { line in
+                                lineView(line)
+                            }
                         }
                     }
-                }
 
-                // 操作（中身の順に。作り直しの間は全部押せない＝タスク15.8）
-                ForEach(content.actions, id: \.self) { action in
-                    actionButton(action)
+                    if actionsPending {
+                        // 後から届く行（記録の大きさ・判定のしかたの知らせ・アルバムの今の名前）がそろうまで、ボタンを出さない。
+                        // 出しておくと、行が足されたときにボタンが下へずれ、押したつもりと別のボタンを押すため（2026-12-16 の実機・
+                        // 2026-12-18 に利用者が「ボタンだけ後から出す」を選んだ）。印に文は付けない（文言のキーを足さない）
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, DesignTokens.Spacing.md)
+                    } else {
+                        // 操作（中身の順に。作り直しの間は全部押せない＝タスク15.8）
+                        ForEach(content.actions, id: \.self) { action in
+                            actionButton(action)
+                        }
+                        .disabled(actionsDisabled)
+                    }
                 }
-                .disabled(actionsDisabled)
+                .padding()
+                // 先頭へ送るときの的（並べた全部を包む）
+                .id(Self.topAnchor)
             }
-            .padding()
+            .onAppear {
+                // 確認の画面・一覧の画面から戻ったとき、離れている間に中身（件数・結果の文・ボタン）が変わっていたら先頭へ送る。
+                // 下へ送ったまま確定すると、先頭の「〇枚の写真を…入れました」が見えず、確定のボタンがあった所に別のボタンが来るため。
+                // 何も変えずに戻ったときは、そのままの位置にする（2026-12-18 に利用者が選んだ）。初めて出たときは前の中身が無いので送らない
+                if let left = contentWhenLeft, left != content {
+                    // 戻りきってから送る（前例は Style2DPadView の初めの位置合わせ）
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(Self.topAnchor, anchor: .top)
+                    }
+                }
+                contentWhenLeft = nil
+            }
+            .onDisappear {
+                // 進んだ先から戻ったときに比べる中身（画面ごと消えるときは、覚えも一緒に消える）
+                contentWhenLeft = content
+            }
         }
     }
 

@@ -58,6 +58,10 @@
 //      （時機と捨てることは Claudeが決めた）
 //    - 限り：判定し直せなかった写真が残ると、開き直した後・新しい写真を判定した後・オフにしてオンに戻した後に、また知らせが出る。
 //      許可を求め直して件数の画面に戻ったときは、開き直すまで名前の行が出ない
+//  - 件数の画面のボタンを出してよいか（actionsReady・2026-12-18 の画面の直し・利用者が「ボタンだけ後から出す」を選んだ）：添え物と
+//    オンに戻した後の今の名前は件数の画面が出た後に届き、行が足されてボタンが下へずれる（2026-12-16 の実機で押し間違えた）。
+//    添え物の読みを始めたら下ろし、返ったら（答えが nil でも）立てる。オンにした後の比較の間も下ろしたまま。件数から件数への流れでは
+//    読まないので下ろさない。画面は下りている間、ボタンの場所に回る印を出す（件数の行は待たずに出す＝問3 は変えない）
 //  - 最後の回（係の lastScan）は、次の回を始めたとき・オフ・記録の消去で消え、記録には残らない（アプリを閉じると消える）。
 //    画面を開き直しても、消えるまでは出る。初回の途中で止めた後にアプリを開き直すと、初回の前の画面（案内と「写真をスキャン」）に
 //    戻る（係は初回スキャン済みの印で分けるので、初回の途中では件数の画面にならない・2026-12-05 夜の問1 で利用者が決めた）
@@ -273,6 +277,12 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 作り直しの間か（押してから係が返るまで。アルバムが消えた画面のボタンを押せなくする・タスク15.8）
     @Published private(set) var isRecreating = false
 
+    /// 件数の画面のボタンを出してよいか（2026-12-18 の画面の直し・利用者が「ボタンだけ後から出す」を選んだ）。
+    /// 添え物（記録の大きさ・判定のしかたが新しくなった知らせ）と、オンに戻した後のアルバムの今の名前は、件数の画面が出た後に届き、
+    /// 札の行が増えてボタンが下へずれる（押したつもりと別のボタンを押す元）。届くまで、画面はボタンの場所に回る印を出す
+    /// （件数の行は待たずに出す＝問3 は変えない）。決める口は redecideExtras の 1 つ
+    @Published private(set) var actionsReady = false
+
     /// 本機能の係
     private let coordinator: SkyAlbumCoordinator
     /// 設定の決まった名前（アルバムがまだ無いとき・係がまだ読んでいないときに使う）
@@ -287,6 +297,10 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private var details: SkyOverviewDetails?
     /// 最後に始めた添え物の読みの Task（画面は待たない。テストはこれで終わりを待つ・タスク15.5）
     private(set) var detailsTask: Task<Void, Never>?
+    /// 最後に始めた添え物の読みが返ったか（読みを始めたら下ろし、返ったら答えが nil でも立てる・2026-12-18 の画面の直し）
+    private var detailsSettled = false
+    /// 走っている「オンにする」の数（オンにした後の見比べが終わるまで、件数の画面のボタンを出さない・2026-12-18 の画面の直し）
+    private var enablesInFlight = 0
     /// 開いたときの読みが終わったか
     private var hasLoaded = false
     /// 押した後の印（スキャンを始める操作で立て、係の状態が次に流れてきたときに下ろす・タスク15.4）
@@ -431,7 +445,15 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 開いたときの比較はオフのまま済んでいるので、呼ばないとアルバムの今の名前が読まれない・案で利用者が承認した）。
     /// オフの間に写真アプリで外した写真は、このとき除外になる。件数の画面にならなかったとき（オンを保存できなかった・許可が足りない・
     /// 初回の前）は呼ばない。保存できなかったときに呼ぶと、比較が状態の行を読み直し、記録に書けない画面が説明の画面に戻るため
+    ///
+    /// 比較が終わるまで、件数の画面のボタンを出さない（比較で今の名前が届くと、名前の行が足されてボタンが下へずれるため・
+    /// 2026-12-18 の画面の直し）。件数の画面にならなかったときも、返るときに数を戻して決め直す
     func enable() async {
+        enablesInFlight += 1
+        defer {
+            enablesInFlight -= 1
+            redecideExtras()
+        }
         await coordinator.setEnabled(true)
         guard Self.isOverview(followedState) else {
             return
@@ -1069,6 +1091,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     ///
     /// 係は強く持ち、自分は弱く持つ（作り直しと同じ形。読みの間に画面を閉じたら、写す先が無いので写さない）
     private func readDetails() {
+        // 返るまで件数の画面のボタンを出さない（2026-12-18 の画面の直し。呼び手が続けて決め直す）
+        detailsSettled = false
         let coordinator = coordinator
         detailsTask = Task { [weak self] in
             let answer = await coordinator.overviewDetails()
@@ -1084,6 +1108,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             return
         }
         details = answer
+        // 答えが nil（係が読まなかった）でも、読みは終わった（立てないと、ボタンの代わりの印が回りっぱなしになる）
+        detailsSettled = true
         redecideExtras()
     }
 
@@ -1131,5 +1157,7 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             lowPower: coordinator.needsLowPowerNotice(before: .rescan),
             albumTitle: followedAlbumTitle
         )
+        // 件数の画面のボタンは、添え物の読みが返り、オンにした後の見比べも終わってから出す（2026-12-18 の画面の直し）
+        actionsReady = detailsSettled && enablesInFlight == 0
     }
 }

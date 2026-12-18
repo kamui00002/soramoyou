@@ -119,14 +119,16 @@ struct SkyAlbumHomeView: View {
         case let .readyToScan(ending, lowPower):
             overviewView(SkyAlbumHomeViewModel.readyContent(ending: ending, lowPower: lowPower))
         case let .overview(counts, ending):
-            // 確定の結果（タスク15.7）と、件数の画面に足すもの（タスク15.5）も渡す。結果の文は行の一番先頭に出る
+            // 確定の結果（タスク15.7）と、件数の画面に足すもの（タスク15.5）も渡す。結果の文は行の一番先頭に出る。
+            // 後から届く行がそろうまでは、ボタンの代わりに回る印を出す（2026-12-18 の画面の直し）
             overviewView(
                 SkyAlbumHomeViewModel.overviewContent(
                     counts,
                     ending: ending,
                     applied: viewModel.lastApplied,
                     extras: viewModel.overviewExtras
-                )
+                ),
+                actionsPending: !viewModel.actionsReady
             )
         case .starting:
             startingView
@@ -148,7 +150,12 @@ struct SkyAlbumHomeView: View {
     ///   - content: ViewModel の readyContent・overviewContent・scanningContent・storeUnavailableContent・albumMissingContent が
     ///     決めた中身
     ///   - actionsDisabled: 全部の操作を押せなくするか（作り直しの間・アルバムが消えた画面だけが渡す）
-    private func overviewView(_ content: SkyAlbumHomeViewModel.ScanContent, actionsDisabled: Bool = false) -> some View {
+    ///   - actionsPending: 操作のボタンの代わりに回る印を出すか（後から届く行がそろうまで・件数の画面だけが渡す・2026-12-18 の画面の直し）
+    private func overviewView(
+        _ content: SkyAlbumHomeViewModel.ScanContent,
+        actionsDisabled: Bool = false,
+        actionsPending: Bool = false
+    ) -> some View {
         SkyAlbumOverviewView(
             content: content,
             albumName: viewModel.albumName,
@@ -186,7 +193,8 @@ struct SkyAlbumHomeView: View {
                 // すぐ戻る。作れたら係の状態の購読で件数の画面に替わる（待たない・タスク15.8）
                 viewModel.recreateAlbum()
             },
-            actionsDisabled: actionsDisabled
+            actionsDisabled: actionsDisabled,
+            actionsPending: actionsPending
         )
     }
 
