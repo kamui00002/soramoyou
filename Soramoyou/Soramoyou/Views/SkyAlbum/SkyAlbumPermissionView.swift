@@ -82,7 +82,8 @@ struct SkyAlbumPermissionView: View {
         if isPrimary {
             button.buttonStyle(.borderedProminent)
         } else {
-            button.buttonStyle(.bordered)
+            // 小さいボタンは濃い字（空色の背景の上で読めるように。2026-12-18 の画面の直し）
+            button.skyAlbumSecondaryButton()
         }
     }
 

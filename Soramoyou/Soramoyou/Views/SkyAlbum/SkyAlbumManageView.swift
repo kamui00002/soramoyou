@@ -229,7 +229,8 @@ private struct SkyAlbumManageCell: View {
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.bordered)
+        // 小さいボタンは濃い字（空色の背景の上で読めるように。2026-12-18 の画面の直し）
+        .skyAlbumSecondaryButton()
         .controlSize(.small)
         .confirmationDialog(
             SkyAlbumCopy.text(.removeConfirmTitle, albumName: albumName),

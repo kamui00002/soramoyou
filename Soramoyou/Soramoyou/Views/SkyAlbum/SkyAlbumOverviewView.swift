@@ -193,7 +193,8 @@ struct SkyAlbumOverviewView: View {
             if Self.isPrimary(action) {
                 button.buttonStyle(.borderedProminent)
             } else {
-                button.buttonStyle(.bordered)
+                // 小さいボタンは濃い字（空色の背景の上で読めるように。2026-12-18 の画面の直し）
+                button.skyAlbumSecondaryButton()
             }
         }
     }
@@ -238,7 +239,8 @@ struct SkyAlbumOverviewView: View {
         NavigationLink(destination: SkyAlbumManageView(kind: kind)) {
             buttonLabel(action)
         }
-        .buttonStyle(.bordered)
+        // 小さいボタンと同じ濃い字（2026-12-18 の画面の直し）
+        .skyAlbumSecondaryButton()
     }
 
     /// ボタンの文
