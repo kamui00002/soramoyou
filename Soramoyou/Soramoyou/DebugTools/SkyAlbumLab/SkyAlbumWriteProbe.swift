@@ -1031,6 +1031,512 @@
         }
     }
 
+    // MARK: - 並びの手（要件 8.23 の門・タスク 17.11）
+
+    //  - 今の 7 つの手（SkyLabWriteStep.order）と、その型・口・記録は変えない（今の試験が手の順と口の数を
+    //    決め打ちしているため）。並びの手は、別の手の型・別の記録・別の流れとして置く
+    //  - 素材は 3 枚ちょうど。撮影日時の新しい順に 1・2・3 の番号を付け、結果には番号の並びだけを書く
+    //    （識別子・日時の値は書かない。日時はメモリの上で並べるのに使うだけ）
+    //  - 役は、期待の並びが撮影日時の新しい順とも古い順とも違うように決める（写真アプリの見た目が
+    //    日時で並んでいるのか、頼んだ並びのままなのかを見分けるため）:
+    //      作る → 1 を後ろに足す（[1]）→ 3 を後ろに足す（[1,3]）→ 2 を先頭に差し込む（[2,1,3]）
+    //      → 1 と 3 を外す（[2]）→ 3・1 の順で先頭に差し込む（前の 1・3 の逆。[3,1,2]）
+    //      → もうある 2（位置 0 に無い写真）を先頭に差し込む（落ちうるので最後）→ 片付け
+    //  - 設計の「2 枚を外して、2 枚まとめて先頭に差し込む」は、外す手と差し込む手に分ける
+    //    （1 つの操作＝1 回の performChanges。確認の表示と変更履歴を手ごとに分けるため）
+    //  - 作るアルバムの名前は今の手と分ける（落ちてアルバムが残っても、今の手を止めないため）
+
+    extension SkyLabWriteProbeConfiguration {
+        /// 並びの手の設定。素材のアルバムは今の手と同じ
+        static let orderProbe = SkyLabWriteProbeConfiguration(
+            materialAlbumTitle: SkyLabWriteProbeConfiguration.default.materialAlbumTitle,
+            probeAlbumTitle: "書き込みの試作・並びのアルバム",
+            maximumMaterialCount: 3
+        )
+    }
+
+    /// 並びの手。決まった順にしか進めない
+    enum SkyLabOrderStep: String, Codable, CaseIterable, Sendable {
+        /// 専用アルバムを作る
+        case create
+        /// 1 枚目を後ろに足す（素材 1・addAssets）
+        case appendFirst
+        /// 2 枚目を後ろに足す（素材 3・addAssets・末尾に付くか＝今の動きの確かめ）
+        case appendSecond
+        /// 3 枚目を先頭に差し込む（素材 2・insertAssets）
+        case insertThirdAtFront
+        /// 足した 2 枚を外す（素材 1 と 3）
+        case removeFirstTwo
+        /// 外した 2 枚を、前と逆の順（素材 3・1）でまとめて先頭に差し込む（並びが保たれるか）
+        case insertTwoAtFront
+        /// もうアルバムにあって位置 0 に無い 1 枚（素材 2）を先頭に差し込む（落ちうるので最後）
+        case insertExistingAtFront
+        /// 作ったアルバムを消す
+        case cleanup
+
+        /// 決まった順（設計の「段階0の試作」の並びの手）
+        static let order: [SkyLabOrderStep] = [
+            .create, .appendFirst, .appendSecond, .insertThirdAtFront,
+            .removeFirstTwo, .insertTwoAtFront, .insertExistingAtFront, .cleanup,
+        ]
+
+        /// 済んだ手の並びから次の手を決める。済んだ並びが決まった順の頭と違うときと、全部済んだときは nil
+        static func next(after done: [SkyLabOrderStep]) -> SkyLabOrderStep? {
+            guard done.count < order.count, Array(order.prefix(done.count)) == done else { return nil }
+            return order[done.count]
+        }
+
+        /// この手で扱う素材の番号（撮影日時の新しい順に 1・2・3）。差し込む手は、この並びのまま頼む
+        var targets: [Int] {
+            switch self {
+            case .create, .cleanup: []
+            case .appendFirst: [1]
+            case .appendSecond: [3]
+            case .insertThirdAtFront: [2]
+            case .removeFirstTwo: [1, 3]
+            case .insertTwoAtFront: [3, 1]
+            case .insertExistingAtFront: [2]
+            }
+        }
+    }
+
+    /// 並びの手だけの失敗。識別子もアルバムの名前も持たせない
+    enum SkyLabOrderError: Error, Equatable, Sendable {
+        /// 素材の撮影日時が無いか、同じ日時がある（新しい順の番号が決まらない）
+        case materialDatesNotDistinct
+        case stepOutOfOrder(expected: SkyLabOrderStep?)
+
+        /// 結果のファイルに書く短い文字列
+        var recordCode: String {
+            switch self {
+            case .materialDatesNotDistinct: "material-dates-not-distinct"
+            case let .stepOutOfOrder(expected): "order-step-out-of-order-\(expected?.rawValue ?? "none")"
+            }
+        }
+    }
+
+    /// 並びの手の 1 つの操作の記録（結果のファイルに書く）。番号は撮影日時の新しい順に 1・2・3、素材でない写真は 0
+    struct SkyLabOrderObservation: Codable, Equatable, Sendable {
+        let step: SkyLabOrderStep
+        let succeeded: Bool
+        /// 失敗したときの短い文字列（SkyLabOrderAnalysis.failureRecord）
+        let failure: String?
+        /// OS の確認の表示（開発者が画面で付ける）
+        var confirmation: SkyLabConfirmationMark
+        /// 操作（performChanges）の所要時間
+        let operationMilliseconds: Double
+        /// この手で頼んだ素材の番号（頼んだ並び）
+        let requested: [Int]
+        let albumBefore: SkyLabAlbumReading
+        let albumAfter: SkyLabAlbumReading
+        /// アルバムの中の並び（番号）。作る前と、アルバムが無いときは nil
+        let orderBefore: [Int]?
+        let orderAfter: [Int]?
+        /// 頼んだ並びが、後の並びの先頭・末尾にそのままあるか（頼んだ素材が無い手と、並びが無いときは nil）
+        let requestedAtHead: Bool?
+        let requestedAtTail: Bool?
+        /// 素材のうち、編集日時が変わった数・前か後を読めなかった数
+        let modificationDateChanged: Int
+        let assetStateUnreadable: Int
+        /// 直前の印と直後の印が同じか（Data の一致・isEqual の一致。比べられなければ nil）
+        let beforeAndAfterTokensEqualByData: Bool
+        let beforeAndAfterTokensEqualByObject: Bool?
+        /// 操作の直後に読んだ変更履歴
+        let historyRightAfter: SkyLabHistoryObservation
+        /// 時間を置いて読み直した変更履歴（読み直したときだけ）
+        var historyLater: SkyLabHistoryObservation?
+    }
+
+    /// 並びの手の 1 回分の結果（結果のファイルに書く・識別子・名前・日時の値を持たない）
+    struct SkyLabOrderProbeResult: Codable, Equatable, Sendable {
+        let device: SkyLabPoCDeviceInfo
+        /// 試作を始めた日時（撮影日時ではない）
+        let startedAt: Date
+        var materialCount: Int?
+        var totalsAtStart: SkyLabLibraryTotals?
+        var totalsAfterCleanup: SkyLabLibraryTotals?
+        /// 押して、まだ記録が返っていない手（アプリが落ちたときに、押したのか押していないのかを分けるため）
+        var inProgress: SkyLabOrderStep?
+        var observations: [SkyLabOrderObservation]
+        var notes: [String]
+    }
+
+    // MARK: 並びの手の集計（入出力を持たない・テストする）
+
+    enum SkyLabOrderAnalysis {
+        /// 並びの手が使う素材の枚数（ちょうど）
+        static let requiredMaterialCount = 3
+
+        /// 始めてよいかを決める。素材は 3 枚ちょうど、同じ名前のアルバムは 0 個
+        static func preflight(materialCount: Int, existingProbeAlbums: Int) -> SkyLabWriteError? {
+            // 同じ名前のアルバムと、0 枚・多すぎは、今の手と同じ決まりで先に止める
+            if let problem = SkyLabWriteAnalysis.preflight(
+                materialCount: materialCount,
+                existingProbeAlbums: existingProbeAlbums,
+                maximumMaterialCount: requiredMaterialCount
+            ) {
+                return problem
+            }
+            // 役（1・2・3 の番号）が 3 枚を前提にしているので、1 枚・2 枚も止める
+            if materialCount != requiredMaterialCount { return .materialCountOutOfRange(count: materialCount) }
+            return nil
+        }
+
+        /// 撮影日時の新しい順に並べる。日時が無い写真か、同じ日時があれば nil（番号が決まらない）
+        static func newestFirst(_ materials: [SkyPhotoID], creationDates: [SkyPhotoID: Date]) -> [SkyPhotoID]? {
+            // 1 枚でも撮影日時が無ければ、その写真の番号が決まらない
+            let dated = materials.compactMap { id in creationDates[id].map { (id: id, date: $0) } }
+            guard dated.count == materials.count else { return nil }
+            // 同じ日時があると、どちらを先にするかが決まらない（写真アプリの見た目でも見分けられない）
+            guard Set(dated.map(\.date)).count == dated.count else { return nil }
+            return dated.sorted { $0.date > $1.date }.map(\.id)
+        }
+
+        /// アルバムの中身を番号の並びにする（ranked の 0 番目が 1。素材でない写真は 0）
+        static func numbers(members: [SkyPhotoID], ranked: [SkyPhotoID]) -> [Int] {
+            // アルバムの中の位置ではなく、撮影日時の順位を番号にする（重なっていれば同じ番号が 2 回出る）
+            members.map { member in ranked.firstIndex(of: member).map { $0 + 1 } ?? 0 }
+        }
+
+        /// 頼んだ並びが、並びの先頭・末尾にそのままあるか（頼んだ素材が無いか、並びが無ければ nil）
+        static func placement(requested: [Int], in order: [Int]?) -> (head: Bool?, tail: Bool?) {
+            guard !requested.isEmpty, let order else { return (nil, nil) }
+            // 同じ写真が入っているかでなく、頼んだ順のまま並んでいるかを見る
+            return (
+                Array(order.prefix(requested.count)) == requested,
+                Array(order.suffix(requested.count)) == requested
+            )
+        }
+
+        /// 失敗を結果のファイルに書く短い文字列にする
+        static func failureRecord(_ error: Error) -> String {
+            if let orderError = error as? SkyLabOrderError { return orderError.recordCode }
+            return SkyLabWriteAnalysis.failureRecord(error)
+        }
+    }
+
+    // MARK: 並びの手の口
+
+    /// 並びの手が足す口（撮影日時を読む・先頭に差し込む）。今の口（SkyLabWriteBackend）には足さない
+    protocol SkyLabOrderOperations: Sendable {
+        /// 写真を取り直して撮影日時を読む（日時が無い写真・見つからない写真は含めない）。日時はメモリの上だけ
+        func creationDates(for ids: [SkyPhotoID]) async throws -> [SkyPhotoID: Date]
+        /// 1 回の performChanges で、写真をアルバムの先頭（位置 0..<n）に、渡した並びのまま差し込む（写真は消さない）
+        func insertAtFront(_ ids: [SkyPhotoID], of album: SkyLabAlbumID) async throws
+    }
+
+    /// 並びの手の口の許可の門。呼ばれるたびに許可を読み、authorized 以外なら backend を呼ばずに止める（覚えておかない）
+    struct SkyLabGatedOrderOperations: SkyLabOrderOperations {
+        private let authorization: @Sendable () -> SkyLibraryAuthorization
+        private let backend: SkyLabOrderOperations
+
+        init(authorization: @escaping @Sendable () -> SkyLibraryAuthorization, backend: SkyLabOrderOperations) {
+            self.authorization = authorization
+            self.backend = backend
+        }
+
+        /// 本物の組み立て。許可は OS の画面を出さずに読むだけ
+        static func live() -> SkyLabGatedOrderOperations {
+            SkyLabGatedOrderOperations(
+                authorization: { SkyLibraryAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite)) },
+                backend: PhotoKitWriteLabBackend()
+            )
+        }
+
+        /// 今の許可を 1 回だけ読み、全写真の許可でなければ止める（SkyLabGatedWriteBackend と同じ決まり）
+        private func requireFullAccess() throws {
+            let state = authorization()
+            guard state == .authorized else { throw SkyLabWriteError.permissionInsufficient(state) }
+        }
+
+        func creationDates(for ids: [SkyPhotoID]) async throws -> [SkyPhotoID: Date] {
+            try requireFullAccess()
+            return try await backend.creationDates(for: ids)
+        }
+
+        func insertAtFront(_ ids: [SkyPhotoID], of album: SkyLabAlbumID) async throws {
+            try requireFullAccess()
+            try await backend.insertAtFront(ids, of: album)
+        }
+    }
+
+    // MARK: 並びの手の流れ
+
+    /// 並びの手の 1 回分。決まった順にしか進めず、消してよいのはこの回に作ったアルバムだけ
+    actor SkyLabOrderProbeSession {
+        /// 操作の前か後の様子（メモリの上だけ）
+        private struct Snapshot {
+            let token: SkyLabHistoryToken
+            let states: [SkyPhotoID: SkyLabAssetState]
+            let album: SkyLabAlbumReading
+            let order: [Int]?
+        }
+
+        /// 最後の手の印（時間を置いた読み直しに使う）
+        private struct LastStep {
+            let before: SkyLabHistoryToken
+            let after: SkyLabHistoryToken
+            let endedAt: Date
+        }
+
+        private let backend: SkyLabWriteBackend
+        private let orderOperations: SkyLabOrderOperations
+        private let configuration: SkyLabWriteProbeConfiguration
+        private let now: @Sendable () -> Date
+
+        /// 撮影日時の新しい順に並べた素材（0 番目が番号 1）
+        private var ranked: [SkyPhotoID] = []
+        private var prepared = false
+        /// この回に作ったアルバム（消してよいのはこれだけ・メモリの上だけ）
+        private var createdAlbum: SkyLabAlbumID?
+        private(set) var done: [SkyLabOrderStep] = []
+        private var lastStep: LastStep?
+
+        init(
+            backend: SkyLabWriteBackend,
+            orderOperations: SkyLabOrderOperations,
+            configuration: SkyLabWriteProbeConfiguration,
+            now: @escaping @Sendable () -> Date
+        ) {
+            self.backend = backend
+            self.orderOperations = orderOperations
+            self.configuration = configuration
+            self.now = now
+        }
+
+        /// 本物の組み立て（どちらの口も許可の門つき）
+        static func live(configuration: SkyLabWriteProbeConfiguration = .orderProbe) -> SkyLabOrderProbeSession {
+            SkyLabOrderProbeSession(
+                backend: SkyLabGatedWriteBackend.live(),
+                orderOperations: SkyLabGatedOrderOperations.live(),
+                configuration: configuration,
+                now: { Date() }
+            )
+        }
+
+        var nextStep: SkyLabOrderStep? {
+            prepared ? SkyLabOrderStep.next(after: done) : nil
+        }
+
+        /// 素材を読み、3 枚ちょうどで同じ名前のアルバムが無いことを確かめ、撮影日時の新しい順に番号を付ける。1 回だけ
+        func prepare() async throws -> SkyLabWritePreparation {
+            guard !prepared else { throw SkyLabOrderError.stepOutOfOrder(expected: nextStep) }
+            let ids = try await backend.materialIDs(inAlbumTitled: configuration.materialAlbumTitle)
+            let existing = try await backend.albumCount(titled: configuration.probeAlbumTitle)
+            if let problem = SkyLabOrderAnalysis.preflight(materialCount: ids.count, existingProbeAlbums: existing) {
+                throw problem
+            }
+            let dates = try await orderOperations.creationDates(for: ids)
+            guard let newestFirst = SkyLabOrderAnalysis.newestFirst(ids, creationDates: dates) else {
+                throw SkyLabOrderError.materialDatesNotDistinct
+            }
+            let totals = try await backend.libraryTotals()
+            ranked = newestFirst
+            prepared = true
+            return SkyLabWritePreparation(materialCount: ids.count, totalsAtStart: totals)
+        }
+
+        /// 手を 1 つ進める。操作が失敗しても記録は返し、その手は済んだことにしない（やり直せる）。
+        /// 前後の様子を読めないとき（許可が途中で変わったなど）は throw する
+        func perform(_ step: SkyLabOrderStep) async throws -> SkyLabOrderObservation {
+            guard prepared else { throw SkyLabWriteError.notPrepared }
+            guard step == nextStep else { throw SkyLabOrderError.stepOutOfOrder(expected: nextStep) }
+
+            // 印は操作にいちばん近い所で取る（前は最後に、後は最初に）
+            let before = try await snapshot(tokenFirst: false)
+            let started = now()
+            var failure: String?
+            do {
+                try await operate(step)
+            } catch {
+                failure = SkyLabOrderAnalysis.failureRecord(error)
+            }
+            let ended = now()
+            let after = try await snapshot(tokenFirst: true)
+            if failure == nil { done.append(step) }
+
+            let history = try await readHistory(before: before.token, after: after.token, endedAt: ended)
+            lastStep = LastStep(before: before.token, after: after.token, endedAt: ended)
+            let changes = SkyLabWriteAnalysis.stateChanges(materials: ranked, before: before.states, after: after.states)
+            let equalByObject = try await backend.tokensEqualAsObjects(before.token, after.token)
+            let placement = SkyLabOrderAnalysis.placement(requested: step.targets, in: after.order)
+            return SkyLabOrderObservation(
+                step: step,
+                succeeded: failure == nil,
+                failure: failure,
+                confirmation: .notRecorded,
+                operationMilliseconds: ended.timeIntervalSince(started) * 1000,
+                requested: step.targets,
+                albumBefore: before.album,
+                albumAfter: after.album,
+                orderBefore: before.order,
+                orderAfter: after.order,
+                requestedAtHead: placement.head,
+                requestedAtTail: placement.tail,
+                modificationDateChanged: changes.modificationDateChanged,
+                assetStateUnreadable: changes.unreadable,
+                beforeAndAfterTokensEqualByData: before.token == after.token,
+                beforeAndAfterTokensEqualByObject: equalByObject,
+                historyRightAfter: history,
+                historyLater: nil
+            )
+        }
+
+        /// 最後の手の変更履歴を、同じ直前の印から読み直す
+        func rereadLastHistory() async throws -> SkyLabHistoryObservation {
+            guard let last = lastStep else { throw SkyLabOrderError.stepOutOfOrder(expected: nextStep) }
+            return try await readHistory(before: last.before, after: last.after, endedAt: last.endedAt)
+        }
+
+        /// ライブラリ全体の数（片付けの後に読む）
+        func totals() async throws -> SkyLabLibraryTotals {
+            try await backend.libraryTotals()
+        }
+
+        // MARK: 中身
+
+        /// 番号（1 始まり）を素材に戻す
+        private func materials(_ numbers: [Int]) -> [SkyPhotoID] {
+            numbers.map { ranked[$0 - 1] }
+        }
+
+        private func requireAlbum() throws -> SkyLabAlbumID {
+            guard let createdAlbum else { throw SkyLabWriteError.albumMissing }
+            return createdAlbum
+        }
+
+        private func operate(_ step: SkyLabOrderStep) async throws {
+            switch step {
+            case .create:
+                guard createdAlbum == nil else { throw SkyLabOrderError.stepOutOfOrder(expected: nextStep) }
+                // 準備の後に同じ名前のアルバムが作られていないかを、作る直前にもう一度見る
+                let existing = try await backend.albumCount(titled: configuration.probeAlbumTitle)
+                if existing > 0 { throw SkyLabWriteError.probeAlbumAlreadyExists(count: existing) }
+                createdAlbum = try await backend.createAlbum(titled: configuration.probeAlbumTitle)
+            case .appendFirst, .appendSecond:
+                try await backend.add(materials(step.targets), to: requireAlbum())
+            case .removeFirstTwo:
+                try await backend.remove(materials(step.targets), from: requireAlbum())
+            case .insertThirdAtFront, .insertTwoAtFront, .insertExistingAtFront:
+                // 頼んだ並び（step.targets の順）のまま、アルバムの先頭に差し込む
+                try await orderOperations.insertAtFront(materials(step.targets), of: requireAlbum())
+            case .cleanup:
+                // 消すのは、この回に作ったアルバムだけ（名前では探さない）
+                try await backend.deleteAlbum(requireAlbum())
+            }
+        }
+
+        private func snapshot(tokenFirst: Bool) async throws -> Snapshot {
+            var token: SkyLabHistoryToken?
+            if tokenFirst { token = try await backend.currentToken() }
+            let states = try await backend.assetStates(for: ranked)
+            var album: SkyLabAlbumReading = .notApplicable
+            var order: [Int]?
+            if let created = createdAlbum {
+                if let members = try await backend.albumMembers(created) {
+                    album = .present(SkyLabWriteAnalysis.albumCounts(members: members, materials: Set(ranked)))
+                    order = SkyLabOrderAnalysis.numbers(members: members, ranked: ranked)
+                } else {
+                    album = .missing
+                }
+            }
+            let finalToken: SkyLabHistoryToken = if let token { token } else { try await backend.currentToken() }
+            return Snapshot(token: finalToken, states: states, album: album, order: order)
+        }
+
+        private func readHistory(
+            before: SkyLabHistoryToken,
+            after: SkyLabHistoryToken,
+            endedAt: Date
+        ) async throws -> SkyLabHistoryObservation {
+            let sinceBefore = try await backend.changes(since: before)
+            let sinceAfter = try await backend.changes(since: after)
+            var matches: [Bool?] = []
+            if case let .entries(entries) = sinceBefore {
+                for entry in entries {
+                    try await matches.append(backend.tokensEqualAsObjects(entry.token, after))
+                }
+            }
+            return SkyLabWriteAnalysis.historyObservation(
+                sinceBefore: sinceBefore,
+                sinceAfter: sinceAfter,
+                afterToken: after,
+                objectMatches: matches,
+                materials: Set(ranked),
+                probeAlbum: createdAlbum,
+                secondsAfterOperation: now().timeIntervalSince(endedAt)
+            )
+        }
+    }
+
+    // MARK: 並びの手の本物の PhotoKit 実装（単体テストでは呼ばない）
+
+    extension PhotoKitWriteLabBackend: SkyLabOrderOperations {
+        func creationDates(for ids: [SkyPhotoID]) async throws -> [SkyPhotoID: Date] {
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids.map(\.rawValue), options: nil)
+            var dates: [SkyPhotoID: Date] = [:]
+            fetched.enumerateObjects { asset, _, _ in
+                if let date = asset.creationDate { dates[SkyPhotoID(rawValue: asset.localIdentifier)] = date }
+            }
+            return dates
+        }
+
+        func insertAtFront(_ ids: [SkyPhotoID], of album: SkyLabAlbumID) async throws {
+            guard let collection = collection(album) else { throw SkyLabWriteError.albumMissing }
+            // 許されない変更は例外になる（ヘッダーの注意）ので、先に確かめる。
+            // 位置を決めて入れるので、足すことに加えて並べ替えも許されているかを見る
+            guard collection.canPerform(.addContent), collection.canPerform(.rearrangeContent) else {
+                throw SkyLabWriteError.editNotAllowed
+            }
+            // 取った結果は渡した順とは限らないので、頼んだ順（ids の順）の配列に並べ直す
+            let fetched = try materialAssets(ids)
+            var byID: [SkyPhotoID: PHAsset] = [:]
+            fetched.enumerateObjects { asset, _, _ in
+                byID[SkyPhotoID(rawValue: asset.localIdentifier)] = asset
+            }
+            let ordered = try ids.map { id -> PHAsset in
+                guard let asset = byID[id] else { throw SkyLabWriteError.materialMissing }
+                return asset
+            }
+            // 位置を正しく合わせるため、アルバムの今の中身を、絞り込み・並べ替えなしで取って渡す
+            // （ヘッダーの説明：取った後に外から変えられても、位置を追える）
+            let current = PHAsset.fetchAssets(in: collection, options: nil)
+            let applied = LabValueBox(false)
+            do {
+                try await library.performChanges {
+                    guard let request = PHAssetCollectionChangeRequest(for: collection, assets: current) else { return }
+                    // 位置 0..<n に、並べ直した順のまま差し込む（写真は消さない）
+                    request.insertAssets(ordered as NSArray, at: IndexSet(integersIn: 0 ..< ordered.count))
+                    applied.value = true
+                }
+            } catch {
+                throw Self.writeFailure(error)
+            }
+            guard applied.value else { throw SkyLabWriteError.editNotAllowed }
+        }
+    }
+
+    // MARK: 並びの手の結果のファイル
+
+    enum SkyLabOrderProbeResultWriter {
+        /// sky-album-order-probe-<yyyyMMdd-HHmmss>.json（試作を始めた日時から。撮影日時ではない）
+        static func fileName(for date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            return "sky-album-order-probe-\(formatter.string(from: date)).json"
+        }
+
+        /// JSON で書く（書き方は PoC の結果のファイルと同じ）。書いたファイルの URL を返す
+        @discardableResult
+        static func write(_ result: SkyLabOrderProbeResult, to directory: URL) throws -> URL {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent(fileName(for: result.startedAt))
+            try SkyLabPoCResultWriter.encoder().encode(result).write(to: url, options: .atomic)
+            return url
+        }
+    }
+
     // Release に入らないことを確かめる目印（タスク 3・1.21。決まりは SkyAlbumLabMarks の説明）
     extension SkyAlbumLabMarks {
         static let writeProbe = "SKYALBUMLAB-MARK-WRITEPROBE"

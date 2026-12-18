@@ -704,6 +704,541 @@
             )
             XCTAssertEqual(SkyLabWriteAnalysis.failureRecord(NSError(domain: "見本", code: 7)), "unexpected-7")
         }
+
+        // MARK: - 12. 並びの手：見本（要件 8.23 の門・タスク 17.11）
+
+        //  素材のアルバムの並びは、撮影日時の順と違う並びにする（番号付けが日時を見ていることを確かめるため）。
+        //  撮影日時の新しい順の番号は、Newest が 1・Middle が 2・Oldest が 3
+
+        private static let orderOldest = SkyPhotoID(rawValue: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/L0/011")
+        private static let orderNewest = SkyPhotoID(rawValue: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/L0/012")
+        private static let orderMiddle = SkyPhotoID(rawValue: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/L0/013")
+        private static let orderMaterials = [orderOldest, orderNewest, orderMiddle]
+        private static let orderDates: [SkyPhotoID: Date] = [
+            orderOldest: Date(timeIntervalSince1970: 1_700_000_000),
+            orderNewest: Date(timeIntervalSince1970: 1_700_200_000),
+            orderMiddle: Date(timeIntervalSince1970: 1_700_100_000),
+        ]
+        private static let orderConfiguration = SkyLabWriteProbeConfiguration(
+            materialAlbumTitle: "見本の素材のアルバム",
+            probeAlbumTitle: "見本の並びのアルバム",
+            maximumMaterialCount: 3
+        )
+
+        // MARK: - 13. 並びの手：手の順
+
+        /// 済んだ並び → 次の手の表。ずれた行の番号を返す
+        private func orderStepMismatches(_ next: ([SkyLabOrderStep]) -> SkyLabOrderStep?) -> [Int] {
+            let order = SkyLabOrderStep.order
+            var table: [([SkyLabOrderStep], SkyLabOrderStep?)] = []
+            for count in 0 ... order.count {
+                table.append((Array(order.prefix(count)), count < order.count ? order[count] : nil))
+            }
+            // 頭が決まった順と違う並び（飛ばした・入れ替えた・重ねた）は止める
+            table.append(([.appendFirst], nil))
+            table.append(([.create, .insertThirdAtFront], nil))
+            table.append(([.create, .appendFirst, .appendFirst], nil))
+            return table.enumerated().filter { next($0.element.0) != $0.element.1 }.map(\.offset)
+        }
+
+        func testOrderStepsFollowDesignAndStopOnWrongPrefix() {
+            XCTAssertEqual(
+                SkyLabOrderStep.order,
+                [
+                    .create, .appendFirst, .appendSecond, .insertThirdAtFront,
+                    .removeFirstTwo, .insertTwoAtFront, .insertExistingAtFront, .cleanup,
+                ]
+            )
+            XCTAssertEqual(orderStepMismatches { SkyLabOrderStep.next(after: $0) }, [])
+        }
+
+        /// 陽性対照：落ちうる手を飛ばす作りと、済んだ数だけで次を決める作りでは、表がずれる
+        func testOrderStepsPositiveControlDetectsSkippedRiskyStepAndPrefixBlindness() {
+            let skipsRisky: ([SkyLabOrderStep]) -> SkyLabOrderStep? = { done in
+                let next = SkyLabOrderStep.next(after: done)
+                return next == .insertExistingAtFront ? .cleanup : next
+            }
+            let countOnly: ([SkyLabOrderStep]) -> SkyLabOrderStep? = { done in
+                done.count < SkyLabOrderStep.order.count ? SkyLabOrderStep.order[done.count] : nil
+            }
+            let skipped = orderStepMismatches(skipsRisky)
+            let blind = orderStepMismatches(countOnly)
+            XCTExpectFailure("壊した作りでは、ずれの一覧が空にならないはず") {
+                XCTAssertEqual(skipped, [])
+                XCTAssertEqual(blind, [])
+            }
+        }
+
+        // MARK: - 14. 並びの手：役の決め方（結果が見分けられる形か）
+
+        /// 理想の写真ライブラリ（足すと後ろ・差し込むと先頭・外すと消える・重ねる）で、手ごとの後の並びを出す
+        private static func idealOrders(_ targets: (SkyLabOrderStep) -> [Int]) -> [[Int]] {
+            var album: [Int] = []
+            var orders: [[Int]] = []
+            for step in SkyLabOrderStep.order {
+                let numbers = targets(step)
+                switch step {
+                case .create, .cleanup:
+                    break
+                case .appendFirst, .appendSecond:
+                    album.append(contentsOf: numbers)
+                case .removeFirstTwo:
+                    album.removeAll { numbers.contains($0) }
+                case .insertThirdAtFront, .insertTwoAtFront, .insertExistingAtFront:
+                    album.insert(contentsOf: numbers, at: 0)
+                }
+                orders.append(album)
+            }
+            return orders
+        }
+
+        /// 役の決め方が、結果を見分けられる形かを確かめ、外れた決まりの名前を返す
+        private func roleViolations(_ targets: (SkyLabOrderStep) -> [Int]) -> [String] {
+            let orders = Self.idealOrders(targets)
+            let position = { (step: SkyLabOrderStep) in SkyLabOrderStep.order.firstIndex(of: step) ?? 0 }
+            let after = { (step: SkyLabOrderStep) in orders[position(step)] }
+            let before = { (step: SkyLabOrderStep) in position(step) > 0 ? orders[position(step) - 1] : [] }
+            let byDate: Set<[Int]> = [[1, 2, 3], [3, 2, 1]]
+            var violations: [String] = []
+            // 3 枚そろった後の並びは、撮影日時の新しい順とも古い順とも違う（写真アプリの見た目で、日時の並びと見分けるため）
+            if byDate.contains(after(.insertThirdAtFront)) { violations.append("insertThird-looks-like-date-order") }
+            if byDate.contains(after(.insertTwoAtFront)) { violations.append("insertTwo-looks-like-date-order") }
+            // 外した 2 枚を、外す前のアルバムの中の順と逆で差し込む（並びが保たれるかを見分けるため）
+            let two = targets(.insertTwoAtFront)
+            let relative = before(.removeFirstTwo).filter { two.contains($0) }
+            if two.count != 2 || Set(two) != Set(targets(.removeFirstTwo)) || relative != Array(two.reversed()) {
+                violations.append("insertTwo-not-reversed")
+            }
+            // もうある 1 枚は、直前のアルバムにあって位置 0 に無い（動いたのか、何も起きないのかを見分けるため）
+            let existing = targets(.insertExistingAtFront)
+            let current = before(.insertExistingAtFront)
+            if existing.count != 1 || !current.contains(existing[0]) || current.first == existing[0] {
+                violations.append("existing-indistinguishable")
+            }
+            // 3 枚とも使う
+            if Set(SkyLabOrderStep.order.flatMap(targets)) != [1, 2, 3] { violations.append("not-all-materials") }
+            return violations
+        }
+
+        func testOrderRolesMakeResultsDistinguishable() {
+            XCTAssertEqual(roleViolations { $0.targets }, [])
+            XCTAssertEqual(
+                Self.idealOrders { $0.targets },
+                [[], [1], [1, 3], [2, 1, 3], [2], [3, 1, 2], [2, 3, 1, 2], [2, 3, 1, 2]]
+            )
+        }
+
+        /// 陽性対照：日時の順に見える決め方・2 枚を前と同じ順で差し込む決め方・位置 0 の写真を「もうある 1 枚」に
+        /// する決め方は、どれも見つけられる
+        func testOrderRolesPositiveControlDetectsIndistinguishableRoles() {
+            let dateLike = roleViolations { step in
+                switch step {
+                case .appendFirst: [2]
+                case .insertThirdAtFront: [1]
+                case .removeFirstTwo: [2, 3]
+                case .insertTwoAtFront: [3, 2]
+                default: step.targets
+                }
+            }
+            let sameOrder = roleViolations { $0 == .insertTwoAtFront ? [1, 3] : $0.targets }
+            let headExisting = roleViolations { $0 == .insertExistingAtFront ? [3] : $0.targets }
+            XCTAssertEqual(dateLike, ["insertThird-looks-like-date-order", "insertTwo-looks-like-date-order"])
+            XCTExpectFailure("見分けられない決め方では、外れた決まりの一覧が空にならないはず") {
+                XCTAssertEqual(dateLike, [])
+                XCTAssertEqual(sameOrder, [])
+                XCTAssertEqual(headExisting, [])
+            }
+        }
+
+        // MARK: - 15. 並びの手：始めてよいか・番号の付け方・先頭と末尾
+
+        private func orderPreflightMismatches(_ preflight: (Int, Int) -> SkyLabWriteError?) -> [Int] {
+            let table: [(Int, Int, SkyLabWriteError?)] = [
+                (3, 0, nil),
+                (0, 0, .materialCountOutOfRange(count: 0)),
+                (1, 0, .materialCountOutOfRange(count: 1)),
+                (2, 0, .materialCountOutOfRange(count: 2)),
+                (4, 0, .materialCountOutOfRange(count: 4)),
+                (3, 1, .probeAlbumAlreadyExists(count: 1)),
+            ]
+            return table.enumerated().filter { preflight($0.element.0, $0.element.1) != $0.element.2 }.map(\.offset)
+        }
+
+        func testOrderPreflightRequiresExactlyThreeMaterialsAndNoSameNamedAlbum() {
+            XCTAssertEqual(
+                orderPreflightMismatches { SkyLabOrderAnalysis.preflight(materialCount: $0, existingProbeAlbums: $1) },
+                []
+            )
+        }
+
+        /// 陽性対照：今の手の始め方（1〜3 枚なら通す）では、表がずれる
+        func testOrderPreflightPositiveControlDetectsAcceptingFewerMaterials() {
+            let mismatches = orderPreflightMismatches {
+                SkyLabWriteAnalysis.preflight(materialCount: $0, existingProbeAlbums: $1, maximumMaterialCount: 3)
+            }
+            XCTExpectFailure("1〜3 枚を通す作りでは、ずれの一覧が空にならないはず") {
+                XCTAssertEqual(mismatches, [])
+            }
+        }
+
+        private func newestFirstMismatches(_ rank: ([SkyPhotoID], [SkyPhotoID: Date]) -> [SkyPhotoID]?) -> [Int] {
+            let old = Self.orderOldest
+            let new = Self.orderNewest
+            let mid = Self.orderMiddle
+            let dates = Self.orderDates
+            let table: [([SkyPhotoID], [SkyPhotoID: Date], [SkyPhotoID]?)] = [
+                ([old, new, mid], dates, [new, mid, old]),
+                // 並べる前の順に関わらない
+                ([mid, old, new], dates, [new, mid, old]),
+                // 日時の無い写真がある
+                ([old, new, mid], dates.filter { $0.key != mid }, nil),
+                // 同じ日時がある
+                ([old, new, mid], [old: dates[old] ?? Date(), new: dates[old] ?? Date(), mid: dates[mid] ?? Date()], nil),
+            ]
+            return table.enumerated().filter { rank($0.element.0, $0.element.1) != $0.element.2 }.map(\.offset)
+        }
+
+        func testNewestFirstRanksByCreationDateAndRefusesMissingOrTiedDates() {
+            XCTAssertEqual(newestFirstMismatches { SkyLabOrderAnalysis.newestFirst($0, creationDates: $1) }, [])
+        }
+
+        /// 陽性対照：古い順に並べる作りと、同じ日時を見ない作りでは、表がずれる
+        func testNewestFirstPositiveControlDetectsAscendingAndTieBlindness() {
+            let sorted: ([SkyPhotoID], [SkyPhotoID: Date], Bool) -> [SkyPhotoID]? = { materials, dates, newestFirst in
+                let dated = materials.compactMap { id in dates[id].map { (id, $0) } }
+                guard dated.count == materials.count else { return nil }
+                return dated.sorted { newestFirst ? $0.1 > $1.1 : $0.1 < $1.1 }.map(\.0)
+            }
+            let ascending = newestFirstMismatches { sorted($0, $1, false) }
+            let tieBlind = newestFirstMismatches { sorted($0, $1, true) }
+            XCTAssertEqual(tieBlind, [3], "同じ日時を見ない作りは、同じ日時の行だけがずれるはず")
+            XCTExpectFailure("壊した作りでは、ずれの一覧が空にならないはず") {
+                XCTAssertEqual(ascending, [])
+                XCTAssertEqual(tieBlind, [])
+            }
+        }
+
+        func testOrderNumbersFollowCreationRankNotAlbumPosition() {
+            let ranked = [Self.orderNewest, Self.orderMiddle, Self.orderOldest]
+            XCTAssertEqual(
+                SkyLabOrderAnalysis.numbers(members: [Self.orderOldest, Self.orderNewest, Self.otherPhoto], ranked: ranked),
+                [3, 1, 0]
+            )
+            XCTAssertEqual(SkyLabOrderAnalysis.numbers(members: [Self.orderMiddle, Self.orderMiddle], ranked: ranked), [2, 2])
+            XCTAssertEqual(SkyLabOrderAnalysis.numbers(members: [], ranked: ranked), [])
+        }
+
+        /// 陽性対照：アルバムの中の位置を番号にする作りでは、確かめが失敗する
+        func testOrderNumbersPositiveControlDetectsAlbumPositionUsedAsNumber() {
+            let members = [Self.orderOldest, Self.orderNewest, Self.otherPhoto]
+            let broken = members.indices.map { $0 + 1 }
+            XCTExpectFailure("位置を番号にする作りでは、確かめが失敗するはず") {
+                XCTAssertEqual(broken, [3, 1, 0])
+            }
+        }
+
+        private func placementMismatches(_ place: ([Int], [Int]?) -> (head: Bool?, tail: Bool?)) -> [Int] {
+            let table: [([Int], [Int]?, Bool?, Bool?)] = [
+                ([2], [2, 1, 3], true, false),
+                ([3, 1], [3, 1, 2], true, false),
+                // 同じ写真でも、順が違えば先頭ではない
+                ([1, 3], [3, 1, 2], false, false),
+                ([3], [1, 3], false, true),
+                ([1], [1], true, true),
+                ([1, 3], [2], false, false),
+                ([], [1, 2], nil, nil),
+                ([2], nil, nil, nil),
+            ]
+            return table.enumerated().filter { row in
+                let result = place(row.element.0, row.element.1)
+                return result.head != row.element.2 || result.tail != row.element.3
+            }.map(\.offset)
+        }
+
+        func testOrderPlacementComparesHeadAndTailInRequestedOrder() {
+            XCTAssertEqual(placementMismatches { SkyLabOrderAnalysis.placement(requested: $0, in: $1) }, [])
+        }
+
+        /// 陽性対照：順を見ずに、同じ写真が入っているかだけを見る作りでは、表がずれる
+        func testOrderPlacementPositiveControlDetectsOrderBlindness() {
+            let broken: ([Int], [Int]?) -> (head: Bool?, tail: Bool?) = { requested, order in
+                guard !requested.isEmpty, let order else { return (nil, nil) }
+                return (
+                    Set(order.prefix(requested.count)) == Set(requested),
+                    Set(order.suffix(requested.count)) == Set(requested)
+                )
+            }
+            let mismatches = placementMismatches(broken)
+            XCTExpectFailure("順を見ない作りでは、ずれの一覧が空にならないはず") {
+                XCTAssertEqual(mismatches, [])
+            }
+        }
+
+        // MARK: - 16. 並びの手：許可の門
+
+        /// 並びの手の口を 2 つとも 1 回ずつ呼び、それぞれのエラーを返す（成功なら nil）
+        private func errorsOfOrderOperations(_ operations: SkyLabOrderOperations) async -> [Error?] {
+            await [
+                errorOf { _ = try await operations.creationDates(for: [Self.material]) },
+                errorOf { try await operations.insertAtFront([Self.material], of: Self.probeAlbum) },
+            ]
+        }
+
+        func testOrderGateBlocksBothOperationsAndNeverCallsBackendUnlessAuthorized() async {
+            for state in Self.blockedStates {
+                let backend = CountingOrderOperations()
+                let gate = SkyLabGatedOrderOperations(authorization: { state }, backend: backend)
+                let errors = await errorsOfOrderOperations(gate)
+                XCTAssertEqual(errors.count, 2)
+                for (index, error) in errors.enumerated() {
+                    XCTAssertEqual(error as? SkyLabWriteError, .permissionInsufficient(state), "\(state) の口 \(index) が止まらない")
+                }
+                XCTAssertEqual(backend.calls, 0, "\(state) で backend が呼ばれた")
+            }
+        }
+
+        func testOrderGatePassesWhenAuthorizedAndReadsAuthorizationOnEveryCall() async {
+            let backend = CountingOrderOperations()
+            let auth = SequencedWriteAuthorization([.authorized, .authorized, .denied])
+            let gate = SkyLabGatedOrderOperations(authorization: { auth.next() }, backend: backend)
+            let errors = await errorsOfOrderOperations(gate)
+            let third = await errorOf { try await gate.insertAtFront([Self.material], of: Self.probeAlbum) }
+            XCTAssertEqual(errors.compactMap { $0 }.count, 0)
+            XCTAssertEqual(third as? SkyLabWriteError, .permissionInsufficient(.denied))
+            XCTAssertEqual(backend.calls, 2)
+            XCTAssertEqual(auth.reads, 3, "許可の読み取り回数が呼び出しの回数と違う")
+        }
+
+        /// 陽性対照：門を通さない作りでは、denied でも backend が呼ばれる
+        func testOrderGatePositiveControlUngatedCallsBackendWhenDenied() async {
+            let backend = CountingOrderOperations()
+            let broken = UngatedOrderOperations(backend: backend)
+            _ = await errorsOfOrderOperations(broken)
+            let calls = backend.calls
+            XCTExpectFailure("門が無い作りでは「0 回」の確かめが失敗するはず") {
+                XCTAssertEqual(calls, 0)
+            }
+        }
+
+        // MARK: - 17. 並びの手：流れ全体（偽物の写真ライブラリ）
+
+        /// 手ごとの後の並び（番号）。偽物は、もうある写真も重ねて差し込む
+        private static let expectedOrderAfter: [[Int]?] = [
+            [], // 作る
+            [1], // 1 を後ろに足す
+            [1, 3], // 3 を後ろに足す
+            [2, 1, 3], // 2 を先頭に差し込む
+            [2], // 1 と 3 を外す
+            [3, 1, 2], // 3・1 をまとめて先頭に差し込む
+            [2, 3, 1, 2], // もうある 2 を先頭に差し込む
+            nil, // 片付け
+        ]
+
+        /// 手ごとの、頼んだ並びが後の並びの先頭・末尾にあるか
+        private static let expectedPlacement: [(head: Bool?, tail: Bool?)] = [
+            (nil, nil),
+            (true, true),
+            (false, true),
+            (true, false),
+            (false, false),
+            (true, false),
+            (true, true),
+            (nil, nil),
+        ]
+
+        private func makeOrderLibrary() -> FakeWriteLibrary {
+            let library = FakeWriteLibrary(materials: Self.orderMaterials, configuration: Self.orderConfiguration)
+            library.setCreationDates(Self.orderDates)
+            return library
+        }
+
+        private func makeOrderSession(_ library: FakeWriteLibrary) -> SkyLabOrderProbeSession {
+            let clock = FakeClock()
+            return SkyLabOrderProbeSession(
+                backend: library,
+                orderOperations: library,
+                configuration: Self.orderConfiguration,
+                now: { clock.tick() }
+            )
+        }
+
+        /// 決まった順に全部の手を流す
+        private func runOrderSequence(_ library: FakeWriteLibrary) async throws -> [SkyLabOrderObservation] {
+            let session = makeOrderSession(library)
+            _ = try await session.prepare()
+            var observations: [SkyLabOrderObservation] = []
+            for step in SkyLabOrderStep.order {
+                try await observations.append(session.perform(step))
+            }
+            let next = await session.nextStep
+            XCTAssertNil(next, "全部済んだのに次の手がある")
+            return observations
+        }
+
+        /// 後の並び・先頭と末尾が期待と違う手の番号
+        private func orderSequenceMismatches(_ observations: [SkyLabOrderObservation]) -> [Int] {
+            guard observations.count == Self.expectedOrderAfter.count else { return [-1] }
+            return observations.indices.filter { index in
+                let observation = observations[index]
+                let placement = Self.expectedPlacement[index]
+                return observation.orderAfter != Self.expectedOrderAfter[index]
+                    || observation.requestedAtHead != placement.head
+                    || observation.requestedAtTail != placement.tail
+            }
+        }
+
+        func testOrderSequenceRecordsOrderAndPlacementAtEveryStep() async throws {
+            let library = makeOrderLibrary()
+            let observations = try await runOrderSequence(library)
+            XCTAssertEqual(observations.map(\.step), SkyLabOrderStep.order)
+            XCTAssertTrue(observations.allSatisfy(\.succeeded))
+            XCTAssertEqual(orderSequenceMismatches(observations), [])
+            XCTAssertEqual(observations.map(\.requested), SkyLabOrderStep.order.map(\.targets))
+            XCTAssertNil(observations[0].orderBefore)
+            XCTAssertEqual(observations[0].albumBefore, .notApplicable)
+            // 次の手の前の並びは、前の手の後の並びと同じ
+            for index in 1 ..< observations.count {
+                XCTAssertEqual(observations[index].orderBefore, observations[index - 1].orderAfter, "\(observations[index].step)")
+            }
+            // もうある 1 枚を差し込んだ後の重なりは、件数と異なる写真の数の差に出る（偽物は重ねる）
+            XCTAssertEqual(observations[6].albumAfter, .present(SkyLabAlbumCounts(count: 4, distinctCount: 3, materialsPresent: 3)))
+            XCTAssertEqual(observations[7].albumAfter, .missing)
+        }
+
+        func testOrderSequenceHistoryShowsEveryWriteAndCleansUpOnlyItsAlbum() async throws {
+            let library = makeOrderLibrary()
+            let observations = try await runOrderSequence(library)
+            XCTAssertEqual(observations[0].historyRightAfter.probeAlbumInsertedChanges, 1)
+            for observation in observations[1 ... 6] {
+                XCTAssertEqual(observation.historyRightAfter.probeAlbumUpdatedChanges, 1, "\(observation.step)")
+                XCTAssertEqual(observation.historyRightAfter.changesSinceBefore, 1, "\(observation.step)")
+                XCTAssertEqual(observation.historyRightAfter.afterTokenIndexByData, 0, "\(observation.step)")
+                XCTAssertFalse(observation.beforeAndAfterTokensEqualByData, "\(observation.step)")
+            }
+            XCTAssertEqual(observations[7].historyRightAfter.probeAlbumDeletedChanges, 1)
+            XCTAssertEqual(library.createdIDs.count, 1)
+            XCTAssertEqual(library.deletedIDs, library.createdIDs)
+            XCTAssertTrue(library.albumExists(Self.foreignAlbum), "ほかのアルバムが消えた")
+            XCTAssertTrue(library.albumExists(FakeWriteLibrary.materialAlbum), "素材のアルバムが消えた")
+        }
+
+        /// 陽性対照：先頭でなく後ろに足す差し込み（今の addAssets と同じ動き）を、並びの表で見つけられる
+        func testOrderSequencePositiveControlDetectsInsertThatAppends() async throws {
+            let library = makeOrderLibrary()
+            library.orderQuirk = .insertAppends
+            let mismatches = try await orderSequenceMismatches(runOrderSequence(library))
+            XCTExpectFailure("後ろに足す差し込みでは、ずれの一覧が空にならないはず") {
+                XCTAssertEqual(mismatches, [])
+            }
+        }
+
+        /// 陽性対照：頼んだ順を無視する差し込み（逆の順で入れる）を、並びの表で見つけられる
+        func testOrderSequencePositiveControlDetectsInsertThatIgnoresRequestedOrder() async throws {
+            let library = makeOrderLibrary()
+            library.orderQuirk = .insertReversesRequest
+            let mismatches = try await orderSequenceMismatches(runOrderSequence(library))
+            XCTExpectFailure("頼んだ順を無視する差し込みでは、ずれの一覧が空にならないはず") {
+                XCTAssertEqual(mismatches, [])
+            }
+        }
+
+        // MARK: - 18. 並びの手：止め方
+
+        func testOrderPrepareRefusesWrongCountAndUndatedOrTiedMaterialsWithoutWriting() async throws {
+            let two = FakeWriteLibrary(materials: Array(Self.orderMaterials.prefix(2)), configuration: Self.orderConfiguration)
+            two.setCreationDates(Self.orderDates)
+            let twoSession = makeOrderSession(two)
+            let twoError = await errorOf { _ = try await twoSession.prepare() }
+            XCTAssertEqual(twoError as? SkyLabWriteError, .materialCountOutOfRange(count: 2))
+
+            let tied = makeOrderLibrary()
+            let sameDate = Date(timeIntervalSince1970: 1_700_000_000)
+            tied.setCreationDates([Self.orderOldest: sameDate, Self.orderNewest: sameDate, Self.orderMiddle: sameDate])
+            let tiedSession = makeOrderSession(tied)
+            let tiedError = await errorOf { _ = try await tiedSession.prepare() }
+            XCTAssertEqual(tiedError as? SkyLabOrderError, .materialDatesNotDistinct)
+            let tiedNext = await tiedSession.nextStep
+            XCTAssertNil(tiedNext, "番号が決まらないのに手が進められる")
+
+            let undated = FakeWriteLibrary(materials: Self.orderMaterials, configuration: Self.orderConfiguration)
+            let undatedSession = makeOrderSession(undated)
+            let undatedError = await errorOf { _ = try await undatedSession.prepare() }
+            XCTAssertEqual(undatedError as? SkyLabOrderError, .materialDatesNotDistinct)
+
+            XCTAssertEqual(two.mutationCount + tied.mutationCount + undated.mutationCount, 0)
+        }
+
+        func testOrderStepsBeforePrepareOrOutOfOrderAreRefusedWithoutWriting() async throws {
+            let library = makeOrderLibrary()
+            let session = makeOrderSession(library)
+            let beforePrepare = await errorOf { _ = try await session.perform(.create) }
+            XCTAssertEqual(beforePrepare as? SkyLabWriteError, .notPrepared)
+            _ = try await session.prepare()
+            let skipped = await errorOf { _ = try await session.perform(.insertThirdAtFront) }
+            let secondPrepare = await errorOf { _ = try await session.prepare() }
+            XCTAssertEqual(skipped as? SkyLabOrderError, .stepOutOfOrder(expected: .create))
+            XCTAssertEqual(secondPrepare as? SkyLabOrderError, .stepOutOfOrder(expected: .create))
+            XCTAssertEqual(library.mutationCount, 0)
+        }
+
+        // MARK: - 19. 並びの手：結果のファイルと失敗の書き方
+
+        func testOrderResultFileHasNoIdentifiersTitlesDatesOrTokens() async throws {
+            let library = makeOrderLibrary()
+            let observations = try await runOrderSequence(library)
+            let result = SkyLabOrderProbeResult(
+                device: SkyLabPoCDeviceInfo(modelIdentifier: "iPhone0,0", systemVersion: "0.0.0"),
+                startedAt: Date(timeIntervalSince1970: 0),
+                materialCount: 3,
+                totalsAtStart: nil,
+                totalsAfterCleanup: nil,
+                inProgress: .insertExistingAtFront,
+                observations: observations,
+                notes: []
+            )
+            let json = try String(decoding: SkyLabPoCResultWriter.encoder().encode(result), as: UTF8.self)
+            let formatter = ISO8601DateFormatter()
+            var forbidden = forbiddenStrings(library)
+            forbidden += Self.orderMaterials.map(\.rawValue)
+            forbidden += [Self.orderConfiguration.materialAlbumTitle, Self.orderConfiguration.probeAlbumTitle]
+            forbidden += Self.orderDates.values.map { formatter.string(from: $0) }
+            XCTAssertEqual(leaks(in: json, of: forbidden), [])
+            XCTAssertTrue(json.contains("insertTwoAtFront"), "記録の中身が書かれていない")
+        }
+
+        func testOrderWriterUsesOrderFileNameAndRoundTrips() throws {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SkyAlbumWriteProbeTests-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let result = SkyLabOrderProbeResult(
+                device: SkyLabPoCDeviceInfo(modelIdentifier: "iPhone0,0", systemVersion: "0.0.0"),
+                startedAt: Date(timeIntervalSince1970: 1_800_000_000),
+                materialCount: 3,
+                totalsAtStart: SkyLabLibraryTotals(assetCount: 10, albumCount: 2),
+                totalsAfterCleanup: nil,
+                inProgress: .create,
+                observations: [],
+                notes: ["見本"]
+            )
+            let url = try SkyLabOrderProbeResultWriter.write(result, to: directory)
+            XCTAssertTrue(url.lastPathComponent.hasPrefix("sky-album-order-probe-"))
+            XCTAssertTrue(url.lastPathComponent.hasSuffix(".json"))
+            let decoded = try SkyLabPoCResultWriter.decoder().decode(SkyLabOrderProbeResult.self, from: Data(contentsOf: url))
+            XCTAssertEqual(decoded, result)
+        }
+
+        func testOrderFailureRecordUsesShortCodes() {
+            XCTAssertEqual(
+                SkyLabOrderAnalysis.failureRecord(SkyLabOrderError.materialDatesNotDistinct),
+                "material-dates-not-distinct"
+            )
+            XCTAssertEqual(
+                SkyLabOrderAnalysis.failureRecord(SkyLabOrderError.stepOutOfOrder(expected: .cleanup)),
+                "order-step-out-of-order-cleanup"
+            )
+            XCTAssertEqual(SkyLabOrderAnalysis.failureRecord(SkyLabWriteError.editNotAllowed), "edit-not-allowed")
+            XCTAssertEqual(SkyLabOrderAnalysis.failureRecord(NSError(domain: PHPhotosErrorDomain, code: 3300)), "photos-3300")
+        }
     }
 
     // MARK: - 偽物と壊した作り（このファイルの中だけ）
@@ -846,6 +1381,12 @@
         private var foreignNumber = 60
         private var storedQuirk: Quirk = .none
         private var storedFailNextAdd: SkyLabWriteError?
+        /// 並びの手が読む撮影日時（テストが決める）と、差し込みの壊し方（陽性対照）
+        fileprivate var creation: [SkyPhotoID: Date] = [:]
+        fileprivate var storedOrderQuirk: OrderQuirk = .none
+
+        /// 並びの手の差し込みの壊し方（陽性対照）
+        enum OrderQuirk { case none, insertAppends, insertReversesRequest }
 
         init(materials: [SkyPhotoID], configuration: SkyLabWriteProbeConfiguration) {
             let other = SkyPhotoID(rawValue: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/L0/002")
@@ -1016,6 +1557,70 @@
                 deleted.append(target)
                 record(albums: SkyLabChangeSets(deleted: [target]))
             }
+        }
+    }
+
+    /// 並びの手の口を、偽物の写真ライブラリに足す（素材の撮影日時を返す・先頭に差し込む）
+    extension FakeWriteLibrary: SkyLabOrderOperations {
+        var orderQuirk: OrderQuirk {
+            get { lock.withLock { storedOrderQuirk } }
+            set { lock.withLock { storedOrderQuirk = newValue } }
+        }
+
+        /// 素材の撮影日時を決める（並びの手の番号付けに使う）
+        func setCreationDates(_ dates: [SkyPhotoID: Date]) {
+            lock.withLock { creation = dates }
+        }
+
+        func creationDates(for ids: [SkyPhotoID]) async throws -> [SkyPhotoID: Date] {
+            lock.withLock { creation.filter { ids.contains($0.key) } }
+        }
+
+        func insertAtFront(_ ids: [SkyPhotoID], of album: SkyLabAlbumID) async throws {
+            try lock.withLock {
+                guard var target = albums[album] else { throw SkyLabWriteError.albumMissing }
+                switch storedOrderQuirk {
+                case .none:
+                    // 偽物は、もうある写真も重ねて差し込む（本物がどうかは試作で見る）
+                    target.members.insert(contentsOf: ids, at: 0)
+                case .insertAppends:
+                    target.members.append(contentsOf: ids)
+                case .insertReversesRequest:
+                    target.members.insert(contentsOf: ids.reversed(), at: 0)
+                }
+                albums[album] = target
+                record(albums: SkyLabChangeSets(updated: [album]))
+            }
+        }
+    }
+
+    /// 並びの手の口が呼ばれた回数を数える偽物（値は何でもよい）
+    private final class CountingOrderOperations: SkyLabOrderOperations, @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        var calls: Int { lock.withLock { count } }
+
+        func creationDates(for _: [SkyPhotoID]) async throws -> [SkyPhotoID: Date] {
+            lock.withLock { count += 1 }
+            return [:]
+        }
+
+        func insertAtFront(_: [SkyPhotoID], of _: SkyLabAlbumID) async throws {
+            lock.withLock { count += 1 }
+        }
+    }
+
+    /// 陽性対照の壊した門（許可を読まずに通す）
+    private struct UngatedOrderOperations: SkyLabOrderOperations {
+        let backend: SkyLabOrderOperations
+
+        func creationDates(for ids: [SkyPhotoID]) async throws -> [SkyPhotoID: Date] {
+            try await backend.creationDates(for: ids)
+        }
+
+        func insertAtFront(_ ids: [SkyPhotoID], of album: SkyLabAlbumID) async throws {
+            try await backend.insertAtFront(ids, of: album)
         }
     }
 

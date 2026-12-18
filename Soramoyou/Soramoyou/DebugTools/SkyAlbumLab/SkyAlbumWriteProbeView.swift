@@ -284,6 +284,7 @@
             List {
                 deviceSection
                 permissionSection
+                orderEntrySection
                 prepareSection
                 stepsSection
                 ForEach(model.observations.indices, id: \.self) { index in
@@ -343,6 +344,22 @@
                 }
             } header: {
                 Text("写真ライブラリ")
+            }
+        }
+
+        // MARK: 並びの手へ（要件 8.23 の門・タスク 17.11）
+
+        private var orderEntrySection: some View {
+            Section {
+                NavigationLink("並びの手を開く") {
+                    SkyAlbumOrderProbeView()
+                }
+                // 今の手でアルバムを作っている間は開かない（行き来して、片付け忘れを作らないため）
+                .disabled(model.hasOpenAlbum || model.isWorking)
+            } header: {
+                Text("並びの手（8.23 の門）")
+            } footer: {
+                Text("今の 7 つの手とは別の並び。後から入れた写真を、アルバムの先頭に差し込めるかを見る（素材はちょうど 3 枚）。")
             }
         }
 
@@ -535,6 +552,406 @@
                 Text("結果")
             } footer: {
                 Text("OS の確認の表示を付けてから保存する。ファイルはアプリの中だけに置く（識別子・アルバムの名前・日時の値は書かない）。")
+            }
+        }
+    }
+
+    // MARK: - 並びの手の画面（要件 8.23 の門・タスク 17.11）
+
+    //  - 入口は、上の書き込みの試作の画面の「並びの手を開く」の行だけ（押し込む形で開く）
+    //  - 手は決まった順に 1 つずつ押す。押す前に「始めた」を結果のファイルへ保存する
+    //    （落ちうる手で落ちたときに、押したのか押していないのかを分けるため）
+    //  - 番号は素材の撮影日時の新しい順に 1・2・3（素材でない写真は 0）。識別子・日時の値は出さない
+    //  - 作ったアルバムを片付けるまでと、手が走っている間は、戻るボタンを出さない
+    //    （戻ると、作ったアルバムの識別子が画面と一緒に消え、試作から片付けられなくなるため）
+
+    enum SkyLabOrderProbePresentation {
+        static func stepTitle(_ step: SkyLabOrderStep) -> String {
+            switch step {
+            case .create: "1. 専用アルバムを作る"
+            case .appendFirst: "2. 素材 1 を後ろに足す"
+            case .appendSecond: "3. 素材 3 を後ろに足す"
+            case .insertThirdAtFront: "4. 素材 2 を先頭に差し込む"
+            case .removeFirstTwo: "5. 素材 1 と 3 を外す"
+            case .insertTwoAtFront: "6. 素材 3・1 をまとめて先頭に差し込む"
+            case .insertExistingAtFront: "7. もうある素材 2 を先頭に差し込む（落ちうる）"
+            case .cleanup: "8. 作ったアルバムを片付ける"
+            }
+        }
+
+        /// 番号の並びを「3・1・2」の形にする（並びが無ければ —）
+        static func orderTitle(_ order: [Int]?) -> String {
+            guard let order else { return "—" }
+            return order.isEmpty ? "（空）" : order.map(String.init).joined(separator: "・")
+        }
+
+        static func placementTitle(_ value: Bool?) -> String {
+            switch value {
+            case true?: "そのままある"
+            case false?: "無い"
+            case nil: "—"
+            }
+        }
+    }
+
+    @MainActor
+    final class SkyAlbumOrderProbeModel: ObservableObject {
+        @Published private(set) var authorization: SkyLibraryAuthorization = .notDetermined
+        @Published private(set) var isWorking = false
+        @Published private(set) var preparation: SkyLabWritePreparation?
+        /// 準備や手の前後の読み取りで止まった理由
+        @Published private(set) var lastError: String?
+        @Published private(set) var nextStep: SkyLabOrderStep?
+        /// 押して、まだ記録が返っていない手（押す前に保存する）
+        @Published private(set) var inProgress: SkyLabOrderStep?
+        /// 手ごとの記録。OS の確認の表示は画面で付ける。変わるたびに結果のファイルへ自動で保存する
+        @Published var observations: [SkyLabOrderObservation] = [] {
+            didSet { save() }
+        }
+
+        @Published private(set) var totalsAfterCleanup: SkyLabLibraryTotals? {
+            didSet { save() }
+        }
+
+        @Published private(set) var savedFileName: String?
+        @Published private(set) var saveFailed = false
+
+        let configuration: SkyLabWriteProbeConfiguration
+        let device: SkyLabPoCDeviceInfo
+        let startedAt: Date
+        private let session: SkyLabOrderProbeSession
+
+        init(configuration: SkyLabWriteProbeConfiguration = .orderProbe) {
+            self.configuration = configuration
+            device = SkyLabPoCDevice.live()
+            startedAt = Date()
+            session = SkyLabOrderProbeSession.live(configuration: configuration)
+            refreshAuthorization()
+        }
+
+        var isSimulator: Bool {
+            #if targetEnvironment(simulator)
+                return true
+            #else
+                return false
+            #endif
+        }
+
+        /// この回に作ったアルバムが、まだ片付いていないか
+        var hasOpenAlbum: Bool {
+            observations.contains { $0.step == .create && $0.succeeded }
+                && !observations.contains { $0.step == .cleanup && $0.succeeded }
+        }
+
+        /// 許可の状態を読むだけ（OS の画面は出さない）
+        func refreshAuthorization() {
+            authorization = SkyLibraryAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        }
+
+        /// 素材を読み、3 枚ちょうどで同じ名前のアルバムが無いことを確かめ、番号を付ける
+        func prepare() {
+            work {
+                self.preparation = try await self.session.prepare()
+                self.save()
+            }
+        }
+
+        /// 手を 1 つ進める。押す前に「始めた」を保存し、記録が返ったら消す
+        /// （アプリが落ちたら、「始めた」だけがファイルに残る）
+        func perform(_ step: SkyLabOrderStep) {
+            work {
+                self.inProgress = step
+                self.save()
+                defer {
+                    self.inProgress = nil
+                    self.save()
+                }
+                let observation = try await self.session.perform(step)
+                self.observations.append(observation)
+                if step == .cleanup, observation.succeeded {
+                    self.totalsAfterCleanup = try await self.session.totals()
+                }
+            }
+        }
+
+        /// 最後の手の変更履歴を読み直す（時間を置いてから押す）
+        func rereadLast() {
+            guard !observations.isEmpty else { return }
+            work {
+                let history = try await self.session.rereadLastHistory()
+                guard !self.observations.isEmpty else { return }
+                self.observations[self.observations.count - 1].historyLater = history
+            }
+        }
+
+        /// 今までの記録を 1 つのファイルに書く（名前は始めた日時なので同じファイルを上書きする）
+        func save() {
+            do {
+                let directory = try SkyLabPoCResultWriter.liveDirectory()
+                savedFileName = try SkyLabOrderProbeResultWriter.write(result, to: directory).lastPathComponent
+                saveFailed = false
+            } catch {
+                // エラーの文は場所を含みうるので出さない
+                savedFileName = nil
+                saveFailed = true
+            }
+        }
+
+        var result: SkyLabOrderProbeResult {
+            var notes = [
+                "番号は素材の撮影日時の新しい順（1 がいちばん新しい）。素材でない写真は 0",
+                "OS の確認の表示は、開発者が画面で見て付けた値（未記録は付けていない）",
+                "写真アプリの見た目の並びは、このファイルには無い（開発者が別に見る）",
+            ]
+            if isSimulator { notes.append("シミュレーターで流した（タスク 17.11 の試作）") }
+            return SkyLabOrderProbeResult(
+                device: device,
+                startedAt: startedAt,
+                materialCount: preparation?.materialCount,
+                totalsAtStart: preparation?.totalsAtStart,
+                totalsAfterCleanup: totalsAfterCleanup,
+                inProgress: inProgress,
+                observations: observations,
+                notes: notes
+            )
+        }
+
+        /// 1 つずつ流す。止まった理由は lastError に出し、最後に次の手と許可を読み直す
+        private func work(_ body: @escaping @MainActor () async throws -> Void) {
+            guard !isWorking else { return }
+            isWorking = true
+            lastError = nil
+            Task {
+                do {
+                    try await body()
+                } catch {
+                    self.lastError = SkyLabOrderAnalysis.failureRecord(error)
+                }
+                self.nextStep = await self.session.nextStep
+                self.refreshAuthorization()
+                self.isWorking = false
+            }
+        }
+    }
+
+    /// 並びの手の画面（タスク 17.11）。入口は書き込みの試作の画面の行だけ
+    struct SkyAlbumOrderProbeView: View {
+        @StateObject private var model = SkyAlbumOrderProbeModel()
+        @Environment(\.scenePhase) private var scenePhase
+
+        var body: some View {
+            List {
+                deviceSection
+                prepareSection
+                stepsSection
+                ForEach(model.observations.indices, id: \.self) { index in
+                    observationSection(index)
+                }
+                rereadSection
+                totalsSection
+                saveSection
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("並びの手")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(model.hasOpenAlbum || model.isWorking)
+            .onAppear {
+                model.refreshAuthorization()
+            }
+            .onChange(of: scenePhase) { phase in
+                // 写真アプリから戻ってきたときに読み直す（求めはしない）
+                if phase == .active { model.refreshAuthorization() }
+            }
+        }
+
+        // MARK: この端末と許可
+
+        private var deviceSection: some View {
+            Section {
+                LabeledContent("機種", value: model.device.modelIdentifier)
+                LabeledContent("iOS の版", value: model.device.systemVersion)
+                LabeledContent("全写真の許可", value: SkyLabPoCPresentation.authorizationTitle(model.authorization))
+                if model.authorization != .authorized {
+                    Text("全写真の許可が無いと、どの手も写真ライブラリに触らずに止まる。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+            } header: {
+                Text("この端末")
+            }
+        }
+
+        // MARK: 準備
+
+        private var prepareSection: some View {
+            Section {
+                LabeledContent("素材のアルバム", value: model.configuration.materialAlbumTitle)
+                    .font(.footnote)
+                LabeledContent("作るアルバム", value: model.configuration.probeAlbumTitle)
+                    .font(.footnote)
+                Button(model.preparation == nil ? "素材を読む" : "読んだ") {
+                    model.prepare()
+                }
+                .disabled(model.isWorking || model.preparation != nil)
+                if let preparation = model.preparation {
+                    LabeledContent("素材", value: "\(preparation.materialCount) 枚")
+                    LabeledContent("始めの数", value: SkyLabWriteProbePresentation.totalsTitle(preparation.totalsAtStart))
+                        .font(.footnote)
+                }
+                if let error = model.lastError {
+                    Text("止まった：\(error)")
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("準備")
+            } footer: {
+                Text("「\(model.configuration.materialAlbumTitle)」に、撮影日時がそれぞれ違う写真をちょうど \(SkyLabOrderAnalysis.requiredMaterialCount) 枚入れる。番号は撮影日時の新しい順に 1・2・3。「\(model.configuration.probeAlbumTitle)」が既にあれば、写真アプリで消してから読む。")
+            }
+        }
+
+        // MARK: 手順
+
+        private var stepsSection: some View {
+            Section {
+                ForEach(SkyLabOrderStep.order, id: \.self) { step in
+                    stepRow(step)
+                }
+                if let error = model.lastError {
+                    Text("止まった：\(error)")
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("手順（上から 1 つずつ）")
+            } footer: {
+                Text("手を押している間に OS の確認の表示が出たら、それに答えてから、下のその手の記録で「OS の確認の表示」を付ける。作ったアルバムを片付けるまで、この画面から戻れない。")
+            }
+        }
+
+        @ViewBuilder
+        private func stepRow(_ step: SkyLabOrderStep) -> some View {
+            let isNext = model.nextStep == step
+            let isDone = model.observations.contains { $0.step == step && $0.succeeded }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(SkyLabOrderProbePresentation.stepTitle(step))
+                    Spacer()
+                    if isDone {
+                        Text("済み").font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                if isNext {
+                    if step == .insertExistingAtFront {
+                        Text("落ちうる手。押す前に、上の手の「OS の確認の表示」を付け、写真アプリで「\(model.configuration.probeAlbumTitle)」の見た目の並びを見ておく。落ちたら、作ったアルバムは写真アプリで手で消す（アルバムだけ）。")
+                            .font(.footnote)
+                            .foregroundColor(.orange)
+                    }
+                    Button(model.isWorking ? "流している…" : "この手を押す") {
+                        model.perform(step)
+                    }
+                    .disabled(model.isWorking)
+                }
+            }
+        }
+
+        // MARK: 手ごとの記録
+
+        private func observationSection(_ index: Int) -> some View {
+            let observation = model.observations[index]
+            return Section {
+                LabeledContent("成否", value: observation.succeeded ? "成功" : "失敗（\(observation.failure ?? "—")）")
+                Picker("OS の確認の表示", selection: $model.observations[index].confirmation) {
+                    ForEach(SkyLabConfirmationMark.allCases, id: \.self) { mark in
+                        Text(SkyLabWriteProbePresentation.confirmationTitle(mark)).tag(mark)
+                    }
+                }
+                LabeledContent("所要時間", value: String(format: "%.0f ms", observation.operationMilliseconds))
+                LabeledContent("頼んだ素材", value: SkyLabOrderProbePresentation.orderTitle(observation.requested))
+                LabeledContent("並び（前）", value: SkyLabOrderProbePresentation.orderTitle(observation.orderBefore))
+                LabeledContent("並び（後）", value: SkyLabOrderProbePresentation.orderTitle(observation.orderAfter))
+                LabeledContent("頼んだ並びが先頭に", value: SkyLabOrderProbePresentation.placementTitle(observation.requestedAtHead))
+                LabeledContent("頼んだ並びが末尾に", value: SkyLabOrderProbePresentation.placementTitle(observation.requestedAtTail))
+                LabeledContent("アルバム（前）", value: SkyLabWriteProbePresentation.albumTitle(observation.albumBefore))
+                    .font(.footnote)
+                LabeledContent("アルバム（後）", value: SkyLabWriteProbePresentation.albumTitle(observation.albumAfter))
+                    .font(.footnote)
+                LabeledContent(
+                    "編集日時が変わった素材",
+                    value: "\(observation.modificationDateChanged) / \(SkyLabOrderAnalysis.requiredMaterialCount)"
+                )
+                if observation.assetStateUnreadable > 0 {
+                    LabeledContent("読めなかった素材", value: "\(observation.assetStateUnreadable)")
+                }
+                LabeledContent(
+                    "直前と直後の印",
+                    value: "Data で\(observation.beforeAndAfterTokensEqualByData ? "同じ" : "違う")・"
+                        + "isEqual で\(SkyLabWriteProbePresentation.optionalBool(observation.beforeAndAfterTokensEqualByObject))"
+                )
+                .font(.footnote)
+                historyRows(title: "変更履歴（直後）", observation.historyRightAfter)
+                if let later = observation.historyLater {
+                    historyRows(title: "変更履歴（読み直し）", later)
+                }
+            } header: {
+                Text(SkyLabOrderProbePresentation.stepTitle(observation.step))
+            }
+        }
+
+        @ViewBuilder
+        private func historyRows(title: String, _ history: SkyLabHistoryObservation) -> some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.footnote.weight(.semibold))
+                ForEach(Array(SkyLabWriteProbePresentation.historyLines(history).enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.footnote)
+                }
+            }
+        }
+
+        // MARK: 読み直し・片付けの後・保存
+
+        private var rereadSection: some View {
+            Section {
+                Button("最後の手の変更履歴を読み直す") {
+                    model.rereadLast()
+                }
+                .disabled(model.isWorking || model.observations.isEmpty)
+            } header: {
+                Text("時間を置いた読み直し")
+            }
+        }
+
+        private var totalsSection: some View {
+            Section {
+                LabeledContent("始め", value: SkyLabWriteProbePresentation.totalsTitle(model.preparation?.totalsAtStart))
+                LabeledContent("片付けの後", value: SkyLabWriteProbePresentation.totalsTitle(model.totalsAfterCleanup))
+                if let start = model.preparation?.totalsAtStart, let end = model.totalsAfterCleanup {
+                    Text(start == end ? "始めと同じ" : "始めと違う（写真アプリで確かめる）")
+                        .foregroundColor(start == end ? .secondary : .red)
+                }
+            } header: {
+                Text("ライブラリ全体の数")
+            }
+            .font(.footnote)
+        }
+
+        private var saveSection: some View {
+            Section {
+                Button("結果をファイルに保存") {
+                    model.save()
+                }
+                .disabled(model.isWorking)
+                if let name = model.savedFileName {
+                    LabeledContent("結果のファイル", value: name)
+                        .font(.footnote)
+                } else if model.saveFailed {
+                    Text("結果のファイルを保存できなかった")
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("結果")
+            } footer: {
+                Text("記録は手のたびに、押す前と後に自動で保存する。ファイルはアプリの中だけに置く（識別子・アルバムの名前・日時の値は書かない）。")
             }
         }
     }
