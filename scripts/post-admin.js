@@ -8,7 +8,9 @@
  *   写真 1 枚を移す・戻す手順（holdPhoto・restorePhoto。作業 3.3）と、
  *   アカウントの状態・投稿数の数え直し（readAccountState・recountPosts。作業 3.4）と、
  *   show（cmdShow。作業 4.1）と、posts（cmdPosts。作業 4.2）と、
- *   stop・unstop（cmdStop・cmdUnstop と、止める・戻す芯の setAccountDisabled。作業 5.1）。
+ *   stop・unstop（cmdStop・cmdUnstop と、止める・戻す芯の setAccountDisabled。作業 5.1）と、
+ *   hide の最初の手（控えを書くのと非公開にするのを 1 つのトランザクションで行う hideInTransaction。作業 5.2。
+ *   hide はまだ COMMANDS につないでいない＝5.3 で写真を移す手と一緒につなぐ）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -71,6 +73,7 @@ const { createPostPhotoGateway } = require("./postModerationStorage");
 // show（作業 4.1）は、写真の集め方・運営だけの場所の名前・今の結果・期限も Core から借りる
 // 通報の受け付けた時刻も Core から借りる（期限と同じ判定にするため。作業 4.1a）
 // posts（作業 4.2）は、作成日時の前後の比べ方も Core から借りる
+// 隠すトランザクション（作業 5.2）は、項目ごとの指紋も Core から借りる
 const {
   readTime,
   millisOf,
@@ -84,6 +87,7 @@ const {
   deadlineOf,
   receivedTimeOf,
   compareTimes,
+  fingerprintFields,
 } = require("./postModerationCore");
 
 // MARK: - 定数
@@ -96,6 +100,15 @@ const CONFIRM_WORD_PATTERN = /^[0-9a-f]{8}$/;
 
 /** 公開範囲の 3 種類（投稿の文書の visibility） */
 const VISIBILITIES = Object.freeze(["public", "followers", "private"]);
+
+/**
+ * 控えの元の公開範囲（originalVisibility）で、visibility の欄が無い古い投稿を隠したことを表す語
+ * （作業 5.2 の前に利用者が決めた・design.md「Data Models」の控え）。restore は、この語なら欄を消して元と同じに戻す
+ */
+const ORIGINAL_VISIBILITY_ABSENT = "absent";
+
+/** 控えの写真の state の 3 種類（design.md「Data Models」の控え） */
+const RECORD_PHOTO_STATES = Object.freeze(["planned", "moved", "missing"]);
 
 /** エラーの種類として出してよい形（code は英数字と「/」「.」「_」「-」、名前は英字だけ） */
 const ERROR_CODE_PATTERN = /^[A-Za-z0-9_./-]{1,64}$/;
@@ -813,6 +826,16 @@ function visibilityText(post) {
 }
 
 /**
+ * 控えの元の公開範囲の表示。absent（欄が無い古い投稿を隠した印・作業 5.2）は「（無かった）」と出す。
+ * ほかは公開範囲の 3 種類だけを出し、合わなければ「（形が合わない）」（欄が無ければ「（無い）」）。
+ * @param {unknown} value 控えの originalVisibility
+ * @returns {string}
+ */
+function originalVisibilityText(value) {
+  return value === ORIGINAL_VISIBILITY_ABSENT ? "（無かった）（アプリは public と読む）" : shown(value, isVisibility);
+}
+
+/**
  * 投稿の写真の枚数の表示（images の要素の数＝アプリで見える枚数。show と posts で同じ数え方にする）。
  * @param {Object} post
  * @returns {string}
@@ -981,7 +1004,7 @@ async function cmdShow(deps, { postId }) {
   else if (hidden) {
     lines.push(
       `隠しているか: 隠している（隠した日時: ${formatTime(record.hiddenAt)}・元の公開範囲: ` +
-        `${shown(record.originalVisibility, isVisibility)}）`
+        `${originalVisibilityText(record.originalVisibility)}）`
     );
     if (post !== null && post.visibility !== "private") lines.push("  ⚠️ 控えがあるのに、公開範囲が private でない");
   } else {
@@ -1232,6 +1255,134 @@ async function cmdUnstop(deps, { postId, uid }) {
   return { lines, exitCode: outcome === "missing" ? 1 : 0 };
 }
 
+// MARK: - 隠すトランザクション（作業 5.2・design.md「post-admin」の「hide の最初の手の細部」・要件 2.8, 3.1〜3.3, 3.5, 8.5）
+//
+// 控えを書くのと、投稿を非公開にするのを、1 つのトランザクションで行う（どちらも書けるか、どちらも書けないか・要件 3.2）。
+// hide・takedown（作業 5.3・5.4）と、delete の手順 2 が使う。hide を COMMANDS につなぐのは 5.3
+// （写真を移さない hide を出さないため）。
+// ⚠️ 投稿と控えは、トランザクションの中で読む（外で読んだ値で書かない）。形の判定もトランザクションの中で行う。
+//    Firestore のトランザクションは、読むのを全部終えてから書く決まり。
+// ⚠️ 投稿の文書で書くのは visibility だけ（updatedAt・createdAt に触らない・要件 3.5）。
+// ⚠️ 控えに入れるのは、置き場所・決まった語・指紋・時刻・数だけ（URL・鍵・キャプション・表示名・位置を入れない・要件 8.5）。
+// ⚠️ トランザクションは競合すると中身の関数を最初から流し直すので、関数の中でトランザクションの外に書かない。
+
+/**
+ * 控えの写真の一覧の形（要素ごとに path が文字列・state が 3 つの語のどれか）。
+ * 一覧に書き足すので、壊れた一覧の上には書かない（手順書のコンソールの章で確かめる）。
+ * @param {unknown} photos 控えの photos
+ * @returns {boolean}
+ */
+function isRecordPhotoList(photos) {
+  return (
+    Array.isArray(photos) &&
+    photos.every(
+      (entry) =>
+        entry !== null &&
+        typeof entry === "object" &&
+        !Array.isArray(entry) &&
+        typeof entry.path === "string" &&
+        RECORD_PHOTO_STATES.includes(entry.state)
+    )
+  );
+}
+
+/**
+ * 隠す最初の手: 控えを書くのと、投稿の公開範囲を private にするのを、1 つのトランザクションで行う。
+ *   - 投稿が無い → 書かずに { outcome: "no_post", hasRecord }
+ *   - 持ち主か公開範囲の形が合わない・投稿と控えの持ち主が違う・控えの写真の一覧の形が合わない
+ *     → 書かずに { outcome: "malformed", problems }（公開範囲の欄が無いのは問題にしない）
+ *   - 控えが無い → 控えを作る（record: "created"）。visibility の欄が無い古い投稿は、元の公開範囲を absent にする
+ *   - 控えがあり restoredAt が無い → 最初の 3 項目（originalVisibility・hiddenAt・fieldHashes）は書かない。
+ *     控えに無い写真を planned で後ろに足し、skippedCount を今の数にする。変わるものが無ければ書かない（record: "kept"）
+ *   - 控えがあり restoredAt がある → 新しく隠すものとして書き直す。写真は前の一覧を残して足し、
+ *     結果の 2 項目は引き継ぐ（record: "rewritten"）
+ *   - 投稿は、公開範囲が private でなければ visibility だけを private にする（madePrivate）
+ * トランザクションの失敗は投げる（呼ぶ側は、止める・移すへ進まない）。
+ * @param {Object} deps PostAdminDeps（db・bucketName・serverTimestamp を使う。auth・photos は使わない）
+ * @param {string} postId
+ * @returns {Promise<{ outcome: "no_post", hasRecord: boolean }
+ *   | { outcome: "malformed", problems: string[] }
+ *   | { outcome: "hidden", record: "created"|"kept"|"rewritten", madePrivate: boolean, addedPhotos: number,
+ *       ownerId: string, photos: Array<{ path: string, state: string }>, skipped: string[] }>}
+ */
+async function hideInTransaction(deps, postId) {
+  const { db, bucketName, serverTimestamp } = deps;
+  const postRef = db.collection("posts").doc(postId);
+  const recordRef = db.collection("moderationRecords").doc(postId);
+  return db.runTransaction(async (tx) => {
+    // 1. 読む（投稿 → 控えの順。ここより後で読まない）
+    const postSnap = await tx.get(postRef);
+    const recordSnap = await tx.get(recordRef);
+    const post = postSnap.exists ? postSnap.data() : null;
+    const record = recordSnap.exists ? recordSnap.data() : null;
+
+    // 2. 書かずに答える場合（要件 2.5 の「投稿が無い」と、形の問題）
+    if (post === null) return { outcome: "no_post", hasRecord: record !== null };
+    const { ownerId, problems } = inspectOwner(post, record);
+    if (record !== null && !isRecordPhotoList(record.photos)) {
+      problems.push("控えの写真の一覧（photos）の形が合わない");
+    }
+    if (problems.length > 0) return { outcome: "malformed", problems };
+
+    // 3. 今の文書から、写真の一覧と指紋を作る（書く前に全部作る）
+    const { photos: current, skipped } = collectPhotos(post, { ownerId, postId, bucketName });
+    const previous = record === null ? [] : record.photos;
+    const known = new Set(previous.map((entry) => entry.path));
+    const added = current.filter((photo) => !known.has(photo.path)).map((photo) => ({ path: photo.path, state: "planned" }));
+    // 前の要素: 隠している間（restoredAt なし）は、形も state もそのまま残す（足すのは後ろだけ）。
+    // 戻した後に隠し直す（restoredAt あり）ときは、置き場所だけを残して state を planned に戻す
+    // （写真はもう元の場所にあるので、前の state のままだと見せる場所がずれる。2026-12-20 利用者の決定）
+    const carried =
+      record !== null && record.restoredAt !== undefined
+        ? previous.map((entry) => ({ path: entry.path, state: "planned" }))
+        : previous;
+    const photos = [...carried, ...added];
+    const skippedCount = skipped.length;
+    const madePrivate = post.visibility !== "private";
+
+    // 4. 控えを書く
+    let recordOutcome;
+    if (record === null || record.restoredAt !== undefined) {
+      const fresh = {
+        postId,
+        ownerId,
+        originalVisibility: post.visibility === undefined ? ORIGINAL_VISIBILITY_ABSENT : post.visibility,
+        hiddenAt: serverTimestamp(),
+        fieldHashes: fingerprintFields(post),
+        photos,
+        skippedCount,
+      };
+      if (record === null) {
+        tx.create(recordRef, fresh);
+        recordOutcome = "created";
+      } else {
+        // 結果の 2 項目は、あればそのまま引き継ぐ（restoredAt は書かないので無くなる）
+        for (const key of ["reviewResult", "reviewedAt"]) {
+          if (Object.hasOwn(record, key)) fresh[key] = record[key];
+        }
+        tx.set(recordRef, fresh);
+        recordOutcome = "rewritten";
+      }
+    } else {
+      if (added.length > 0 || record.skippedCount !== skippedCount) tx.update(recordRef, { photos, skippedCount });
+      recordOutcome = "kept";
+    }
+
+    // 5. 投稿は visibility だけ（もう private なら書かない）
+    if (madePrivate) tx.update(postRef, { visibility: "private" });
+
+    return {
+      outcome: "hidden",
+      record: recordOutcome,
+      madePrivate,
+      addedPhotos: added.length,
+      ownerId,
+      photos: photos.map(({ path, state }) => ({ path, state })),
+      skipped,
+    };
+  });
+}
+
 // MARK: - 本体
 
 /**
@@ -1316,5 +1467,7 @@ module.exports = {
   cmdPosts,
   cmdStop,
   cmdUnstop,
+  ORIGINAL_VISIBILITY_ABSENT,
+  hideInTransaction,
   main,
 };

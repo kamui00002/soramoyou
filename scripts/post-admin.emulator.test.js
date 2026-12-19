@@ -30,6 +30,9 @@
 //       対照: 作った後に 2 項目を書けば数える。通報は firebase-admin で置く
 //   4.2 E8（投稿の分）: posts（post-admin.js の cmdPosts）が、posts を userId の等式だけで読み、持ち主の投稿だけを並べる。
 //       作成日時の無い投稿も落ちずに先頭に並ぶ。控えだけが残る投稿 ID からも引ける。投稿の無い人は 0 件。読むだけ
+//   5.2 E4 の土台: 隠すトランザクション（post-admin.js の hideInTransaction）で、控えを作り、投稿は visibility だけが
+//       private になる。欄の無い古い投稿は absent と控える。もう一度流しても書かない。片方の書き込みを失敗させたら、
+//       投稿も控えも変わらない。restoredAt のある控えは、新しく隠すものとして書き直す
 //   ※ 1.4 の要確認 3（世代の条件）は外れた（2026-12-18）。利用者の決定で、エミュレーターでは測らない。
 //     世代の条件で断られたときの動きは、偽のゲートウェイを使う単体の試験で見る（tasks.md の 2.4・3.3）
 //
@@ -66,6 +69,16 @@
 //   陽性対照: 道具（post-admin.js）を 1 か所ずつ壊して（毎回控えから戻す）4 回流した（並び順を足す・持ち主で絞らない・
 //   控えから引かない・投稿に書く）。4.2 E8 の 4 本が、全部どれかで 1 回 not ok になり、ほかの 103 本はどの回も緑だった。
 //   並び順を足した回は、作成日時の無い投稿が一覧から落ちて赤になった。
+// 【結果 2026-12-20・作業 5.2】5.2 E4 の土台の 6 本を足して、このファイルだけで 113 本が緑。
+//   陽性対照: 道具（post-admin.js）を 1 か所ずつ壊して（毎回控えから戻す）9 回流した（控えを外で作る・投稿を外で先に書く・
+//   投稿に updatedAt も書く・欄の無い投稿を public と控える・変わらなくても控えに書く・もう private でも投稿に書く・
+//   書き直しで restoredAt を残す・控えと投稿を別々のトランザクションで書く（控えが先・投稿が先の 2 通り））。
+//   6 本が、全部どれかで 1 回 not ok になり、ほかの 107 本はどの回も緑だった。
+//   要件 3.2 の 2 本は、別々のトランザクションで書く 2 通りで、狙った理由（控えだけが残った・投稿だけが書き換わった）で
+//   赤になった。外で書く 2 通りでは、外の書き込みとトランザクションがぶつかって INVALID_ARGUMENT で落ちた回が多く、
+//   狙った理由の赤は「控えを外で作る」の 1 本（控えだけが残った）だけだった。
+//   「もう一度」の 1 本は、最初は更新時刻で「書かない」を見ていて、同じ値を書き直す 2 通りで緑のままだった
+//   （エミュレーターは同じ値の書き込みで更新時刻を変えない）。書けば失敗する包みで流す形に直して、2 通りとも赤になった。
 //
 
 "use strict";
@@ -1077,5 +1090,222 @@ describe("4.2 E8 posts の問い合わせ（cmdPosts）", () => {
       const snap = await db.doc(`posts/${postId}`).get();
       assert.equal(snap.updateTime.isEqual(snap.createTime), true, postId);
     }
+  });
+});
+
+// MARK: - 5.2 E4 の土台 隠すトランザクション（道具の hideInTransaction で）
+//
+// 控えを書くのと、投稿を非公開にするのを、本物のトランザクションで 1 つにする（要件 3.2）。
+// 投稿は visibility だけが変わる（createdAt・updatedAt を含むほかの項目は前と同じ・要件 3.5）。
+// もう一度流しても、控えにも投稿にも書かない（文書の更新時刻が変わらない・要件 2.8, 3.3）。
+// 片方の書き込みが失敗したら、投稿も控えも変わらない。トランザクションの書く口を包んで失敗を差し込む
+// （文書の口はそのまま本物に渡すので、トランザクションの外で書いた分は残り、赤になる）。
+
+const { hideInTransaction, ORIGINAL_VISIBILITY_ABSENT } = require("./post-admin");
+const { fingerprintFields } = require("./postModerationCore");
+
+describe("5.2 E4 の土台 隠すトランザクション（hideInTransaction）", () => {
+  const OWNER_H = `e4h-owner-${RUN}`;
+  /** 今の形・公開の投稿 */
+  const CURRENT = `e4h-current-${RUN}`;
+  /** 公開範囲の欄が無い古い投稿（古い形＝3 段の写真） */
+  const OLD = `e4h-old-${RUN}`;
+  /** 投稿の書き込みを失敗させる投稿 */
+  const FAIL_POST = `e4h-failpost-${RUN}`;
+  /** 控えの書き込みを失敗させる投稿 */
+  const FAIL_RECORD = `e4h-failrecord-${RUN}`;
+  /** restoredAt のある控えが残る投稿（戻した後・後始末の前） */
+  const RESTORED = `e4h-restored-${RUN}`;
+  /** 差し込む失敗（この試験の中で作った物だけ） */
+  const INJECTED = Object.assign(new Error("E4: 差し込んだ失敗"), { code: "e4-injected" });
+  /** 呼ばれてはいけない口の名前を残す */
+  const misuse = [];
+  const refuse = (name) => async () => {
+    misuse.push(name);
+    throw new Error(`E4: ${name} は隠すトランザクションでは呼ばない口`);
+  };
+  const deps = (database = db) => ({
+    db: database,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos: { stat: refuse("stat"), list: refuse("list"), copy: refuse("copy"), remove: refuse("remove") },
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => {
+      misuse.push("nowMs");
+      return 0;
+    },
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+  });
+  /**
+   * トランザクションの書く口の 1 つを失敗させる db。読む口と、トランザクションの外の口（collection から先）は本物のまま。
+   * @param {(op: string, path: string) => boolean} shouldFail
+   */
+  const failingDb = (shouldFail) => ({
+    collection: (name) => db.collection(name),
+    runTransaction: (fn) =>
+      db.runTransaction((tx) => {
+        const wrapped = {
+          get: (ref) => tx.get(ref),
+          create: (ref, data) => pass("create", ref, () => tx.create(ref, data)),
+          set: (ref, data, ...rest) => pass("set", ref, () => tx.set(ref, data, ...rest)),
+          update: (ref, data, ...rest) => pass("update", ref, () => tx.update(ref, data, ...rest)),
+        };
+        const pass = (op, ref, write) => {
+          if (shouldFail(op, ref.path)) throw INJECTED;
+          write();
+          return wrapped;
+        };
+        return fn(wrapped);
+      }),
+  });
+  const at = (hourUtc) => Timestamp.fromMillis(Date.UTC(2026, 11, 18, hourUtc, 0, 0));
+  /** 今の形・公開の投稿の中身（写真は本体とサムネイル） */
+  const currentPost = (postId) => ({
+    userId: OWNER_H,
+    visibility: "public",
+    caption: "E4 の種",
+    createdAt: at(14),
+    updatedAt: at(15),
+    likesCount: 2,
+    commentsCount: 1,
+    images: [
+      { storagePath: `posts/${OWNER_H}/public/${postId}.jpg`, thumbnailStoragePath: `thumbnails/${OWNER_H}/public/${postId}.jpg` },
+    ],
+  });
+  /** 文書の中身から、visibility だけを外した物 */
+  const withoutVisibility = (data) => {
+    const { visibility: _visibility, ...rest } = data;
+    return rest;
+  };
+  /** 種を置いた後の文書（中身と更新時刻） */
+  const seeded = {};
+
+  before(async () => {
+    // 下ごしらえは firebase-admin で直に置く（ルールを通らない）
+    const batch = db.batch();
+    for (const postId of [CURRENT, FAIL_POST, FAIL_RECORD]) batch.set(db.doc(`posts/${postId}`), currentPost(postId));
+    batch.set(db.doc(`posts/${OLD}`), {
+      userId: OWNER_H,
+      caption: "E4 の古い種",
+      createdAt: at(13),
+      images: [{ storagePath: `posts/${OWNER_H}/${OLD}.jpg`, thumbnailStoragePath: `thumbnails/${OWNER_H}/${OLD}.jpg` }],
+    });
+    batch.set(db.doc(`posts/${RESTORED}`), { ...currentPost(RESTORED), visibility: "followers" });
+    batch.set(db.doc(`moderationRecords/${RESTORED}`), {
+      postId: RESTORED,
+      ownerId: OWNER_H,
+      originalVisibility: "followers",
+      hiddenAt: at(16),
+      fieldHashes: { caption: "前の指紋の種" },
+      photos: [{ path: `posts/${OWNER_H}/public/${RESTORED}.jpg`, state: "moved" }],
+      skippedCount: 0,
+      restoredAt: at(17),
+      reviewResult: "no_violation",
+      reviewedAt: at(16),
+    });
+    await batch.commit();
+    for (const postId of [CURRENT, OLD, FAIL_POST, FAIL_RECORD, RESTORED]) {
+      const snap = await db.doc(`posts/${postId}`).get();
+      seeded[postId] = { data: snap.data(), updateTime: snap.updateTime };
+    }
+  });
+
+  test("5.2 E4: 控えなし・公開の投稿は、控えを作り、投稿は visibility だけが private になる（createdAt・updatedAt を含むほかは同じ）", async () => {
+    const result = await hideInTransaction(deps(), CURRENT);
+    assert.equal(result.outcome, "hidden");
+    assert.equal(result.record, "created");
+    assert.equal(result.madePrivate, true);
+    const record = (await db.doc(`moderationRecords/${CURRENT}`).get()).data();
+    assert.ok(record.hiddenAt instanceof Timestamp, "hiddenAt がサーバーの時刻でない");
+    const { hiddenAt: _hiddenAt, ...rest } = record;
+    assert.deepEqual(rest, {
+      postId: CURRENT,
+      ownerId: OWNER_H,
+      originalVisibility: "public",
+      fieldHashes: fingerprintFields(seeded[CURRENT].data),
+      photos: [
+        { path: `posts/${OWNER_H}/public/${CURRENT}.jpg`, state: "planned" },
+        { path: `thumbnails/${OWNER_H}/public/${CURRENT}.jpg`, state: "planned" },
+      ],
+      skippedCount: 0,
+    });
+    const post = (await db.doc(`posts/${CURRENT}`).get()).data();
+    assert.equal(post.visibility, "private");
+    assert.deepEqual(withoutVisibility(post), withoutVisibility(seeded[CURRENT].data));
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.2 E4（作業 5.2 の決定）: 公開範囲の欄が無い古い投稿は、元の公開範囲を absent と控え、投稿に private を足す。ほかは同じ", async () => {
+    const result = await hideInTransaction(deps(), OLD);
+    assert.equal(result.record, "created");
+    const record = (await db.doc(`moderationRecords/${OLD}`).get()).data();
+    assert.equal(record.originalVisibility, ORIGINAL_VISIBILITY_ABSENT);
+    assert.deepEqual(record.photos, [
+      { path: `posts/${OWNER_H}/${OLD}.jpg`, state: "planned" },
+      { path: `thumbnails/${OWNER_H}/${OLD}.jpg`, state: "planned" },
+    ]);
+    const post = (await db.doc(`posts/${OLD}`).get()).data();
+    assert.deepEqual(post, { ...seeded[OLD].data, visibility: "private" });
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.2 E4（要件 2.8, 3.3）: もう一度流しても、トランザクションの書く口を 1 回も呼ばない（呼べば失敗する包みで通る）。中身も同じ", async () => {
+    // ⚠️ 更新時刻では「書かない」を測れない: エミュレーターでは、同じ値を書き直しても文書の更新時刻が変わらなかった
+    //    （2026-12-20 に、もう private でも投稿に書く・変わらなくても控えに書く、の 2 通りに壊して流し、緑のままだった）。
+    //    だから、書く口を呼んだら失敗させる包みで流す
+    const postBefore = await db.doc(`posts/${CURRENT}`).get();
+    const recordBefore = await db.doc(`moderationRecords/${CURRENT}`).get();
+    const result = await hideInTransaction(deps(failingDb(() => true)), CURRENT);
+    assert.equal(result.record, "kept");
+    assert.equal(result.madePrivate, false);
+    assert.deepEqual((await db.doc(`posts/${CURRENT}`).get()).data(), postBefore.data());
+    assert.deepEqual((await db.doc(`moderationRecords/${CURRENT}`).get()).data(), recordBefore.data());
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.2 E4（要件 3.2）: 投稿の書き込みが失敗したら、控えは作られず、投稿も変わらない", async () => {
+    const database = failingDb((op, path) => op === "update" && path === `posts/${FAIL_POST}`);
+    await assert.rejects(hideInTransaction(deps(database), FAIL_POST), (err) => err === INJECTED);
+    assert.equal((await db.doc(`moderationRecords/${FAIL_POST}`).get()).exists, false, "控えだけが残った");
+    const post = await db.doc(`posts/${FAIL_POST}`).get();
+    assert.equal(post.updateTime.isEqual(seeded[FAIL_POST].updateTime), true, "投稿が書き換わった");
+    assert.deepEqual(post.data(), seeded[FAIL_POST].data);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.2 E4（要件 3.2）: 控えの書き込みが失敗したら、投稿は変わらない（控えも無い）", async () => {
+    const database = failingDb((op, path) => op !== "update" && path === `moderationRecords/${FAIL_RECORD}`);
+    await assert.rejects(hideInTransaction(deps(database), FAIL_RECORD), (err) => err === INJECTED);
+    assert.equal((await db.doc(`moderationRecords/${FAIL_RECORD}`).get()).exists, false);
+    const post = await db.doc(`posts/${FAIL_RECORD}`).get();
+    assert.equal(post.updateTime.isEqual(seeded[FAIL_RECORD].updateTime), true, "投稿だけが書き換わった");
+    assert.deepEqual(post.data(), seeded[FAIL_RECORD].data);
+    // 対照: 失敗を差し込まなければ、同じ包みでも両方書ける（包みが書く口を落としていない）
+    const control = failingDb(() => false);
+    assert.equal((await hideInTransaction(deps(control), FAIL_RECORD)).record, "created");
+    assert.equal((await db.doc(`moderationRecords/${FAIL_RECORD}`).get()).exists, true);
+    assert.equal((await db.doc(`posts/${FAIL_RECORD}`).get()).get("visibility"), "private");
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.2 E4: restoredAt のある控えは、新しく隠すものとして書き直す（restoredAt は無くなり、結果の 2 項目は残る。前の写真は置き場所を残して planned に戻す）", async () => {
+    const before = (await db.doc(`moderationRecords/${RESTORED}`).get()).data();
+    const result = await hideInTransaction(deps(), RESTORED);
+    assert.equal(result.record, "rewritten");
+    assert.equal(result.madePrivate, true);
+    const record = (await db.doc(`moderationRecords/${RESTORED}`).get()).data();
+    assert.equal(Object.hasOwn(record, "restoredAt"), false);
+    assert.equal(record.reviewResult, "no_violation");
+    assert.equal(record.reviewedAt.isEqual(before.reviewedAt), true);
+    assert.equal(record.originalVisibility, "followers");
+    assert.equal(record.hiddenAt.isEqual(before.hiddenAt), false, "hiddenAt が新しくなっていない");
+    assert.deepEqual(record.fieldHashes, fingerprintFields(seeded[RESTORED].data));
+    assert.deepEqual(record.photos, [
+      { path: `posts/${OWNER_H}/public/${RESTORED}.jpg`, state: "planned" },
+      { path: `thumbnails/${OWNER_H}/public/${RESTORED}.jpg`, state: "planned" },
+    ]);
+    const post = (await db.doc(`posts/${RESTORED}`).get()).data();
+    assert.deepEqual(post, { ...seeded[RESTORED].data, visibility: "private" });
+    assert.deepEqual(misuse, []);
   });
 });

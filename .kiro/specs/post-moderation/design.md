@@ -127,6 +127,7 @@ flowchart TB
 - 違うときは、違う項目の名前と、今の中身で作った合言葉、`restore <postId> --accept <合言葉>` の 1 行を出す（判断 A）。
 - `--accept` は、今の文書が使っている写真だけを元の場所へ戻す。使われなくなった写真は、後始末で運営だけの場所から消す。その枚数は、合言葉と一緒に先に見せる。控えに無い写真の置き場所の公開範囲が、戻す公開範囲と違えば断る（戻しても、ほかの人に写真が出ないため。コンソールで直す）。公開範囲の段が無い古い形は、この比べから外す。
 - 数え直しに失敗したら控えを消さない。控えが残っていれば、同じ 1 行で後始末をやり直せる。
+- 控えの `originalVisibility` が `absent`（欄が無い古い投稿）なら、S7 では `visibility` を書かずに欄を消す（文書を隠す前と同じに戻すため。作業 5.2 の前に利用者が決めた）。欄を消す口（`FieldValue.delete()`）は、作業 6.2 で deps に足す。
 
 ### delete
 
@@ -380,7 +381,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | 今の結果が保全中（壊れた値・食い違いを含む） | 上の行から `restore`・`delete` を外し、「保全中なので戻す・消すは流さない（手順書の 3 章）」を足す |
 
 - 終了コード: 0＝読めた（投稿だけ無いときも 0）。1＝アカウントだけ読めなかった・持ち主か公開範囲の形が合わない（知らない値・`null`）・投稿と控えの持ち主が違う・投稿も通報も控えも無い（投稿 ID の打ち間違いに気付けるように）。投稿・控え・通報の読み込みの失敗は、`main` が受けて種類だけを出して 1。
-- `visibility` の欄が無い古い投稿は、アプリと同じく公開と読む（利用者が決めた）。`show` は 0 で「（無い）（アプリは public と読む）」と出し、`takedown` の行も出す。隠すときに控えの `originalVisibility` へ何と書くかは、5.2 で決める（そのときに利用者へもう一度聞く）。
+- `visibility` の欄が無い古い投稿は、アプリと同じく公開と読む（利用者が決めた）。`show` は 0 で「（無い）（アプリは public と読む）」と出し、`takedown` の行も出す。隠すときは、控えの `originalVisibility` に `absent` と書く（作業 5.2 の前に利用者が決めた。「Data Models」の控え）。`show` は、控えの元の公開範囲が `absent` なら「（無かった）（アプリは public と読む）」と出す。
 - 写真の枚数は、`images` の要素の数（アプリで見える枚数。サムネイル・元の写真は数えない）。`posts` も同じ数え方にする。
 - 通報に書かれた投稿者（`reportedUserId`）が持ち主と違う通報は、件数だけを出す（値は出さない）。`reportedUserId` は、読むアカウントの相手にも使わない（通報した人が書いた値のため）。
 - 持ち主は、投稿の `userId` → 控えの `ownerId` の順に決める。`isPrintableId` の形でなければ「形が合わない」とし、アカウントを読まず、置き場所も出さない（`isUid` は名前やメールアドレスの形も通すため）。
@@ -410,6 +411,17 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 - 頭に 1 行、相手の uid と決め方を出す（`posts` と同じ形）。`stop` は、止めた・もう止めてあった・無いのどれでも、今から 1 時間後の時刻（日本時間）を出す。`unstop` は、1 時間後の時刻も次の 1 行も出さない。
 - 次の 1 行（`posts --uid`・`unstop --uid`）は、uid が引数として渡せる形（`isUidArg`）で、出してよい形（`isPrintableId`）のときだけ出す。そうでなければ、1 行の代わりに手順書の 6 章を案内する。
 - 読むのは `posts/{postId}`・`moderationRecords/{postId}` の `get()`・Auth の `getUser`・（`stop` だけ）`reports where postId ==`。書くのは Auth の `updateUser` の `disabled` だけ。Firestore の書く口と写真の口は使わない。
+
+`hide` の最初の手（隠すトランザクション）の細部（作業 5.2。`absent` の行は 2026-12-20 に利用者が決めた。ほかは設計で補った）:
+
+- 芯は `hideInTransaction(deps, postId)`。`hide`・`takedown`（5.3・5.4）と、`delete` の手順 2 が使う。`hide` を COMMANDS につなぐのは 5.3（写真を移さない `hide` を出さないため）。
+- `runTransaction` の中で、投稿 → 控えの順に `tx.get` で読み、判定もその中で行う（外で読んだ値で書かない）。読むのを全部終えてから書く。
+- 書かずに答えるとき: 投稿が無い（`no_post`。控えの有無を添える）／持ち主か公開範囲の形が合わない・投稿と控えの持ち主が違う・控えの `photos` が一覧の形でない（`malformed`。問題の語だけ）。公開範囲の欄が無いのは問題にしない。控えの `photos` を確かめるのは、その一覧に書き足すため（要素ごとに、`path` が文字列・`state` が 3 つの語のどれか）。
+- 控えが無い → `tx.create` で作る。`postId`・`ownerId`（文書の `userId`）・`originalVisibility`（欄が無ければ `absent`）・`hiddenAt`（サーバーの時刻）・`fieldHashes`・`photos`（`collectPhotos` の置き場所を `planned` で）・`skippedCount`（`collectPhotos` の `skipped` の数）。
+- 控えがあり、`restoredAt` が無い → `originalVisibility`・`hiddenAt`・`fieldHashes` は書かない。控えに無い写真を `planned` で後ろに足し、`skippedCount` を今の数にする。前の要素は形も `state` も変えない。変わるものが無ければ控えに書かない。
+- 控えがあり、`restoredAt` がある → 新しく隠すものとして `tx.set` で書き直す（`restoredAt` は無くなる）。`postId`・`ownerId`・最初の 3 項目・`skippedCount` は今の文書から作り直し、`photos` は前の一覧の置き場所を残して `state` を `planned` に戻し（写真はもう元の場所にあるため。2026-12-20 に利用者が決めた）、無い写真を `planned` で後ろに足す。結果の 2 項目は、あればそのまま引き継ぐ。
+- 投稿は、公開範囲が `private` でなければ `tx.update(ref, { visibility: "private" })` だけを書く（欄が無い古い投稿も同じ）。`private` なら投稿に書かない。
+- 答え（閉じた語と数・置き場所だけ）: `{ outcome: "hidden", record: "created"|"kept"|"rewritten", madePrivate, addedPhotos, ownerId, photos, skipped }`。`photos` は書いた後の控えの一覧（`{ path, state }`。5.3 が移すのに使う）、`skipped` は形が合わない写真の位置の名前。トランザクションの失敗は投げる（呼ぶ側は、止める・移すへ進まない）。
 
 ### 通報の知らせ（functions/reportDiscord.js）
 
@@ -444,7 +456,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 |---|---|---|---|
 | `postId` | string | 隠すトランザクション | いいえ |
 | `ownerId` | string | 同上（文書の `userId`） | いいえ |
-| `originalVisibility` | `public`・`followers`・`private` | 同上 | いいえ |
+| `originalVisibility` | `public`・`followers`・`private`・`absent`（欄が無かった） | 同上 | いいえ |
 | `hiddenAt` | Timestamp（サーバーの時刻） | 同上 | いいえ |
 | `fieldHashes` | map（項目の名前 → 指紋） | 同上 | いいえ |
 | `photos` | array of `{ path, state }` | 同上（`planned`）。写真を移し終えたときに `moved`・`missing` | 足す・`state` を進めるだけ |
@@ -455,7 +467,8 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 
 - 控えを作る書き込みと `visibility: "private"` は、1 つのトランザクション（3.2）。読むのを先、書くのを後にする。
 - 控えを消すのは、`restore` と `delete` の最後だけ。だから控えがある間は「対応が終わっていない」と読める。
-- `restoredAt` がある控えは「隠していない・後始末が残っている」。この状態で `hide` を流したら、新しく隠すものとして控えを書き直す（`photos` は前の分も残し、結果の 2 項目は引き継ぐ）。
+- `restoredAt` がある控えは「隠していない・後始末が残っている」。この状態で `hide` を流したら、新しく隠すものとして控えを書き直す（`photos` は前の分の置き場所も残して `state` を `planned` に戻し、結果の 2 項目は引き継ぐ）。
+- `originalVisibility` の `absent` は、`visibility` の欄が無い古い投稿を隠したときの印（作業 5.2 の前に利用者が決めた）。`restore` は、この印なら `visibility` を書かずに欄を消し、文書を隠す前と同じに戻す。控えの欄そのものを省く形にはしない（手で作った控え・壊れた控えと見分けるため）。
 
 ### 通報の記録 `reports/{reportId}`（項目を 2 つ足す）
 
@@ -480,7 +493,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | 引数の形が違う | 使い方を出す。何も読まない | 2 |
 | エミュレーターの環境変数がある | 名前だけを出して止まる。`firebase-admin` を読まない | 1 |
 | 投稿が無い（`takedown`・`hide`・`stop`） | 何も書かず、止めず、理由を出す。控えが残っていれば `delete` の 1 行を添える | 1 |
-| 投稿の持ち主か公開範囲の形が壊れている・持ち主が控えの `ownerId` と違う（`stop`・`unstop`・`posts` は持ち主だけを見る） | 書かずに止まり、手順書のコンソールの章を案内する | 1 |
+| 投稿の持ち主か公開範囲の形が壊れている・持ち主が控えの `ownerId` と違う（`stop`・`unstop`・`posts` は持ち主だけを見る）・控えの写真の一覧の形が壊れている（`hide`・`takedown`） | 書かずに止まり、手順書のコンソールの章を案内する | 1 |
 | 隠すトランザクションの失敗 | 止める・移すへ進まない | 1 |
 | アカウントがもう無い（`stop`・`takedown`） | 止める必要が無いと出し、残りを続ける | 0（ほかに「まだ」が無ければ） |
 | 写真の一部が移せない・形が合わない写真がある | 残りを続け、「まだ」と位置を出す | 1 |
@@ -581,7 +594,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | E1 | `moderation/` と `moderationRecords` を、本人・他人・未ログインが読めない・書けない・一覧できない。対照: 公開の写真と投稿は読める | 1 |
 | E2 | 移すと、前の URL で読めない（今の形の公開は 404・古い形は 403）・先に鍵が無い。戻すと、同じ URL で読め、contentType と中身が同じ。今の形と、URL しか書かれていない古い形の両方 | 2 |
 | E3 | 要確認 3 が外れたので、エミュレーターでは見ない（2026-12-18 に利用者が決めた）。代わりに、偽のゲートウェイに 412 を返させ、行き先があれば写さず、世代が変わっていれば元を消さないことを見る（単体）。本番で 412 が返ることは、`research.md` の公式文書を根拠にする | 3 |
-| E4 | `takedown` → もう一度 → `restore` で、文書が元と全部同じ（`createdAt`・`updatedAt` を含む）。控えと運営だけの場所が 0 | — |
+| E4 | `takedown` → もう一度 → `restore` で、文書が元と全部同じ（`createdAt`・`updatedAt` を含む）。控えと運営だけの場所が 0。作業 5.2 で、隠すトランザクションの分を先に見る（投稿は `visibility` だけが変わる・もう一度流しても控えと投稿に書かない・片方の書き込みが失敗したら、投稿も控えも変わらない） | — |
 | E5 | `delete` の 2 回流し。途中で失敗させて続きから。最後に写真・文書・控えが 0 | — |
 | E6 | 隠した後に文書が無くなっても、`show`・`pending`・`delete` が動く | — |
 | E7 | 投稿数が正しい。記録の無い人では文書を作らず、失敗にしない | 8 |
@@ -683,6 +696,11 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 - `stop` は持ち主だけを見る。公開範囲の形では断らない（`posts` と同じ）。
 - `stop` は、止めた後に通報を読んで食い違いを確かめる。読めなければ、止めた行は残して 1。
 - `stop` でアカウントがもう無いときは 0。1 時間後の時刻と `posts --uid` の 1 行は出し、`unstop` の 1 行は出さない。
+
+作業 5.2 の前と途中（2026-12-20）に、次の 2 つも決まった（「Data Models」の控え・「post-admin」の「`hide` の最初の手の細部」）。
+
+- `visibility` の欄が無い古い投稿を隠すときは、控えの `originalVisibility` を `absent` にする。`restore` は欄を消して、文書を隠す前と同じに戻す（`public` とは書かない）。
+- `restoredAt` のある控えを書き直すときは、前の写真の `state` を `planned` に戻す（置き場所は残す）。
 
 | 判断 | （ア） | （イ） |
 |---|---|---|

@@ -2495,6 +2495,31 @@ test("U14 show（隠した後）: 隠した日時と元の公開範囲、移し�
   assert.deepEqual(world.misuse, []);
 });
 
+test("U14 show（隠した後・作業 5.2）: 控えの元の公開範囲が absent（欄が無い古い投稿）なら「（無かった）」と出す。対照: 3 種類はそのまま・知らない値は形が合わない", async () => {
+  const cases = [
+    [admin.ORIGINAL_VISIBILITY_ABSENT, "（無かった）（アプリは public と読む）"],
+    ["followers", "followers"],
+    ["private", "private"],
+    ["unknown", "（形が合わない）"],
+    [null, "（形が合わない）"],
+  ];
+  for (const [value, text] of cases) {
+    const world = fakeShowWorld({
+      docs: {
+        [`posts/${POST}`]: showPost({ visibility: "private" }),
+        [`moderationRecords/${POST}`]: showRecord({ originalVisibility: value }),
+      },
+    });
+    const { lines, exitCode } = await runShow(world);
+    assert.equal(exitCode, 0, String(value));
+    assert.ok(
+      lines.includes(`隠しているか: 隠している（隠した日時: 2026-12-19 00:30（日本時間）・元の公開範囲: ${text}）`),
+      String(value)
+    );
+    assert.deepEqual(world.misuse, [], String(value));
+  }
+});
+
 test("U14 show（控えあり・非公開でない）: そのことを出し、次の 1 行の先頭に hide を添える", async () => {
   const world = fakeShowWorld({
     docs: { [`posts/${POST}`]: showPost(), [`moderationRecords/${POST}`]: showRecord() },
@@ -3459,6 +3484,491 @@ test("U16 setAccountDisabled（断る側）: disabled が真偽値でない・ui
   const { auth, calls } = fakeAuth({ user: { disabled: true } });
   assert.equal(await admin.setAccountDisabled(auth, UID, true), "unchanged");
   assert.deepEqual(calls, [UID]);
+});
+
+// MARK: - U15 の前半 hideInTransaction（作業 5.2・design.md「post-admin」の「hide の最初の手の細部」）
+//
+// 控えを書くのと、投稿を非公開にするのを、1 つのトランザクションで行う（要件 3.2）。偽の世界は、トランザクションの中の
+// 書き込みを溜めておき、中身の関数が通ったときだけまとめて当てる（投げたら 1 つも当てない＝全部か 0 か）。
+// 本物の Firestore で片方が失敗したときの答えは、エミュレーターの試験（5.2 E4 の土台）で見る。
+
+const { fingerprintFields: coreFingerprintFields } = require("./postModerationCore");
+
+/** 偽のサーバーの時刻（serverTimestamp が返す印） */
+const HIDE_SERVER_TIME = Object.freeze({ fake: "serverTimestamp" });
+/** 隠す試験のバケット（URL しか書かれていない写真を解くときに使う） */
+const HIDE_BUCKET = "demo-hide.appspot.com";
+
+/**
+ * 隠すトランザクションの偽の世界。
+ *   - docs: { "posts/<id>": 中身, "moderationRecords/<id>": 中身 }。種の物は書き換えず、トランザクションが通ったときだけ
+ *     この世界の中の表（store）を新しい物に置き換える
+ *   - runTransaction(fn): tx の get・create・set・update を渡す。書く口は溜めておき、fn が通ったら、create は文書が無いこと・
+ *     update は文書があることを全部確かめてから、まとめて当てる（どれか合わなければ 1 つも当てない）
+ *   - 書く口を呼んだ後に tx.get を呼んだら投げる（本物と同じ「読むのが先」の決まり）。set の合わせ書きの指定は misuse
+ *   - トランザクションの外の口（文書の get・set・update・create・delete、batch、問い合わせ）は、呼ばれたら misuse に残して投げる
+ *   - calls に、tx の口を順に残す（{ op, path, data? }）
+ *   - hooks: getError(path)・writeError(op, path)（tx の書く口を呼んだときに投げる）・commitError（当てる前に投げる）
+ */
+function fakeHideWorld({ docs = {}, hooks = {} } = {}) {
+  const store = new Map(Object.entries(docs));
+  const calls = [];
+  const misuse = [];
+  let serverCalls = 0;
+  const refuse =
+    (name) =>
+    (..._args) => {
+      misuse.push(name);
+      throw new Error(`偽の世界: ${name} は隠すトランザクションでは呼ばない口`);
+    };
+  const db = {
+    collection(collection) {
+      return {
+        doc(id) {
+          const path = `${collection}/${id}`;
+          return {
+            path,
+            get: refuse("文書の get（トランザクションの外）"),
+            set: refuse("set（トランザクションの外）"),
+            update: refuse("update（トランザクションの外）"),
+            create: refuse("create（トランザクションの外）"),
+            delete: refuse("delete"),
+          };
+        },
+        where: refuse("where"),
+        get: refuse("問い合わせの get"),
+        add: refuse("add"),
+      };
+    },
+    doc: refuse("db.doc"),
+    batch: refuse("batch"),
+    getAll: refuse("getAll"),
+    async runTransaction(fn) {
+      const pending = [];
+      const tx = {
+        async get(ref) {
+          if (pending.length > 0) {
+            misuse.push("書いた後の tx.get");
+            throw new Error("偽の世界: 書く口の後に読んだ（本物は読むのが先）");
+          }
+          calls.push({ op: "get", path: ref.path });
+          const error = hooks.getError ? hooks.getError(ref.path) : undefined;
+          if (error !== undefined) throw error;
+          const exists = store.has(ref.path);
+          return { exists, data: () => (exists ? store.get(ref.path) : undefined) };
+        },
+        create: (ref, data) => write("create", ref, data),
+        set: (ref, data, options) => {
+          if (options !== undefined) refuse("set の合わせ書き")();
+          return write("set", ref, data);
+        },
+        update: (ref, data) => write("update", ref, data),
+      };
+      const write = (op, ref, data) => {
+        calls.push({ op, path: ref.path, data });
+        const error = hooks.writeError ? hooks.writeError(op, ref.path) : undefined;
+        if (error !== undefined) throw error;
+        pending.push({ op, path: ref.path, data });
+        return tx;
+      };
+      const result = await fn(tx);
+      if (hooks.commitError !== undefined) throw hooks.commitError;
+      for (const { op, path } of pending) {
+        if (op === "create" && store.has(path)) throw Object.assign(new Error("偽の世界: もうある"), { code: 6 });
+        if (op === "update" && !store.has(path)) throw Object.assign(new Error("偽の世界: 文書が無い"), { code: 5 });
+      }
+      for (const { op, path, data } of pending) {
+        store.set(path, op === "update" ? { ...store.get(path), ...data } : { ...data });
+      }
+      return result;
+    },
+  };
+  const deps = {
+    db,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos: { stat: refuse("photos.stat"), list: refuse("photos.list"), copy: refuse("photos.copy"), remove: refuse("photos.remove") },
+    projectId: "demo-hide",
+    bucketName: HIDE_BUCKET,
+    nowMs: () => {
+      misuse.push("nowMs");
+      return 0;
+    },
+    serverTimestamp: () => {
+      serverCalls += 1;
+      return HIDE_SERVER_TIME;
+    },
+  };
+  return { deps, store, calls, misuse, serverCalls: () => serverCalls };
+}
+
+const HIDE_POST_PATH = `posts/${POST}`;
+const HIDE_RECORD_PATH = `moderationRecords/${POST}`;
+
+/** 書く口の呼び出しだけ（op・置き場所・中身） */
+const hideWritesOf = (world) => world.calls.filter((call) => call.op !== "get");
+/** 読む口の 2 つ（投稿 → 控え） */
+const HIDE_READS = [
+  { op: "get", path: HIDE_POST_PATH },
+  { op: "get", path: HIDE_RECORD_PATH },
+];
+
+/** 隠す前の投稿の偽物（今の形の写真 1 枚＝本体・サムネイル・元の写真。公開） */
+function hidePostData(overrides = {}) {
+  return {
+    userId: UID,
+    visibility: "public",
+    caption: "隠す試験の種",
+    images: [{ storagePath: `posts/${UID}/public/aaaa.jpg`, thumbnailStoragePath: `thumbnails/${UID}/public/aaaa.jpg` }],
+    originalImages: [{ storagePath: `originals/${UID}/public/aaaa.jpg` }],
+    likesCount: 3,
+    commentsCount: 1,
+    createdAt: new HandmadeTimestamp(MIDNIGHT_JST_SECONDS - 3600, 0),
+    updatedAt: new HandmadeTimestamp(MIDNIGHT_JST_SECONDS - 1800, 0),
+    ...overrides,
+  };
+}
+
+/** hidePostData の写真を、控えの planned の一覧にしたもの */
+const HIDE_PLANNED = [
+  { path: `posts/${UID}/public/aaaa.jpg`, state: "planned" },
+  { path: `thumbnails/${UID}/public/aaaa.jpg`, state: "planned" },
+  { path: `originals/${UID}/public/aaaa.jpg`, state: "planned" },
+];
+
+/** もう隠している控えの偽物（最初の 3 項目は、今の投稿から作る値と違う物にしておく） */
+function hideRecordData(overrides = {}) {
+  return {
+    postId: POST,
+    ownerId: UID,
+    originalVisibility: "followers",
+    hiddenAt: new HandmadeTimestamp(MIDNIGHT_JST_SECONDS, 0),
+    fieldHashes: { caption: "最初の指紋の種" },
+    photos: HIDE_PLANNED.map(({ path }) => ({ path, state: "moved" })),
+    skippedCount: 0,
+    ...overrides,
+  };
+}
+
+test("U15 hideInTransaction（控えなし・公開）: 控えを作り、投稿は visibility だけを private にする。読むのが先・書くのは 1 回ずつ", async () => {
+  const post = hidePostData();
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: post } });
+  const result = await admin.hideInTransaction(world.deps, POST);
+  assert.deepEqual(result, {
+    outcome: "hidden",
+    record: "created",
+    madePrivate: true,
+    addedPhotos: 3,
+    ownerId: UID,
+    photos: HIDE_PLANNED,
+    skipped: [],
+  });
+  const expectedRecord = {
+    postId: POST,
+    ownerId: UID,
+    originalVisibility: "public",
+    hiddenAt: HIDE_SERVER_TIME,
+    fieldHashes: coreFingerprintFields(post),
+    photos: HIDE_PLANNED,
+    skippedCount: 0,
+  };
+  assert.deepEqual(world.calls, [
+    ...HIDE_READS,
+    { op: "create", path: HIDE_RECORD_PATH, data: expectedRecord },
+    { op: "update", path: HIDE_POST_PATH, data: { visibility: "private" } },
+  ]);
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH), expectedRecord);
+  // 投稿は visibility だけが変わる（createdAt・updatedAt・いいねの数などは同じ物のまま）
+  assert.deepEqual(world.store.get(HIDE_POST_PATH), { ...post, visibility: "private" });
+  assert.equal(world.serverCalls(), 1);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hideInTransaction（欄が無い古い投稿・作業 5.2 の決定）: 元の公開範囲は absent、写真は古い形（3 段）も集める。対照: 欄がある投稿はその値", async () => {
+  const old = hidePostData({
+    images: [{ storagePath: `posts/${UID}/aaaa.jpg`, thumbnailStoragePath: `thumbnails/${UID}/aaaa.jpg` }],
+    originalImages: undefined,
+  });
+  delete old.visibility;
+  delete old.originalImages;
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: old } });
+  const result = await admin.hideInTransaction(world.deps, POST);
+  assert.equal(result.outcome, "hidden");
+  assert.equal(result.madePrivate, true);
+  const record = world.store.get(HIDE_RECORD_PATH);
+  assert.equal(record.originalVisibility, admin.ORIGINAL_VISIBILITY_ABSENT);
+  assert.equal(admin.ORIGINAL_VISIBILITY_ABSENT, "absent");
+  assert.deepEqual(record.photos, [
+    { path: `posts/${UID}/aaaa.jpg`, state: "planned" },
+    { path: `thumbnails/${UID}/aaaa.jpg`, state: "planned" },
+  ]);
+  assert.deepEqual(world.store.get(HIDE_POST_PATH), { ...old, visibility: "private" });
+  assert.deepEqual(world.misuse, []);
+
+  // 対照: 欄がある投稿は、その値を控える
+  for (const visibility of ["public", "followers"]) {
+    const control = fakeHideWorld({ docs: { [HIDE_POST_PATH]: hidePostData({ visibility }) } });
+    await admin.hideInTransaction(control.deps, POST);
+    assert.equal(control.store.get(HIDE_RECORD_PATH).originalVisibility, visibility);
+    assert.equal(control.store.get(HIDE_POST_PATH).visibility, "private");
+  }
+});
+
+test("U15 hideInTransaction（控えなし・もう private）: 控えは作り（元の公開範囲は private）、投稿には書かない", async () => {
+  const post = hidePostData({ visibility: "private" });
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: post } });
+  const result = await admin.hideInTransaction(world.deps, POST);
+  assert.equal(result.record, "created");
+  assert.equal(result.madePrivate, false);
+  assert.deepEqual(
+    hideWritesOf(world).map(({ op, path }) => ({ op, path })),
+    [{ op: "create", path: HIDE_RECORD_PATH }]
+  );
+  assert.equal(world.store.get(HIDE_RECORD_PATH).originalVisibility, "private");
+  assert.equal(world.store.get(HIDE_POST_PATH), post);
+});
+
+test("U15 hideInTransaction（もう一度・要件 2.8, 3.3）: 2 回目は控えにも投稿にも書かず、サーバーの時刻も取らない。控えの最初の値は同じ", async () => {
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: hidePostData() } });
+  await admin.hideInTransaction(world.deps, POST);
+  const firstRecord = world.store.get(HIDE_RECORD_PATH);
+  const firstPost = world.store.get(HIDE_POST_PATH);
+  const before = world.calls.length;
+  const again = await admin.hideInTransaction(world.deps, POST);
+  assert.deepEqual(again, {
+    outcome: "hidden",
+    record: "kept",
+    madePrivate: false,
+    addedPhotos: 0,
+    ownerId: UID,
+    photos: HIDE_PLANNED,
+    skipped: [],
+  });
+  assert.deepEqual(world.calls.slice(before), HIDE_READS);
+  assert.equal(world.store.get(HIDE_RECORD_PATH), firstRecord);
+  assert.equal(world.store.get(HIDE_POST_PATH), firstPost);
+  assert.equal(world.serverCalls(), 1);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hideInTransaction（控えあり・公開範囲が戻されている）: 投稿だけを private に直し、控えの最初の値は書き換えない", async () => {
+  const record = hideRecordData();
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: hidePostData({ visibility: "public" }), [HIDE_RECORD_PATH]: record } });
+  const result = await admin.hideInTransaction(world.deps, POST);
+  assert.equal(result.record, "kept");
+  assert.equal(result.madePrivate, true);
+  assert.deepEqual(result.photos, record.photos);
+  assert.deepEqual(hideWritesOf(world), [{ op: "update", path: HIDE_POST_PATH, data: { visibility: "private" } }]);
+  assert.equal(world.store.get(HIDE_RECORD_PATH), record);
+  assert.equal(world.serverCalls(), 0);
+});
+
+test("U15 hideInTransaction（控えあり・写真が増えた・形が合わない写真が増えた）: 控えに無い写真を planned で後ろに足し、skippedCount を今の数にする。前の要素と最初の値は変えない", async () => {
+  const record = hideRecordData({ photos: [{ path: `posts/${UID}/public/aaaa.jpg`, state: "moved" }] });
+  const post = hidePostData({
+    visibility: "private",
+    images: [
+      { storagePath: `posts/${UID}/public/aaaa.jpg` },
+      { storagePath: `posts/${UID}/public/bbbb.jpg` },
+      { storagePath: `posts/someone-else/public/cccc.jpg` },
+    ],
+  });
+  delete post.originalImages;
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: post, [HIDE_RECORD_PATH]: record } });
+  const result = await admin.hideInTransaction(world.deps, POST);
+  const photos = [
+    { path: `posts/${UID}/public/aaaa.jpg`, state: "moved" },
+    { path: `posts/${UID}/public/bbbb.jpg`, state: "planned" },
+  ];
+  assert.deepEqual(result, {
+    outcome: "hidden",
+    record: "kept",
+    madePrivate: false,
+    addedPhotos: 1,
+    ownerId: UID,
+    photos,
+    skipped: ["images[2].storagePath"],
+  });
+  assert.deepEqual(hideWritesOf(world), [{ op: "update", path: HIDE_RECORD_PATH, data: { photos, skippedCount: 1 } }]);
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH), { ...record, photos, skippedCount: 1 });
+  // 前の要素は、同じ物のまま並ぶ
+  assert.equal(world.store.get(HIDE_RECORD_PATH).photos[0], record.photos[0]);
+  assert.equal(world.serverCalls(), 0);
+
+  // skippedCount だけが違っても書く（写真は同じ一覧）
+  const onlySkipped = fakeHideWorld({
+    docs: { [HIDE_POST_PATH]: post, [HIDE_RECORD_PATH]: { ...record, photos, skippedCount: 0 } },
+  });
+  const second = await admin.hideInTransaction(onlySkipped.deps, POST);
+  assert.equal(second.addedPhotos, 0);
+  assert.deepEqual(hideWritesOf(onlySkipped), [{ op: "update", path: HIDE_RECORD_PATH, data: { photos, skippedCount: 1 } }]);
+});
+
+test("U15 hideInTransaction（restoredAt のある控え）: 新しく隠すものとして書き直す。前の写真は置き場所を残して state を planned に戻し（2026-12-20 利用者の決定）、無い写真を足す。結果の 2 項目は引き継ぎ、restoredAt は無くなる", async () => {
+  const reviewedAt = new HandmadeTimestamp(MIDNIGHT_JST_SECONDS + 60, 0);
+  const record = hideRecordData({
+    // 前の一覧: 今の投稿にもある写真（移した）と、今の投稿には無い写真（元も先も無かった）
+    photos: [
+      { path: `posts/${UID}/public/aaaa.jpg`, state: "moved" },
+      { path: `posts/${UID}/public/zzzz.jpg`, state: "missing" },
+    ],
+    skippedCount: 2,
+    restoredAt: new HandmadeTimestamp(MIDNIGHT_JST_SECONDS + 120, 0),
+    reviewResult: "no_violation",
+    reviewedAt,
+  });
+  const post = hidePostData({ visibility: "public" });
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: post, [HIDE_RECORD_PATH]: record } });
+  const result = await admin.hideInTransaction(world.deps, POST);
+  const photos = [
+    { path: `posts/${UID}/public/aaaa.jpg`, state: "planned" },
+    { path: `posts/${UID}/public/zzzz.jpg`, state: "planned" },
+    { path: `thumbnails/${UID}/public/aaaa.jpg`, state: "planned" },
+    { path: `originals/${UID}/public/aaaa.jpg`, state: "planned" },
+  ];
+  assert.equal(result.record, "rewritten");
+  assert.equal(result.madePrivate, true);
+  assert.equal(result.addedPhotos, 2);
+  const expected = {
+    postId: POST,
+    ownerId: UID,
+    originalVisibility: "public",
+    hiddenAt: HIDE_SERVER_TIME,
+    fieldHashes: coreFingerprintFields(post),
+    photos,
+    skippedCount: 0,
+    reviewResult: "no_violation",
+    reviewedAt,
+  };
+  assert.deepEqual(world.calls, [
+    ...HIDE_READS,
+    { op: "set", path: HIDE_RECORD_PATH, data: expected },
+    { op: "update", path: HIDE_POST_PATH, data: { visibility: "private" } },
+  ]);
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH), expected);
+  assert.equal(Object.hasOwn(world.store.get(HIDE_RECORD_PATH), "restoredAt"), false);
+  assert.equal(world.serverCalls(), 1);
+
+  // 対照: 結果の 2 項目が無い控えなら、書き直した控えにも欄を作らない（undefined の欄も置かない）
+  const plain = fakeHideWorld({
+    docs: { [HIDE_POST_PATH]: post, [HIDE_RECORD_PATH]: hideRecordData({ restoredAt: record.restoredAt }) },
+  });
+  await admin.hideInTransaction(plain.deps, POST);
+  const rewritten = plain.store.get(HIDE_RECORD_PATH);
+  assert.equal(Object.hasOwn(rewritten, "reviewResult"), false);
+  assert.equal(Object.hasOwn(rewritten, "reviewedAt"), false);
+  assert.equal(Object.hasOwn(rewritten, "restoredAt"), false);
+});
+
+test("U15 hideInTransaction（断る側: 投稿が無い・要件 2.5）: 書かずに no_post と控えの有無を返す。対照: 投稿があれば書く", async () => {
+  for (const docs of [{}, { [HIDE_RECORD_PATH]: hideRecordData() }]) {
+    const world = fakeHideWorld({ docs });
+    const result = await admin.hideInTransaction(world.deps, POST);
+    assert.deepEqual(result, { outcome: "no_post", hasRecord: Object.hasOwn(docs, HIDE_RECORD_PATH) });
+    assert.deepEqual(world.calls, HIDE_READS);
+    assert.equal(world.serverCalls(), 0);
+    assert.deepEqual(world.misuse, []);
+  }
+  const control = fakeHideWorld({ docs: { [HIDE_POST_PATH]: hidePostData() } });
+  assert.equal((await admin.hideInTransaction(control.deps, POST)).outcome, "hidden");
+  assert.equal(hideWritesOf(control).length, 2);
+});
+
+test("U15 hideInTransaction（断る側: 形が合わない）: 持ち主・公開範囲・控えの持ち主・控えの写真の一覧が壊れていれば、書かずに malformed。対照: 直せば書く", async () => {
+  const badPhotoLists = [
+    ["一覧でない", "x"],
+    ["欄が無い", undefined],
+    ["要素が null", [null]],
+    ["要素が配列", [[]]],
+    ["path が文字列でない", [{ path: 1, state: "moved" }]],
+    ["state が知らない語", [{ path: `posts/${UID}/public/aaaa.jpg`, state: "done" }]],
+  ];
+  const cases = [
+    ["持ち主の形", { [HIDE_POST_PATH]: hidePostData({ userId: "a/b" }) }, "投稿の持ち主（userId）の形が合わない"],
+    ["持ち主が無い", { [HIDE_POST_PATH]: hidePostData({ userId: undefined }) }, "投稿の持ち主（userId）の形が合わない"],
+    ["公開範囲が null", { [HIDE_POST_PATH]: hidePostData({ visibility: null }) }, "投稿の公開範囲（visibility）の形が合わない"],
+    ["公開範囲が知らない値", { [HIDE_POST_PATH]: hidePostData({ visibility: "everyone" }) }, "投稿の公開範囲（visibility）の形が合わない"],
+    [
+      "控えの持ち主が違う",
+      { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ ownerId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbb" }) },
+      "投稿の持ち主と、控えの持ち主が違う（値は出さない）",
+    ],
+    [
+      "控えの持ち主の形",
+      { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ ownerId: 7 }) },
+      "控えの持ち主（ownerId）の形が合わない",
+    ],
+    ...badPhotoLists.map(([label, photos]) => [
+      `控えの写真の一覧（${label}）`,
+      { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ photos }) },
+      "控えの写真の一覧（photos）の形が合わない",
+    ]),
+    [
+      "restoredAt のある控えの写真の一覧",
+      { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ photos: "x", restoredAt: 1 }) },
+      "控えの写真の一覧（photos）の形が合わない",
+    ],
+  ];
+  for (const [label, docs, problem] of cases) {
+    const world = fakeHideWorld({ docs });
+    const result = await admin.hideInTransaction(world.deps, POST);
+    assert.equal(result.outcome, "malformed", label);
+    assert.ok(result.problems.includes(problem), label);
+    assert.deepEqual(world.calls, HIDE_READS, label);
+    assert.equal(world.serverCalls(), 0, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+  // 対照: 形の合う控え（写真の一覧が空も含む）と、公開範囲の欄が無い投稿は書く
+  for (const docs of [
+    { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ photos: [] }) },
+    { [HIDE_POST_PATH]: hidePostData({ visibility: undefined }) },
+  ]) {
+    const control = fakeHideWorld({ docs });
+    assert.equal((await admin.hideInTransaction(control.deps, POST)).outcome, "hidden");
+    assert.ok(hideWritesOf(control).length > 0);
+  }
+});
+
+test("U15 hideInTransaction（失敗・要件 3.2）: 読めない・書く口が失敗・当てる前に失敗のどれも、同じ失敗を投げて、投稿も控えも変わらない", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  const scenes = [
+    ["投稿が読めない", { getError: (path) => (path === HIDE_POST_PATH ? failure : undefined) }],
+    ["控えが読めない", { getError: (path) => (path === HIDE_RECORD_PATH ? failure : undefined) }],
+    ["投稿に書けない", { writeError: (op, path) => (path === HIDE_POST_PATH ? failure : undefined) }],
+    ["控えに書けない", { writeError: (op, path) => (path === HIDE_RECORD_PATH ? failure : undefined) }],
+    ["当てる前に失敗", { commitError: failure }],
+  ];
+  for (const [label, hooks] of scenes) {
+    const post = hidePostData();
+    const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: post }, hooks });
+    await assert.rejects(admin.hideInTransaction(world.deps, POST), (err) => err === failure, label);
+    assert.equal(world.store.get(HIDE_POST_PATH), post, label);
+    assert.equal(world.store.has(HIDE_RECORD_PATH), false, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U15 hideInTransaction（要件 8.5）: 控えにも答えにも、写真の URL・鍵・キャプション・表示名・位置が入らない（目印で見る）", async () => {
+  const encoded = encodeURIComponent(`posts/${UID}/public/aaaa.jpg`);
+  const post = markerPostData({
+    images: [
+      {
+        url: `https://firebasestorage.googleapis.com/v0/b/${HIDE_BUCKET}/o/${encoded}?alt=media&token=${MARKER_TOKEN}`,
+        thumbnail: MARKERS.thumbnailUrl,
+        width: 1,
+        height: 1,
+        order: 0,
+      },
+    ],
+    displayName: MARKERS.displayName,
+  });
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: post } });
+  const result = await admin.hideInTransaction(world.deps, POST);
+  const record = world.store.get(HIDE_RECORD_PATH);
+  // 空振りでないこと: URL から置き場所を 1 つ集め、キャプションと位置は指紋の項目としてだけ入る
+  assert.deepEqual(record.photos, [{ path: `posts/${UID}/public/aaaa.jpg`, state: "planned" }]);
+  assert.ok(Object.hasOwn(record.fieldHashes, "caption") && Object.hasOwn(record.fieldHashes, "location"));
+  assert.deepEqual(result.skipped, ["images[0].thumbnail"]);
+  assert.deepEqual(findMarkers([JSON.stringify(record), JSON.stringify(result)]), []);
 });
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）
