@@ -1,8 +1,8 @@
 //
 // post-admin.js の単体テスト（node:test・firebase-admin 非依存・本番に触れない）☁️⭐️
-// spec: .kiro/specs/post-moderation/（tasks.md の 3.1・3.2・3.3・3.4・design.md の「post-admin」「Error Handling」「断る試験と、断らない対照」
+// spec: .kiro/specs/post-moderation/（tasks.md の 3.1・3.2・3.3・3.4・4.1・design.md の「post-admin」「Error Handling」「断る試験と、断らない対照」
 //       の U12・U13、「Testing Strategy」の U8・U21、「写真 1 枚の移し方・戻し方」の状態の表と U9 の残り・E3、
-//       「post-admin」の readAccountState・recountPosts と E7 の単体の分）
+//       「post-admin」の readAccountState・recountPosts と E7 の単体の分、4.1 の show（U14・U21 の場面・「show の細部」））
 //
 // U21（出してはいけないものが出ない）の決まり: 作業 4〜8 でコマンドを作ったら、そのコマンドの場面を U21_SCENES に足す。
 //   足さないと「足し忘れの止め」の試験が赤になる。場面の偽物は、目印入りの記録（markerPostData など）から作る。
@@ -740,7 +740,29 @@ function findMarkers(texts) {
  *     （reads が 0 なら、目印を読まずに終わった空振りなので赤にする）
  * @type {Array<{ label: string, argv: string[], makeDeps: () => { deps: Object, reads: () => number } }>}
  */
-const U21_SCENES = [];
+const U21_SCENES = [
+  // 作業 4.1 show。偽の世界は、ファイルの終わりの fakeShowWorld（関数の宣言なので、ここから使える）
+  {
+    label: "show（通報あり・隠していない・目印入りの投稿とアカウント）",
+    argv: ["show", POST],
+    makeDeps: () => markerShowWorld({}),
+  },
+  {
+    label: "show（隠した後・控えに目印のファイル名と知らない項目）",
+    argv: ["show", POST],
+    makeDeps: () => markerShowWorld({ hidden: true }),
+  },
+  {
+    label: "show（アカウントが目印入りのエラーで読めない）",
+    argv: ["show", POST],
+    makeDeps: () => markerShowWorld({ account: { error: markerError() } }),
+  },
+  {
+    label: "show（投稿の持ち主の欄が目印の文字）",
+    argv: ["show", POST],
+    makeDeps: () => markerShowWorld({ ownerOverride: MARKERS.displayName }),
+  },
+];
 
 for (const scene of U21_SCENES) {
   test(`U21: ${scene.label} の出力に、目印が 1 度も出ない`, async (t) => {
@@ -2063,6 +2085,566 @@ test("3.4 recountPosts（目印）: 目印入りの記録でも、答えは閉�
   const uidError = await admin.recountPosts(db, `${MARKERS.caption}/x`).catch((err) => err);
   assert.ok(isUidArgError(uidError));
   assert.deepEqual(findMarkers([JSON.stringify(answer), uidError.message, String(uidError)]), []);
+});
+
+// MARK: - 4.1 show（U14・design.md「post-admin」の「show の細部」・要件 1.1〜1.8, 5.5）
+//
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から、ファイルを読み終える前に呼ばれうるため）。
+
+/** show の試験の今の時刻（日本時間の 12/19 3:00） */
+function showNowMs() {
+  return (MIDNIGHT_JST_SECONDS + 3 * 60 * 60) * 1000;
+}
+
+/** 日本時間の 12/19 0:00 から minutes 分後の時刻 */
+function jstMidnightPlus(minutes) {
+  return new HandmadeTimestamp(MIDNIGHT_JST_SECONDS + minutes * 60, 0);
+}
+
+/** 試験の Firestore のコンソールの場所（偽の deps の projectId は demo-show） */
+function showConsoleUrl(...segments) {
+  return `https://console.firebase.google.com/project/demo-show/firestore/databases/-default-/data/${segments
+    .map((segment) => `~2F${segment}`)
+    .join("")}`;
+}
+
+/** 次に流す 1 行の形 */
+function showCommand(rest) {
+  return `node scripts/post-admin.js ${rest}`;
+}
+
+/**
+ * show の偽の世界。読む口だけを持ち、ほかの口（書く口・写真のゲートウェイ・updateUser・orderBy など）は
+ * 呼ばれたら misuse に名前を残して投げる（どの試験でも misuse が空であることを見る＝書く口を 1 回も呼ばない）。
+ *   - docs: { "posts/<id>": 中身, "moderationRecords/<id>": 中身 }。doc().get() はここから答える
+ *   - reports: [{ data, createTime }]。collection("reports").where(…).get() は、where の等式で本当に絞って答える
+ *   - account: { user } か { error }（getUser の答え）
+ *   - hooks: getError(path)・queryError(collection)（undefined なら差し込まない）
+ */
+function fakeShowWorld({ docs = {}, reports = [], account = { user: { uid: UID, disabled: false } }, hooks = {} } = {}) {
+  const reads = [];
+  const misuse = [];
+  const refuse =
+    (name) =>
+    (..._args) => {
+      misuse.push(name);
+      throw new Error(`偽の世界: ${name} は show では呼ばない口`);
+    };
+  const query = (collection, filters) => ({
+    where(field, operator, value) {
+      return query(collection, [...filters, { field, operator, value }]);
+    },
+    async get() {
+      reads.push({ op: "query", collection, filters });
+      const error = hooks.queryError ? hooks.queryError(collection) : undefined;
+      if (error !== undefined) throw error;
+      const source = collection === "reports" ? reports : [];
+      return {
+        docs: source
+          .filter((report) => filters.every((f) => f.operator === "==" && report.data[f.field] === f.value))
+          .map((report) => ({ data: () => report.data, createTime: report.createTime })),
+      };
+    },
+    orderBy: refuse("orderBy"),
+    limit: refuse("limit"),
+    select: refuse("select"),
+    count: refuse("count"),
+  });
+  const db = {
+    collection(collection) {
+      return {
+        ...query(collection, []),
+        doc(id) {
+          const path = `${collection}/${id}`;
+          return {
+            path,
+            async get() {
+              reads.push({ op: "get", path });
+              const error = hooks.getError ? hooks.getError(path) : undefined;
+              if (error !== undefined) throw error;
+              const exists = Object.hasOwn(docs, path);
+              return { exists, data: () => (exists ? docs[path] : undefined) };
+            },
+            set: refuse("set"),
+            update: refuse("update"),
+            create: refuse("create"),
+            delete: refuse("delete"),
+          };
+        },
+        add: refuse("add"),
+      };
+    },
+    doc: refuse("db.doc"),
+    batch: refuse("batch"),
+    runTransaction: refuse("runTransaction"),
+    getAll: refuse("getAll"),
+  };
+  const auth = {
+    async getUser(uid) {
+      reads.push({ op: "getUser", uid });
+      if (Object.hasOwn(account, "error")) throw account.error;
+      return account.user;
+    },
+    updateUser: refuse("updateUser"),
+  };
+  const photos = {
+    stat: refuse("photos.stat"),
+    list: refuse("photos.list"),
+    copy: refuse("photos.copy"),
+    remove: refuse("photos.remove"),
+  };
+  const deps = {
+    db,
+    auth,
+    photos,
+    projectId: "demo-show",
+    // 目印の URL のバケット（demo-marker…）と違い、目印の芯（marker）を含まない名前
+    bucketName: "demo-show.appspot.com",
+    nowMs: showNowMs,
+    serverTimestamp: refuse("serverTimestamp"),
+  };
+  return { deps, reads, misuse };
+}
+
+/** 通報 1 件の偽物（reports の文書の中身と、文書の作成時刻） */
+function showReport(overrides = {}, createTime = jstMidnightPlus(0)) {
+  return {
+    data: {
+      postId: POST,
+      reporterId: "cccccccccccccccccccccccccccc",
+      reportedUserId: UID,
+      reason: "spam",
+      createdAt: jstMidnightPlus(0),
+      ...overrides,
+    },
+    createTime,
+  };
+}
+
+/** 投稿の文書の偽物（今の形の写真 1 枚＝本体とサムネイルの置き場所） */
+function showPost(overrides = {}) {
+  return {
+    userId: UID,
+    visibility: "public",
+    createdAt: jstMidnightPlus(-60),
+    images: [{ storagePath: `posts/${UID}/public/aaaa.jpg`, thumbnailStoragePath: `thumbnails/${UID}/public/aaaa.jpg` }],
+    ...overrides,
+  };
+}
+
+/** 控えの偽物（隠している。本体は移した・サムネイルはまだ） */
+function showRecord(overrides = {}) {
+  return {
+    postId: POST,
+    ownerId: UID,
+    originalVisibility: "public",
+    hiddenAt: jstMidnightPlus(30),
+    fieldHashes: {},
+    photos: [
+      { path: `posts/${UID}/public/aaaa.jpg`, state: "moved" },
+      { path: `thumbnails/${UID}/public/aaaa.jpg`, state: "planned" },
+    ],
+    skippedCount: 0,
+    ...overrides,
+  };
+}
+
+/**
+ * U21 の show の場面の世界。投稿・通報・控え・アカウントに目印を入れる。
+ * 写真は、目印の URL（別のバケットなので形が合わない）・出してよいファイル名・目印のファイル名の 3 つ。
+ */
+function markerShowWorld({ hidden = false, account = { user: markerAuthUser() }, ownerOverride } = {}) {
+  const post = markerPostData({
+    images: [
+      ...markerPostData().images,
+      { storagePath: `posts/${UID}/public/aaaa-show.jpg` },
+      { storagePath: `posts/${UID}/public/${MARKERS.caption}.jpg` },
+    ],
+    ...(ownerOverride === undefined ? {} : { userId: ownerOverride }),
+    ...(hidden ? { visibility: "private" } : {}),
+  });
+  const docs = { [`posts/${POST}`]: post };
+  if (hidden) {
+    docs[`moderationRecords/${POST}`] = showRecord({
+      photos: [
+        { path: `posts/${UID}/public/aaaa-show.jpg`, state: "moved" },
+        { path: `posts/${UID}/public/${MARKERS.caption}.jpg`, state: "moved" },
+        { path: `posts/${UID}/public/${MARKERS.landmark}.jpg`, state: "planned" },
+        { path: MARKERS.photoUrl, state: "moved" },
+      ],
+      note: MARKERS.bio,
+    });
+  }
+  const reports = [
+    showReport({ reason: MARKERS.caption, reportedUserId: MARKERS.email, detail: MARKERS.landmark }),
+    showReport({ reason: "spam", createdAt: { seconds: 1, nanoseconds: 0, note: MARKERS.city } }),
+  ];
+  const world = fakeShowWorld({ docs, reports, account });
+  return { deps: world.deps, reads: () => world.reads.length };
+}
+
+/** cmdShow を偽の世界で流す */
+async function runShow(world) {
+  return admin.cmdShow(world.deps, { postId: POST });
+}
+
+/** 「次に流す 1 行:」より後の行 */
+function nextLinesOf(lines) {
+  return lines.slice(lines.indexOf("次に流す 1 行:") + 1);
+}
+
+test("U14 show（偽物の陽性対照）: 書く口・写真の口・updateUser・orderBy は、呼ばれたら misuse に残して投げる", async () => {
+  const { deps, misuse } = fakeShowWorld();
+  await assert.rejects(async () => deps.photos.stat("x"));
+  await assert.rejects(async () => deps.db.collection("posts").doc(POST).update({}));
+  await assert.rejects(async () => deps.auth.updateUser(UID, { disabled: true }));
+  await assert.rejects(async () => deps.db.collection("reports").orderBy("createdAt"));
+  assert.deepEqual(misuse, ["photos.stat", "update", "updateUser", "orderBy"]);
+});
+
+test("U14 show（通報あり・隠していない）: 決まった行を出して 0。読むのは文書 2 つ・通報の等式だけ・アカウント。書く口は 0 回", async () => {
+  const world = fakeShowWorld({
+    docs: { [`posts/${POST}`]: showPost() },
+    reports: [
+      showReport({ reason: "spam", createdAt: jstMidnightPlus(10) }),
+      showReport({ reason: "inappropriate" }),
+      showReport({ postId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", reason: "other" }),
+    ],
+  });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    "通報: 2 件",
+    "  - 不適切なコンテンツ・受け付けた時刻: 2026-12-19 00:00（日本時間）",
+    "  - スパム・迷惑行為・受け付けた時刻: 2026-12-19 00:10（日本時間）",
+    "期限: 2026-12-20 00:00（日本時間）・残り 21 時間 0 分",
+    "今の結果: まだ無い",
+    "投稿の文書: あり",
+    "  作成日時: 2026-12-18 23:00（日本時間）",
+    "  公開範囲: public",
+    "  写真: 1 枚",
+    "隠しているか: 隠していない",
+    `持ち主（uid）: ${UID}`,
+    "アカウント: 使える",
+    "コンソールの場所:",
+    `  投稿の文書: ${showConsoleUrl("posts", POST)}`,
+    "写真の置き場所（Storage。道具は写真を開かない）:",
+    `  - posts/${UID}/public/aaaa.jpg`,
+    `  - thumbnails/${UID}/public/aaaa.jpg`,
+    "次に流す 1 行:",
+    `  違反なら（隠す＋止める）: ${showCommand(`takedown ${POST}`)}`,
+    `  違反でなければ（結果を書く）: ${showCommand(`review ${POST} --result no_violation`)}`,
+  ]);
+  assert.deepEqual(world.reads, [
+    { op: "get", path: `posts/${POST}` },
+    { op: "get", path: `moderationRecords/${POST}` },
+    { op: "query", collection: "reports", filters: [{ field: "postId", operator: "==", value: POST }] },
+    { op: "getUser", uid: UID },
+  ]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（通報なし・要件 1.6）: 0 件と出し、期限の行は出さない。違反でなければ流すものは無い", async () => {
+  const world = fakeShowWorld({ docs: { [`posts/${POST}`]: showPost() } });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("通報: 0 件（この投稿への通報は無い）"));
+  assert.equal(lines.some((line) => line.startsWith("期限")), false);
+  assert.deepEqual(nextLinesOf(lines), [
+    `  違反なら（隠す＋止める）: ${showCommand(`takedown ${POST}`)}`,
+    "  違反でなければ: 流すものは無い（通報が無いので、結果を書く所が無い）",
+  ]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（投稿なし・要件 1.7）: 投稿が無いと出し、通報と結果は出す。reportedUserId でアカウントを読まない", async () => {
+  const world = fakeShowWorld({ reports: [showReport()] });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("投稿の文書: 無い（消されたか、投稿 ID が違う）"));
+  assert.ok(lines.includes("  - スパム・迷惑行為・受け付けた時刻: 2026-12-19 00:00（日本時間）"));
+  assert.ok(lines.includes("今の結果: まだ無い"));
+  assert.ok(lines.includes("アカウント: 持ち主が分からないか形が合わないので、読まない"));
+  assert.equal(world.reads.some((read) => read.op === "getUser"), false);
+  // 結果ごとに 1 行（「|」で並べると、貼ったときにシェルのパイプになるため）
+  assert.deepEqual(nextLinesOf(lines), [
+    `  結果を書く（違反なし）: ${showCommand(`review ${POST} --result no_violation`)}`,
+    `  結果を書く（違反）: ${showCommand(`review ${POST} --result violation`)}`,
+    `  結果を書く（保全中）: ${showCommand(`review ${POST} --result hold`)}`,
+  ]);
+  assert.equal(lines.some((line) => line.includes("|")), false);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（全部無い）: 投稿・通報・控えのどれも無ければ、その旨だけを出して 1。アカウントは読まない", async () => {
+  const world = fakeShowWorld();
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 1);
+  assert.deepEqual(lines, [`投稿 ID: ${POST}`, "投稿・通報・控えのどれも無い（投稿 ID を確かめる）"]);
+  assert.equal(world.reads.length, 3);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（隠した後）: 隠した日時と元の公開範囲、移した写真は運営だけの場所を出す。次は posts・delete・restore", async () => {
+  const world = fakeShowWorld({
+    docs: { [`posts/${POST}`]: showPost({ visibility: "private" }), [`moderationRecords/${POST}`]: showRecord() },
+    reports: [showReport()],
+  });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("隠しているか: 隠している（隠した日時: 2026-12-19 00:30（日本時間）・元の公開範囲: public）"));
+  assert.ok(lines.includes(`  控え: ${showConsoleUrl("moderationRecords", POST)}`));
+  assert.ok(lines.includes(`  - moderation/${UID}/${POST}/posts/public/aaaa.jpg（移した（運営だけの場所））`));
+  assert.ok(lines.includes(`  - thumbnails/${UID}/public/aaaa.jpg（まだ移していない記録（元の場所））`));
+  assert.equal(lines.includes(`  - posts/${UID}/public/aaaa.jpg`), false);
+  assert.equal(lines.some((line) => line.includes("private でない")), false);
+  assert.deepEqual(nextLinesOf(lines), [
+    `  ほかの投稿を見る: ${showCommand(`posts ${POST}`)}`,
+    `  違反なら（消す）: ${showCommand(`delete ${POST}`)}`,
+    `  違反でなければ（戻す）: ${showCommand(`restore ${POST}`)}`,
+  ]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（控えあり・非公開でない）: そのことを出し、次の 1 行の先頭に hide を添える", async () => {
+  const world = fakeShowWorld({
+    docs: { [`posts/${POST}`]: showPost(), [`moderationRecords/${POST}`]: showRecord() },
+  });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("  ⚠️ 控えがあるのに、公開範囲が private でない"));
+  assert.equal(nextLinesOf(lines)[0], `  隠し直す: ${showCommand(`hide ${POST}`)}`);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（戻した後）: 戻した日時を出し、写真は元の場所。次は restore（後始末の続き）だけ", async () => {
+  const world = fakeShowWorld({
+    docs: {
+      [`posts/${POST}`]: showPost(),
+      [`moderationRecords/${POST}`]: showRecord({ restoredAt: jstMidnightPlus(90) }),
+    },
+  });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("隠しているか: 戻した（後始末が残っている・戻した日時: 2026-12-19 01:30（日本時間））"));
+  assert.ok(lines.includes(`  - posts/${UID}/public/aaaa.jpg`));
+  assert.equal(lines.some((line) => line.includes("moderation/")), false);
+  assert.deepEqual(nextLinesOf(lines), [`  後始末の続き: ${showCommand(`restore ${POST}`)}`]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（投稿なし・控えあり・E6 の単体の分）: 控えの持ち主でアカウントを読み、写真は控えから。次は delete", async () => {
+  const world = fakeShowWorld({ docs: { [`moderationRecords/${POST}`]: showRecord() } });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("アカウント: 使える"));
+  assert.ok(world.reads.some((read) => read.op === "getUser" && read.uid === UID));
+  assert.ok(lines.includes(`  - moderation/${UID}/${POST}/posts/public/aaaa.jpg（移した（運営だけの場所））`));
+  assert.deepEqual(nextLinesOf(lines), [
+    `  消す（控えと運営だけの場所が残っている）: ${showCommand(`delete ${POST}`)}`,
+  ]);
+  assert.deepEqual(world.misuse, []);
+  // 戻した後に投稿が消えた（restoredAt あり）でも、写真は控えから出し、次は delete
+  const restored = fakeShowWorld({
+    docs: { [`moderationRecords/${POST}`]: showRecord({ restoredAt: jstMidnightPlus(90) }) },
+  });
+  const restoredResult = await runShow(restored);
+  assert.ok(restoredResult.lines.includes(`  - moderation/${UID}/${POST}/posts/public/aaaa.jpg（移した（運営だけの場所））`));
+  assert.deepEqual(nextLinesOf(restoredResult.lines), [
+    `  消す（控えと運営だけの場所が残っている）: ${showCommand(`delete ${POST}`)}`,
+  ]);
+  assert.deepEqual(restored.misuse, []);
+});
+
+test("U14 show（保全中）: 今の結果を出し、次の 1 行から restore と delete を外して 3 章を足す。壊れた結果も同じ", async () => {
+  const docs = { [`posts/${POST}`]: showPost({ visibility: "private" }), [`moderationRecords/${POST}`]: showRecord() };
+  const held = fakeShowWorld({
+    docs,
+    reports: [showReport({ reviewResult: "hold", reviewedAt: jstMidnightPlus(60) })],
+  });
+  const heldResult = await runShow(held);
+  assert.ok(heldResult.lines.includes("今の結果: hold（保全中・2026-12-19 01:00（日本時間））"));
+  const expectedNext = [
+    `  ほかの投稿を見る: ${showCommand(`posts ${POST}`)}`,
+    "  保全中なので、戻す・消すは流さない（手順書の 3 章）",
+  ];
+  assert.deepEqual(nextLinesOf(heldResult.lines), expectedNext);
+  const broken = fakeShowWorld({ docs, reports: [showReport({ reviewResult: "ok", reviewedAt: jstMidnightPlus(60) })] });
+  const brokenResult = await runShow(broken);
+  assert.ok(brokenResult.lines.includes("今の結果: 保全中として扱う（結果が食い違う・形が合わない記録がある）"));
+  assert.deepEqual(nextLinesOf(brokenResult.lines), expectedNext);
+  // 対照: 保全中でなければ restore・delete が出る（上の「隠した後」）。結果の表示名も出る
+  const violation = fakeShowWorld({
+    docs,
+    reports: [showReport({ reviewResult: "violation", reviewedAt: jstMidnightPlus(60) })],
+  });
+  const violationResult = await runShow(violation);
+  assert.ok(violationResult.lines.includes("今の結果: violation（違反・2026-12-19 01:00（日本時間））"));
+  assert.equal(nextLinesOf(violationResult.lines).length, 3);
+  assert.deepEqual([...held.misuse, ...broken.misuse, ...violation.misuse], []);
+});
+
+test("U14 show（アカウントだけ読めない）: 読めた分は出し、読めなかったことと種類を出して 1。止めている・無いは 0", async () => {
+  const failed = fakeShowWorld({
+    docs: { [`posts/${POST}`]: showPost() },
+    account: { error: Object.assign(new Error("偽の失敗"), { code: "app/network-error" }) },
+  });
+  const failedResult = await runShow(failed);
+  assert.equal(failedResult.exitCode, 1);
+  assert.ok(failedResult.lines.includes("アカウント: 読めなかった（app/network-error）"));
+  assert.ok(failedResult.lines.includes("  公開範囲: public"));
+  assert.ok(failedResult.lines.includes("次に流す 1 行:"));
+  for (const [account, expected] of [
+    [{ user: { uid: UID, disabled: true } }, "アカウント: 止めている"],
+    [{ error: Object.assign(new Error("偽の失敗"), { code: "auth/user-not-found" }) }, "アカウント: 無い（アカウントがもう無い）"],
+  ]) {
+    const world = fakeShowWorld({ docs: { [`posts/${POST}`]: showPost() }, account });
+    const { lines, exitCode } = await runShow(world);
+    assert.equal(exitCode, 0, expected);
+    assert.ok(lines.includes(expected), expected);
+  }
+  assert.deepEqual(failed.misuse, []);
+});
+
+test("U14 show（断る側・形の問題）: 持ち主か公開範囲の形が合わない・控えの持ち主と違うと、6 章だけを案内して 1", async () => {
+  /** [説明, 投稿の差し替え, 控え（無ければ undefined）, 出る行, アカウントを読むか] */
+  const cases = [
+    ["持ち主が出せない形", { userId: "名前さん" }, undefined, "⚠️ 投稿の持ち主（userId）の形が合わない", false],
+    ["公開範囲が知らない語", { visibility: "everyone" }, undefined, "⚠️ 投稿の公開範囲（visibility）の形が合わない", true],
+    [
+      "控えの持ち主と違う",
+      { visibility: "private" },
+      showRecord({ ownerId: "eeeeeeeeeeeeeeeeeeeeeeeeeeee" }),
+      "⚠️ 投稿の持ち主と、控えの持ち主が違う（値は出さない）",
+      true,
+    ],
+    ["控えの持ち主の形が合わない", { visibility: "private" }, showRecord({ ownerId: 7 }), "⚠️ 控えの持ち主（ownerId）の形が合わない", true],
+  ];
+  for (const [label, overrides, record, expected, readsAccount] of cases) {
+    const docs = { [`posts/${POST}`]: showPost(overrides) };
+    if (record !== undefined) docs[`moderationRecords/${POST}`] = record;
+    const world = fakeShowWorld({ docs });
+    const { lines, exitCode } = await runShow(world);
+    assert.equal(exitCode, 1, label);
+    assert.ok(lines.includes(expected), label);
+    assert.deepEqual(nextLinesOf(lines), ["  手順書の 6 章（コンソールで行うとき）で、文書を確かめる"], label);
+    assert.equal(world.reads.some((read) => read.op === "getUser"), readsAccount, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+  // 持ち主が出せない形なら、その値も、置き場所も出さない
+  const world = fakeShowWorld({ docs: { [`posts/${POST}`]: showPost({ userId: "名前さん" }) } });
+  const { lines } = await runShow(world);
+  assert.equal(lines.some((line) => line.includes("名前さん")), false);
+  assert.ok(lines.includes("  （持ち主が分からないか形が合わないので、出せない）"));
+});
+
+test("U14 show（公開範囲の欄が無い古い投稿）: アプリと同じく公開と読み、0 で takedown も出す。null は形が合わない側", async () => {
+  const world = fakeShowWorld({ docs: { [`posts/${POST}`]: showPost({ visibility: undefined }) }, reports: [showReport()] });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("  公開範囲: （無い）（アプリは public と読む）"));
+  assert.equal(lines.some((line) => line.includes("公開範囲（visibility）の形が合わない")), false);
+  assert.deepEqual(nextLinesOf(lines), [
+    `  違反なら（隠す＋止める）: ${showCommand(`takedown ${POST}`)}`,
+    `  違反でなければ（結果を書く）: ${showCommand(`review ${POST} --result no_violation`)}`,
+  ]);
+  assert.deepEqual(world.misuse, []);
+  // 対照: 欄はあるが null なら、形が合わないとして 6 章を案内して 1（決定は「欄が無い」ときだけ）
+  const nullWorld = fakeShowWorld({ docs: { [`posts/${POST}`]: showPost({ visibility: null }) } });
+  const nullResult = await runShow(nullWorld);
+  assert.equal(nullResult.exitCode, 1);
+  assert.ok(nullResult.lines.includes("⚠️ 投稿の公開範囲（visibility）の形が合わない"));
+});
+
+test("U14 show（期限）: 過ぎた・受け付けた時刻が読めない（0）・文書の作成時刻で補う・結果の無い通報が無い", async () => {
+  /** [説明, 通報, 出る行] */
+  const cases = [
+    [
+      "過ぎた",
+      [showReport({ createdAt: jstMidnightPlus(-25 * 60) })],
+      "期限: 2026-12-18 23:00（日本時間）・4 時間 0 分過ぎた",
+    ],
+    [
+      "読めない",
+      [showReport({ createdAt: { seconds: 1, nanoseconds: 0 } }, null)],
+      "期限: 受け付けた時刻が読めない通報があるので、もう過ぎたものとして扱う",
+    ],
+    [
+      "文書の作成時刻",
+      [showReport({ createdAt: undefined }, jstMidnightPlus(60))],
+      "期限: 2026-12-20 01:00（日本時間）・残り 22 時間 0 分",
+    ],
+    [
+      "結果あり",
+      [showReport({ reviewResult: "no_violation", reviewedAt: jstMidnightPlus(5) })],
+      "期限: 結果の無い通報は無い",
+    ],
+  ];
+  for (const [label, reports, expected] of cases) {
+    const world = fakeShowWorld({ docs: { [`posts/${POST}`]: showPost() }, reports });
+    const { lines } = await runShow(world);
+    assert.ok(lines.includes(expected), `${label}: ${lines.find((line) => line.startsWith("期限"))}`);
+    assert.deepEqual(world.misuse, [], label);
+  }
+  // 読めない時刻の通報は先頭に並び、時刻は（形が合わない）。文書の作成時刻で補ったものは、その旨を添える
+  const world = fakeShowWorld({
+    docs: { [`posts/${POST}`]: showPost() },
+    reports: [showReport({ createdAt: undefined }, jstMidnightPlus(60)), showReport({ createdAt: null }, null)],
+  });
+  const { lines } = await runShow(world);
+  const start = lines.indexOf("通報: 2 件");
+  assert.deepEqual(lines.slice(start + 1, start + 3), [
+    "  - スパム・迷惑行為・受け付けた時刻: （形が合わない）",
+    "  - スパム・迷惑行為・受け付けた時刻: 2026-12-19 01:00（日本時間）（文書の作成時刻）",
+  ]);
+});
+
+test("U14 show（通報の投稿者の食い違い）: 持ち主と違う通報の件数だけを出す（値は出さない）。対照は通報ありの試験", async () => {
+  const world = fakeShowWorld({
+    docs: { [`posts/${POST}`]: showPost() },
+    reports: [showReport(), showReport({ reportedUserId: "eeeeeeeeeeeeeeeeeeeeeeeeeeee" }), showReport({ reportedUserId: 3 })],
+  });
+  const { lines, exitCode } = await runShow(world);
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("  ⚠️ 通報に書かれた投稿者が、持ち主と違う通報: 2 件（値は出さない）"));
+  assert.equal(lines.some((line) => line.includes("eeeeeeee")), false);
+});
+
+test("U14 show（写真）: 出せないファイル名の段だけを伏せ、形が合わない写真は件数と位置だけ。枚数は images の要素の数", async () => {
+  const world = fakeShowWorld({
+    docs: {
+      [`posts/${POST}`]: showPost({
+        images: [
+          { storagePath: `posts/${UID}/public/a b.jpg` },
+          { url: "https://firebasestorage.googleapis.com/v0/b/other.appspot.com/o/x.jpg?alt=media" },
+        ],
+      }),
+    },
+  });
+  const { lines } = await runShow(world);
+  assert.ok(lines.includes("  写真: 2 枚"));
+  assert.ok(lines.includes(`  - posts/${UID}/public/（ファイル名の形が合わない）`));
+  assert.ok(lines.includes("形が合わない写真: 1 件（位置: images[1].url。道具では動かさない。コンソールで見る）"));
+  assert.equal(lines.some((line) => line.includes("a b.jpg") || line.includes("other.appspot")), false);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（読み込みの失敗）: 投稿・控え・通報の失敗は同じ失敗を投げ、main は種類だけを出して 1（0 件と出さない）", async (t) => {
+  const failure = () => Object.assign(new Error("偽の失敗"), { code: "unavailable" });
+  for (const hooks of [
+    { getError: (path) => (path.startsWith("posts/") ? failure() : undefined) },
+    { getError: (path) => (path.startsWith("moderationRecords/") ? failure() : undefined) },
+    { queryError: (collection) => (collection === "reports" ? failure() : undefined) },
+  ]) {
+    const world = fakeShowWorld({ docs: { [`posts/${POST}`]: showPost() }, reports: [showReport()], hooks });
+    await assert.rejects(() => runShow(world), { code: "unavailable" });
+    const { exitCode, out, err } = await runMain(t, ["show", POST], { env: {}, loadDeps: () => world.deps });
+    assert.equal(exitCode, 1);
+    assert.deepEqual(err, ["❌ 失敗しました: unavailable"]);
+    assert.deepEqual(out, ["🔌 接続先 Firebase プロジェクト: soramoyou-ios"]);
+    assert.deepEqual(world.misuse, []);
+  }
 });
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）

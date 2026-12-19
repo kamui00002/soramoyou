@@ -6,8 +6,9 @@
  *
  * ■ 今あるもの: 引数の解釈・本番へつなぐ前の柵・接続（作業 3.1）と、出力とエラーの決まり（作業 3.2）と、
  *   写真 1 枚を移す・戻す手順（holdPhoto・restorePhoto。作業 3.3）と、
- *   アカウントの状態・投稿数の数え直し（readAccountState・recountPosts。作業 3.4）。
- *   コマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
+ *   アカウントの状態・投稿数の数え直し（readAccountState・recountPosts。作業 3.4）と、
+ *   show（cmdShow。作業 4.1）。
+ *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
  * ■ コマンド（リポジトリの直下で node scripts/post-admin.js <コマンド> …）
@@ -60,11 +61,13 @@ const {
   findEmulatorEnv,
   functionsRequire,
 } = require("./soratomo-admin");
-// 投稿 ID の形は、通報の知らせと同じものを使う（作業 2.5 で export を足した）。理由の表示名も同じ表を使う
-const { POST_ID_PATTERN, REPORT_REASON_LABELS } = require("../functions/reportDiscord");
+// 投稿 ID の形は、通報の知らせと同じものを使う（作業 2.5 で export を足した）。理由の表示名も同じ表を使う。
+// コンソールの文書の場所（作業 4.1 の show）も、通報の知らせと同じ形の URL にする
+const { POST_ID_PATTERN, REPORT_REASON_LABELS, firestoreConsoleUrl } = require("../functions/reportDiscord");
 const { createPostPhotoGateway } = require("./postModerationStorage");
 // 「読める時刻」の判定は Core と同じものを使う（今の結果・期限の判定と食い違わないため。作業 3.2・利用者の決定）。
 // 写真の手順（作業 3.3）は、状態の表・鍵の付け替え・置き場所の行き来も Core から借りる（判定の写しを書かない）
+// show（作業 4.1）は、写真の集め方・運営だけの場所の名前・今の結果・期限も Core から借りる
 const {
   readTime,
   millisOf,
@@ -72,6 +75,10 @@ const {
   heldCustom,
   restoredCustom,
   originalPathOf,
+  collectPhotos,
+  heldPathOf,
+  latestResult,
+  deadlineOf,
 } = require("./postModerationCore");
 
 // MARK: - 定数
@@ -310,7 +317,7 @@ async function notBuiltYet(_deps, { command }) {
 
 /** コマンドの名前 → 処理。main は試験でこの表を差し替えられる（design.md「利用者が決めたこと」の作業 3.1 の前） */
 const COMMANDS = Object.freeze({
-  show: notBuiltYet,
+  show: cmdShow,
   takedown: notBuiltYet,
   hide: notBuiltYet,
   stop: notBuiltYet,
@@ -682,6 +689,277 @@ async function recountPosts(db, uid) {
   return { users, publicProfiles };
 }
 
+// MARK: - show（作業 4.1・design.md「post-admin」の「show の細部」・要件 1.1〜1.8, 5.5）
+//
+// ⚠️ 読むだけ。Firestore の書く口・Auth の updateUser・写真のゲートウェイ（deps.photos）に 1 回も触れない。
+//    写真の置き場所は、Storage を読まずに、投稿の文書と控えから組み立てる（道具は写真を開かない・要件 1.5）。
+// ⚠️ 投稿・控え・通報の読み込みの失敗は、そのまま投げる（main が種類だけを出して 1）。
+//    アカウントの読み込みの失敗だけは、ここで受けて、読めた分と一緒に出す（Error Handling の行）。
+// ⚠️ 出す値は、形を確かめた ID・決まった語・数・日時だけ。reportedUserId は件数にだけ使う。
+
+/** 次に流す 1 行の頭（リポジトリの直下で流す形） */
+const COMMAND_PREFIX = "node scripts/post-admin.js";
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** 結果の表示名 */
+const RESULT_LABELS = Object.freeze({ no_violation: "違反なし", violation: "違反", hold: "保全中" });
+/** アカウントの状態の表示名 */
+const ACCOUNT_LABELS = Object.freeze({ usable: "使える", stopped: "止めている", missing: "無い（アカウントがもう無い）" });
+/** 控えの写真の state の表示（moved は運営だけの場所を出す） */
+const RECORD_PHOTO_NOTES = Object.freeze({
+  planned: "まだ移していない記録（元の場所）",
+  moved: "移した（運営だけの場所）",
+  missing: "移すときに元も先も無かった記録",
+});
+
+/**
+ * 時間の長さを「H 時間 M 分」にする（分より下は切り捨て）。0 以上の安全な整数でなければ「（形が合わない）」。
+ * @param {unknown} ms
+ * @returns {string}
+ */
+function formatDuration(ms) {
+  if (!Number.isSafeInteger(ms) || ms < 0) return MALFORMED;
+  return `${Math.floor(ms / HOUR_MS)} 時間 ${Math.floor((ms % HOUR_MS) / MINUTE_MS)} 分`;
+}
+
+/**
+ * 置き場所を出す形にする。最後の段（ファイル名）が出してよい形でなければ、その段だけを伏せる。
+ * ほかの段は、形を確かめた物だけが来る（種類・公開範囲は決まった語、uid は isPrintableId、投稿 ID は parseArgs）。
+ * @param {string} path
+ * @returns {string}
+ */
+function shownPath(path) {
+  const cut = path.lastIndexOf("/");
+  return isShowableFileName(path.slice(cut + 1)) ? path : `${path.slice(0, cut + 1)}（ファイル名の形が合わない）`;
+}
+
+/**
+ * 通報 1 件の受け付けた時刻（createdAt が読めればそれ、読めなければ文書の作成時刻。deadlineOf と同じ読み方）。
+ * @param {{ data: Object, createTime: unknown }} report
+ * @returns {{ ms: number|null, text: string }}
+ */
+function receivedOf(report) {
+  const created = readTime(report.data.createdAt);
+  if (created !== null) return { ms: millisOf(created), text: formatJst(millisOf(created)) };
+  const fromDoc = readTime(report.createTime);
+  if (fromDoc !== null) return { ms: millisOf(fromDoc), text: `${formatJst(millisOf(fromDoc))}（文書の作成時刻）` };
+  return { ms: null, text: MALFORMED };
+}
+
+/**
+ * 持ち主（投稿の userId → 控えの ownerId の順）と、形の問題を調べる。isPrintableId の形でなければ持ち主にしない。
+ * @returns {{ ownerId: string|null, problems: string[] }}
+ */
+function inspectOwner(post, record) {
+  const problems = [];
+  const postOwnerOk = post !== null && isPrintableId(post.userId);
+  const recordOwnerOk = record !== null && isPrintableId(record.ownerId);
+  if (post !== null && !postOwnerOk) problems.push("投稿の持ち主（userId）の形が合わない");
+  // 欄が無い（古い投稿）は、アプリと同じく公開と読むので問題にしない（2026-12-19 利用者の決定）。知らない値・null は問題
+  if (post !== null && post.visibility !== undefined && !isVisibility(post.visibility)) {
+    problems.push("投稿の公開範囲（visibility）の形が合わない");
+  }
+  if (record !== null && !recordOwnerOk) problems.push("控えの持ち主（ownerId）の形が合わない");
+  if (postOwnerOk && recordOwnerOk && post.userId !== record.ownerId) {
+    problems.push("投稿の持ち主と、控えの持ち主が違う（値は出さない）");
+  }
+  let ownerId = null;
+  if (post !== null) ownerId = postOwnerOk ? post.userId : null;
+  else if (record !== null) ownerId = recordOwnerOk ? record.ownerId : null;
+  return { ownerId, problems };
+}
+
+/**
+ * 写真の置き場所の行（Storage は読まない）。
+ * @returns {string[]}
+ */
+function photoLocationLines({ post, record, hidden, ownerId, postId, bucketName }) {
+  const lines = ["写真の置き場所（Storage。道具は写真を開かない）:"];
+  if (ownerId === null) return [...lines, "  （持ち主が分からないか形が合わないので、出せない）"];
+  if (record !== null && (hidden || post === null)) {
+    const photos = record.photos;
+    if (!Array.isArray(photos)) return [...lines, `  控えの写真の欄: ${photos === undefined ? ABSENT : MALFORMED}`];
+    if (photos.length === 0) lines.push("  （控えに写真が無い）");
+    for (const entry of photos) {
+      const path = entry !== null && typeof entry === "object" ? entry.path : undefined;
+      const heldPath = heldPathOf(path, { ownerId, postId });
+      if (heldPath === null) {
+        lines.push(`  - ${MALFORMED}`);
+      } else if (entry.state === "moved") {
+        lines.push(`  - ${shownPath(heldPath)}（${RECORD_PHOTO_NOTES.moved}）`);
+      } else if (typeof entry.state === "string" && Object.hasOwn(RECORD_PHOTO_NOTES, entry.state)) {
+        lines.push(`  - ${shownPath(path)}（${RECORD_PHOTO_NOTES[entry.state]}）`);
+      } else {
+        lines.push(`  - ${shownPath(path)}（状態の形が合わない）`);
+      }
+    }
+  } else if (post !== null) {
+    const { photos } = collectPhotos(post, { ownerId, postId, bucketName });
+    if (photos.length === 0) lines.push("  （置き場所の分かる写真が無い）");
+    for (const photo of photos) lines.push(`  - ${shownPath(photo.path)}`);
+  }
+  if (post !== null) {
+    const { skipped } = collectPhotos(post, { ownerId, postId, bucketName });
+    if (skipped.length > 0) {
+      lines.push(`形が合わない写真: ${skipped.length} 件（位置: ${skipped.join("・")}。道具では動かさない。コンソールで見る）`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * 次に流す 1 行（design.md「show の細部」の表）。
+ * @returns {string[]}
+ */
+function nextCommandLines({ postId, post, record, reportCount, latest, problems }) {
+  const cmd = (rest) => `${COMMAND_PREFIX} ${rest}`;
+  if (problems.length > 0) return ["  手順書の 6 章（コンソールで行うとき）で、文書を確かめる"];
+  const lines = [];
+  if (record !== null && record.restoredAt === undefined && post !== null && post.visibility !== "private") {
+    lines.push(`  隠し直す: ${cmd(`hide ${postId}`)}`);
+  }
+  if (post === null) {
+    if (record !== null) lines.push(`  消す（控えと運営だけの場所が残っている）: ${cmd(`delete ${postId}`)}`);
+    else {
+      // 結果ごとに 1 行ずつ（「a|b|c」の形で出すと、貼ったときにシェルのパイプになり、選んでいない結果で流れるため）
+      for (const result of REVIEW_RESULTS) {
+        lines.push(`  結果を書く（${RESULT_LABELS[result]}）: ${cmd(`review ${postId} --result ${result}`)}`);
+      }
+    }
+  } else if (record === null) {
+    lines.push(`  違反なら（隠す＋止める）: ${cmd(`takedown ${postId}`)}`);
+    lines.push(
+      reportCount > 0
+        ? `  違反でなければ（結果を書く）: ${cmd(`review ${postId} --result no_violation`)}`
+        : "  違反でなければ: 流すものは無い（通報が無いので、結果を書く所が無い）"
+    );
+  } else if (record.restoredAt !== undefined) {
+    lines.push(`  後始末の続き: ${cmd(`restore ${postId}`)}`);
+  } else {
+    lines.push(`  ほかの投稿を見る: ${cmd(`posts ${postId}`)}`);
+    lines.push(`  違反なら（消す）: ${cmd(`delete ${postId}`)}`);
+    lines.push(`  違反でなければ（戻す）: ${cmd(`restore ${postId}`)}`);
+  }
+  if (latest.result !== "hold") return lines;
+  return [
+    ...lines.filter((line) => !line.includes(` restore ${postId}`) && !line.includes(` delete ${postId}`)),
+    "  保全中なので、戻す・消すは流さない（手順書の 3 章）",
+  ];
+}
+
+/**
+ * show: 通報と投稿の今の状態を見る（読むだけ）。
+ * @param {Object} deps PostAdminDeps（db・auth・projectId・bucketName・nowMs を使う。photos は使わない）
+ * @param {{ postId: string }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function cmdShow(deps, { postId }) {
+  const { db, auth, projectId, bucketName, nowMs } = deps;
+  // 1. 読む（失敗は投げる。get と where の等式だけ。並び順・上限なし＝複合インデックスが要らない）
+  const postSnap = await db.collection("posts").doc(postId).get();
+  const recordSnap = await db.collection("moderationRecords").doc(postId).get();
+  const reportsSnap = await db.collection("reports").where("postId", "==", postId).get();
+  const post = postSnap.exists ? postSnap.data() : null;
+  const record = recordSnap.exists ? recordSnap.data() : null;
+  const reports = reportsSnap.docs.map((doc) => ({ data: doc.data(), createTime: doc.createTime }));
+
+  const lines = [`投稿 ID: ${postId}`];
+  if (post === null && record === null && reports.length === 0) {
+    lines.push("投稿・通報・控えのどれも無い（投稿 ID を確かめる）");
+    return { lines, exitCode: 1 };
+  }
+  const { ownerId, problems } = inspectOwner(post, record);
+  const hidden = record !== null && record.restoredAt === undefined;
+  let exitCode = problems.length > 0 ? 1 : 0;
+
+  // 2. 通報（受け付けた順。読めない時刻は先頭）・期限・今の結果
+  if (reports.length === 0) {
+    lines.push("通報: 0 件（この投稿への通報は無い）");
+  } else {
+    const rows = reports.map((report) => ({ report, received: receivedOf(report) }));
+    rows.sort((a, b) => {
+      if (a.received.ms === b.received.ms) return 0;
+      if (a.received.ms === null) return -1;
+      if (b.received.ms === null) return 1;
+      return a.received.ms - b.received.ms;
+    });
+    lines.push(`通報: ${reports.length} 件`);
+    for (const { report, received } of rows) {
+      lines.push(`  - ${reasonLabel(report.data.reason)}・受け付けた時刻: ${received.text}`);
+    }
+    if (ownerId !== null) {
+      const differ = reports.filter((report) => report.data.reportedUserId !== ownerId).length;
+      if (differ > 0) lines.push(`  ⚠️ 通報に書かれた投稿者が、持ち主と違う通報: ${differ} 件（値は出さない）`);
+    }
+    const deadline = deadlineOf(reports);
+    if (deadline === null) lines.push("期限: 結果の無い通報は無い");
+    else if (deadline === 0) lines.push("期限: 受け付けた時刻が読めない通報があるので、もう過ぎたものとして扱う");
+    else {
+      const rest = deadline - nowMs();
+      lines.push(
+        rest >= 0
+          ? `期限: ${formatJst(deadline)}・残り ${formatDuration(rest)}`
+          : `期限: ${formatJst(deadline)}・${formatDuration(-rest)}過ぎた`
+      );
+    }
+  }
+  const latest = latestResult([...reports.map((report) => report.data), ...(record !== null ? [record] : [])]);
+  if (latest.broken) {
+    lines.push("今の結果: 保全中として扱う（結果が食い違う・形が合わない記録がある）");
+  } else if (latest.result === null) {
+    lines.push("今の結果: まだ無い");
+  } else {
+    lines.push(`今の結果: ${latest.result}（${RESULT_LABELS[latest.result]}・${formatJst(latest.reviewedAtMs)}）`);
+  }
+
+  // 3. 投稿・隠しているか
+  if (post === null) {
+    lines.push("投稿の文書: 無い（消されたか、投稿 ID が違う）");
+  } else {
+    lines.push(
+      "投稿の文書: あり",
+      `  作成日時: ${formatTime(post.createdAt)}`,
+      `  公開範囲: ${post.visibility === undefined ? `${ABSENT}（アプリは public と読む）` : shown(post.visibility, isVisibility)}`,
+      `  写真: ${post.images === undefined ? ABSENT : Array.isArray(post.images) ? `${post.images.length} 枚` : MALFORMED}`
+    );
+  }
+  if (record === null) lines.push("隠しているか: 隠していない");
+  else if (hidden) {
+    lines.push(
+      `隠しているか: 隠している（隠した日時: ${formatTime(record.hiddenAt)}・元の公開範囲: ` +
+        `${shown(record.originalVisibility, isVisibility)}）`
+    );
+    if (post !== null && post.visibility !== "private") lines.push("  ⚠️ 控えがあるのに、公開範囲が private でない");
+  } else {
+    lines.push(`隠しているか: 戻した（後始末が残っている・戻した日時: ${formatTime(record.restoredAt)}）`);
+  }
+
+  // 4. アカウント（読めなければ、ここで受けて 1）
+  if (ownerId === null) {
+    lines.push("アカウント: 持ち主が分からないか形が合わないので、読まない");
+  } else {
+    lines.push(`持ち主（uid）: ${ownerId}`);
+    try {
+      lines.push(`アカウント: ${ACCOUNT_LABELS[await readAccountState(auth, ownerId)]}`);
+    } catch (err) {
+      lines.push(`アカウント: 読めなかった（${errorKind(err)}）`);
+      exitCode = 1;
+    }
+  }
+  for (const problem of problems) lines.push(`⚠️ ${problem}`);
+
+  // 5. コンソールの場所（文書は URL・写真は要確認 4 が済むまで置き場所の文字）
+  lines.push("コンソールの場所:");
+  if (post !== null) lines.push(`  投稿の文書: ${firestoreConsoleUrl(projectId, ["posts", postId])}`);
+  if (record !== null) lines.push(`  控え: ${firestoreConsoleUrl(projectId, ["moderationRecords", postId])}`);
+  lines.push(...photoLocationLines({ post, record, hidden, ownerId, postId, bucketName }));
+
+  // 6. 次に流す 1 行
+  lines.push("次に流す 1 行:", ...nextCommandLines({ postId, post, record, reportCount: reports.length, latest, problems }));
+  return { lines, exitCode };
+}
+
 // MARK: - 本体
 
 /**
@@ -761,5 +1039,6 @@ module.exports = {
   restorePhoto,
   readAccountState,
   recountPosts,
+  cmdShow,
   main,
 };

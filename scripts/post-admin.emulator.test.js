@@ -23,6 +23,8 @@
 //       もう一度流しても同じ答えで、何も変えない。先（運営だけの場所）を消すのは後始末（作業 6.2）なので、ここでは見ない
 //   3.4 E7: 道具の数え直し（post-admin.js の recountPosts）で、users に全部・publicProfiles に公開だけの件数が入る。
 //       記録の無い人では文書を作らず、失敗にしない（要確認 8 の code 5 の上で）。有無の組 4 通りと、もう一度流したとき
+//   4.1 E8（通報の分）: show（post-admin.js の cmdShow）が、reports を postId の等式だけで読み、その投稿の通報だけを数える。
+//       createdAt の無い通報は文書の作成時刻で補う。通報 0 件の投稿も出せる。show の後に文書が書き換わっていない
 //   ※ 1.4 の要確認 3（世代の条件）は外れた（2026-12-18）。利用者の決定で、エミュレーターでは測らない。
 //     世代の条件で断られたときの動きは、偽のゲートウェイを使う単体の試験で見る（tasks.md の 2.4・3.3）
 //
@@ -49,6 +51,9 @@
 // 【結果 2026-12-19・作業 3.4】3.4 E7 の 4 本を足して、このファイルだけで 98 本が緑。
 //   陽性対照: 道具（post-admin.js）を 1 か所ずつ壊した写し 5 本を流した。E7 の 4 本が、全部どれかの写しで 1 回 not ok になり、
 //   ほかの 94 本はどの写しでも緑だった。「無い」の code を文字の "not-found" にした写しが赤になる＝実物の答えは数の 5。
+// 【結果 2026-12-19・作業 4.1】4.1 E8 の 3 本を足して、このファイルだけで 101 本が緑。
+//   陽性対照: 道具（post-admin.js）を 1 か所ずつ壊して（毎回控えから戻す）3 回流した（通報を投稿で絞らない・文書の作成時刻で
+//   補わない・投稿に書く）。E8 の 3 本が、全部どれかで 1 回 not ok になった。
 //
 
 "use strict";
@@ -826,5 +831,94 @@ describe("3.4 E7 投稿数の数え直し（recountPosts）", () => {
     assert.deepEqual(await recountPosts(db, BOTH), { users: "updated", publicProfiles: "updated" });
     assert.equal((await db.doc(`users/${BOTH}`).get()).get("postsCount"), 7);
     assert.equal((await db.doc(`publicProfiles/${BOTH}`).get()).get("postsCount"), 3);
+  });
+});
+
+// MARK: - 4.1 E8 show の通報の問い合わせ（道具の cmdShow で）
+//
+// reports は where postId == の等式だけで読む（並び順・上限なし＝複合インデックスが要らない）。
+// createdAt の無い通報は、本物の文書の作成時刻（createTime）で受け付けた時刻を補う。別の投稿の通報は入らない。
+// Auth はエミュレーターを立てないので偽物。写真のゲートウェイは、呼ばれたら投げる偽物（show は Storage を読まない）。
+
+const { Timestamp } = require("firebase-admin/firestore");
+const { cmdShow } = require("./post-admin");
+
+describe("4.1 E8 show の通報の問い合わせ（cmdShow）", () => {
+  const E8_OWNER = `e8-owner-${RUN}`;
+  /** 通報が 2 件（createdAt あり・なし）ある投稿 */
+  const REPORTED = `e8-post-${RUN}`;
+  /** 通報が 0 件の投稿 */
+  const QUIET = `e8-quiet-${RUN}`;
+  /** 呼ばれてはいけない口の名前を残す */
+  const misuse = [];
+  const refuse = (name) => async () => {
+    misuse.push(name);
+    throw new Error(`E8: ${name} は show では呼ばない口`);
+  };
+  const deps = () => ({
+    db,
+    auth: { getUser: async () => ({ disabled: false }), updateUser: refuse("updateUser") },
+    photos: { stat: refuse("stat"), list: refuse("list"), copy: refuse("copy"), remove: refuse("remove") },
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: Date.now,
+    serverTimestamp: refuse("serverTimestamp"),
+  });
+
+  before(async () => {
+    const batch = db.batch();
+    for (const postId of [REPORTED, QUIET]) {
+      batch.set(db.doc(`posts/${postId}`), {
+        userId: E8_OWNER,
+        visibility: "public",
+        createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 18, 15, 0, 0)),
+        images: [{ storagePath: `posts/${E8_OWNER}/public/e8.jpg` }],
+      });
+    }
+    batch.set(db.collection("reports").doc(), {
+      postId: REPORTED,
+      reporterId: STRANGER,
+      reportedUserId: E8_OWNER,
+      reason: "spam",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 18, 15, 10, 0)),
+    });
+    // createdAt の無い通報（受け付けた時刻は文書の作成時刻で補う）
+    batch.set(db.collection("reports").doc(), { postId: REPORTED, reporterId: STRANGER, reportedUserId: E8_OWNER, reason: "other" });
+    // 別の投稿の通報（数えない）
+    batch.set(db.collection("reports").doc(), {
+      postId: `e8-other-${RUN}`,
+      reporterId: STRANGER,
+      reportedUserId: E8_OWNER,
+      reason: "harassment",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 18, 15, 0, 0)),
+    });
+    await batch.commit();
+  });
+
+  test("4.1 E8: 等式だけの問い合わせで、その投稿の通報 2 件を読む。createdAt の無い通報は文書の作成時刻で補う", async () => {
+    const { lines, exitCode } = await cmdShow(deps(), { postId: REPORTED });
+    assert.equal(exitCode, 0);
+    assert.ok(lines.includes("通報: 2 件"), lines.join("\n"));
+    assert.ok(lines.includes("  - スパム・迷惑行為・受け付けた時刻: 2026-12-19 00:10（日本時間）"));
+    assert.ok(lines.some((line) => /^ {2}- その他・受け付けた時刻: \d{4}-\d{2}-\d{2} \d{2}:\d{2}（日本時間）（文書の作成時刻）$/.test(line)));
+    assert.equal(lines.some((line) => line.includes("嫌がらせ")), false);
+    assert.ok(lines.includes(`  - posts/${E8_OWNER}/public/e8.jpg`));
+    assert.deepEqual(misuse, []);
+  });
+
+  test("4.1 E8: 通報が 0 件の投稿は、0 件と出して投稿の状態を出す", async () => {
+    const { lines, exitCode } = await cmdShow(deps(), { postId: QUIET });
+    assert.equal(exitCode, 0);
+    assert.ok(lines.includes("通報: 0 件（この投稿への通報は無い）"));
+    assert.ok(lines.includes("  公開範囲: public"));
+    assert.deepEqual(misuse, []);
+  });
+
+  test("4.1 E8: show の後も、投稿と通報の文書は書き換わっていない（読むだけ）", async () => {
+    const post = await db.doc(`posts/${REPORTED}`).get();
+    assert.equal(post.updateTime.isEqual(post.createTime), true);
+    const reports = await db.collection("reports").where("postId", "==", REPORTED).get();
+    assert.equal(reports.size, 2);
+    for (const report of reports.docs) assert.equal(report.updateTime.isEqual(report.createTime), true);
   });
 });
