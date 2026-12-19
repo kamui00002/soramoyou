@@ -328,6 +328,10 @@ async function cmdShow(deps, { postId }) {}
 /** アカウントの状態。「無い」は auth/user-not-found だけ。ほかの失敗は投げ直す。disabled が true・false のどちらでもなければ、分けずに TypeError。
  *  uid が isUid の形でなければ、何も読まずに TypeError @returns {Promise<"usable"|"stopped"|"missing">} */
 async function readAccountState(auth, uid) {}
+/** アカウントの有効・無効をそろえる（stop・unstop・takedown）。readAccountState で読み、もうその状態なら書かない・無ければ書かない。
+ *  書くのは updateUser(uid, { disabled }) だけ。disabled が真偽値でなければ、何も読まずに TypeError。読み書きの失敗は投げる
+ *  @returns {Promise<"changed"|"unchanged"|"missing">} */
+async function setAccountDisabled(auth, uid, disabled) {}
 /** users は全部・publicProfiles は公開だけを数えて update する。記録が無ければ作らない。2 つとも数え終えてから、users → publicProfiles の順に書く。
  *  no_record は update の失敗の code が数の 5 のときだけ（数える側の失敗は、code が何でも投げる）。users が no_record でも publicProfiles は書く。
  *  users の書き込みが 5 以外で失敗したら、publicProfiles は試さずに投げる。件数が 0 以上の整数でなければ、何も書かずに TypeError。
@@ -394,6 +398,19 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 - 終了コード: 0＝一覧を読めた（0 件を含む）。1＝相手が分からない・持ち主の形の問題。一覧の読み込みの失敗は、`main` が受けて種類だけを出して 1（0 件と出さない）。
 - 読むのは `posts/{postId}`・`moderationRecords/{postId}` の `get()` と、`posts where userId ==`（並び順・件数の上限なし）だけ。書く口・写真の口・Auth は使わない。
 
+`stop`・`unstop` の細部（作業 5.1。1〜3 行目は 2026-12-20 に利用者が決めた。ほかは設計で補った）:
+
+- `stop` は持ち主だけを見る（`posts` と同じ）。持ち主の形が合わない・投稿と控えの持ち主が違うときは、止めずに手順書の 6 章を案内して 1。公開範囲の形では断らない。だから `stop` も、投稿があっても控えを読む。
+- `stop` は、止めた後に `reports where postId ==` を読み、`reportedUserId` が持ち主と違う通報の件数を出す（`show` と同じ行）。この読み込みに失敗したら、止めた行は残し、確かめられなかったことと種類を出して 1。
+- `stop` でアカウントがもう無いときは、止める必要が無いと出して 0。今から 1 時間後の時刻と `posts --uid` の 1 行は出し、`unstop` の 1 行は出さない。
+- `stop` の順番: 投稿と控えを読む → 投稿が無ければ、止めずに理由を出して 1（控えがあれば `delete` の 1 行を添える）→ 持ち主を確かめる → アカウントを読む → 使えるときだけ止める → 通報を読む。アカウントの読み込みと止める書き込みの失敗は投げる（`main` が種類だけを出して 1）。止めた後は投げない（出す行を残すため）。
+- 止める・戻す芯は `setAccountDisabled(auth, uid, disabled)`。`readAccountState` で読み、もうその状態なら書かず、アカウントが無ければ書かない。書くのは `disabled` だけ。答えは `changed`・`unchanged`・`missing` の閉じた語。`takedown`（5.4）も同じ芯を使う。
+- `unstop` の相手の決め方は `posts` と同じ（同じ関数で決める・12/20 の決定 ①）。投稿も控えも無ければ、何も読まずに `unstop --uid <uid>` の形を案内して 1。`unstop` は通報を読まない。
+- `unstop` の答え: 止めていた → 戻して 0／もう使える → 書かずに 0／アカウントが無い → 書かずに 1（前提に合わない）。
+- 頭に 1 行、相手の uid と決め方を出す（`posts` と同じ形）。`stop` は、止めた・もう止めてあった・無いのどれでも、今から 1 時間後の時刻（日本時間）を出す。`unstop` は、1 時間後の時刻も次の 1 行も出さない。
+- 次の 1 行（`posts --uid`・`unstop --uid`）は、uid が引数として渡せる形（`isUidArg`）で、出してよい形（`isPrintableId`）のときだけ出す。そうでなければ、1 行の代わりに手順書の 6 章を案内する。
+- 読むのは `posts/{postId}`・`moderationRecords/{postId}` の `get()`・Auth の `getUser`・（`stop` だけ）`reports where postId ==`。書くのは Auth の `updateUser` の `disabled` だけ。Firestore の書く口と写真の口は使わない。
+
 ### 通報の知らせ（functions/reportDiscord.js）
 
 - `buildReportPayload` の `fields` の最後に `{ name: "まず流す 1 行（リポジトリの直下で）", value: "node scripts/post-admin.js show <postId>", inline: false }` を足す。
@@ -449,7 +466,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 
 | 使う所 | 形 |
 |---|---|
-| `show`・`review`・`restore`・`delete` | `reports where postId ==` |
+| `show`・`stop`・`takedown`・`review`・`restore`・`delete` | `reports where postId ==` |
 | `pending` の通報 | `reports` を、要る項目だけ `select` して全件（`functions/dailyPick.js` に前例） |
 | `pending` の控え | `moderationRecords` を全件。投稿の文書は有無だけを見る |
 | `posts` | `posts where userId ==` を並び順なしで読み、手元で新しい順に並べる。`createdAt` の無い文書も落とさない |
@@ -463,7 +480,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | 引数の形が違う | 使い方を出す。何も読まない | 2 |
 | エミュレーターの環境変数がある | 名前だけを出して止まる。`firebase-admin` を読まない | 1 |
 | 投稿が無い（`takedown`・`hide`・`stop`） | 何も書かず、止めず、理由を出す。控えが残っていれば `delete` の 1 行を添える | 1 |
-| 投稿の持ち主か公開範囲の形が壊れている・持ち主が控えの `ownerId` と違う | 書かずに止まり、手順書のコンソールの章を案内する | 1 |
+| 投稿の持ち主か公開範囲の形が壊れている・持ち主が控えの `ownerId` と違う（`stop`・`unstop`・`posts` は持ち主だけを見る） | 書かずに止まり、手順書のコンソールの章を案内する | 1 |
 | 隠すトランザクションの失敗 | 止める・移すへ進まない | 1 |
 | アカウントがもう無い（`stop`・`takedown`） | 止める必要が無いと出し、残りを続ける | 0（ほかに「まだ」が無ければ） |
 | 写真の一部が移せない・形が合わない写真がある | 残りを続け、「まだ」と位置を出す | 1 |
@@ -660,6 +677,12 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 - 通報の結果の 2 項目は、文書を作った後に書かれたものだけを数える。数えない通報は「結果なし」として期限に数える。`show` に件数は出さない。
 - 受け付けた時刻は、文書の作成時刻だけにする（`createdAt` は使わない）。
 - 運営が書いた `reviewedAt` の値に、新しい確かめは足さない（今のまま）。試験の期待の変更（「期待を変える試験」の表）は承認した。
+
+作業 5.1 の前（2026-12-20）に、次の 3 つも決まった（「post-admin」の「`stop`・`unstop` の細部」）。
+
+- `stop` は持ち主だけを見る。公開範囲の形では断らない（`posts` と同じ）。
+- `stop` は、止めた後に通報を読んで食い違いを確かめる。読めなければ、止めた行は残して 1。
+- `stop` でアカウントがもう無いときは 0。1 時間後の時刻と `posts --uid` の 1 行は出し、`unstop` の 1 行は出さない。
 
 | 判断 | （ア） | （イ） |
 |---|---|---|

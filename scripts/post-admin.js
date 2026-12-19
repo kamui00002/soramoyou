@@ -7,7 +7,8 @@
  * ■ 今あるもの: 引数の解釈・本番へつなぐ前の柵・接続（作業 3.1）と、出力とエラーの決まり（作業 3.2）と、
  *   写真 1 枚を移す・戻す手順（holdPhoto・restorePhoto。作業 3.3）と、
  *   アカウントの状態・投稿数の数え直し（readAccountState・recountPosts。作業 3.4）と、
- *   show（cmdShow。作業 4.1）と、posts（cmdPosts。作業 4.2）。
+ *   show（cmdShow。作業 4.1）と、posts（cmdPosts。作業 4.2）と、
+ *   stop・unstop（cmdStop・cmdUnstop と、止める・戻す芯の setAccountDisabled。作業 5.1）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -324,9 +325,9 @@ const COMMANDS = Object.freeze({
   show: cmdShow,
   takedown: notBuiltYet,
   hide: notBuiltYet,
-  stop: notBuiltYet,
+  stop: cmdStop,
   restore: notBuiltYet,
-  unstop: notBuiltYet,
+  unstop: cmdUnstop,
   posts: cmdPosts,
   delete: notBuiltYet,
   review: notBuiltYet,
@@ -635,6 +636,32 @@ async function readAccountState(auth, uid) {
   if (disabled === true) return "stopped";
   if (disabled === false) return "usable";
   throw new TypeError(ACCOUNT_SHAPE_MESSAGE);
+}
+
+/** setAccountDisabled の disabled が真偽値でないときの文言（固定） */
+const DISABLED_ARG_MESSAGE = "post-admin: アカウントの有効・無効の手順の disabled は、真偽値にする";
+
+/**
+ * アカウントの有効・無効を、渡した向きにそろえる（stop・unstop・takedown の芯。作業 5.1・design.md「stop・unstop の細部」）。
+ *   1. readAccountState で読む（uid の形もここで確かめる。読めなければ、書かずに投げる）
+ *   2. アカウントが無ければ、書かずに "missing"
+ *   3. もうその状態なら、書かずに "unchanged"（同じ 1 行をもう一度流しても、二重に書かない・要件 2.8）
+ *   4. 違うときだけ updateUser(uid, { disabled }) を 1 回。書き換えるのは disabled だけ
+ * updateUser の答え（アカウントの記録）は使わない・外へ出さない（要件 8.5）。書き込みの失敗は、そのまま投げる。
+ * @param {{ getUser(uid: string): Promise<{ disabled: boolean }>,
+ *           updateUser(uid: string, p: { disabled: boolean }): Promise<unknown> }} auth
+ * @param {string} uid
+ * @param {boolean} disabled true＝止める・false＝戻す
+ * @returns {Promise<"changed"|"unchanged"|"missing">}
+ * @throws {TypeError} disabled が真偽値でない・uid の形が違う（どちらも何も読まない）。読み書きのほかの失敗は、そのまま投げる
+ */
+async function setAccountDisabled(auth, uid, disabled) {
+  if (typeof disabled !== "boolean") throw new TypeError(DISABLED_ARG_MESSAGE);
+  const state = await readAccountState(auth, uid);
+  if (state === "missing") return "missing";
+  if ((state === "stopped") === disabled) return "unchanged";
+  await auth.updateUser(uid, { disabled });
+  return "changed";
 }
 
 /**
@@ -990,6 +1017,67 @@ async function cmdShow(deps, { postId }) {
 //
 // 同じ人の投稿の一覧（読むだけ）。出すのは、相手の 1 行・投稿ごとの 4 項目・合計の件数だけ。
 // ⚠️ 読み込みの失敗は投げる（main が種類だけを出して 1）。0 件・「無い」と読み替えない（要件 5.6）。
+// 相手の決め方（readPostAndRecord・resolveOwner・unresolvedLines・targetLine）は、unstop も同じものを使う
+// （2026-12-20 利用者の決定 ①。stop は投稿の文書だけで決めるので、resolveOwner は使わない）。
+
+/** 断るときの、6 章の案内の後半（posts・stop・unstop で同じ文） */
+const CONSOLE_CHAPTER_GUIDE = "手順書の 6 章（コンソールで行うとき）で、文書を確かめる";
+
+/**
+ * 投稿と控えを、この順に読む（失敗は投げる。投稿の読み込みに失敗したら、控えへは進まない）。
+ * @param {Object} db
+ * @param {string} postId
+ * @returns {Promise<{ post: Object|null, record: Object|null }>}
+ */
+async function readPostAndRecord(db, postId) {
+  const postSnap = await db.collection("posts").doc(postId).get();
+  const recordSnap = await db.collection("moderationRecords").doc(postId).get();
+  return {
+    post: postSnap.exists ? postSnap.data() : null,
+    record: recordSnap.exists ? recordSnap.data() : null,
+  };
+}
+
+/**
+ * posts・unstop の相手を決める。投稿の userId（投稿があるとき）→ 控えの ownerId（投稿が無いとき）→ --uid。
+ * --uid のときは文書を読まない。見るのは持ち主の 2 項目だけ（公開範囲の形では断らない）。
+ *   - 投稿も控えも無い → ownerId は null・problems は空（相手が分からない）
+ *   - 持ち主の形が合わない・投稿と控えの持ち主が違う → problems に入れる（ownerId は使わない）
+ * @param {Object} db
+ * @param {{ postId: string|null, uid: string|null }} parsed
+ * @returns {Promise<{ ownerId: string|null, source: string|null, problems: string[] }>}
+ */
+async function resolveOwner(db, { postId, uid }) {
+  if (postId === null) return { ownerId: uid, source: "渡した uid", problems: [] };
+  const { post, record } = await readPostAndRecord(db, postId);
+  if (post === null && record === null) return { ownerId: null, source: null, problems: [] };
+  const { ownerId, problems } = inspectOwner(post, record, { checkVisibility: false });
+  return { ownerId, source: post !== null ? "投稿の文書の持ち主" : "控えの持ち主（投稿の文書は無い）", problems };
+}
+
+/**
+ * 相手が決まらなかったときの行（決まったときは null）。
+ * @param {{ ownerId: string|null, problems: string[] }} target resolveOwner の答え
+ * @param {{ command: "posts"|"unstop", refusal: string }} options refusal は「一覧は出さない」のような、断る中身の語
+ * @returns {string[]|null}
+ */
+function unresolvedLines({ ownerId, problems }, { command, refusal }) {
+  if (problems.length > 0) return [...problems.map((problem) => `⚠️ ${problem}`), `${refusal}。${CONSOLE_CHAPTER_GUIDE}`];
+  if (ownerId !== null) return null;
+  return [
+    "投稿の文書も控えも無いので、相手が分からない（投稿 ID を確かめる）",
+    `  uid が分かっていれば: ${COMMAND_PREFIX} ${command} --uid <uid>`,
+  ];
+}
+
+/**
+ * 頭の 1 行（相手の uid と決め方）。uid は isPrintableId の形でなければ値を出さない（isUid はほかの形も通すため）。
+ * @param {{ ownerId: string, source: string }} target
+ * @returns {string}
+ */
+function targetLine({ ownerId, source }) {
+  return `相手（uid）: ${shown(ownerId, isPrintableId)}（${source}）`;
+}
 
 /**
  * posts: 同じ人の投稿の一覧を見る（読むだけ）。
@@ -1002,35 +1090,11 @@ async function cmdShow(deps, { postId }) {
 async function cmdPosts(deps, { postId, uid }) {
   const { db } = deps;
   // 1. 相手を決める（失敗は投げる。投稿の読み込みに失敗しても、控えへは進まない）
-  let ownerId;
-  let source;
-  const lines = [];
-  if (postId === null) {
-    ownerId = uid;
-    source = "渡した uid";
-  } else {
-    lines.push(`投稿 ID: ${postId}`);
-    const postSnap = await db.collection("posts").doc(postId).get();
-    const recordSnap = await db.collection("moderationRecords").doc(postId).get();
-    const post = postSnap.exists ? postSnap.data() : null;
-    const record = recordSnap.exists ? recordSnap.data() : null;
-    if (post === null && record === null) {
-      lines.push(
-        "投稿の文書も控えも無いので、相手が分からない（投稿 ID を確かめる）",
-        `  uid が分かっていれば: ${COMMAND_PREFIX} posts --uid <uid>`
-      );
-      return { lines, exitCode: 1 };
-    }
-    // 見るのは持ち主の 2 項目だけ（公開範囲の形では断らない）
-    const inspected = inspectOwner(post, record, { checkVisibility: false });
-    if (inspected.problems.length > 0) {
-      for (const problem of inspected.problems) lines.push(`⚠️ ${problem}`);
-      lines.push("一覧は出さない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる");
-      return { lines, exitCode: 1 };
-    }
-    ownerId = inspected.ownerId;
-    source = post !== null ? "投稿の文書の持ち主" : "控えの持ち主（投稿の文書は無い）";
-  }
+  const lines = postId === null ? [] : [`投稿 ID: ${postId}`];
+  const target = await resolveOwner(db, { postId, uid });
+  const refused = unresolvedLines(target, { command: "posts", refusal: "一覧は出さない" });
+  if (refused !== null) return { lines: [...lines, ...refused], exitCode: 1 };
+  const { ownerId } = target;
 
   // 2. 一覧を読む（等式だけ。並び順・上限なし＝複合インデックスが要らない・作成日時の無い文書も落ちない）
   const snap = await db.collection("posts").where("userId", "==", ownerId).get();
@@ -1048,7 +1112,7 @@ async function cmdPosts(deps, { postId, uid }) {
   });
 
   // 3. 出す（投稿ごとに 4 項目だけ）
-  lines.push(`相手（uid）: ${shown(ownerId, isPrintableId)}（${source}）`);
+  lines.push(targetLine(target));
   for (const { id, data } of rows) {
     lines.push(
       `  - ${shown(id, isPostIdArg)}・作成日時: ${formatTime(data.createdAt)}・` +
@@ -1057,6 +1121,115 @@ async function cmdPosts(deps, { postId, uid }) {
   }
   lines.push(`合計: ${rows.length} 件`);
   return { lines, exitCode: 0 };
+}
+
+// MARK: - stop・unstop（作業 5.1・design.md「post-admin」の「stop・unstop の細部」・要件 2.2, 2.4〜2.6, 2.8, 3.8, 5.4）
+//
+// 書くのは Auth の updateUser の disabled だけ（setAccountDisabled）。Firestore の書く口と写真の口は使わない。
+// ⚠️ stop の相手は投稿の文書の持ち主だけ。文書が無ければ、控えや通報から相手を決めずに断る（要件 2.4, 2.5）。
+// ⚠️ updateUser が通った後は投げない（main は投げられると行を捨てるので、止めたことと次の 1 行が出なくなる・要件 2.7）。
+
+/** stop の答えの表示 */
+const STOP_LABELS = Object.freeze({
+  changed: "止めた",
+  unchanged: "もう止めてあった（書いていない）",
+  missing: "もう無いので、止める必要が無い（書いていない）",
+});
+/** unstop の答えの表示 */
+const UNSTOP_LABELS = Object.freeze({
+  changed: "戻した（使える）",
+  unchanged: "もう使える（書いていない）",
+  missing: "無いので、戻すアカウントが無い（書いていない）",
+});
+
+/**
+ * 止めた後に次に流す 1 行（要件 5.4）。今から 1 時間後の時刻と posts --uid の 1 行、戻すときの unstop --uid の 1 行。
+ * アカウントが無いときは、unstop の 1 行は出さない（2026-12-20 利用者の決定）。
+ * uid が引数として渡せる形（isUidArg）で、出してよい形（isPrintableId）のときだけ 1 行を出す。
+ * そうでなければ、1 行の代わりに 6 章を案内する（貼っても parseArgs が断る形を出さないため）。
+ * @param {string} uid
+ * @param {"changed"|"unchanged"|"missing"} outcome setAccountDisabled の答え
+ * @param {number} laterMs 今から 1 時間後の時刻（ミリ秒）
+ * @returns {string[]}
+ */
+function afterStopLines(uid, outcome, laterMs) {
+  const later = `${formatJst(laterMs)}（今から 1 時間後）`;
+  if (!isUidArg(uid) || !isPrintableId(uid)) {
+    return [`  ${later}に、ほかの投稿をもう一度見る（uid が引数の形に合わないので、1 行は出せない。手順書の 6 章（コンソールで行うとき）で見る）`];
+  }
+  const lines = [`  ${later}に、ほかの投稿をもう一度見る: ${COMMAND_PREFIX} posts --uid ${uid}`];
+  if (outcome !== "missing") lines.push(`  アカウントを戻すとき: ${COMMAND_PREFIX} unstop --uid ${uid}`);
+  return lines;
+}
+
+/**
+ * stop: 投稿の文書の持ち主のアカウントを止める（投稿は変えない）。
+ * 順番: 投稿と控えを読む → 投稿が無ければ断る → 持ち主を確かめる → 止める → 通報に書かれた投稿者との食い違いを確かめる。
+ * 持ち主だけを見る（公開範囲の形では断らない。2026-12-20 利用者の決定）。
+ * @param {Object} deps PostAdminDeps（db・auth・nowMs を使う。photos は使わない）
+ * @param {{ postId: string }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function cmdStop(deps, { postId }) {
+  const { db, auth, nowMs } = deps;
+  const lines = [`投稿 ID: ${postId}`];
+  // 1. 読む（失敗は投げる。まだ何も書いていない）
+  const { post, record } = await readPostAndRecord(db, postId);
+  // 2. 投稿が無ければ、何も止めずに断る。控えだけが残っていれば delete の 1 行を添える
+  if (post === null) {
+    lines.push(
+      "投稿の文書が無いので、何も止めない（止める相手は、投稿の文書の持ち主だけから決める）",
+      record !== null
+        ? `  消す（控えと運営だけの場所が残っている）: ${COMMAND_PREFIX} delete ${postId}`
+        : "  投稿 ID を確かめる"
+    );
+    return { lines, exitCode: 1 };
+  }
+  // 3. 持ち主を確かめる（持ち主の 2 項目だけ。控えの持ち主と違えば断る）
+  const { ownerId, problems } = inspectOwner(post, record, { checkVisibility: false });
+  if (problems.length > 0) {
+    return { lines: [...lines, ...problems.map((problem) => `⚠️ ${problem}`), `止めない。${CONSOLE_CHAPTER_GUIDE}`], exitCode: 1 };
+  }
+  lines.push(`相手（uid）: ${ownerId}（投稿の文書の持ち主）`);
+  // 4. 止める（読めない・書けないときは投げる。まだ何も済んでいない）
+  const outcome = await setAccountDisabled(auth, ownerId, true);
+  lines.push(`アカウント: ${STOP_LABELS[outcome]}`);
+
+  // ここから後は投げない（止めたことを出すため）
+  let exitCode = 0;
+  // 5. 通報に書かれた投稿者との食い違い（要件 2.6。値は並べず、件数だけ。止める相手は変えない）
+  try {
+    const reportsSnap = await db.collection("reports").where("postId", "==", postId).get();
+    const differ = reportsSnap.docs.filter((doc) => doc.data().reportedUserId !== ownerId).length;
+    if (differ > 0) {
+      lines.push(`⚠️ 通報に書かれた投稿者が、持ち主と違う通報: ${differ} 件（値は出さない。止めたのは投稿の文書の持ち主）`);
+    }
+  } catch (err) {
+    lines.push(`⚠️ 通報に書かれた投稿者との食い違いを、確かめられなかった（${errorKind(err)}）`);
+    exitCode = 1;
+  }
+  // 6. 次に流す 1 行
+  lines.push("次に流す 1 行:", ...afterStopLines(ownerId, outcome, nowMs() + HOUR_MS));
+  return { lines, exitCode };
+}
+
+/**
+ * unstop: アカウントを戻す（投稿は変えない・要件 3.8）。相手の決め方は posts と同じ（resolveOwner）。
+ * 止めていた → 戻して 0／もう使える → 書かずに 0／アカウントが無い → 書かずに 1（前提に合わない）。通報は読まない。
+ * @param {Object} deps PostAdminDeps（db・auth を使う。photos は使わない）
+ * @param {{ postId: string|null, uid: string|null }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function cmdUnstop(deps, { postId, uid }) {
+  const { db, auth } = deps;
+  const lines = postId === null ? [] : [`投稿 ID: ${postId}`];
+  const target = await resolveOwner(db, { postId, uid });
+  const refused = unresolvedLines(target, { command: "unstop", refusal: "戻さない" });
+  if (refused !== null) return { lines: [...lines, ...refused], exitCode: 1 };
+  lines.push(targetLine(target));
+  const outcome = await setAccountDisabled(auth, target.ownerId, false);
+  lines.push(`アカウント: ${UNSTOP_LABELS[outcome]}`);
+  return { lines, exitCode: outcome === "missing" ? 1 : 0 };
 }
 
 // MARK: - 本体
@@ -1137,8 +1310,11 @@ module.exports = {
   holdPhoto,
   restorePhoto,
   readAccountState,
+  setAccountDisabled,
   recountPosts,
   cmdShow,
   cmdPosts,
+  cmdStop,
+  cmdUnstop,
   main,
 };

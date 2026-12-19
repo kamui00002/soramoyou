@@ -783,6 +783,42 @@ const U21_SCENES = [
     argv: ["posts", POST],
     makeDeps: () => markerPostsWorld("queryError"),
   },
+  // 作業 5.1 stop・unstop。偽の世界は、ファイルの終わりの markerStopWorld
+  {
+    label: "stop（目印入りの投稿・アカウント・通報。updateUser の答えも目印入り）",
+    argv: ["stop", POST],
+    makeDeps: () => markerStopWorld("stop"),
+  },
+  {
+    label: "stop（通報の問い合わせが目印入りのエラーで失敗）",
+    argv: ["stop", POST],
+    makeDeps: () => markerStopWorld("stopQueryError"),
+  },
+  {
+    label: "stop（updateUser が目印入りのエラーで失敗）",
+    argv: ["stop", POST],
+    makeDeps: () => markerStopWorld("stopUpdateError"),
+  },
+  {
+    label: "stop（投稿の持ち主の欄が目印の文字）",
+    argv: ["stop", POST],
+    makeDeps: () => markerStopWorld("stopOwner"),
+  },
+  {
+    label: "unstop（目印入りの投稿と、止めている目印入りのアカウント）",
+    argv: ["unstop", POST],
+    makeDeps: () => markerStopWorld("unstop"),
+  },
+  {
+    label: "unstop（--uid に目印のメールアドレス）",
+    argv: ["unstop", "--uid", MARKERS.email],
+    makeDeps: () => markerStopWorld("unstopEmail"),
+  },
+  {
+    label: "unstop（アカウントが目印入りのエラーで読めない）",
+    argv: ["unstop", POST],
+    makeDeps: () => markerStopWorld("unstopReadError"),
+  },
 ];
 
 for (const scene of U21_SCENES) {
@@ -2141,7 +2177,10 @@ function showCommand(rest) {
  *   - reports: [{ data, createTime, updateTime }]。collection("reports").where(…).get() は、where の等式で本当に絞って答える
  *   - posts: [{ id, data }]（作業 4.2 の posts で足した）。collection("posts").where(…).get() も、等式で本当に絞って id 付きで答える
  *   - account: { user } か { error }（getUser の答え）
- *   - hooks: getError(path)・queryError(collection)（undefined なら差し込まない）
+ *   - hooks: getError(path)・queryError(collection)（undefined なら差し込まない）・updateError（updateUser の失敗）
+ *   - allowUpdateUser（作業 5.1 の stop・unstop で足した。既定は false＝今までどおり呼んだら misuse）:
+ *     true なら updateUser を受け、reads に { op: "updateUser", uid, props } を残し（読みとの順番を見るため）、
+ *     アカウントの disabled を書き換える（同じ 1 行の 2 回目が、本当に書かないことを見るため）。答えは書き換えた後のアカウント
  */
 function fakeShowWorld({
   docs = {},
@@ -2149,6 +2188,7 @@ function fakeShowWorld({
   posts = [],
   account = { user: { uid: UID, disabled: false } },
   hooks = {},
+  allowUpdateUser = false,
 } = {}) {
   const reads = [];
   const misuse = [];
@@ -2208,13 +2248,22 @@ function fakeShowWorld({
     runTransaction: refuse("runTransaction"),
     getAll: refuse("getAll"),
   };
+  // 種の account.user は書き換えない（書き換えるのは、この世界の中の写しだけ）
+  let currentUser = account.user;
   const auth = {
     async getUser(uid) {
       reads.push({ op: "getUser", uid });
       if (Object.hasOwn(account, "error")) throw account.error;
-      return account.user;
+      return currentUser;
     },
-    updateUser: refuse("updateUser"),
+    updateUser: allowUpdateUser
+      ? async (uid, props) => {
+          reads.push({ op: "updateUser", uid, props });
+          if (hooks.updateError !== undefined) throw hooks.updateError;
+          currentUser = { ...currentUser, disabled: props.disabled };
+          return currentUser;
+        }
+      : refuse("updateUser"),
   };
   const photos = {
     stat: refuse("photos.stat"),
@@ -2984,6 +3033,432 @@ test("U20 posts（対照・持ち主の形）: 控えの持ち主が同じなら
     "合計: 8 件",
   ]);
   assert.deepEqual(world.reads, [...postsDocReads(), postsQueryRead(UID)]);
+});
+
+// MARK: - 5.1 stop・unstop（U16・design.md「post-admin」の「stop・unstop の細部」・要件 2.2, 2.4〜2.6, 2.8, 3.8, 5.4, 11.8）
+//
+// 偽の世界は show と同じ fakeShowWorld に allowUpdateUser を付けたもの（updateUser を受けて、アカウントの状態を書き換える）。
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から呼ばれるため）。
+
+/** stop・unstop の世界。既定は、投稿あり・控えなし・通報 1 件（書かれた投稿者は持ち主）・使えるアカウント */
+function stopWorld({
+  docs = { [`posts/${POST}`]: showPost() },
+  reports = [showReport()],
+  account = { user: { uid: UID, disabled: false } },
+  hooks = {},
+} = {}) {
+  return fakeShowWorld({ docs, reports, account, hooks, allowUpdateUser: true });
+}
+
+/** 止めているアカウント */
+function stoppedAccount() {
+  return { user: { uid: UID, disabled: true } };
+}
+
+/** 無いアカウント（getUser の失敗の code が auth/user-not-found） */
+function missingAccount() {
+  return { error: Object.assign(new Error("偽の失敗"), { code: "auth/user-not-found" }) };
+}
+
+/** stop の次に流す 1 行（試験の今の時刻 3:00 の 1 時間後）。withUnstop が false なら unstop の 1 行を出さない */
+function stopNextLines(uid = UID, { withUnstop = true, later = "2026-12-19 04:00（日本時間）" } = {}) {
+  const lines = [`  ${later}（今から 1 時間後）に、ほかの投稿をもう一度見る: ${showCommand(`posts --uid ${uid}`)}`];
+  if (withUnstop) lines.push(`  アカウントを戻すとき: ${showCommand(`unstop --uid ${uid}`)}`);
+  return lines;
+}
+
+/** 世界の reads のうち、updateUser の呼び出しだけ */
+function userUpdatesOf(world) {
+  return world.reads.filter((read) => read.op === "updateUser");
+}
+
+/** 通報の問い合わせ（読んだ記録の形） */
+function reportsQueryRead() {
+  return { op: "query", collection: "reports", filters: [{ field: "postId", operator: "==", value: POST }] };
+}
+
+/** 止める・戻すの updateUser の呼び出し（読んだ記録の形） */
+function updateUserRead(disabled, uid = UID) {
+  return { op: "updateUser", uid, props: { disabled } };
+}
+
+/**
+ * U21 の stop・unstop の場面の世界。投稿・通報・アカウントに目印を入れ、updateUser の答えも目印入りにする。
+ *   - stop: 使える目印入りのアカウントを止める（通報に書かれた投稿者は目印のメールアドレス）
+ *   - stopQueryError: 止めた後の通報の問い合わせが、目印入りのエラーで失敗する
+ *   - stopUpdateError: updateUser が目印入りのエラーで失敗する
+ *   - stopOwner: 投稿の持ち主の欄が目印の文字
+ *   - unstop: 止めている目印入りのアカウントを戻す
+ *   - unstopEmail: --uid に目印のメールアドレスを渡す（そのアカウントは止めてある）
+ *   - unstopReadError: アカウントが目印入りのエラーで読めない
+ */
+function markerStopWorld(kind) {
+  const docs = { [`posts/${POST}`]: markerPostData(kind === "stopOwner" ? { userId: MARKERS.displayName } : {}) };
+  const reports = [
+    showReport({ reason: MARKERS.caption, reportedUserId: MARKERS.email, detail: MARKERS.landmark }),
+    showReport({ reason: "spam" }),
+  ];
+  let account = { user: { ...markerAuthUser(), disabled: kind.startsWith("unstop") } };
+  if (kind === "unstopReadError") account = { error: markerError() };
+  const hooks = {};
+  if (kind === "stopQueryError") hooks.queryError = (collection) => (collection === "reports" ? markerError() : undefined);
+  if (kind === "stopUpdateError") hooks.updateError = markerError();
+  const world = fakeShowWorld({ docs, reports, account, hooks, allowUpdateUser: true });
+  return { deps: world.deps, reads: () => world.reads.length };
+}
+
+test("U16（偽物）: allowUpdateUser の世界は updateUser を受けてアカウントを書き換え、既定の世界は今までどおり misuse に残して投げる", async () => {
+  const world = stopWorld();
+  await world.deps.auth.updateUser(UID, { disabled: true });
+  assert.equal((await world.deps.auth.getUser(UID)).disabled, true);
+  assert.deepEqual(world.misuse, []);
+  const plain = fakeShowWorld();
+  await assert.rejects(async () => plain.deps.auth.updateUser(UID, { disabled: true }));
+  assert.deepEqual(plain.misuse, ["updateUser"]);
+});
+
+test("U16 stop（使える）: 投稿の文書の持ち主を { disabled: true } で 1 回だけ止め、1 時間後の posts と unstop の 1 行を出して 0", async () => {
+  const world = stopWorld();
+  const { lines, exitCode } = await admin.cmdStop(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    "アカウント: 止めた",
+    "次に流す 1 行:",
+    ...stopNextLines(),
+  ]);
+  // 読む → 止める → 通報を読む、の順。書くのは updateUser の disabled だけ（Firestore の書く口・写真の口は 0 回）
+  assert.deepEqual(world.reads, [...postsDocReads(), { op: "getUser", uid: UID }, updateUserRead(true), reportsQueryRead()]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U16 stop（同じ 1 行をもう一度・要件 2.8）: 2 回目は書かずに「もう止めてあった」で 0。1 時間後は、その回の今から数える", async () => {
+  const world = stopWorld();
+  await admin.cmdStop(world.deps, { postId: POST });
+  // 2 回目は 30 分後に流す
+  const second = await admin.cmdStop({ ...world.deps, nowMs: () => showNowMs() + 30 * 60 * 1000 }, { postId: POST });
+  assert.equal(second.exitCode, 0);
+  assert.deepEqual(second.lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    "アカウント: もう止めてあった（書いていない）",
+    "次に流す 1 行:",
+    ...stopNextLines(UID, { later: "2026-12-19 04:30（日本時間）" }),
+  ]);
+  assert.deepEqual(userUpdatesOf(world), [updateUserRead(true)]);
+  // 種から止めてあっても同じ（updateUser は 0 回）
+  const already = stopWorld({ account: stoppedAccount() });
+  const result = await admin.cmdStop(already.deps, { postId: POST });
+  assert.equal(result.exitCode, 0);
+  assert.ok(result.lines.includes("アカウント: もう止めてあった（書いていない）"));
+  assert.deepEqual(already.reads, [...postsDocReads(), { op: "getUser", uid: UID }, reportsQueryRead()]);
+  assert.deepEqual(already.misuse, []);
+});
+
+test("U16 stop（アカウントが無い・2026-12-20 利用者の決定）: 書かずに「止める必要が無い」で 0。1 時間後の posts の 1 行は出し、unstop の 1 行は出さない", async () => {
+  const world = stopWorld({ account: missingAccount() });
+  const { lines, exitCode } = await admin.cmdStop(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    "アカウント: もう無いので、止める必要が無い（書いていない）",
+    "次に流す 1 行:",
+    ...stopNextLines(UID, { withUnstop: false }),
+  ]);
+  assert.deepEqual(world.reads, [...postsDocReads(), { op: "getUser", uid: UID }, reportsQueryRead()]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U16 stop（断る側・投稿が無い・要件 2.5）: 控えの持ち主や通報に書かれた投稿者で止めず、getUser・updateUser 0 回で 1（対照: 投稿があれば 1 回・0）", async () => {
+  // 落ち先を種に入れる: 生きた持ち主の控え・持ち主を書いた通報・使えるアカウント（どれかへ落ちれば updateUser が呼ばれる）
+  const withRecord = stopWorld({ docs: { [`moderationRecords/${POST}`]: showRecord() } });
+  const refused = await admin.cmdStop(withRecord.deps, { postId: POST });
+  assert.equal(refused.exitCode, 1);
+  assert.deepEqual(refused.lines, [
+    `投稿 ID: ${POST}`,
+    "投稿の文書が無いので、何も止めない（止める相手は、投稿の文書の持ち主だけから決める）",
+    `  消す（控えと運営だけの場所が残っている）: ${showCommand(`delete ${POST}`)}`,
+  ]);
+  assert.deepEqual(withRecord.reads, postsDocReads());
+  assert.deepEqual(withRecord.misuse, []);
+
+  const bare = stopWorld({ docs: {} });
+  const refusedBare = await admin.cmdStop(bare.deps, { postId: POST });
+  assert.equal(refusedBare.exitCode, 1);
+  assert.deepEqual(refusedBare.lines, [
+    `投稿 ID: ${POST}`,
+    "投稿の文書が無いので、何も止めない（止める相手は、投稿の文書の持ち主だけから決める）",
+    "  投稿 ID を確かめる",
+  ]);
+  assert.deepEqual(bare.reads, postsDocReads());
+
+  // 対照: 同じ控え・通報・アカウントに投稿を足せば、止める
+  const control = stopWorld({ docs: { [`posts/${POST}`]: showPost(), [`moderationRecords/${POST}`]: showRecord() } });
+  const done = await admin.cmdStop(control.deps, { postId: POST });
+  assert.equal(done.exitCode, 0);
+  assert.deepEqual(userUpdatesOf(control), [updateUserRead(true)]);
+});
+
+test("U16 stop（断る側・持ち主の形）: 投稿の持ち主の形・控えの持ち主の形・2 つが違う、のどれも getUser を呼ばずに 6 章を案内して 1", async () => {
+  const cases = [
+    ["投稿の持ち主の形", showPost({ userId: "名前の形" }), null, "⚠️ 投稿の持ち主（userId）の形が合わない"],
+    ["控えの持ち主の形", showPost(), showRecord({ ownerId: "名前の形" }), "⚠️ 控えの持ち主（ownerId）の形が合わない"],
+    ["持ち主が違う", showPost(), showRecord({ ownerId: postsOtherUid() }), "⚠️ 投稿の持ち主と、控えの持ち主が違う（値は出さない）"],
+  ];
+  for (const [label, post, record, problem] of cases) {
+    const docs = { [`posts/${POST}`]: post };
+    if (record !== null) docs[`moderationRecords/${POST}`] = record;
+    const world = stopWorld({ docs });
+    const { lines, exitCode } = await admin.cmdStop(world.deps, { postId: POST });
+    assert.equal(exitCode, 1, label);
+    assert.deepEqual(
+      lines,
+      [`投稿 ID: ${POST}`, problem, "止めない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる"],
+      label
+    );
+    assert.deepEqual(world.reads, postsDocReads(), label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U16 stop（対照・公開範囲の形・2026-12-20 利用者の決定）: 公開範囲の形が合わないだけでは断らず、止めて 0", async () => {
+  for (const visibility of ["secret", null]) {
+    const world = stopWorld({
+      docs: { [`posts/${POST}`]: showPost({ visibility }), [`moderationRecords/${POST}`]: showRecord() },
+    });
+    const { lines, exitCode } = await admin.cmdStop(world.deps, { postId: POST });
+    assert.equal(exitCode, 0, String(visibility));
+    assert.ok(lines.includes("アカウント: 止めた"), String(visibility));
+    assert.deepEqual(userUpdatesOf(world), [updateUserRead(true)], String(visibility));
+  }
+});
+
+test("U16 stop（通報に書かれた投稿者の食い違い・要件 2.6）: 違う通報の件数だけを出し（値は出さない）、止めるのは投稿の文書の持ち主", async () => {
+  const world = stopWorld({
+    reports: [
+      showReport({ reportedUserId: postsOtherUid() }),
+      showReport(),
+      showReport({ reportedUserId: postsOtherUid() }),
+      // 別の投稿への通報は数えない
+      showReport({ postId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", reportedUserId: postsOtherUid() }),
+    ],
+  });
+  const { lines, exitCode } = await admin.cmdStop(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    "アカウント: 止めた",
+    "⚠️ 通報に書かれた投稿者が、持ち主と違う通報: 2 件（値は出さない。止めたのは投稿の文書の持ち主）",
+    "次に流す 1 行:",
+    ...stopNextLines(),
+  ]);
+  assert.deepEqual(
+    world.reads.filter((read) => read.op === "getUser" || read.op === "updateUser").map((read) => read.uid),
+    [UID, UID]
+  );
+  assert.equal(lines.some((line) => line.includes(postsOtherUid())), false);
+});
+
+test("U16 stop（通報が読めない・2026-12-20 利用者の決定）: 止めた行と次の 1 行は残し、確かめられなかったことと種類を出して 1（main も行を捨てない）", async (t) => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  const failing = () => stopWorld({ hooks: { queryError: (collection) => (collection === "reports" ? failure : undefined) } });
+  const world = failing();
+  const { lines, exitCode } = await admin.cmdStop(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  const expected = [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    "アカウント: 止めた",
+    "⚠️ 通報に書かれた投稿者との食い違いを、確かめられなかった（14）",
+    "次に流す 1 行:",
+    ...stopNextLines(),
+  ];
+  assert.deepEqual(lines, expected);
+  assert.deepEqual(userUpdatesOf(world), [updateUserRead(true)]);
+  const viaMain = await runMain(t, ["stop", POST], { env: {}, loadDeps: () => failing().deps });
+  assert.equal(viaMain.exitCode, 1);
+  assert.deepEqual(viaMain.err, []);
+  assert.deepEqual(viaMain.out, ["🔌 接続先 Firebase プロジェクト: soramoyou-ios", ...expected]);
+});
+
+test("U16 stop（読めない・書けない）: 文書・アカウントの読み込みと updateUser の失敗は、同じ失敗を投げる。その先へ進まず、main は種類だけで 1", async (t) => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  // 文書の読み込みの失敗では、アカウントへ進まない
+  for (const failedPath of [`posts/${POST}`, `moderationRecords/${POST}`]) {
+    const world = stopWorld({ hooks: { getError: (path) => (path === failedPath ? failure : undefined) } });
+    await assert.rejects(admin.cmdStop(world.deps, { postId: POST }), (err) => err === failure, failedPath);
+    const stopAt = postsDocReads().findIndex((read) => read.path === failedPath);
+    assert.deepEqual(world.reads, postsDocReads().slice(0, stopAt + 1), failedPath);
+  }
+  // アカウントが読めなければ、書かない・通報へ進まない
+  const readFail = stopWorld({ account: { error: failure } });
+  await assert.rejects(admin.cmdStop(readFail.deps, { postId: POST }), (err) => err === failure);
+  assert.deepEqual(readFail.reads, [...postsDocReads(), { op: "getUser", uid: UID }]);
+  // 書けなければ、通報へ進まない
+  const writeFail = stopWorld({ hooks: { updateError: failure } });
+  await assert.rejects(admin.cmdStop(writeFail.deps, { postId: POST }), (err) => err === failure);
+  assert.deepEqual(writeFail.reads, [...postsDocReads(), { op: "getUser", uid: UID }, updateUserRead(true)]);
+  const viaMain = await runMain(t, ["stop", POST], {
+    env: {},
+    loadDeps: () => stopWorld({ hooks: { updateError: failure } }).deps,
+  });
+  assert.equal(viaMain.exitCode, 1);
+  assert.deepEqual(viaMain.err, ["❌ 失敗しました: 14"]);
+});
+
+test("U16 stop（uid の先頭が -）: 止めるが、貼っても引数で断られる 1 行は出さずに 6 章を案内する", async () => {
+  const dashUid = "-aaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const world = stopWorld({
+    docs: { [`posts/${POST}`]: showPost({ userId: dashUid }) },
+    reports: [showReport({ reportedUserId: dashUid })],
+    account: { user: { uid: dashUid, disabled: false } },
+  });
+  const { lines, exitCode } = await admin.cmdStop(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${dashUid}（投稿の文書の持ち主）`,
+    "アカウント: 止めた",
+    "次に流す 1 行:",
+    "  2026-12-19 04:00（日本時間）（今から 1 時間後）に、ほかの投稿をもう一度見る" +
+      "（uid が引数の形に合わないので、1 行は出せない。手順書の 6 章（コンソールで行うとき）で見る）",
+  ]);
+  assert.deepEqual(userUpdatesOf(world), [updateUserRead(true, dashUid)]);
+  // 対照: 出さなかった 1 行は、本当に parseArgs が断る形
+  assert.equal(admin.parseArgs(["unstop", "--uid", dashUid]).ok, false);
+  assert.equal(admin.parseArgs(["posts", "--uid", dashUid]).ok, false);
+});
+
+test("U16 unstop（投稿から・要件 3.8）: 止めていたアカウントを { disabled: false } で 1 回だけ戻して 0。通報は読まない。2 回目は書かずに「もう使える」", async () => {
+  const world = stopWorld({ account: stoppedAccount() });
+  const first = await admin.cmdUnstop(world.deps, { postId: POST, uid: null });
+  assert.equal(first.exitCode, 0);
+  assert.deepEqual(first.lines, [`投稿 ID: ${POST}`, `相手（uid）: ${UID}（投稿の文書の持ち主）`, "アカウント: 戻した（使える）"]);
+  assert.deepEqual(world.reads, [...postsDocReads(), { op: "getUser", uid: UID }, updateUserRead(false)]);
+  const second = await admin.cmdUnstop(world.deps, { postId: POST, uid: null });
+  assert.equal(second.exitCode, 0);
+  assert.deepEqual(second.lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    "アカウント: もう使える（書いていない）",
+  ]);
+  assert.deepEqual(userUpdatesOf(world), [updateUserRead(false)]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U16 unstop（控えから・投稿が無くなった後）: 控えの持ち主のアカウントを戻して 0", async () => {
+  const world = stopWorld({ docs: { [`moderationRecords/${POST}`]: showRecord() }, account: stoppedAccount() });
+  const { lines, exitCode } = await admin.cmdUnstop(world.deps, { postId: POST, uid: null });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（控えの持ち主（投稿の文書は無い））`,
+    "アカウント: 戻した（使える）",
+  ]);
+  assert.deepEqual(world.reads, [...postsDocReads(), { op: "getUser", uid: UID }, updateUserRead(false)]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U16 unstop（--uid・投稿と控えが無くなった後）: 文書を読まずに、渡した uid のアカウントを戻して 0。isPrintableId の形でない uid は値を出さない", async () => {
+  const world = stopWorld({ docs: {}, account: stoppedAccount() });
+  const { lines, exitCode } = await admin.cmdUnstop(world.deps, { postId: null, uid: UID });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [`相手（uid）: ${UID}（渡した uid）`, "アカウント: 戻した（使える）"]);
+  assert.deepEqual(world.reads, [{ op: "getUser", uid: UID }, updateUserRead(false)]);
+
+  const odd = stopWorld({ docs: {}, account: stoppedAccount() });
+  const oddResult = await admin.cmdUnstop(odd.deps, { postId: null, uid: "名前の形" });
+  assert.equal(oddResult.exitCode, 0);
+  assert.deepEqual(oddResult.lines, ["相手（uid）: （形が合わない）（渡した uid）", "アカウント: 戻した（使える）"]);
+  assert.deepEqual(odd.reads, [{ op: "getUser", uid: "名前の形" }, updateUserRead(false, "名前の形")]);
+});
+
+test("U16 unstop（アカウントが無い）: 書かずに 1（前提に合わない）。対照: 止めていれば戻して 0（上の試験）", async () => {
+  const world = stopWorld({ account: missingAccount() });
+  const { lines, exitCode } = await admin.cmdUnstop(world.deps, { postId: POST, uid: null });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    "アカウント: 無いので、戻すアカウントが無い（書いていない）",
+  ]);
+  assert.deepEqual(userUpdatesOf(world), []);
+});
+
+test("U16 unstop（断る側・相手が分からない）: 投稿も控えも無ければ、通報に書かれた投稿者でも戻さず、getUser 0 回で --uid の形を案内して 1", async () => {
+  // 落ち先を種に入れる: 持ち主を書いた通報・止めているアカウント
+  const world = stopWorld({ docs: {}, account: stoppedAccount() });
+  const { lines, exitCode } = await admin.cmdUnstop(world.deps, { postId: POST, uid: null });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    "投稿の文書も控えも無いので、相手が分からない（投稿 ID を確かめる）",
+    `  uid が分かっていれば: ${showCommand("unstop --uid <uid>")}`,
+  ]);
+  assert.deepEqual(world.reads, postsDocReads());
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U16 unstop（断る側・持ち主の形・2026-12-20 利用者の決定 ①）: posts と同じ 3 つで、getUser を呼ばずに 6 章を案内して 1。対照: 公開範囲の形だけなら戻す", async () => {
+  const cases = [
+    ["投稿の持ち主の形", showPost({ userId: "名前の形" }), null, "⚠️ 投稿の持ち主（userId）の形が合わない"],
+    ["控えの持ち主の形", showPost(), showRecord({ ownerId: "名前の形" }), "⚠️ 控えの持ち主（ownerId）の形が合わない"],
+    ["持ち主が違う", showPost(), showRecord({ ownerId: postsOtherUid() }), "⚠️ 投稿の持ち主と、控えの持ち主が違う（値は出さない）"],
+  ];
+  for (const [label, post, record, problem] of cases) {
+    const docs = { [`posts/${POST}`]: post };
+    if (record !== null) docs[`moderationRecords/${POST}`] = record;
+    const world = stopWorld({ docs, account: stoppedAccount() });
+    const { lines, exitCode } = await admin.cmdUnstop(world.deps, { postId: POST, uid: null });
+    assert.equal(exitCode, 1, label);
+    assert.deepEqual(
+      lines,
+      [`投稿 ID: ${POST}`, problem, "戻さない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる"],
+      label
+    );
+    assert.deepEqual(world.reads, postsDocReads(), label);
+  }
+  const control = stopWorld({
+    docs: { [`posts/${POST}`]: showPost({ visibility: "secret" }), [`moderationRecords/${POST}`]: showRecord() },
+    account: stoppedAccount(),
+  });
+  const done = await admin.cmdUnstop(control.deps, { postId: POST, uid: null });
+  assert.equal(done.exitCode, 0);
+  assert.deepEqual(userUpdatesOf(control), [updateUserRead(false)]);
+});
+
+test("U16 unstop（読めない・書けない）: アカウントの読み込みと updateUser の失敗は、同じ失敗を投げる。読めなければ書かない", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  const readFail = stopWorld({ account: { error: failure } });
+  await assert.rejects(admin.cmdUnstop(readFail.deps, { postId: POST, uid: null }), (err) => err === failure);
+  assert.deepEqual(userUpdatesOf(readFail), []);
+  const writeFail = stopWorld({ account: stoppedAccount(), hooks: { updateError: failure } });
+  await assert.rejects(admin.cmdUnstop(writeFail.deps, { postId: null, uid: UID }), (err) => err === failure);
+  assert.deepEqual(writeFail.reads, [{ op: "getUser", uid: UID }, updateUserRead(false)]);
+});
+
+test("U16 setAccountDisabled（断る側）: disabled が真偽値でない・uid の形が違うと、getUser を呼ばずに TypeError（文言は固定）。対照: 正しい形なら読む", async () => {
+  for (const disabled of ["true", 1, undefined, null]) {
+    const { auth, calls } = fakeAuth({ user: { disabled: false } });
+    await assert.rejects(
+      admin.setAccountDisabled(auth, UID, disabled),
+      (err) => err instanceof TypeError && /^post-admin: アカウントの有効・無効の手順の disabled/.test(err.message),
+      String(disabled)
+    );
+    assert.deepEqual(calls, [], String(disabled));
+  }
+  for (const [label, uid] of BAD_UIDS) {
+    const { auth, calls } = fakeAuth({ user: { disabled: false } });
+    await assert.rejects(admin.setAccountDisabled(auth, uid, true), isUidArgError, label);
+    assert.deepEqual(calls, [], label);
+  }
+  // 対照: 正しい形なら読む（もうその状態なので、updateUser を持たない偽物でも書かずに unchanged）
+  const { auth, calls } = fakeAuth({ user: { disabled: true } });
+  assert.equal(await admin.setAccountDisabled(auth, UID, true), "unchanged");
+  assert.deepEqual(calls, [UID]);
 });
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）
