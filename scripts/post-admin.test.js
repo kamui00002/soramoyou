@@ -2117,7 +2117,7 @@ function showCommand(rest) {
  * show の偽の世界。読む口だけを持ち、ほかの口（書く口・写真のゲートウェイ・updateUser・orderBy など）は
  * 呼ばれたら misuse に名前を残して投げる（どの試験でも misuse が空であることを見る＝書く口を 1 回も呼ばない）。
  *   - docs: { "posts/<id>": 中身, "moderationRecords/<id>": 中身 }。doc().get() はここから答える
- *   - reports: [{ data, createTime }]。collection("reports").where(…).get() は、where の等式で本当に絞って答える
+ *   - reports: [{ data, createTime, updateTime }]。collection("reports").where(…).get() は、where の等式で本当に絞って答える
  *   - account: { user } か { error }（getUser の答え）
  *   - hooks: getError(path)・queryError(collection)（undefined なら差し込まない）
  */
@@ -2142,7 +2142,7 @@ function fakeShowWorld({ docs = {}, reports = [], account = { user: { uid: UID, 
       return {
         docs: source
           .filter((report) => filters.every((f) => f.operator === "==" && report.data[f.field] === f.value))
-          .map((report) => ({ data: () => report.data, createTime: report.createTime })),
+          .map((report) => ({ data: () => report.data, createTime: report.createTime, updateTime: report.updateTime })),
       };
     },
     orderBy: refuse("orderBy"),
@@ -2206,8 +2206,11 @@ function fakeShowWorld({ docs = {}, reports = [], account = { user: { uid: UID, 
   return { deps, reads, misuse };
 }
 
-/** 通報 1 件の偽物（reports の文書の中身と、文書の作成時刻） */
-function showReport(overrides = {}, createTime = jstMidnightPlus(0)) {
+/**
+ * 通報 1 件の偽物（reports の文書の中身と、文書の作成時刻・更新時刻）。
+ * updateTime を渡さなければ、作ったまま（作成時刻と同じ＝作った後に書かれていない）。
+ */
+function showReport(overrides = {}, createTime = jstMidnightPlus(0), updateTime = createTime) {
   return {
     data: {
       postId: POST,
@@ -2218,7 +2221,13 @@ function showReport(overrides = {}, createTime = jstMidnightPlus(0)) {
       ...overrides,
     },
     createTime,
+    updateTime,
   };
+}
+
+/** 作った後に結果の 2 項目を書いた通報の偽物（更新時刻は reviewedAt と同じ時刻にする） */
+function showReviewedReport(result, reviewedAt) {
+  return showReport({ reviewResult: result, reviewedAt }, jstMidnightPlus(0), reviewedAt);
 }
 
 /** 投稿の文書の偽物（今の形の写真 1 枚＝本体とサムネイルの置き場所） */
@@ -2306,7 +2315,8 @@ test("U14 show（通報あり・隠していない）: 決まった行を出し�
   const world = fakeShowWorld({
     docs: { [`posts/${POST}`]: showPost() },
     reports: [
-      showReport({ reason: "spam", createdAt: jstMidnightPlus(10) }),
+      // 受け付けた時刻は作成時刻（createdAt は既定の 00:00 のまま）
+      showReport({ reason: "spam" }, jstMidnightPlus(10)),
       showReport({ reason: "inappropriate" }),
       showReport({ postId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", reason: "other" }),
     ],
@@ -2461,7 +2471,7 @@ test("U14 show（保全中）: 今の結果を出し、次の 1 行から restor
   const docs = { [`posts/${POST}`]: showPost({ visibility: "private" }), [`moderationRecords/${POST}`]: showRecord() };
   const held = fakeShowWorld({
     docs,
-    reports: [showReport({ reviewResult: "hold", reviewedAt: jstMidnightPlus(60) })],
+    reports: [showReviewedReport("hold", jstMidnightPlus(60))],
   });
   const heldResult = await runShow(held);
   assert.ok(heldResult.lines.includes("今の結果: hold（保全中・2026-12-19 01:00（日本時間））"));
@@ -2470,14 +2480,14 @@ test("U14 show（保全中）: 今の結果を出し、次の 1 行から restor
     "  保全中なので、戻す・消すは流さない（手順書の 3 章）",
   ];
   assert.deepEqual(nextLinesOf(heldResult.lines), expectedNext);
-  const broken = fakeShowWorld({ docs, reports: [showReport({ reviewResult: "ok", reviewedAt: jstMidnightPlus(60) })] });
+  const broken = fakeShowWorld({ docs, reports: [showReviewedReport("ok", jstMidnightPlus(60))] });
   const brokenResult = await runShow(broken);
   assert.ok(brokenResult.lines.includes("今の結果: 保全中として扱う（結果が食い違う・形が合わない記録がある）"));
   assert.deepEqual(nextLinesOf(brokenResult.lines), expectedNext);
   // 対照: 保全中でなければ restore・delete が出る（上の「隠した後」）。結果の表示名も出る
   const violation = fakeShowWorld({
     docs,
-    reports: [showReport({ reviewResult: "violation", reviewedAt: jstMidnightPlus(60) })],
+    reports: [showReviewedReport("violation", jstMidnightPlus(60))],
   });
   const violationResult = await runShow(violation);
   assert.ok(violationResult.lines.includes("今の結果: violation（違反・2026-12-19 01:00（日本時間））"));
@@ -2557,12 +2567,12 @@ test("U14 show（公開範囲の欄が無い古い投稿）: アプリと同じ�
   assert.ok(nullResult.lines.includes("⚠️ 投稿の公開範囲（visibility）の形が合わない"));
 });
 
-test("U14 show（期限）: 過ぎた・受け付けた時刻が読めない（0）・文書の作成時刻で補う・結果の無い通報が無い", async () => {
+test("U14 show（期限）: 過ぎた・受け付けた時刻が読めない（0）・受け付けた時刻は文書の作成時刻・結果の無い通報が無い", async () => {
   /** [説明, 通報, 出る行] */
   const cases = [
     [
       "過ぎた",
-      [showReport({ createdAt: jstMidnightPlus(-25 * 60) })],
+      [showReport({}, jstMidnightPlus(-25 * 60))],
       "期限: 2026-12-18 23:00（日本時間）・4 時間 0 分過ぎた",
     ],
     [
@@ -2577,7 +2587,7 @@ test("U14 show（期限）: 過ぎた・受け付けた時刻が読めない（0
     ],
     [
       "結果あり",
-      [showReport({ reviewResult: "no_violation", reviewedAt: jstMidnightPlus(5) })],
+      [showReviewedReport("no_violation", jstMidnightPlus(5))],
       "期限: 結果の無い通報は無い",
     ],
   ];
@@ -2587,7 +2597,7 @@ test("U14 show（期限）: 過ぎた・受け付けた時刻が読めない（0
     assert.ok(lines.includes(expected), `${label}: ${lines.find((line) => line.startsWith("期限"))}`);
     assert.deepEqual(world.misuse, [], label);
   }
-  // 読めない時刻の通報は先頭に並び、時刻は（形が合わない）。文書の作成時刻で補ったものは、その旨を添える
+  // 読めない時刻の通報は先頭に並び、時刻は（形が合わない）。受け付けた時刻はいつも作成時刻なので、添え書きは付けない
   const world = fakeShowWorld({
     docs: { [`posts/${POST}`]: showPost() },
     reports: [showReport({ createdAt: undefined }, jstMidnightPlus(60)), showReport({ createdAt: null }, null)],
@@ -2596,8 +2606,77 @@ test("U14 show（期限）: 過ぎた・受け付けた時刻が読めない（0
   const start = lines.indexOf("通報: 2 件");
   assert.deepEqual(lines.slice(start + 1, start + 3), [
     "  - スパム・迷惑行為・受け付けた時刻: （形が合わない）",
-    "  - スパム・迷惑行為・受け付けた時刻: 2026-12-19 01:00（日本時間）（文書の作成時刻）",
+    "  - スパム・迷惑行為・受け付けた時刻: 2026-12-19 01:00（日本時間）",
   ]);
+});
+
+test("U14 show（控えの結果）: 控えにだけ結果があっても今の結果に出す。控えの hold は保全中として restore・delete を外す（通報なし・通報に結果なしの両方）", async () => {
+  const docs = (record) => ({ [`posts/${POST}`]: showPost({ visibility: "private" }), [`moderationRecords/${POST}`]: record });
+  for (const reports of [[], [showReport()]]) {
+    const label = `通報 ${reports.length} 件`;
+    const violation = fakeShowWorld({
+      docs: docs(showRecord({ reviewResult: "violation", reviewedAt: jstMidnightPlus(45) })),
+      reports,
+    });
+    const violationResult = await runShow(violation);
+    assert.ok(violationResult.lines.includes("今の結果: violation（違反・2026-12-19 00:45（日本時間））"), label);
+    assert.equal(nextLinesOf(violationResult.lines).length, 3, label);
+    const held = fakeShowWorld({ docs: docs(showRecord({ reviewResult: "hold", reviewedAt: jstMidnightPlus(45) })), reports });
+    const heldResult = await runShow(held);
+    assert.ok(heldResult.lines.includes("今の結果: hold（保全中・2026-12-19 00:45（日本時間））"), label);
+    assert.deepEqual(
+      nextLinesOf(heldResult.lines),
+      [`  ほかの投稿を見る: ${showCommand(`posts ${POST}`)}`, "  保全中なので、戻す・消すは流さない（手順書の 3 章）"],
+      label
+    );
+    // 対照: 控えに結果が無ければ「まだ無い」
+    const none = fakeShowWorld({ docs: docs(showRecord()), reports });
+    assert.ok((await runShow(none)).lines.includes("今の結果: まだ無い"), label);
+    assert.deepEqual([...violation.misuse, ...held.misuse, ...none.misuse], [], label);
+  }
+});
+
+test("U14 show（結果の数え方）: 作った後に書かれていない 2 項目は、今の結果に出さず、期限に数える（対照: 作った後に書かれていれば出す）", async () => {
+  const docs = { [`posts/${POST}`]: showPost() };
+  const notWrittenLater = [
+    ["no_violation", showReport({ reviewResult: "no_violation", reviewedAt: jstMidnightPlus(5) })],
+    ["violation", showReport({ reviewResult: "violation", reviewedAt: jstMidnightPlus(5) })],
+    ["hold", showReport({ reviewResult: "hold", reviewedAt: jstMidnightPlus(5) })],
+    ["知らない結果", showReport({ reviewResult: "ok", reviewedAt: jstMidnightPlus(5) })],
+    ["結果だけ", showReport({ reviewResult: "violation" })],
+    // 更新時刻が作成時刻より前・読めない
+    ["更新が前", showReport({ reviewResult: "no_violation", reviewedAt: jstMidnightPlus(5) }, jstMidnightPlus(0), jstMidnightPlus(-1))],
+    ["更新が読めない", showReport({ reviewResult: "no_violation", reviewedAt: jstMidnightPlus(5) }, jstMidnightPlus(0), null)],
+  ];
+  const notYetNext = [
+    `  違反なら（隠す＋止める）: ${showCommand(`takedown ${POST}`)}`,
+    `  違反でなければ（結果を書く）: ${showCommand(`review ${POST} --result no_violation`)}`,
+  ];
+  for (const [label, report] of notWrittenLater) {
+    const world = fakeShowWorld({ docs, reports: [report] });
+    const { lines, exitCode } = await runShow(world);
+    assert.equal(exitCode, 0, label);
+    assert.ok(lines.includes("今の結果: まだ無い"), `${label}: ${lines.find((line) => line.startsWith("今の結果"))}`);
+    assert.ok(lines.includes("期限: 2026-12-20 00:00（日本時間）・残り 21 時間 0 分"), label);
+    assert.deepEqual(nextLinesOf(lines), notYetNext, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+  // 対照: 同じ 2 項目を、作った後に書いた通報にする
+  const written = fakeShowWorld({ docs, reports: [showReviewedReport("no_violation", jstMidnightPlus(5))] });
+  const { lines } = await runShow(written);
+  assert.ok(lines.includes("今の結果: no_violation（違反なし・2026-12-19 00:05（日本時間））"), lines.join("\n"));
+  assert.ok(lines.includes("期限: 結果の無い通報は無い"));
+  // 数える通報と数えない通報が並んでも、数える通報の結果を出す
+  const mixed = fakeShowWorld({
+    docs,
+    reports: [
+      showReviewedReport("violation", jstMidnightPlus(5)),
+      showReport({ reviewResult: "no_violation", reviewedAt: jstMidnightPlus(90) }, jstMidnightPlus(80)),
+    ],
+  });
+  const mixedResult = await runShow(mixed);
+  assert.ok(mixedResult.lines.includes("今の結果: violation（違反・2026-12-19 00:05（日本時間））"), mixedResult.lines.join("\n"));
+  assert.deepEqual([...written.misuse, ...mixed.misuse], []);
 });
 
 test("U14 show（通報の投稿者の食い違い）: 持ち主と違う通報の件数だけを出す（値は出さない）。対照は通報ありの試験", async () => {

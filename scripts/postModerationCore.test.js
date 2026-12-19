@@ -49,6 +49,7 @@ const {
   restoredCustom,
   latestResult,
   deadlineOf,
+  receivedTimeOf,
   confirmWord,
 } = require("./postModerationCore");
 
@@ -1590,11 +1591,31 @@ function reviewed(result, at) {
   return { reviewResult: result, reviewedAt: at };
 }
 
-/** 今の結果を取る。投げたら AssertionError にする（投げないことも一緒に見るため）。 */
+/**
+ * 作った後に書かれた通報（更新時刻が作成時刻の 1 秒後）。結果の数え方（design.md「postModerationCore」）で、
+ * 中身の 2 項目を数える側。
+ */
+function writtenLater(data) {
+  return reportOf(data, ts(BASE_SECONDS - 600), ts(BASE_SECONDS - 599));
+}
+
+/**
+ * 今の結果を取る（要素は全部、作った後に書かれた通報として渡す・控えは無し）。
+ * 投げたら AssertionError にする（投げないことも一緒に見るため）。
+ */
 function latestOf(entries) {
   let answer;
   assert.doesNotThrow(() => {
-    answer = latestResult(entries);
+    answer = latestResult({ reports: entries.map(writtenLater), record: null });
+  });
+  return answer;
+}
+
+/** 今の結果を、通報（ReportSnap）と控えをそのまま渡して取る。投げたら AssertionError にする。 */
+function latestWith(reports, record) {
+  let answer;
+  assert.doesNotThrow(() => {
+    answer = latestResult({ reports, record });
   });
   return answer;
 }
@@ -1823,28 +1844,124 @@ test("U5 壊れたときの reviewedAtMs は、読めた時刻のうち最も新
   assert.deepEqual(latestOf([reviewed("violation", String(BASE_SECONDS)), { reviewResult: "hold" }]), BROKEN_NO_TIME);
 });
 
-test("U5 引数: entries が配列でない・要素が配列でないオブジェクトでなければ、固定の文言の TypeError（対照: 配列とオブジェクトなら投げない）", () => {
-  const valid = reviewed("violation", ts(BASE_SECONDS));
-  for (const bad of [undefined, null, {}, { 0: valid, length: 1 }, "violation", 1, true]) {
+test("U5 引数: 入力・reports・要素・要素の data・控えの形が違えば、固定の文言の TypeError（対照: 正しい形なら投げない）", () => {
+  const valid = writtenLater(reviewed("violation", ts(BASE_SECONDS)));
+  // 入力そのもの（配列・null・オブジェクトでない値。旧の「配列を渡す」形も断る）
+  for (const bad of [undefined, null, [], [valid], "violation", 1, true]) {
     assert.throws(() => latestResult(bad), isFixedTypeError, String(bad));
   }
+  // reports が配列でない
+  for (const bad of [undefined, null, {}, { 0: valid, length: 1 }, "violation", 1, true]) {
+    assert.throws(() => latestResult({ reports: bad, record: null }), isFixedTypeError, String(bad));
+  }
+  // 要素が配列でないオブジェクトでない・要素の data が配列でないオブジェクトでない
   const hole = [];
   hole[1] = valid;
-  for (const badList of [[null], [undefined], ["violation"], [1], [true], [[valid]], hole, [valid, null]]) {
-    assert.throws(() => latestResult(badList), isFixedTypeError);
+  const badLists = [[null], [undefined], ["violation"], [1], [true], [[valid]], hole, [valid, null]];
+  for (const data of [undefined, null, "x", 1, [reviewed("violation", ts(BASE_SECONDS))]]) {
+    badLists.push([reportOf(data, ts(BASE_SECONDS - 600), ts(BASE_SECONDS - 599))]);
   }
-  // 対照: 同じ形で、要素を配列でないオブジェクトにする
-  assert.deepEqual(latestOf([]), NOT_YET);
-  assert.deepEqual(latestOf([{}]), NOT_YET);
-  assert.deepEqual(latestOf([valid]), settled("violation", BASE_SECONDS));
-  assert.deepEqual(latestOf([valid, {}]), settled("violation", BASE_SECONDS));
+  for (const badList of badLists) {
+    assert.throws(() => latestResult({ reports: badList, record: null }), isFixedTypeError);
+  }
+  // 控えが null でも配列でないオブジェクトでもない（欄が無い＝undefined も断る）
+  for (const bad of [undefined, "x", 1, true, [reviewed("violation", ts(BASE_SECONDS))]]) {
+    assert.throws(() => latestResult({ reports: [], record: bad }), isFixedTypeError, String(bad));
+  }
+  assert.throws(() => latestResult({ reports: [] }), isFixedTypeError);
+  // 対照: 同じ形で、正しい値にする
+  assert.deepEqual(latestWith([], null), NOT_YET);
+  assert.deepEqual(latestWith([writtenLater({})], null), NOT_YET);
+  assert.deepEqual(latestWith([valid], null), settled("violation", BASE_SECONDS));
+  assert.deepEqual(latestWith([valid, writtenLater({})], {}), settled("violation", BASE_SECONDS));
+});
+
+test("U5 通報は、作った後に書かれた 2 項目だけを数える（作成と更新が同じ・更新が前・どちらかが読めない → 数えない。対照: 更新が 1 ナノ秒後なら数える）", () => {
+  const created = () => ts(BASE_SECONDS, 500);
+  /** 2 項目の各種。数えないときは、どれも「まだ無い」 */
+  const values = [
+    ["violation", reviewed("violation", ts(BASE_SECONDS + 60))],
+    ["no_violation", reviewed("no_violation", ts(BASE_SECONDS + 60))],
+    ["hold", reviewed("hold", ts(BASE_SECONDS + 60))],
+    ["知らない結果", reviewed("ok", ts(BASE_SECONDS + 60))],
+    ["結果だけ", { reviewResult: "violation" }],
+    ["時刻だけ", { reviewedAt: ts(BASE_SECONDS + 60) }],
+    ["両方 null", reviewed(null, null)],
+  ];
+  /** [名前, 作成時刻, 更新時刻]。どれも数えない */
+  const notLater = [
+    ["同じ時刻", created(), created()],
+    ["更新が 1 ナノ秒前", created(), ts(BASE_SECONDS, 499)],
+    ["更新が 1 秒前（ナノ秒は大きい）", created(), ts(BASE_SECONDS - 1, 999999999)],
+    ["更新の欄が無い", created(), undefined],
+    ["作成の欄が無い", undefined, ts(BASE_SECONDS + 1)],
+  ];
+  for (const [name, value] of unreadableTimes()) {
+    notLater.push([`更新が読めない（${name}）`, created(), value]);
+    notLater.push([`作成が読めない（${name}）`, value, ts(BASE_SECONDS + 1)]);
+  }
+  for (const [valueName, data] of values) {
+    for (const [timeName, createTime, updateTime] of notLater) {
+      assert.deepEqual(latestWith([reportOf(data, createTime, updateTime)], null), NOT_YET, `${valueName}・${timeName}`);
+    }
+  }
+  // 対照: 更新が 1 ナノ秒後（同じ秒）・秒が後（ナノ秒は小さい）なら数える
+  for (const updateTime of [ts(BASE_SECONDS, 501), ts(BASE_SECONDS + 1, 0)]) {
+    assert.deepEqual(
+      latestWith([reportOf(reviewed("violation", ts(BASE_SECONDS + 60)), created(), updateTime)], null),
+      settled("violation", BASE_SECONDS + 60)
+    );
+    assert.deepEqual(latestWith([reportOf(reviewed("ok", ts(BASE_SECONDS + 60)), created(), updateTime)], null), brokenAt(BASE_SECONDS + 60));
+    assert.deepEqual(latestWith([reportOf({ reviewResult: "violation" }, created(), updateTime)], null), BROKEN_NO_TIME);
+  }
+});
+
+test("U5 数えない通報の 2 項目は答えに出ない（数える通報・控えと並べても。並びを入れ替えても）", () => {
+  const counted = writtenLater(reviewed("violation", ts(BASE_SECONDS)));
+  const asCreated = (data) => reportOf(data, ts(BASE_SECONDS + 7200), ts(BASE_SECONDS + 7200));
+  const notCounted = [
+    asCreated(reviewed("no_violation", ts(BASE_SECONDS + 3600))),
+    asCreated(reviewed("hold", ts(BASE_SECONDS))),
+    asCreated(reviewed("ok", ts(BASE_SECONDS + 3600))),
+    asCreated({ reviewResult: "no_violation" }),
+  ];
+  for (const other of notCounted) {
+    for (const order of permutations([counted, other])) {
+      assert.deepEqual(latestWith(order, null), settled("violation", BASE_SECONDS));
+    }
+    // 控えの結果と並べても
+    assert.deepEqual(latestWith([other], reviewed("violation", ts(BASE_SECONDS))), settled("violation", BASE_SECONDS));
+  }
+  // 対照: 同じ 2 項目を、作った後に書いた通報にすると答えに出る
+  for (const order of permutations([counted, writtenLater(reviewed("no_violation", ts(BASE_SECONDS + 3600)))])) {
+    assert.deepEqual(latestWith(order, null), settled("no_violation", BASE_SECONDS + 3600));
+  }
+});
+
+test("U5 控えは時刻を見ずに数える（通報との間でも後から書いた方が勝つ・同じ時刻で食い違えば hold・壊れていれば hold。控えの 2 欄が無ければ数えない）", () => {
+  const report = (result, seconds) => writtenLater(reviewed(result, ts(BASE_SECONDS + seconds)));
+  // 控えだけ
+  assert.deepEqual(latestWith([], reviewed("violation", ts(BASE_SECONDS))), settled("violation", BASE_SECONDS));
+  assert.deepEqual(latestWith([], { postId: POST_ID, ownerId: OWNER, hiddenAt: ts(BASE_SECONDS + 999) }), NOT_YET);
+  // 控えが新しい → 控え／通報が新しい → 通報
+  assert.deepEqual(latestWith([report("violation", 0)], reviewed("no_violation", ts(BASE_SECONDS + 60))), settled("no_violation", BASE_SECONDS + 60));
+  assert.deepEqual(latestWith([report("violation", 60)], reviewed("no_violation", ts(BASE_SECONDS))), settled("violation", BASE_SECONDS + 60));
+  // 同じ時刻で食い違う → hold（対照: 同じ結果なら、その結果）
+  assert.deepEqual(latestWith([report("violation", 60)], reviewed("hold", ts(BASE_SECONDS + 60))), brokenAt(BASE_SECONDS + 60));
+  assert.deepEqual(latestWith([report("hold", 60)], reviewed("hold", ts(BASE_SECONDS + 60))), settled("hold", BASE_SECONDS + 60));
+  // 控えが壊れている → hold（通報の結果が新しくても）
+  assert.deepEqual(latestWith([report("violation", 60)], reviewed("ok", ts(BASE_SECONDS))), brokenAt(BASE_SECONDS + 60));
+  assert.deepEqual(latestWith([report("violation", 60)], { reviewResult: "violation" }), brokenAt(BASE_SECONDS + 60));
 });
 
 // MARK: - U6: 24 時間の期限（作業 2.3）
 
-/** 通報 1 件（deadlineOf の要素の形）。 */
-function reportOf(data, createTime) {
-  return { data, createTime };
+/**
+ * 通報 1 件（ReportSnap: deadlineOf・latestResult の要素の形）。updateTime を渡さなければ、作ったまま
+ * （作成時刻と同じ＝作った後に書かれていない）。
+ */
+function reportOf(data, createTime, updateTime = createTime) {
+  return { data, createTime, updateTime };
 }
 
 /** 結果の無い通報の中身の作り物（受け付けた時刻だけ変える）。 */
@@ -1869,7 +1986,8 @@ function deadlineAt(seconds, nanoseconds = 0) {
 test("U6 結果の無い通報のうち、いちばん早い期限（結果のある、もっと早い通報は無視。並びを入れ替えても。対照: その結果を外すと、その期限）", () => {
   const reviewedEarliest = reportOf(
     { ...openReport(ts(BASE_SECONDS)), reviewResult: "violation", reviewedAt: ts(BASE_SECONDS + 600) },
-    ts(BASE_SECONDS)
+    ts(BASE_SECONDS),
+    ts(BASE_SECONDS + 600)
   );
   const openA = reportOf(openReport(ts(BASE_SECONDS + 3600)), ts(BASE_SECONDS + 3600));
   const openB = reportOf(openReport(ts(BASE_SECONDS + 7200)), ts(BASE_SECONDS + 7200));
@@ -1885,9 +2003,9 @@ test("U6 結果の無い通報のうち、いちばん早い期限（結果の�
 
 test("U6 期限は受け付けた時刻 ＋ 24 時間（ナノ秒はミリ秒へ切り捨て）", () => {
   // msOf を使わずに書く
-  assert.equal(deadlineFor([reportOf(openReport(ts(BASE_SECONDS)), undefined)]), BASE_SECONDS * 1000 + 86400000);
-  assert.equal(deadlineFor([reportOf(openReport(ts(BASE_SECONDS, 1999999)), undefined)]), BASE_SECONDS * 1000 + 1 + 86400000);
-  assert.equal(deadlineFor([reportOf(openReport(ts(BASE_SECONDS, 999999999)), undefined)]), BASE_SECONDS * 1000 + 999 + 86400000);
+  assert.equal(deadlineFor([reportOf(openReport(undefined), ts(BASE_SECONDS))]), BASE_SECONDS * 1000 + 86400000);
+  assert.equal(deadlineFor([reportOf(openReport(undefined), ts(BASE_SECONDS, 1999999))]), BASE_SECONDS * 1000 + 1 + 86400000);
+  assert.equal(deadlineFor([reportOf(openReport(undefined), ts(BASE_SECONDS, 999999999))]), BASE_SECONDS * 1000 + 999 + 86400000);
 });
 
 test("U6 過ぎた期限も、そのまま返す（今の時刻と比べない）", () => {
@@ -1897,25 +2015,26 @@ test("U6 過ぎた期限も、そのまま返す（今の時刻と比べない�
   assert.ok(deadline < Date.now());
 });
 
-test("U6 createdAt が読めなければ createTime（欄が無い・null・文字列・数・ふつうのオブジェクトなど、それぞれで。対照: createdAt が読めれば、createTime より早くても遅くても createdAt）", () => {
-  const badCreatedAt = [
+test("U6 受け付けた時刻は createTime だけ（createdAt は見ない）", () => {
+  const anyCreatedAt = [
     ["欄が無い", withoutField(openReport(null), "createdAt")],
     ["値が undefined", openReport(undefined)],
     ...unreadableTimes().map(([name, value]) => [name, openReport(value)]),
+    ["createTime より早い", openReport(ts(BASE_SECONDS + 60))],
+    ["createTime より遅い", openReport(ts(BASE_SECONDS + 180))],
+    ["createTime と同じ", openReport(ts(BASE_SECONDS + 120))],
   ];
-  for (const [name, data] of badCreatedAt) {
+  for (const [name, data] of anyCreatedAt) {
     assert.equal(deadlineFor([reportOf(data, ts(BASE_SECONDS + 120))]), deadlineAt(BASE_SECONDS + 120), name);
   }
-  // 対照: createdAt が読める（createTime より早い・遅いの両方）
-  assert.equal(deadlineFor([reportOf(openReport(ts(BASE_SECONDS + 60)), ts(BASE_SECONDS + 120))]), deadlineAt(BASE_SECONDS + 60));
-  assert.equal(deadlineFor([reportOf(openReport(ts(BASE_SECONDS + 180)), ts(BASE_SECONDS + 120))]), deadlineAt(BASE_SECONDS + 180));
 });
 
-test("U6 createTime も読めなければ、投げずに 0（欄が無い・undefined・null・壊れた値。対照: createTime が読めればそれ）", () => {
+test("U6 createTime が読めなければ、投げずに 0（欄が無い・undefined・null・壊れた値。createdAt が読めても。対照: createTime が読めればそれ）", () => {
   const badCreatedAt = [
     withoutField(openReport(null), "createdAt"),
     openReport(null),
     openReport({ seconds: BASE_SECONDS, nanoseconds: 0 }),
+    openReport(ts(BASE_SECONDS + 60)),
   ];
   for (const data of badCreatedAt) {
     for (const [name, createTime] of [["undefined", undefined], ...unreadableTimes()]) {
@@ -1934,7 +2053,7 @@ test("U6 createTime も読めなければ、投げずに 0（欄が無い・unde
 
 test("U6 全部の通報に結果がある → null（対照: 1 件の結果を外すと、その期限）", () => {
   const done = (seconds, result) =>
-    reportOf({ ...openReport(ts(seconds)), reviewResult: result, reviewedAt: ts(seconds + 60) }, ts(seconds));
+    reportOf({ ...openReport(ts(seconds)), reviewResult: result, reviewedAt: ts(seconds + 60) }, ts(seconds), ts(seconds + 60));
   assert.equal(deadlineFor([done(BASE_SECONDS, "violation"), done(BASE_SECONDS + 60, "no_violation"), done(BASE_SECONDS + 120, "hold")]), null);
   assert.equal(
     deadlineFor([
@@ -1953,7 +2072,8 @@ test("U6 空の配列 → null（対照: 結果の無い通報が 1 件あれば
 
 test("U6 壊れた結果の通報は、結果の無い側に数える（片方だけ・null・知らない結果・読めない時刻。対照: 正しい結果なら数えない）", () => {
   const later = reportOf(openReport(ts(BASE_SECONDS + 3600)), ts(BASE_SECONDS + 3600));
-  const withReview = (review) => reportOf({ ...openReport(ts(BASE_SECONDS)), ...review }, ts(BASE_SECONDS));
+  // 作った後に書かれた通報にする（数え方の決まりでなく、値の形で数えないことを見るため）
+  const withReview = (review) => reportOf({ ...openReport(ts(BASE_SECONDS)), ...review }, ts(BASE_SECONDS), ts(BASE_SECONDS + 60));
   const brokenReviews = [
     ["結果だけ", { reviewResult: "violation" }],
     ["時刻だけ", { reviewedAt: ts(BASE_SECONDS + 60) }],
@@ -1976,6 +2096,38 @@ test("U6 壊れた結果の通報は、結果の無い側に数える（片方�
       deadlineAt(BASE_SECONDS + 3600),
       result
     );
+  }
+});
+
+test("U6 receivedTimeOf: createTime の秒とナノ秒を返す（createdAt は見ない）。読めなければ null。形が違えば固定の文言の TypeError", () => {
+  assert.deepEqual(receivedTimeOf(reportOf(openReport(ts(BASE_SECONDS + 60)), ts(BASE_SECONDS, 7))), { seconds: BASE_SECONDS, nanoseconds: 7 });
+  assert.deepEqual(receivedTimeOf(reportOf(openReport(undefined), ts(BASE_SECONDS, 7))), { seconds: BASE_SECONDS, nanoseconds: 7 });
+  for (const [name, value] of [["undefined", undefined], ...unreadableTimes()]) {
+    assert.equal(receivedTimeOf(reportOf(openReport(ts(BASE_SECONDS)), value)), null, name);
+  }
+  assert.equal(receivedTimeOf({ data: openReport(ts(BASE_SECONDS)) }), null);
+  for (const bad of [undefined, null, "x", 1, [reportOf(openReport(ts(BASE_SECONDS)), ts(BASE_SECONDS))]]) {
+    assert.throws(() => receivedTimeOf(bad), isFixedTypeError, String(bad));
+  }
+});
+
+test("U6 作った後に書かれていない結果は、結果の無い側に数える（作成と更新が同じ・更新が前・更新が読めない。対照: 更新が後なら数えない）", () => {
+  const later = reportOf(openReport(ts(BASE_SECONDS + 3600)), ts(BASE_SECONDS + 3600));
+  const data = { ...openReport(ts(BASE_SECONDS)), reviewResult: "no_violation", reviewedAt: ts(BASE_SECONDS + 60) };
+  const notWrittenLater = [
+    ["同じ時刻", ts(BASE_SECONDS)],
+    ["更新が前", ts(BASE_SECONDS - 1)],
+    ["更新の欄が無い", undefined],
+    ...unreadableTimes(),
+  ];
+  for (const [name, updateTime] of notWrittenLater) {
+    for (const order of permutations([reportOf(data, ts(BASE_SECONDS), updateTime), later])) {
+      assert.equal(deadlineFor(order), deadlineAt(BASE_SECONDS), name);
+    }
+  }
+  // 対照: 更新が 1 ナノ秒後なら、結果のある通報として数えない
+  for (const order of permutations([reportOf(data, ts(BASE_SECONDS), ts(BASE_SECONDS, 1)), later])) {
+    assert.equal(deadlineFor(order), deadlineAt(BASE_SECONDS + 3600));
   }
 });
 
@@ -2261,6 +2413,12 @@ test("引数（作業 2.3）: TypeError の文に、渡された値を入れな�
   const cases = [
     () => latestResult("leakmark-entries"),
     () => latestResult(["leakmark-entry"]),
+    // 作業 4.1a で増えた断り方
+    () => latestResult({ reports: "leakmark-reports", record: null }),
+    () => latestResult({ reports: ["leakmark-report"], record: null }),
+    () => latestResult({ reports: [{ data: "leakmark-data" }], record: null }),
+    () => latestResult({ reports: [], record: "leakmark-record" }),
+    () => receivedTimeOf("leakmark-received"),
     () => deadlineOf("leakmark-reports"),
     () => deadlineOf(["leakmark-report"]),
     () => deadlineOf([{ data: "leakmark-data" }]),

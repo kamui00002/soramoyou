@@ -24,7 +24,10 @@
 //   3.4 E7: 道具の数え直し（post-admin.js の recountPosts）で、users に全部・publicProfiles に公開だけの件数が入る。
 //       記録の無い人では文書を作らず、失敗にしない（要確認 8 の code 5 の上で）。有無の組 4 通りと、もう一度流したとき
 //   4.1 E8（通報の分）: show（post-admin.js の cmdShow）が、reports を postId の等式だけで読み、その投稿の通報だけを数える。
-//       createdAt の無い通報は文書の作成時刻で補う。通報 0 件の投稿も出せる。show の後に文書が書き換わっていない
+//       受け付けた時刻は本物の文書の作成時刻（4.1a で createdAt を見なくした）。通報 0 件の投稿も出せる。
+//       show の後に文書が書き換わっていない
+//   4.1a E8: 本物のスナップショットの作成時刻・更新時刻で、作った後に書かれていない 2 項目は今の結果に数えず期限に数える。
+//       対照: 作った後に 2 項目を書けば数える。通報は firebase-admin で置く
 //   ※ 1.4 の要確認 3（世代の条件）は外れた（2026-12-18）。利用者の決定で、エミュレーターでは測らない。
 //     世代の条件で断られたときの動きは、偽のゲートウェイを使う単体の試験で見る（tasks.md の 2.4・3.3）
 //
@@ -54,6 +57,9 @@
 // 【結果 2026-12-19・作業 4.1】4.1 E8 の 3 本を足して、このファイルだけで 101 本が緑。
 //   陽性対照: 道具（post-admin.js）を 1 か所ずつ壊して（毎回控えから戻す）3 回流した（通報を投稿で絞らない・文書の作成時刻で
 //   補わない・投稿に書く）。E8 の 3 本が、全部どれかで 1 回 not ok になった。
+// 【結果 2026-12-19・作業 4.1a】4.1a E8 の 2 本を足し、4.1 E8 の 1 本目の期待を作成時刻に変えて、このファイルだけで 103 本が緑。
+//   陽性対照: 道具（postModerationCore.js・post-admin.js）を 1 か所ずつ壊して（毎回控えから戻す）3 回流した（数え方の確かめを
+//   外す・show で更新時刻を渡さない・受け付けた時刻に createdAt を戻す）。狙った 1 本だけが not ok になり、ほかの 102 本は緑だった。
 //
 
 "use strict";
@@ -837,11 +843,18 @@ describe("3.4 E7 投稿数の数え直し（recountPosts）", () => {
 // MARK: - 4.1 E8 show の通報の問い合わせ（道具の cmdShow で）
 //
 // reports は where postId == の等式だけで読む（並び順・上限なし＝複合インデックスが要らない）。
-// createdAt の無い通報は、本物の文書の作成時刻（createTime）で受け付けた時刻を補う。別の投稿の通報は入らない。
+// 受け付けた時刻は、本物の文書の作成時刻（createTime）。createdAt は見ない（作業 4.1a）。別の投稿の通報は入らない。
+// 結果の 2 項目は、本物のスナップショットの作成時刻・更新時刻で、作った後に書かれたものだけを数える（作業 4.1a）。
 // Auth はエミュレーターを立てないので偽物。写真のゲートウェイは、呼ばれたら投げる偽物（show は Storage を読まない）。
 
-const { Timestamp } = require("firebase-admin/firestore");
+const { Timestamp, FieldValue } = require("firebase-admin/firestore");
 const { cmdShow } = require("./post-admin");
+
+/** 本物の時刻を、道具と同じ形の日本時間の文字にする（道具の formatJst を使わずに書く。分の下は切り捨て） */
+function jstText(timestamp) {
+  const iso = new Date(timestamp.toMillis() + 9 * 60 * 60 * 1000).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)}（日本時間）`;
+}
 
 describe("4.1 E8 show の通報の問い合わせ（cmdShow）", () => {
   const E8_OWNER = `e8-owner-${RUN}`;
@@ -849,6 +862,8 @@ describe("4.1 E8 show の通報の問い合わせ（cmdShow）", () => {
   const REPORTED = `e8-post-${RUN}`;
   /** 通報が 0 件の投稿 */
   const QUIET = `e8-quiet-${RUN}`;
+  /** 作った後に書かれていない 2 項目を持つ通報がある投稿（作業 4.1a） */
+  const SEEDED = `e8-seeded-${RUN}`;
   /** 呼ばれてはいけない口の名前を残す */
   const misuse = [];
   const refuse = (name) => async () => {
@@ -867,7 +882,7 @@ describe("4.1 E8 show の通報の問い合わせ（cmdShow）", () => {
 
   before(async () => {
     const batch = db.batch();
-    for (const postId of [REPORTED, QUIET]) {
+    for (const postId of [REPORTED, QUIET, SEEDED]) {
       batch.set(db.doc(`posts/${postId}`), {
         userId: E8_OWNER,
         visibility: "public",
@@ -882,8 +897,18 @@ describe("4.1 E8 show の通報の問い合わせ（cmdShow）", () => {
       reason: "spam",
       createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 18, 15, 10, 0)),
     });
-    // createdAt の無い通報（受け付けた時刻は文書の作成時刻で補う）
+    // createdAt の無い通報（受け付けた時刻は、ほかの通報と同じく文書の作成時刻）
     batch.set(db.collection("reports").doc(), { postId: REPORTED, reporterId: STRANGER, reportedUserId: E8_OWNER, reason: "other" });
+    // 作った後に書かれていない 2 項目を持つ通報（数えない側。作業 4.1a）
+    batch.set(db.doc(`reports/e8-seeded-report-${RUN}`), {
+      postId: SEEDED,
+      reporterId: STRANGER,
+      reportedUserId: E8_OWNER,
+      reason: "spam",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 18, 15, 0, 0)),
+      reviewResult: "no_violation",
+      reviewedAt: Timestamp.fromMillis(Date.UTC(2026, 11, 18, 15, 5, 0)),
+    });
     // 別の投稿の通報（数えない）
     batch.set(db.collection("reports").doc(), {
       postId: `e8-other-${RUN}`,
@@ -895,12 +920,16 @@ describe("4.1 E8 show の通報の問い合わせ（cmdShow）", () => {
     await batch.commit();
   });
 
-  test("4.1 E8: 等式だけの問い合わせで、その投稿の通報 2 件を読む。createdAt の無い通報は文書の作成時刻で補う", async () => {
+  test("4.1 E8: 等式だけの問い合わせで、その投稿の通報 2 件を読む。受け付けた時刻は 2 件とも本物の文書の作成時刻", async () => {
     const { lines, exitCode } = await cmdShow(deps(), { postId: REPORTED });
     assert.equal(exitCode, 0);
     assert.ok(lines.includes("通報: 2 件"), lines.join("\n"));
-    assert.ok(lines.includes("  - スパム・迷惑行為・受け付けた時刻: 2026-12-19 00:10（日本時間）"));
-    assert.ok(lines.some((line) => /^ {2}- その他・受け付けた時刻: \d{4}-\d{2}-\d{2} \d{2}:\d{2}（日本時間）（文書の作成時刻）$/.test(line)));
+    // 期待の時刻は、本物のスナップショットの作成時刻から作る（createdAt の 00:10 は出ない）
+    const snaps = await db.collection("reports").where("postId", "==", REPORTED).get();
+    const createdOf = (reason) => snaps.docs.find((doc) => doc.get("reason") === reason).createTime;
+    assert.ok(lines.includes(`  - スパム・迷惑行為・受け付けた時刻: ${jstText(createdOf("spam"))}`), lines.join("\n"));
+    assert.ok(lines.includes(`  - その他・受け付けた時刻: ${jstText(createdOf("other"))}`), lines.join("\n"));
+    assert.equal(lines.some((line) => line.includes("2026-12-19 00:10")), false);
     assert.equal(lines.some((line) => line.includes("嫌がらせ")), false);
     assert.ok(lines.includes(`  - posts/${E8_OWNER}/public/e8.jpg`));
     assert.deepEqual(misuse, []);
@@ -920,5 +949,29 @@ describe("4.1 E8 show の通報の問い合わせ（cmdShow）", () => {
     const reports = await db.collection("reports").where("postId", "==", REPORTED).get();
     assert.equal(reports.size, 2);
     for (const report of reports.docs) assert.equal(report.updateTime.isEqual(report.createTime), true);
+  });
+
+  test("4.1a E8: 作った後に書かれていない 2 項目は、今の結果に数えず期限に数える（本物の作成時刻・更新時刻で）", async () => {
+    // 前提: 置いたまま（作成時刻と更新時刻が同じ）
+    const snap = await db.doc(`reports/e8-seeded-report-${RUN}`).get();
+    assert.equal(snap.updateTime.isEqual(snap.createTime), true);
+    const { lines, exitCode } = await cmdShow(deps(), { postId: SEEDED });
+    assert.equal(exitCode, 0);
+    assert.ok(lines.includes("今の結果: まだ無い"), lines.join("\n"));
+    assert.ok(lines.some((line) => line.startsWith("期限: ") && line !== "期限: 結果の無い通報は無い"), lines.join("\n"));
+    assert.deepEqual(misuse, []);
+  });
+
+  test("4.1a E8（対照）: 作った後に 2 項目を書くと、今の結果に数え、期限に数えない", async () => {
+    await db.doc(`reports/e8-seeded-report-${RUN}`).update({ reviewResult: "violation", reviewedAt: FieldValue.serverTimestamp() });
+    const snap = await db.doc(`reports/e8-seeded-report-${RUN}`).get();
+    // 前提: 更新時刻が作成時刻より後（秒 → ナノ秒の順に比べる）
+    const { updateTime: u, createTime: c } = snap;
+    assert.equal(u.seconds > c.seconds || (u.seconds === c.seconds && u.nanoseconds > c.nanoseconds), true);
+    const { lines, exitCode } = await cmdShow(deps(), { postId: SEEDED });
+    assert.equal(exitCode, 0);
+    assert.ok(lines.includes(`今の結果: violation（違反・${jstText(snap.get("reviewedAt"))}）`), lines.join("\n"));
+    assert.ok(lines.includes("期限: 結果の無い通報は無い"), lines.join("\n"));
+    assert.deepEqual(misuse, []);
   });
 });

@@ -83,11 +83,15 @@ const MESSAGES = Object.freeze({
   custom: "postModerationCore: カスタム属性（custom）は、配列でないオブジェクトにする",
   fieldHashes: "postModerationCore: diffFields の引数は、項目の名前 → 指紋の、配列でないオブジェクトにする",
   // 以下は作業 2.3 の分
-  entries: "postModerationCore: latestResult の引数は、配列にする",
-  entry: "postModerationCore: latestResult の配列の要素は、配列でないオブジェクトにする",
+  // 作業 4.1a で latestResult の引数を { reports, record } にした（通報は ReportSnap で受ける）
+  latestInput: "postModerationCore: latestResult の引数は { reports, record } の、配列でないオブジェクトにする",
+  latestReports: "postModerationCore: latestResult の reports は、配列にする",
+  latestReport: "postModerationCore: latestResult の reports の要素は、data が配列でないオブジェクトの { data, createTime, updateTime } にする",
+  latestRecord: "postModerationCore: latestResult の record は、控えが無いときは null、あるときは配列でないオブジェクトにする",
   reports: "postModerationCore: deadlineOf の引数は、配列にする",
-  report: "postModerationCore: deadlineOf の配列の要素は、{ data, createTime } の配列でないオブジェクトにする",
+  report: "postModerationCore: deadlineOf の配列の要素は、{ data, createTime, updateTime } の配列でないオブジェクトにする",
   reportData: "postModerationCore: deadlineOf の要素の data は、配列でないオブジェクトにする",
+  receivedReport: "postModerationCore: receivedTimeOf の引数は、{ data, createTime, updateTime } の配列でないオブジェクトにする",
   purpose: 'postModerationCore: confirmWord の purpose は "delete" か "accept" にする',
   confirmOptions: "postModerationCore: confirmWord の 2 つ目の引数は { objects, fieldHashes } のオブジェクトにする",
   objects: "postModerationCore: confirmWord の objects は、配列にする",
@@ -198,6 +202,9 @@ const CONFIRM_WORD_LENGTH = 8;
  *   写真 1 枚の属性（scripts/postModerationStorage.js の stat が返す形）。
  * @typedef {"no_violation"|"violation"|"hold"} ReviewResult
  *   結果の 3 種類（作業 2.3）。
+ * @typedef {{ data: Record<string, unknown>, createTime: unknown, updateTime: unknown }} ReportSnap
+ *   通報 1 件（作業 4.1a）。data は reports の文書の中身（data()）、createTime・updateTime はスナップショットの
+ *   作成時刻・更新時刻（読めるかは readTime で見る）。
  */
 
 /**
@@ -943,9 +950,51 @@ function millisOf(time) {
 // MARK: - 今の結果（作業 2.3）
 
 /**
+ * 通報 1 件のうち、今の結果と期限に数える結果の 2 項目（design.md「postModerationCore」の「結果の数え方」・作業 4.1a）。
+ * 文書の更新時刻（updateTime）が作成時刻（createTime）より後のときだけ、中身の reviewResult・reviewedAt を返す。
+ * そうでなければ（同じ・前・どちらかが読めない）、2 項目の欄が無いもの（空のオブジェクト）を返す。
+ * 前後は秒 → ナノ秒の順に比べる（compareTimes）。等しさや reviewedAt と更新時刻の比べでは決めない。
+ *
+ * @param {ReportSnap} report 形は呼ぶ側で確かめ済み（data が配列でないオブジェクト）
+ * @returns {{ reviewResult?: unknown, reviewedAt?: unknown }}
+ */
+function countedReview(report) {
+  const created = readTime(report.createTime);
+  const updated = readTime(report.updateTime);
+  if (created === null || updated === null || compareTimes(updated, created) <= 0) return {};
+  const { reviewResult, reviewedAt } = report.data;
+  return { reviewResult, reviewedAt };
+}
+
+/**
  * 今の結果（design.md「Data Models」の「今の結果」・要件 3.7, 6.7, 7.4）。
- * 通報（reports の文書の中身）と控え（moderationRecords の中身）のうち、reviewedAt がいちばん新しいものの結果。
- * 読むのは reviewResult と reviewedAt の 2 つだけ。
+ * 通報（reports）と控え（moderationRecords の中身）のうち、reviewedAt がいちばん新しいものの結果。
+ * 読むのは reviewResult と reviewedAt の 2 つだけ。通報は countedReview で数える 2 項目だけを読み、
+ * 控えは時刻を見ずにそのまま読む（作業 4.1a）。
+ *
+ * @param {{ reports: ReportSnap[], record: Record<string, unknown>|null }} input
+ *   reports: 通報（ReportSnap）の配列。record: 控えの中身。控えが無ければ null（欄が無い・undefined は断る）
+ * @returns {{ result: ReviewResult|null, reviewedAtMs: number|null, broken: boolean }}
+ * @throws {TypeError} 入力・reports・要素・要素の data・record の形が違う（文言は固定）
+ */
+function latestResult(input) {
+  if (!isRecord(input)) throw new TypeError(MESSAGES.latestInput);
+  const { reports, record } = input;
+  if (!Array.isArray(reports)) throw new TypeError(MESSAGES.latestReports);
+  if (record !== null && !isRecord(record)) throw new TypeError(MESSAGES.latestRecord);
+  const entries = [];
+  // 添字で回す（配列の穴も、オブジェクトでない要素として断る）。
+  for (let index = 0; index < reports.length; index += 1) {
+    const report = reports[index];
+    if (!isRecord(report) || !isRecord(report.data)) throw new TypeError(MESSAGES.latestReport);
+    entries.push(countedReview(report));
+  }
+  if (record !== null) entries.push(record);
+  return resultOfEntries(entries);
+}
+
+/**
+ * 今の結果の決め方の本体（latestResult が、通報を数える 2 項目に絞ってから呼ぶ）。
  *
  * 要素 1 つの読み方:
  *   - 2 つとも欄が無い（undefined）→ 数えない（まだ結果を書いていない）
@@ -962,21 +1011,16 @@ function millisOf(time) {
  *     { result: "hold", reviewedAtMs: その時刻, broken: true }。同じ結果なら、その結果で broken: false
  * 並びに頼らない（配列の順を入れ替えても同じ答え）。
  *
- * @param {Array<Record<string, unknown>>} entries 通報と控えの中身の配列
+ * @param {Array<Record<string, unknown>>} entries 数える 2 項目（通報）と控えの中身の配列。どれも配列でないオブジェクト
  * @returns {{ result: ReviewResult|null, reviewedAtMs: number|null, broken: boolean }}
- * @throws {TypeError} entries が配列でない・要素が配列でないオブジェクトでない（文言は固定）
  */
-function latestResult(entries) {
-  if (!Array.isArray(entries)) throw new TypeError(MESSAGES.entries);
+function resultOfEntries(entries) {
   let broken = false;
   /** 読めた reviewedAt のうち、最も新しいもの（壊れた要素の分も含む）。 */
   let newestRead = null;
   /** 壊れていない、数える要素の時刻と結果。 */
   const counted = [];
-  // 添字で回す（配列の穴も、オブジェクトでない要素として断る）。
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index];
-    if (!isRecord(entry)) throw new TypeError(MESSAGES.entry);
+  for (const entry of entries) {
     const { reviewResult, reviewedAt } = entry;
     if (reviewResult === undefined && reviewedAt === undefined) continue;
     const time = readTime(reviewedAt);
@@ -1011,25 +1055,38 @@ function latestResult(entries) {
 // MARK: - 24 時間の期限（作業 2.3）
 
 /**
- * 通報の中身に、結果がそろっているか（結果が 3 種類のどれかで、かつ reviewedAt が読める時刻）。
+ * 数える 2 項目に、結果がそろっているか（結果が 3 種類のどれかで、かつ reviewedAt が読める時刻）。
  * そろっていない通報（壊れた結果を含む）は「結果の無い」通報として、期限の残りに数える。
  *
- * @param {Record<string, unknown>} data reports の文書の中身
+ * @param {{ reviewResult?: unknown, reviewedAt?: unknown }} review countedReview の答え
  * @returns {boolean}
  */
-function hasReviewResult(data) {
-  return REVIEW_RESULTS.has(data.reviewResult) && readTime(data.reviewedAt) !== null;
+function hasReviewResult(review) {
+  return REVIEW_RESULTS.has(review.reviewResult) && readTime(review.reviewedAt) !== null;
+}
+
+/**
+ * 通報 1 件の受け付けた時刻＝文書の作成時刻（createTime。design.md「問い合わせ」の受け付けた時刻の行・作業 4.1a）。
+ * data.createdAt は見ない。期限（deadlineOf）も show の表示も、これを使う（判定を 1 つにするため）。
+ *
+ * @param {ReportSnap} report
+ * @returns {ReadTime|null} 読めなければ null
+ * @throws {TypeError} report が配列でないオブジェクトでない（文言は固定）
+ */
+function receivedTimeOf(report) {
+  if (!isRecord(report)) throw new TypeError(MESSAGES.receivedReport);
+  return readTime(report.createTime);
 }
 
 /**
  * 結果の無い通報のうち、いちばん早い期限（design.md「Data Models」の「受け付けた時刻」・要件 1.2, 1.4）。
- * 受け付けた時刻は、data.createdAt が読めればそれ、読めなければ createTime（文書の作成時刻）。
- * どちらも読めなければ、その通報の期限は 0（もう過ぎた）にする（null に落とすと、期限の無い通報として並びの後ろへ
- * 回り、見落とすため）。期限＝受け付けた時刻のミリ秒 ＋ 24 時間。今の時刻とは比べない（過ぎた期限もそのまま返す）。
- * 投げるのは、要素か data が配列でないオブジェクトでないときだけ。createdAt・createTime の値の形では投げない。
+ * 結果は countedReview で数える 2 項目だけを見る（latestResult と同じ数え方）。
+ * 受け付けた時刻は receivedTimeOf（文書の作成時刻）。読めなければ、その通報の期限は 0（もう過ぎた）にする
+ * （null に落とすと、期限の無い通報として並びの後ろへ回り、見落とすため）。
+ * 期限＝受け付けた時刻のミリ秒 ＋ 24 時間。今の時刻とは比べない（過ぎた期限もそのまま返す）。
+ * 投げるのは、要素か data が配列でないオブジェクトでないときだけ。時刻の値の形では投げない。
  *
- * @param {Array<{ data: Record<string, unknown>, createTime: unknown }>} reports
- *   data: reports の文書の中身（data()）。createTime: 文書の作成時刻（スナップショットの createTime）
+ * @param {ReportSnap[]} reports
  * @returns {number|null} 期限のミリ秒。結果の無い通報が無ければ null
  * @throws {TypeError} reports が配列でない・要素か data が配列でないオブジェクトでない（文言は固定）
  */
@@ -1040,10 +1097,9 @@ function deadlineOf(reports) {
   for (let index = 0; index < reports.length; index += 1) {
     const report = reports[index];
     if (!isRecord(report)) throw new TypeError(MESSAGES.report);
-    const { data, createTime } = report;
-    if (!isRecord(data)) throw new TypeError(MESSAGES.reportData);
-    if (hasReviewResult(data)) continue;
-    const received = readTime(data.createdAt) ?? readTime(createTime);
+    if (!isRecord(report.data)) throw new TypeError(MESSAGES.reportData);
+    if (hasReviewResult(countedReview(report))) continue;
+    const received = receivedTimeOf(report);
     const deadline = received === null ? 0 : millisOf(received) + DEADLINE_MS;
     if (earliest === null || deadline < earliest) earliest = deadline;
   }
@@ -1124,6 +1180,8 @@ module.exports = {
   restoredCustom,
   latestResult,
   deadlineOf,
+  // 作業 4.1a: post-admin.js が受け付けた時刻を出すのに使う（期限と同じ判定にするため）
+  receivedTimeOf,
   confirmWord,
   // 作業 3.2: post-admin.js が記録の日時を出す前の確かめに使う（「読める時刻」の判定を 1 つにするため。2026-12-18 利用者の決定）
   readTime,

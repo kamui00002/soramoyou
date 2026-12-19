@@ -68,6 +68,7 @@ const { createPostPhotoGateway } = require("./postModerationStorage");
 // 「読める時刻」の判定は Core と同じものを使う（今の結果・期限の判定と食い違わないため。作業 3.2・利用者の決定）。
 // 写真の手順（作業 3.3）は、状態の表・鍵の付け替え・置き場所の行き来も Core から借りる（判定の写しを書かない）
 // show（作業 4.1）は、写真の集め方・運営だけの場所の名前・今の結果・期限も Core から借りる
+// 通報の受け付けた時刻も Core から借りる（期限と同じ判定にするため。作業 4.1a）
 const {
   readTime,
   millisOf,
@@ -79,6 +80,7 @@ const {
   heldPathOf,
   latestResult,
   deadlineOf,
+  receivedTimeOf,
 } = require("./postModerationCore");
 
 // MARK: - 定数
@@ -735,16 +737,14 @@ function shownPath(path) {
 }
 
 /**
- * 通報 1 件の受け付けた時刻（createdAt が読めればそれ、読めなければ文書の作成時刻。deadlineOf と同じ読み方）。
- * @param {{ data: Object, createTime: unknown }} report
+ * 通報 1 件の受け付けた時刻（Core の receivedTimeOf＝文書の作成時刻。deadlineOf と同じ判定）。
+ * @param {{ data: Object, createTime: unknown, updateTime: unknown }} report ReportSnap
  * @returns {{ ms: number|null, text: string }}
  */
 function receivedOf(report) {
-  const created = readTime(report.data.createdAt);
-  if (created !== null) return { ms: millisOf(created), text: formatJst(millisOf(created)) };
-  const fromDoc = readTime(report.createTime);
-  if (fromDoc !== null) return { ms: millisOf(fromDoc), text: `${formatJst(millisOf(fromDoc))}（文書の作成時刻）` };
-  return { ms: null, text: MALFORMED };
+  const time = receivedTimeOf(report);
+  if (time === null) return { ms: null, text: MALFORMED };
+  return { ms: millisOf(time), text: formatJst(millisOf(time)) };
 }
 
 /**
@@ -862,7 +862,8 @@ async function cmdShow(deps, { postId }) {
   const reportsSnap = await db.collection("reports").where("postId", "==", postId).get();
   const post = postSnap.exists ? postSnap.data() : null;
   const record = recordSnap.exists ? recordSnap.data() : null;
-  const reports = reportsSnap.docs.map((doc) => ({ data: doc.data(), createTime: doc.createTime }));
+  // 通報は ReportSnap（中身・作成時刻・更新時刻）で Core に渡す（結果の数え方に要る。作業 4.1a）
+  const reports = reportsSnap.docs.map((doc) => ({ data: doc.data(), createTime: doc.createTime, updateTime: doc.updateTime }));
 
   const lines = [`投稿 ID: ${postId}`];
   if (post === null && record === null && reports.length === 0) {
@@ -904,7 +905,7 @@ async function cmdShow(deps, { postId }) {
       );
     }
   }
-  const latest = latestResult([...reports.map((report) => report.data), ...(record !== null ? [record] : [])]);
+  const latest = latestResult({ reports, record });
   if (latest.broken) {
     lines.push("今の結果: 保全中として扱う（結果が食い違う・形が合わない記録がある）");
   } else if (latest.result === null) {

@@ -227,6 +227,8 @@ U・E は後の「Testing Strategy」の試験。D は文書の読み合わせ�
  * @typedef {"no_violation"|"violation"|"hold"} ReviewResult
  * @typedef {"planned"|"moved"|"missing"} PhotoState
  * @typedef {{ kind: PhotoKind, path: string, heldPath: string }} PhotoRef
+ * @typedef {{ data: Record<string, unknown>, createTime: unknown, updateTime: unknown }} ReportSnap
+ *   通報 1 件（文書の中身と、スナップショットの作成時刻・更新時刻）
  * @typedef {{ path: string, generation: string, size: number, crc32c: string, md5Hash: string|null,
  *   headers: { contentType?: string, cacheControl?: string, contentDisposition?: string,
  *              contentEncoding?: string, contentLanguage?: string },
@@ -248,11 +250,17 @@ function decidePhotoStep(input) {}
 /** 移す・戻すときのカスタム属性（鍵の付け替え） @returns {Record<string, string>} */
 function heldCustom(custom) {}
 function restoredCustom(custom) {}
-/** 今の結果。同じ時刻で食い違う・値が壊れているときは hold とし、broken を true にする
+/** 今の結果。同じ時刻で食い違う・値が壊れているときは hold とし、broken を true にする。
+ *  通報の結果は「結果の数え方」の決まりで数える。控え（record）は時刻を見ずに数える。控えが無ければ null
+ *  @param {{ reports: ReportSnap[], record: Record<string, unknown>|null }} input
  *  @returns {{ result: ReviewResult|null, reviewedAtMs: number|null, broken: boolean }} */
-function latestResult(entries) {}
-/** 結果の無い通報のうち、いちばん早いものの 24 時間の期限（無ければ null） @returns {number|null} */
+function latestResult({ reports, record }) {}
+/** 結果の無い通報のうち、いちばん早いものの 24 時間の期限（無ければ null）。結果の数え方は latestResult と同じ
+ *  @param {ReportSnap[]} reports @returns {number|null} */
 function deadlineOf(reports) {}
+/** 通報 1 件の受け付けた時刻＝文書の作成時刻（createTime）。読めなければ null。期限も show の表示もこれを使う
+ *  @param {ReportSnap} report @returns {{ seconds: number, nanoseconds: number }|null} */
+function receivedTimeOf(report) {}
 /** 合言葉（16 進の 8 桁） @param {"delete"|"accept"} purpose @returns {string} */
 function confirmWord(purpose, { objects, fieldHashes }) {}
 /** 読める時刻なら秒とナノ秒の組、読めなければ null（コンソールで書いた map は読めない）。post-admin が日時を出す前にも使う
@@ -269,6 +277,15 @@ function millisOf(time) {}
 - 上の「今の形」（4 段）か「古い形」（3 段）にちょうど合い、2 段目が `ownerId` のものだけを `photos` に入れる。ほかは `skipped`。iOS の退会の部品（`AccountStoragePaths`）は 4 段だけを見るので、そのまま写さない（4.1）。本体の置き場所も URL も無い写真は `skipped` に数える。
 
 **指紋の決まり**（3.6）: キーを文字の順に並べ、型の印を付けて文字にしてから sha256 を取る。配列の順は保つ。Timestamp は秒とナノ秒、位置は緯度と経度、参照は置き場所で表す。Firestore の値の型は、クラスでなく形で見分ける（`firebase-admin` を読まないため）。
+
+**結果の数え方**（1.2, 1.4, 3.7, 6.7, 7.4・2026-12-19 に利用者が決めた）:
+
+- 通報の `reviewResult`・`reviewedAt` は、文書の更新時刻（`updateTime`）が作成時刻（`createTime`）より後のときだけ読む。前後は秒 → ナノ秒の順に比べ、どちらかが読めなければ読まない。
+- 読まない通報は、2 項目の欄が無い通報と同じに扱う（今の結果に数えない・期限の残りに数える）。
+- 控え（`moderationRecords`）は運営しか書かないので、時刻を見ずに読む。
+- `reviewedAt` と更新時刻の等しさでは決めない（エミュレーターで、サーバーの時刻で書いた `reviewedAt` は更新時刻と同じ値にならなかった・2026-12-19）。
+- `post-admin` は、通報の中身（`data()`）だけを Core に渡さない。`show`・`restore`・`delete`・`review`・`pending` のどれも、スナップショットの `createTime`・`updateTime` を添えた `ReportSnap` で渡す。
+- 前提: 通報を作った後に書くときは、`reviewResult`・`reviewedAt` の 2 項目を、いつも一緒に書き直す（`review` も、手順書 6・7 章のコンソールの手も）。通報に、ほかの項目を書き換える道や 1 項目だけを書く道を足すときは、この決まりを見直してからにする。
 
 ### postModerationStorage（写真のゲートウェイ）
 
@@ -364,7 +381,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 - 通報に書かれた投稿者（`reportedUserId`）が持ち主と違う通報は、件数だけを出す（値は出さない）。`reportedUserId` は、読むアカウントの相手にも使わない（通報した人が書いた値のため）。
 - 持ち主は、投稿の `userId` → 控えの `ownerId` の順に決める。`isPrintableId` の形でなければ「形が合わない」とし、アカウントを読まず、置き場所も出さない（`isUid` は名前やメールアドレスの形も通すため）。
 - 写真の置き場所は、Storage を読まずに出す（`deps.photos` に 1 回も触れない）。隠していない（控えなし・戻した後で投稿あり）なら `collectPhotos` の元の場所。隠している・投稿が無くて控えがあるなら、控えの `photos` から、`state` が `moved` のものは運営だけの場所、ほかは元の場所に記録の状態を添える。ファイル名が出してよい形でなければ、その段だけを伏せる。形が合わない写真は、投稿の文書から件数と位置だけを出す。
-- 通報は受け付けた順に並べる（時刻の読めない通報は先頭）。通報が 0 件なら、期限の行は出さない。受け付けた時刻の読めない通報が結果なしで残っていれば、期限は日時でなく「過ぎたものとして扱う」と出す（`deadlineOf` の 0）。
+- 通報は受け付けた順に並べる（時刻の読めない通報は先頭）。受け付けた時刻は `receivedTimeOf`（文書の作成時刻）で出し、添え書きは付けない。通報が 0 件なら、期限の行は出さない。受け付けた時刻の読めない通報が結果なしで残っていれば、期限は日時でなく「過ぎたものとして扱う」と出す（`deadlineOf` の 0）。
 - 投稿・控え・通報は、`posts/{postId}`・`moderationRecords/{postId}` の `get()` と、`reports where postId ==`（並び順・件数の上限なし。手元で並べる）だけで読む。
 
 ### 通報の知らせ（functions/reportDiscord.js）
@@ -389,7 +406,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 6 章（コンソールで行うとき）の中身:
 
 - 隠す＝`posts/{postId}` の `visibility` を `private` にし、元の値を手元のメモに書く（写真は移せない）。戻す＝メモの値に直す。止める・戻す＝Authentication で、その uid を無効・有効にする。
-- 消す＝写真（投稿・サムネイル・元の写真）→ 文書の順。結果を書く＝`reports` の該当の全部の文書に、`reviewResult`（3 種類の値）と `reviewedAt`（日時）を足す。
+- 消す＝写真（投稿・サムネイル・元の写真）→ 文書の順。結果を書く＝`reports` の該当の全部の文書に、`reviewResult`（3 種類の値）と `reviewedAt`（日時）を足す。すでに欄があっても、2 項目ともその場の値で書き直す（片方だけを書き換えない。7 章の手も同じ）。
 - あとで道具が使えるようになったら、`hide` を流すと写真を移せる。控えの「元の公開範囲」は `private` になるので、`restore` の後にコンソールで元の値にする。
 
 ## Data Models
@@ -416,7 +433,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 ### 通報の記録 `reports/{reportId}`（項目を 2 つ足す）
 
 - `reviewResult`（`no_violation`・`violation`・`hold`）と `reviewedAt`（サーバーの時刻）。書くのは `review` だけ。名前はそらともの `soratomoReports` と同じ。通報の全件と控えを、1 つの batch・同じ時刻で書く。
-- **今の結果**＝通報と控えのうち、`reviewedAt` がいちばん新しいもの。同じ時刻で食い違う・値が壊れているときは「保全中」として扱う（戻す・消すを断る側）。
+- **今の結果**＝通報と控えのうち、`reviewedAt` がいちばん新しいもの。同じ時刻で食い違う・値が壊れているときは「保全中」として扱う（戻す・消すを断る側）。通報の 2 項目は、文書を作った後に書かれたものだけを数える（「postModerationCore」の「結果の数え方」）。
 
 ### 問い合わせ（複合インデックスは増やさない）
 
@@ -427,7 +444,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | `pending` の控え | `moderationRecords` を全件。投稿の文書は有無だけを見る |
 | `posts` | `posts where userId ==` を並び順なしで読み、手元で新しい順に並べる。`createdAt` の無い文書も落とさない |
 | 数え直し | `posts where userId ==`（全部）と、`visibility == public` を足したもの（公開だけ）の `count()`。アプリと同じ条件 |
-| 受け付けた時刻 | `createdAt`。壊れていたら、文書の作成時刻（`createTime`） |
+| 受け付けた時刻 | 文書の作成時刻（`createTime`）だけ。`createdAt` は使わない（2026-12-19 に利用者が決めた） |
 
 ## Error Handling
 
@@ -493,8 +510,8 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | U2 | 元の場所と運営だけの場所の名前が、往復で同じになる（今の形と古い形） |
 | U3 | 指紋。キーの順が違っても同じ／Timestamp が 1 ナノ秒違えば違う／配列の順が違えば違う／いいね・コメントの数と公開範囲は入らない |
 | U4 | 状態の表の全部の行（移す・戻すの両方） |
-| U5 | 今の結果。後から書いた方が勝つ・同じ時刻で食い違う・壊れた値・まだ無い |
-| U6 | 期限。結果の無いものの中で最も早い・過ぎた・`createdAt` が壊れている・全部に結果がある |
+| U5 | 今の結果。後から書いた方が勝つ・同じ時刻で食い違う・壊れた値・まだ無い。通報は作った後に書かれた 2 項目だけを数える（作成と更新の時刻が同じ・どちらかが読めない → 数えない。対照: 更新が 1 ナノ秒後なら数える）。控えは時刻を見ずに数える |
+| U6 | 期限。結果の無いものの中で最も早い・過ぎた・作成時刻が読めない・全部に結果がある。受け付けた時刻は作成時刻だけ（`createdAt` は見ない）。作った後に書かれていない結果は、結果の無い側に数える |
 | U7 | 合言葉。同じ対象なら同じ／世代が 1 つ違えば違う／いいねの数だけなら同じ／`delete` 用と `--accept` 用は違う |
 | U8 | 日本時間の表し方（日付をまたぐ場合） |
 | U9 | 写しの要求に、世代の固定・行き先の条件・全部の属性が入り、鍵が別名になる |
@@ -502,7 +519,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | U11 | 一覧のページ送り・末尾が `/` でない接頭辞を断る |
 | U12 | `parseArgs`。全コマンドの、通る形と断る形 |
 | U13 | `main`。環境変数があれば `loadDeps` を 1 回も呼ばない・無ければ呼ぶ。接続先は固定の値 |
-| U14 | `show`。通報あり・なし・投稿なし・隠した後。書く口を 1 回も呼ばない |
+| U14 | `show`。通報あり・なし・投稿なし・隠した後。書く口を 1 回も呼ばない。作った後に書かれていない 2 項目は、今の結果に出さず、期限に数える（対照: 作った後に書かれていれば出す） |
 | U15 | `takedown`・`hide`。順番・隠すのに失敗したら進まない・途中の失敗で残りを試す・もう一度流す・控えの最初の値が変わらない |
 | U16 | `stop`・`unstop`。相手の決め方・食い違い・もう止めてある・投稿が無くなった後の `--uid` |
 | U17 | `restore`。断る・通す・途中から・`--accept` |
@@ -541,7 +558,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | E5 | `delete` の 2 回流し。途中で失敗させて続きから。最後に写真・文書・控えが 0 | — |
 | E6 | 隠した後に文書が無くなっても、`show`・`pending`・`delete` が動く | — |
 | E7 | 投稿数が正しい。記録の無い人では文書を作らず、失敗にしない | 8 |
-| E8 | `reports`・`posts` の問い合わせ。`createdAt` の無い投稿も並ぶ | — |
+| E8 | `reports`・`posts` の問い合わせ。`createdAt` の無い投稿も並ぶ。本物のスナップショットの作成時刻・更新時刻で、作った後に書かれていない 2 項目は今の結果に数えず期限に数える（対照: 作った後に書けば数える）。通報は Admin で置く | — |
 | E9 | `review` が全件と控えに同じ時刻で書き、元の 5 項目と文書の数が変わらない | — |
 
 ### 期待を変える試験（旧 → 新）
@@ -549,6 +566,13 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | 試験 | 旧 | 新 | 理由 |
 |---|---|---|---|
 | `functions/reportDiscord.test.js`「送るもの」の項目名の並び | `理由`・`投稿ID`・`Firebase コンソール` の 3 つ | 最後に「まず流す 1 行（リポジトリの直下で）」を足した 4 つ | 要件 10.1 で項目を足すため。変えるのはこの 1 か所だけ。2026-12-18 に、設計の承認と一緒に利用者が承認した |
+| `scripts/postModerationCore.test.js` U5 の全部 | `latestResult([通報と控えの中身…])` | `latestResult({ reports: [ReportSnap…], record })`。結果のある通報は、更新時刻を作成時刻より後にする。期待の値は同じ | 結果の数え方を変えたため（下の 3 行も同じ。2026-12-19 に利用者が承認した） |
+| U6 の結果のある通報（いちばん早い期限・全部に結果がある・壊れた結果の対照） | 通報は中身と作成時刻だけ | 更新時刻を足す（作成時刻より後）。期待の値は同じ | 足さないと、結果の無い通報に変わるため |
+| U6 の受け付けた時刻の 2 本（「createdAt が読めなければ createTime」「createTime も読めなければ 0」） | `createdAt` を先に読み、読めなければ作成時刻。対照は「`createdAt` が読めれば、作成時刻より早くても遅くても `createdAt`」 | 作成時刻だけを読む。`createdAt` が読めても読めなくても、期限は作成時刻から。旧の対照は逆になる | 受け付けた時刻を作成時刻だけにしたため |
+| U6「期限は受け付けた時刻 ＋ 24 時間」 | 時刻を `createdAt` で渡す（作成時刻は無し） | 作成時刻で渡す。期待の値は同じ | 同上 |
+| `scripts/post-admin.test.js` U14 の結果のある通報（保全中・期限の「結果あり」） | 通報の偽物に更新時刻なし | 更新時刻を足す。期待の行は同じ | 足さないと「まだ無い」に変わるため |
+| U14 の受け付けた時刻を動かす 2 本（通報ありの並び・期限の「過ぎた」） | `createdAt` で時刻を動かす | 作成時刻で動かす。期待の行は同じ | 受け付けた時刻を作成時刻だけにしたため |
+| U14 の期限の並び（`createdAt` の無い通報）・E8 の 1 本目 | 受け付けた時刻に「（文書の作成時刻）」を添える。E8 の `createdAt` のある通報は `createdAt` の時刻で出る | 添えない（いつも作成時刻なので）。E8 の通報は 2 件とも、本物の文書の作成時刻で出る | 同上 |
 
 ## Migration Strategy（反映の順番と戻し方）
 
@@ -580,6 +604,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | 7 | 専門の窓口の名前と電話番号 | 利用者・手順書を書くとき・公式の案内 | 「案」のまま、確かめていないと書く |
 | 8 | 無い文書への `update()` の失敗が `code` 5 で返る | 実装の担当・段 0・E7 | 実測の値に合わせる |
 | 9 | 本物の Auth での `stop` → `unstop`（エミュレーターの試験は偽物の Auth） | 利用者・段 4・試験用のアカウント・**GO** | コンソールで無効・有効にする |
+| 10 | 本番の通報でも、アプリが作った直後は作成時刻と更新時刻が同じで、作った後に書き換えられた通報が無い（エミュレーターでは同じ・2026-12-19） | 利用者・段 3・最初の `review` の前・**GO**。`reports` のうち、更新時刻が作成時刻より後の文書の数だけを数える（読むだけ・中身は出さない）。0 件のはず | 使い始めずに止める。どの道で書き換わったかを確かめてから、数え方を直す |
 
 ## 利用者が決めたこと（2026-12-18）
 
@@ -619,6 +644,12 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 - 「写真の枚数」は、`images` の要素の数（アプリで見える枚数）。`posts` も同じ。
 - 通報に書かれた投稿者と持ち主が違う通報は、`show` でも件数だけを出す。
 - （作業 4.1 の途中に）`visibility` の欄が無い古い投稿は、アプリと同じく公開と読む。知らない値・`null` は、今までどおり形が合わないとして扱う。
+
+作業 4.1 の後・4.2 の前（2026-12-19）に、次の 3 つも決まった（「postModerationCore」の「結果の数え方」）。
+
+- 通報の結果の 2 項目は、文書を作った後に書かれたものだけを数える。数えない通報は「結果なし」として期限に数える。`show` に件数は出さない。
+- 受け付けた時刻は、文書の作成時刻だけにする（`createdAt` は使わない）。
+- 運営が書いた `reviewedAt` の値に、新しい確かめは足さない（今のまま）。試験の期待の変更（「期待を変える試験」の表）は承認した。
 
 | 判断 | （ア） | （イ） |
 |---|---|---|
