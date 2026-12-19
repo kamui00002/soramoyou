@@ -16,6 +16,20 @@
 //  - その下の「外から次へ」「外から前へ」で、古いページを並びに残したまま今のページだけを変える（VoiceOver の「次の空」「前の空」の代わり）
 //  - 左上の小さい文字が計測。UI テスト（SkyGazePagerUITests）は、ここを識別子で読む
 //
+//  4.2（並びの変更に強いページ送り）で足した仕掛け。どれも、起動の引数か、その場面になったときだけ効く
+//  （引数を付けずに起動すると、並び・ボタン・動きは 4.1 のまま）:
+//  - `-SkyGazeSampleTotal <枚数>`: 全部の枚数を変える（既定 100）。1 巡（`.finished`）まで短く払えるようにするため
+//  - `-SkyGazeSampleFailLoads <回数>`: 続きの読み込み（読み足し・やり直し）を、最初からこの回数だけ失敗させる（既定 0）。
+//    失敗したら末尾に `.loadFailed` を 1 つだけ置き、左下に「やり直す」が出る（`SkyGazeViewModel` の続きの失敗と同じ変え方）
+//  - 今のページが `.finished` のとき、左下に「新しい順番で」が出る。押すと、`SkyGazeViewModel.startNewRound` と同じく、
+//    並びと今のページをいったん空にしてから、同じ投稿を別の順番で読み直す（待つ秒数は読み足しと同じ）
+//  - `-SkyGazeSampleChangeButtons`: 左下に、並びを変える試験用のボタンを 5 つ出す
+//    - 「途中で〜」の 3 つ: 押すと、次の縦の払いの途中（縦のページ送りの中のスクロールが動いている間）に、並びを 1 回だけ変える
+//      （次を抜く・前を抜く・待たせた読み足しを届ける）。時刻でなく払いそのものをきっかけにするので、「払っている途中に並びが変わる」を毎回同じ形で作れる
+//    - 「次を抜く」「前を抜く」: 押したその場で、今のページの次・前を抜く（止まっているときに、UIPageViewController が覚えているかもしれない隣を抜く）
+//  - 新しいボタンは左下に置く（既存の試験の払いの始点＝真ん中と、縦の 0.35・0.68 の高さに掛からないように）
+//  - 計測に「空の画面」の見分けを足した（ものさしの側の変更。`SkyGazePagerSampleProbe.visiblePage(of:)`）
+//
 //  計測の a〜d（指揮の依頼の記号のまま）:
 //  - a: 外から見た今のページ（見本が持つ今のページ。`onSettle` と「抜く」と「外から次へ／前へ」で変わる）
 //       「抜く」は `onSettle` なしで移るので、a を最後の `onSettle` の値にすると偽の食い違いが出る。
@@ -97,6 +111,12 @@
                 }
                 .padding(.horizontal, 8)
             }
+            // 4.2 で足したボタンは左下に置く（ファイルの冒頭の説明。出す場面でなければ何も置かない）
+            .overlay(alignment: .bottomLeading) {
+                bottomControls
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+            }
             .onAppear {
                 probe.start(watching: model)
             }
@@ -147,6 +167,97 @@
             .disabled(!isEnabled)
             .accessibilityIdentifier(identifier)
         }
+
+        /// 左下のボタン（sky-gaze 4.2）。出す場面でなければ何も置かない
+        ///
+        /// - 「やり直す」: 末尾が `.loadFailed` のときだけ（本番では `.loadFailed` のページに出るボタンの代わり）
+        /// - 「新しい順番で」: 今のページが `.finished` のときだけ（本番では `.finished` のページに出るボタンの代わり）
+        /// - 「途中で〜」の 3 つと「次を抜く」「前を抜く」: 起動の引数 `-SkyGazeSampleChangeButtons` があるときだけ
+        ///
+        /// ボタンの見た目は、右上の小さいボタン（`outsideMoveButton`）と同じものを使う。
+        @ViewBuilder
+        private var bottomControls: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                if model.showsChangeButtons {
+                    HStack(spacing: 6) {
+                        ForEach(SkyGazePagerSampleMidSwipeChange.allCases, id: \.self) { change in
+                            outsideMoveButton(
+                                title: change.buttonTitle,
+                                identifier: "SkyGazeSample.arm.\(change.rawValue)",
+                                isEnabled: model.armedMidSwipeChange == nil
+                            ) {
+                                model.arm(change)
+                            }
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        outsideMoveButton(
+                            title: "次を抜く",
+                            identifier: "SkyGazeSample.removeNextButton",
+                            isEnabled: model.canRemoveNeighbor(offset: 1)
+                        ) {
+                            model.removeNeighbor(offset: 1)
+                        }
+                        outsideMoveButton(
+                            title: "前を抜く",
+                            identifier: "SkyGazeSample.removePreviousButton",
+                            isEnabled: model.canRemoveNeighbor(offset: -1)
+                        ) {
+                            model.removeNeighbor(offset: -1)
+                        }
+                    }
+                }
+                HStack(spacing: 6) {
+                    if model.pages.last == .loadFailed {
+                        outsideMoveButton(
+                            title: "やり直す",
+                            identifier: "SkyGazeSample.retryButton",
+                            isEnabled: model.canRetryLoadMore
+                        ) {
+                            model.retryLoadMore()
+                        }
+                    }
+                    if model.currentPage == .finished {
+                        outsideMoveButton(
+                            title: "新しい順番で",
+                            identifier: "SkyGazeSample.newRoundButton",
+                            isEnabled: model.canStartNewRound
+                        ) {
+                            model.startNewRound()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 払いの途中で当てる変更（試験の仕掛け）
+
+    /// 次の縦の払いの途中で、並びを 1 回だけ変える仕掛けの種類 ⭐️（DEBUG だけ・sky-gaze 4.2）
+    ///
+    /// ボタンで仕込み、計測が持っている「縦のページ送りの中のスクロールの位置」の見張りが、スクロールが動いている
+    /// （指で触られている・引かれている・減速している）と確かめてから当てる（`SkyGazePagerSampleProbe` の `fireMidSwipeChangeIfScrolling()`）。
+    /// 当てる条件がそろわない払い（例: 次のページが無い）では当てず、仕込んだまま次の払いを待つ。
+    enum SkyGazePagerSampleMidSwipeChange: String, CaseIterable {
+        /// 今のページの次（上へ払ったときの行き先）を抜く（投稿のページのときだけ）
+        case removeNext
+        /// 今のページの前を抜く（投稿のページのときだけ。並びの番号が 1 つずれる）
+        case removePrevious
+        /// 届くのを待っている続きの読み込みを、待つ秒数を待たずに、払いの途中で届ける（待っている読み込みがあるときだけ当てる。
+        /// 時間で届くはずだった分は捨てる）。試験では、読み足しを待つ秒数を長くして、読み込みを待たせてから仕込む
+        case deliverLoad
+
+        /// ボタンの文字（画面の幅に 3 つ並ぶよう短くする）
+        var buttonTitle: String {
+            switch self {
+            case .removeNext:
+                "途中で次を抜く"
+            case .removePrevious:
+                "途中で前を抜く"
+            case .deliverLoad:
+                "途中で読み足し"
+            }
+        }
     }
 
     // MARK: - 並び（見本の ViewModel）
@@ -155,6 +266,7 @@
     ///
     /// 通信はしないが、並びの変わり方は `SkyGazeViewModel` に合わせる
     /// （止まったら今のページを変えて読み足しを判断する・抜いたら次へ、無ければ前へ）。
+    /// 4.2 から、続きの失敗とやり直し（`.loadFailed`）・1 巡と新しい順番（`.finished`）も、`SkyGazeViewModel` と同じ変え方にする。
     @MainActor
     final class SkyGazePagerSampleModel: ObservableObject {
         // MARK: - Published Properties
@@ -168,7 +280,15 @@
         /// `onSettle` が呼ばれた回数（計測の b）
         @Published private(set) var settleCount = 0
         /// 読み足しを待っているか
+        ///
+        /// 4.2 から、続きのやり直し（`retryLoadMore`）と、新しい順番の最初の読み込み（`startNewRound`）の間も立てる（どれも「読み込み中」）。
         @Published private(set) var isLoadingMore = false
+        /// 次の縦の払いの途中で当てる変更（仕込んでいなければ nil。sky-gaze 4.2）
+        @Published private(set) var armedMidSwipeChange: SkyGazePagerSampleMidSwipeChange?
+        /// 払いの途中で変更を当てた回数（試験が「払いの途中で当たった」を前提として確かめる）
+        @Published private(set) var midSwipeFiredCount = 0
+        /// 最後に払いの途中で当てた変更と、そのときのスクロールの様子（記録用。まだなら "none"）
+        @Published private(set) var lastMidSwipeFired = "none"
 
         // MARK: - Constants
 
@@ -176,8 +296,14 @@
         private static let initialPageCount = 8
         /// 1 回に読み足す枚数
         private static let batchSize = 8
-        /// 全部の枚数（これを並べ終わったら、最後に `.finished` を置く）
-        private static let totalPageCount = 100
+        /// 全部の枚数の既定値（これを並べ終わったら、最後に `.finished` を置く）
+        private static let defaultTotalPageCount = 100
+        /// 全部の枚数を変える起動の引数（sky-gaze 4.2）
+        private static let totalArgument = "-SkyGazeSampleTotal"
+        /// 続きの読み込みを、最初からこの回数だけ失敗させる起動の引数（sky-gaze 4.2）
+        private static let failLoadsArgument = "-SkyGazeSampleFailLoads"
+        /// 左下に、並びを変える試験用のボタン（「途中で〜」・「次を抜く」「前を抜く」）を出す起動の引数（sky-gaze 4.2）
+        private static let changeButtonsArgument = "-SkyGazeSampleChangeButtons"
         /// 今のページより後ろがこの枚数を切ったら読み足す（`SkyGazeViewModel` と同じ 5）
         private static let loadMoreThreshold = 5
         /// 横めくりのページの、中の枚数
@@ -193,8 +319,26 @@
 
         /// 読み足しを待つ秒数
         private let loadDelaySeconds: Double
-        /// 次に足すページの番号
-        private var nextNumber: Int
+        /// 全部の枚数（起動の引数 `-SkyGazeSampleTotal`。既定 100）
+        private let totalPageCount: Int
+        /// 左下に、並びを変える試験用のボタンを出すか（起動の引数 `-SkyGazeSampleChangeButtons`）
+        let showsChangeButtons: Bool
+        /// 続きの読み込みを、あと何回失敗させるか（起動の引数 `-SkyGazeSampleFailLoads`。新しい順番の最初の読み込みは数えない）
+        private var failLoadsRemaining: Int
+        /// 今の順番（投稿の番号をこの順に並べる。最初の順番は 1, 2, 3, …）
+        ///
+        /// 4.1 は「次に足す番号」だけを持っていたが、新しい順番（同じ投稿を別の順で読み直す）を作るために、順番そのものを持つ。
+        private var order: [Int]
+        /// 今の順番の中で、次に足す位置（0 始まり）
+        private var nextOrderIndex: Int
+        /// 何回目の順番か（最初は 0。新しい順番を作るたびに +1。順番をずらす量に使う）
+        private var round = 0
+        /// 続きの読み込みを始めるたびに +1 する数（待っている読み込みを見分けるため）
+        private var loadGeneration = 0
+        /// 届くのを待っている続きの読み込みの番号（`loadGeneration` の値。待っていなければ nil）
+        ///
+        /// 払いの途中で先に届けた（`deliverLoad`）ときは nil に戻し、後から時間で届いた分を捨てる（同じまとまりを 2 回足さないため）。
+        private var pendingLoadGeneration: Int?
         /// 横めくりのページで、今何枚目を見ているか（0 始まり）
         ///
         /// 公開しない（@Published にしない）のは、横にめくるたびにページ送りの update を走らせないため。
@@ -204,13 +348,21 @@
         // MARK: - Initialization
 
         /// 初期化
-        /// - Parameter arguments: 起動の引数（読み足しを待つ秒数を読む）
+        /// - Parameter arguments: 起動の引数（読み足しを待つ秒数・全部の枚数・失敗させる回数・並びを変えるボタンを読む）
         init(arguments: [String] = ProcessInfo.processInfo.arguments) {
             loadDelaySeconds = Self.parseLoadDelaySeconds(from: arguments)
-            let first = (1 ... Self.initialPageCount).map { SkyGazePage.post(String($0)) }
-            pages = first
-            currentPage = first.first
-            nextNumber = Self.initialPageCount + 1
+            let total = Self.parseCount(from: arguments, argument: Self.totalArgument, defaultValue: Self.defaultTotalPageCount, minimum: 1)
+            totalPageCount = total
+            failLoadsRemaining = Self.parseCount(from: arguments, argument: Self.failLoadsArgument, defaultValue: 0, minimum: 0)
+            showsChangeButtons = arguments.contains(Self.changeButtonsArgument)
+            // 最初の 8 枚（全部が 8 枚以下なら全部と `.finished`）。既定（100 枚）では 4.1 と同じ 1〜8
+            // （全部の値を入れ終わる前は self の値を読めないので、手元の値で作ってから入れる）
+            let firstOrder = Self.makeOrder(total: total, round: 0)
+            let first = Self.makeBatch(from: firstOrder, start: 0, count: Self.initialPageCount)
+            order = firstOrder
+            pages = first.pages
+            currentPage = first.pages.first
+            nextOrderIndex = first.nextIndex
         }
 
         // MARK: - 画面から呼ぶ口
@@ -288,6 +440,111 @@
             currentPage = pages[index - 1]
         }
 
+        /// 続きの読み込みをやり直せるか（末尾が `.loadFailed` で、読み込み中でないとき。sky-gaze 4.2）
+        var canRetryLoadMore: Bool {
+            pages.last == .loadFailed && !isLoadingMore
+        }
+
+        /// 続きの読み込みをやり直す（`SkyGazeViewModel.retryLoadMore` の代わり。sky-gaze 4.2）
+        ///
+        /// やり直しの間は `.loadFailed` を残したまま、読み込み中にする。成功したら `.loadFailed` を新しい投稿（か `.finished`）に置き換え、
+        /// 今のページが `.loadFailed` だったら、置き換わった最初のページへ移す（`appendBatch()`）。
+        /// 失敗したら `.loadFailed` は 1 つのまま（`finishLoad()`）。今のページを変えても、ページ送りへは知らせない（`onSettle` は呼ばれない）。
+        func retryLoadMore() {
+            guard canRetryLoadMore else { return }
+            startLoad()
+        }
+
+        /// 新しい順番で見始められるか（今のページが `.finished` で、読み込み中でないとき。sky-gaze 4.2）
+        ///
+        /// 本番の「新しい順番で見る」ボタンは `.finished` のページに出るので、それに合わせる
+        /// （`SkyGazeViewModel.startNewRound` 自体はいつでも呼べる）。`.finished` は 1 巡し終えた後にしか並ばないので、走っている読み込みは無い。
+        var canStartNewRound: Bool {
+            currentPage == .finished && !isLoadingMore
+        }
+
+        /// 新しい順番で見始める（`SkyGazeViewModel.startNewRound` と同じ変え方。sky-gaze 4.2）
+        ///
+        /// 並びと今のページを先に空にしてから（ページ送りは空の画面を置く）、読み足しと同じ秒数だけ待って、
+        /// 同じ投稿を別の順番で最初の 8 枚だけ並べ、先頭を今のページにする（`applyFirstBatchOfRound()`）。
+        /// 横めくりの位置の覚えは捨てる（`SkyGazeViewModel.startRound` が前の順番の並びと投稿を全部捨てるのに合わせる）。
+        /// 今のページを変えても、ページ送りへは知らせない（`onSettle` は呼ばれない）。待っている間は読み込み中にする。
+        func startNewRound() {
+            guard canStartNewRound else { return }
+            round += 1
+            order = Self.makeOrder(total: totalPageCount, round: round)
+            nextOrderIndex = 0
+            innerIndexByPage = [:]
+            pages = []
+            currentPage = nil
+            isLoadingMore = true
+            let nanoseconds = UInt64(loadDelaySeconds * 1_000_000_000)
+            Task { [weak self] in
+                do {
+                    // 0 秒でも、この場では並べず、いったん手放してから並べる（空の並びを一度ページ送りへ渡すため）
+                    try await Task.sleep(nanoseconds: nanoseconds)
+                } catch {
+                    // 取り消されることは無い作りだが、印が立ったまま残らないよう下ろしておく
+                    print("⚠️ SkyGazePagerSample: 新しい順番の読み込みの待ちが取り消された error=\(error)")
+                    self?.isLoadingMore = false
+                    return
+                }
+                self?.applyFirstBatchOfRound()
+            }
+        }
+
+        /// 今のページの隣（`offset` が 1 なら次・-1 なら前）を、その場で抜けるか（隣が投稿のページのときだけ。sky-gaze 4.2）
+        func canRemoveNeighbor(offset: Int) -> Bool {
+            neighborIndex(offset: offset) != nil
+        }
+
+        /// 今のページの隣を、その場で抜く（sky-gaze 4.2）
+        ///
+        /// 止まっているときに、UIPageViewController が覚えているかもしれない隣（前後の入れ物）を並びから抜く。今のページは変えない。
+        /// ページ送りへは知らせない（`onSettle` は呼ばれない）。
+        /// - Parameter offset: 1 なら次・-1 なら前
+        func removeNeighbor(offset: Int) {
+            guard let index = neighborIndex(offset: offset) else { return }
+            removeOtherPage(at: index)
+        }
+
+        /// 次の縦の払いの途中で当てる変更を仕込む（sky-gaze 4.2。仕込んでいる間は、ほかを仕込めない）
+        /// - Parameter change: 当てる変更
+        func arm(_ change: SkyGazePagerSampleMidSwipeChange) {
+            guard armedMidSwipeChange == nil else { return }
+            armedMidSwipeChange = change
+        }
+
+        /// 仕込んだ変更を当てる（計測の見張りが、縦のページ送りの中のスクロールが動いていると確かめてから呼ぶ。sky-gaze 4.2）
+        ///
+        /// 当てる条件がそろわなければ何もせず、仕込んだまま次を待つ。当てたら仕込みを外し、回数と様子を記録に残す。
+        /// - `removeNext`・`removePrevious`: 今のページの次・前が投稿のページのときだけ抜く。今のページは変えない
+        /// - `deliverLoad`: 届くのを待っている続きの読み込みがあるときだけ、それを今終える（`finishLoad()`。失敗させる回数が残っていれば失敗になる）。
+        ///   時間で届くはずだった分は捨てる
+        /// - Parameter scrollState: 当てたときのスクロールの様子（記録用の文字）
+        func fireArmedMidSwipeChange(scrollState: String) {
+            guard let change = armedMidSwipeChange else { return }
+            let target: String
+            switch change {
+            case .removeNext, .removePrevious:
+                guard let neighbor = neighborIndex(offset: change == .removeNext ? 1 : -1) else { return }
+                target = SkyGazePagerSampleProbe.label(of: pages[neighbor])
+                removeOtherPage(at: neighbor)
+            case .deliverLoad:
+                guard pendingLoadGeneration != nil else { return }
+                target = "並び \(pages.count) 枚へ"
+                // 時間で届くはずだった分は、番号が合わなくなるので捨てられる（`startLoad()`）
+                pendingLoadGeneration = nil
+            }
+            armedMidSwipeChange = nil
+            midSwipeFiredCount += 1
+            lastMidSwipeFired = "\(change.rawValue) \(target)・\(scrollState)"
+            if change == .deliverLoad {
+                // 仕込みを外してから終える（終えた後に始まる読み足しは、ふだんどおり時間で届ける）
+                finishLoad()
+            }
+        }
+
         /// 横めくりのページで、今何枚目を見ているか（0 始まり。横めくりでないページは 0）
         func innerIndex(for page: SkyGazePage) -> Int {
             innerIndexByPage[page] ?? 0
@@ -306,11 +563,24 @@
 
         // MARK: - 読み足し（private）
 
-        /// 今のページより後ろが 5 枚を切っていたら、待ってから 8 枚足す（待っている間・1 巡した後は何もしない）
+        /// 今のページより後ろが 5 枚を切っていたら、待ってから 8 枚足す（待っている間・1 巡した後・続きの失敗の後は何もしない）
+        ///
+        /// 末尾が `.loadFailed` の間は自動では読まない（`SkyGazeViewModel.isTailOpenForAutoLoad` と同じ。読み直すのは「やり直す」だけ）。
         private func loadMoreIfNeeded() {
-            guard !isLoadingMore, pages.last != .finished else { return }
+            guard !isLoadingMore, pages.last != .finished, pages.last != .loadFailed else { return }
             guard remainingAfterCurrent < Self.loadMoreThreshold else { return }
+            startLoad()
+        }
+
+        /// 続きの読み込みを 1 本始める（読み足しと、続きのやり直しの共通の口。sky-gaze 4.2 で読み足しから切り出した）
+        ///
+        /// 読み足しを待つ秒数だけ待ってから終える（`finishLoad()`）。
+        /// 待っている間に、払いの途中で先に届けられた（`deliverLoad`）ときは、時間が来ても何もしない（番号で見分ける）。
+        private func startLoad() {
             isLoadingMore = true
+            loadGeneration += 1
+            let generation = loadGeneration
+            pendingLoadGeneration = generation
             let nanoseconds = UInt64(loadDelaySeconds * 1_000_000_000)
             Task { [weak self] in
                 do {
@@ -320,27 +590,115 @@
                     // 取り消されることは無い作りだが、印が立ったまま残らないよう下ろしておく
                     print("⚠️ SkyGazePagerSample: 読み足しの待ちが取り消された error=\(error)")
                     self?.isLoadingMore = false
+                    self?.pendingLoadGeneration = nil
                     return
                 }
-                self?.appendBatch()
+                // 先に届けられていたら（番号が合わない）、何もしない
+                guard let self, self.pendingLoadGeneration == generation else { return }
+                self.pendingLoadGeneration = nil
+                self.finishLoad()
             }
         }
 
-        /// 8 枚足す（100 枚に届いたら、最後に `.finished` を置く）
+        /// 続きの読み込みを終える。失敗させる回数（`-SkyGazeSampleFailLoads`）が残っていれば失敗に、残っていなければ 8 枚足す
+        ///
+        /// 失敗は `SkyGazeViewModel.handleLoadFailure` と同じく、読めている投稿と今のページはそのまま、末尾に `.loadFailed` を 1 つだけ置く
+        /// （やり直しの失敗では、もう末尾にあるので足さない）。わざと失敗させたことはログに残す。
+        private func finishLoad() {
+            guard failLoadsRemaining > 0 else {
+                appendBatch()
+                return
+            }
+            failLoadsRemaining -= 1
+            print("⚠️ SkyGazePagerSample: \(Self.failLoadsArgument) で続きの読み込みを失敗させた（残り \(failLoadsRemaining) 回）")
+            isLoadingMore = false
+            if pages.last != .loadFailed {
+                pages.append(.loadFailed)
+            }
+        }
+
+        /// 次の 8 枚を足す（順番の最後に届いたら、最後に `.finished` を置く。既定の 100 枚では 4.1 と同じ足し方）
+        ///
+        /// 末尾が `.loadFailed`（続きのやり直しが成功した）なら、それを外して新しいページに置き換え、今のページが `.loadFailed` だったら、
+        /// 置き換わった最初のページへ移す（`SkyGazeViewModel.appendAfterLoadedPages` と同じ。並びを先に変えてから今のページを変える）。
         private func appendBatch() {
-            var added: [SkyGazePage] = []
-            if nextNumber <= Self.totalPageCount {
-                let lastNumber = min(nextNumber + Self.batchSize - 1, Self.totalPageCount)
-                added = (nextNumber ... lastNumber).map { SkyGazePage.post(String($0)) }
-                nextNumber = lastNumber + 1
+            let batch = Self.makeBatch(from: order, start: nextOrderIndex, count: Self.batchSize)
+            nextOrderIndex = batch.nextIndex
+            let wasOnLoadFailed = currentPage == .loadFailed
+            var updated = pages
+            if updated.last == .loadFailed {
+                updated.removeLast()
             }
-            if nextNumber > Self.totalPageCount {
-                added.append(.finished)
+            updated.append(contentsOf: batch.pages)
+            pages = updated
+            if wasOnLoadFailed {
+                currentPage = batch.pages.first
             }
-            pages.append(contentsOf: added)
             isLoadingMore = false
             // 待っている間に先へ進んでいたら、続けて読み足す
             loadMoreIfNeeded()
+        }
+
+        /// 新しい順番の最初の 8 枚（全部が 8 枚以下なら全部と `.finished`）を並べ、先頭を今のページにする（sky-gaze 4.2）
+        ///
+        /// `SkyGazeViewModel.apply` の「まだ 1 枚も出していないとき」と同じく、並びを入れてから今のページを先頭にする。
+        /// その後の読み足しは、ページが止まったときに判断する（起動の直後と同じ）。
+        private func applyFirstBatchOfRound() {
+            let batch = Self.makeBatch(from: order, start: 0, count: Self.initialPageCount)
+            nextOrderIndex = batch.nextIndex
+            pages = batch.pages
+            currentPage = batch.pages.first
+            isLoadingMore = false
+        }
+
+        /// 今のページの隣の位置（`offset` が 1 なら次・-1 なら前）。今のページが並びに無い・隣が無い・隣が投稿のページでないなら nil
+        private func neighborIndex(offset: Int) -> Int? {
+            guard let current = currentPage, let index = pages.firstIndex(of: current) else { return nil }
+            let neighbor = index + offset
+            guard pages.indices.contains(neighbor), Self.isPostPage(pages[neighbor]) else { return nil }
+            return neighbor
+        }
+
+        /// 今のページ以外のページを 1 枚抜く（並びを変える試験用のボタンと、払いの途中の仕掛け用。今のページは変えない。sky-gaze 4.2）
+        ///
+        /// 抜いた後の読み足しは `SkyGazeViewModel.removePostPages` と同じく、今のページの後ろが 0 枚になったときだけ判断する。
+        /// ⚠️ 4.1 の「今のページを抜く」（`removeCurrentPage`）は残り 5 枚未満で判断していて、ここと違う。そちらは変えていない。
+        /// - Parameter index: 抜くページの位置（今のページでないこと）
+        private func removeOtherPage(at index: Int) {
+            let removed = pages.remove(at: index)
+            innerIndexByPage[removed] = nil
+            if remainingAfterCurrent == 0 {
+                loadMoreIfNeeded()
+            }
+        }
+
+        /// 順番の `start` から最大 `count` 枚のページを作る。順番の最後まで届いたら、最後に `.finished` も付ける（sky-gaze 4.2）
+        /// - Parameters:
+        ///   - order: 投稿の番号の順番
+        ///   - start: 作り始める位置（0 始まり）
+        ///   - count: 作る枚数の上限
+        /// - Returns: 作ったページと、次に作り始める位置
+        private static func makeBatch(from order: [Int], start: Int, count: Int) -> (pages: [SkyGazePage], nextIndex: Int) {
+            let end = min(start + count, order.count)
+            var batch = order[min(start, end) ..< end].map { SkyGazePage.post(String($0)) }
+            if end >= order.count {
+                batch.append(.finished)
+            }
+            return (batch, end)
+        }
+
+        /// 何回目の順番かから、投稿の番号の順番を作る（sky-gaze 4.2）
+        ///
+        /// 最初（0 回目）は 1, 2, …, 全部。2 回目からは、全部の半分ずつずらした所から始めて 1 周する
+        /// （本番の読み方「ある位置から終わりまで → 先頭からその位置の手前まで」と同じ形を、試験から読めるよう決まった位置で作る）。
+        /// 同じ投稿の ID が別の順番で戻ってくる（新しい番号は振らない。本番も同じ投稿を読み直すため）。
+        /// - Parameters:
+        ///   - total: 全部の枚数（1 以上）
+        ///   - round: 何回目の順番か（0 始まり）
+        private static func makeOrder(total: Int, round: Int) -> [Int] {
+            let numbers = Array(1 ... total)
+            let shift = (round * (total / 2)) % total
+            return Array(numbers[shift...] + numbers[..<shift])
         }
 
         /// 今のページより後ろの枚数
@@ -355,6 +713,26 @@
                 return true
             }
             return false
+        }
+
+        /// 起動の引数から、`minimum` 以上の整数を読む（`-SkyGazeSampleTotal`・`-SkyGazeSampleFailLoads`。sky-gaze 4.2）
+        ///
+        /// 引数が無ければ既定値。読めない値・`minimum` 未満の値は既定値に戻し、そのことをログに残す（黙って別の値で動かさない）。
+        /// - Parameters:
+        ///   - arguments: 起動の引数
+        ///   - argument: 読む引数の名前
+        ///   - defaultValue: 既定値
+        ///   - minimum: 受け付ける一番小さい値
+        private static func parseCount(from arguments: [String], argument: String, defaultValue: Int, minimum: Int) -> Int {
+            guard let index = arguments.firstIndex(of: argument) else { return defaultValue }
+            guard arguments.indices.contains(index + 1),
+                  let value = Int(arguments[index + 1]),
+                  value >= minimum
+            else {
+                print("⚠️ SkyGazePagerSample: \(argument) の値が読めないので既定の \(defaultValue) にする")
+                return defaultValue
+            }
+            return value
         }
 
         /// 起動の引数から、読み足しを待つ秒数を読む
@@ -406,6 +784,20 @@
         @Published private(set) var lostFinishCount = 0
         /// ページ送りの見回りが、静まったときに見えているページへ記録を合わせ直した回数（`SkyGazePagerDiagnostics`）
         @Published private(set) var quietCorrectionCount = 0
+        /// 縦の UIPageViewController の中のスクロールの `scrollsToTop`（"1" / "0"。見つからなければ "-"）。判定のときに読む（sky-gaze 4.2）
+        ///
+        /// ステータスバーのタップで、縦のページ送りの中のスクロールが先頭へ動かされないかを確かめる試験が読む。
+        /// タップしても動かなかったときに、「タップが届いていない」と「先頭へ動かす相手になっていない」を見分けるため、値そのものも出す。
+        @Published private(set) var pagerScrollsToTop = "-"
+        /// 窓の中で `scrollsToTop` が true のスクロールの数（隠れているもの・画面の外のものも数える。判定のときに読む。まだなら -1）
+        ///
+        /// UIKit は、ステータスバーのタップで先頭へ動かす相手を、`scrollsToTop` が true のスクロールから選ぶ
+        /// （候補が 2 つ以上だと動かさない、とされる。画面の外のものまで数えるかは未確認なので、全部数えて出す）。
+        @Published private(set) var scrollsToTopCount = -1
+        /// 縦のページ送りの中のスクロールより下にあるスクロール（横めくりなど）の「全部の数/`scrollsToTop` が true の数」。判定のときに読む（まだなら "-"）
+        ///
+        /// 全部の数も出すのは、横めくりのページで「true が 0」と読めたときに、そもそもスクロールが 1 つも無かった（空で通った）のでないと分かるようにするため。
+        @Published private(set) var innerScrollViews = "-"
 
         // MARK: - Constants
 
@@ -537,6 +929,8 @@
             }
             guard !observation.isScrollBusy, now - stillSince >= Self.stillSecondsBeforeJudge else { return false }
             judge(current: observation.current, visibleLabel: measured.label, offset: measured.offset)
+            // scrollsToTop は判定のときだけ読む（窓の中の view を全部たどるので、払っている間の毎回の見回りではやらない）
+            publishScrollsToTop(in: pager)
             judgedAt = now
             return false
         }
@@ -593,11 +987,33 @@
             guard let best else {
                 return Measured(page: nil, label: "none", offset: .nan, isScrollBusy: isScrollBusy)
             }
-            guard let host = best.child as? UIHostingController<SkyGazePagerSampleSlide> else {
-                return Measured(page: nil, label: "unknown", offset: best.offset, isScrollBusy: isScrollBusy)
+            let visible = Self.visiblePage(of: best.child)
+            return Measured(page: visible.page, label: visible.label, offset: best.offset, isScrollBusy: isScrollBusy)
+        }
+
+        /// 真ん中に重なった子から、見えているページとその文字を決める ⭐️（ものさしの側。sky-gaze 4.2 で `measure(in:)` から切り出した）
+        ///
+        /// - 見本の 1 枚の入れ物（`UIHostingController<SkyGazePagerSampleSlide>`）なら、その中身のページとその文字（4.1 のまま）
+        /// - 型がちょうど `UIViewController` なら、ページ無し・"none"。ページ送りが、並びが空・今のページが並びに無いときに置く空の画面
+        ///   （`SkyGazePager` の `makeBlankPage()`）がこの型。並びが空になる場面（新しい順番など）で、a（"none"）と c を一致として読むため
+        ///   （2026-12-19 指揮の決定「案 1」）。外の今のページがあるのに空の画面が見えているときは、a がページの文字・c が "none" になり、
+        ///   判定（`judge`）は今までどおり食い違いとして数える（判定の決まりには触らない）
+        /// - それ以外の型なら、ページ無し・"unknown"（4.1 のまま。黙って通る道を増やさない）。空の画面の型が将来変わったら、ここに落ちて
+        ///   食い違いとして数えられる（気づける向き）
+        ///
+        /// 単体の試験（`SkyGazePagerSampleProbeTests`）から呼ぶので private にしない。
+        /// - Parameter child: ページ送りの子のうち、真ん中に重なったもの
+        /// - Returns: 見えているページ（無ければ nil）と、計測の文字
+        static func visiblePage(of child: UIViewController) -> (page: SkyGazePage?, label: String) {
+            if let host = child as? UIHostingController<SkyGazePagerSampleSlide> {
+                let page = host.rootView.page
+                return (page, label(of: page))
             }
-            let page = host.rootView.page
-            return Measured(page: page, label: Self.label(of: page), offset: best.offset, isScrollBusy: isScrollBusy)
+            // 下位の型（UIHostingController など）は含めない。ちょうどこの型のときだけ
+            if type(of: child) == UIViewController.self {
+                return (nil, label(of: nil))
+            }
+            return (nil, "unknown")
         }
 
         /// 真ん中に見えているページの横めくりの何枚目か（1 始まり。横めくりでなければ "-"）
@@ -667,8 +1083,59 @@
             offsetObservation = scrollView.observe(\.contentOffset, options: []) { [weak self] _, _ in
                 Task { @MainActor in
                     self?.wake()
+                    // 試験の仕掛け（sky-gaze 4.2）。仕込まれていなければ何もしない
+                    self?.fireMidSwipeChangeIfScrolling()
                 }
             }
+        }
+
+        /// 仕込まれた変更があり、縦のページ送りの中のスクロールが動いていれば、並びに当てさせる（試験の仕掛け。sky-gaze 4.2）
+        ///
+        /// 上の見張り（位置が変わるたび）から呼ぶ。スクロールの状態を読むだけで、delegate は奪わない（UIPageViewController が使っている）。
+        /// 動いている（指で触られている・引かれている・減速している）ときだけ当てるので、当てた時点は必ず払いの途中になる。
+        /// 置き直しなどで位置だけが変わったとき（動いていない）は当てない。仕込まれていなければ、計測の動きは 4.1 のまま。
+        private func fireMidSwipeChangeIfScrolling() {
+            guard let model, model.armedMidSwipeChange != nil,
+                  let scrollView = pager?.viewIfLoaded?.subviews.lazy.compactMap({ $0 as? UIScrollView }).first,
+                  scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
+            else { return }
+            let state = "tracking=\(scrollView.isTracking ? 1 : 0) dragging=\(scrollView.isDragging ? 1 : 0)"
+                + " decelerating=\(scrollView.isDecelerating ? 1 : 0)"
+            model.fireArmedMidSwipeChange(scrollState: state)
+        }
+
+        /// `scrollsToTop` の 3 つの値（縦のページ送りの中のスクロール・その下のスクロール・窓の中で true の数）を読んで出す
+        ///
+        /// 読むだけで、何も変えない。view を上からたどって `UIScrollView` を数える（内部の型の名前には頼らない）。
+        private func publishScrollsToTop(in pager: UIPageViewController) {
+            let pagerScrollView = pager.viewIfLoaded?.subviews.lazy.compactMap { $0 as? UIScrollView }.first
+            publishIfChanged(\.pagerScrollsToTop, pagerScrollView.map { $0.scrollsToTop ? "1" : "0" } ?? "-")
+            if let pagerScrollView {
+                // 縦のページ送りの中のスクロールそのものは数えない（その下だけ）
+                let inner = Self.scrollViews(under: pagerScrollView).filter { $0 !== pagerScrollView }
+                publishIfChanged(\.innerScrollViews, "\(inner.count)/\(inner.filter(\.scrollsToTop).count)")
+            } else {
+                publishIfChanged(\.innerScrollViews, "-")
+            }
+            guard let window = pager.viewIfLoaded?.window else {
+                publishIfChanged(\.scrollsToTopCount, -1)
+                return
+            }
+            publishIfChanged(\.scrollsToTopCount, Self.scrollViews(under: window).filter(\.scrollsToTop).count)
+        }
+
+        /// view とその下にある `UIScrollView` を全部集める（view 自身も含む。隠れているものも含む）
+        private static func scrollViews(under root: UIView) -> [UIScrollView] {
+            var found: [UIScrollView] = []
+            var queue: [UIView] = [root]
+            while !queue.isEmpty {
+                let view = queue.removeFirst()
+                if let scrollView = view as? UIScrollView {
+                    found.append(scrollView)
+                }
+                queue.append(contentsOf: view.subviews)
+            }
+            return found
         }
 
         /// 値が変わったときだけ出す（同じ値を入れ直して、左上の表示を無駄に描き直さない）
@@ -724,6 +1191,16 @@
                 row("読み足し中", model.isLoadingMore ? "1" : "0", key: "isLoading")
                 row("didFinish 見失い", String(probe.lostFinishCount), key: "lostFinishCount")
                 row("合わせ直し", String(probe.quietCorrectionCount), key: "quietCorrectionCount")
+                // ステータスバーのタップの試験が読む（sky-gaze 4.2。既存の試験の読み（Reading）には入れない）
+                row("縦 scrollsToTop", probe.pagerScrollsToTop, key: "pagerScrollsToTop")
+                row("scrollsToTop の数", String(probe.scrollsToTopCount), key: "scrollsToTopCount")
+                row("中のスクロール 全部/true", probe.innerScrollViews, key: "innerScrollViews")
+                // 払いの途中の仕掛け（sky-gaze 4.2）。並びを変えるボタンを出すときだけ
+                if model.showsChangeButtons {
+                    row("仕込み", model.armedMidSwipeChange?.rawValue ?? "none", key: "armedMidSwipe")
+                    row("途中で当てた", String(model.midSwipeFiredCount), key: "midSwipeFiredCount")
+                    row("途中で当てたもの", model.lastMidSwipeFired, key: "lastMidSwipeFired")
+                }
             }
             .font(.caption2.monospacedDigit())
             .foregroundColor(.white)

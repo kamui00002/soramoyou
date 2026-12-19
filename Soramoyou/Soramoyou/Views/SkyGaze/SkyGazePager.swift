@@ -75,6 +75,10 @@ struct SkyGazePager<Content: View>: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let pageViewController = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .vertical)
+        // 下地を黒にする（2026-12-19 利用者の決定）。途中で次を払うと、次のページが入る前の 1 コマだけ、
+        // ページの無い所に後ろ（下地を塗らないと、その後ろの白い地）が帯のように見えることがあったため。
+        // ⚠️ 5.1 で余白の色（写真の周りのグラデーション）が決まったら、この色を見直す
+        pageViewController.view.backgroundColor = .black
         context.coordinator.attach(to: pageViewController)
         context.coordinator.receive(pages: pages, currentPage: currentPage)
         return pageViewController
@@ -212,10 +216,22 @@ struct SkyGazePager<Content: View>: UIViewControllerRepresentable {
         // MARK: - 包みから呼ぶ口
 
         /// 包む `UIPageViewController` を受け取り、dataSource と delegate になる
+        ///
+        /// 中のスクロールの `scrollsToTop` も、ここで false にする（ステータスバーのタップで、UIKit が中のスクロールを先頭へ動かし、
+        /// `didFinishAnimating` なしでページが変わるのを防ぐため。2026-12-19 指揮の決定）。
+        /// 直す前に見本で測ると、iOS 27 のシミュレーターでは UIPageViewController がもともと false にしていた（12/19）。
+        /// それでも明示するのは、その既定値がどこにも書かれていない UIKit の中の決まりで、版で変わっても気づけないため。
+        /// スクロールの状態を変えるだけで、`delegate` は奪わない（奪うと `UIPageViewController` が動かなくなる）。
         func attach(to pageViewController: UIPageViewController) {
             self.pageViewController = pageViewController
             pageViewController.dataSource = self
             pageViewController.delegate = self
+            if let scrollView = findScrollView() {
+                scrollView.scrollsToTop = false
+            } else {
+                // 見つからなければ、ステータスバーのタップを防げていない。黙らずにログに残す
+                print("⚠️ SkyGazePager: UIPageViewController の中のスクロールが見つからず、scrollsToTop を false にできなかった")
+            }
         }
 
         /// 外から並びと今のページを受け取る。途中なら待たせ、途中でなければその場で当てる

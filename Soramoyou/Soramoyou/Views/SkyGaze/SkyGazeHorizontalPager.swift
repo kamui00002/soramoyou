@@ -173,6 +173,11 @@ struct SkyGazeHorizontalPager<Content: View>: UIViewControllerRepresentable {
             scrollView.contentInsetAdjustmentBehavior = .never
             // 縦には動かない（中身の高さも枠の高さにそろえる。`layoutPages()`）
             scrollView.alwaysBounceVertical = false
+            // ステータスバーのタップで、先頭へ動かす相手にならない（2026-12-19 指揮の決定）。
+            // 外の縦のページ送りの中のスクロールも false にしている（`SkyGazePager` の `attach(to:)`）。こちらが true のままだと、
+            // 横めくりのページでは、窓の中で true のスクロールがこれ 1 つになり、ステータスバーのタップを受ける相手になる
+            // （直す前に見本で測ると、6 枚目でこれだけが true だった。12/19。タップで何が起きるかは確かめていない）
+            scrollView.scrollsToTop = false
             // スクロールの delegate になる（止まったことを知るため）。pan の delegate は差し替えない
             scrollView.delegate = self
             view.addSubview(scrollView)
