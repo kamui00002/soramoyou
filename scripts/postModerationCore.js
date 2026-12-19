@@ -1186,4 +1186,6 @@ module.exports = {
   // 作業 3.2: post-admin.js が記録の日時を出す前の確かめに使う（「読める時刻」の判定を 1 つにするため。2026-12-18 利用者の決定）
   readTime,
   millisOf,
+  // 作業 4.2: post-admin.js の posts が、作成日時の新しい順に並べるのに使う（前後の比べ方を 1 つにするため）
+  compareTimes,
 };

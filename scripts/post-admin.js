@@ -7,7 +7,7 @@
  * ■ 今あるもの: 引数の解釈・本番へつなぐ前の柵・接続（作業 3.1）と、出力とエラーの決まり（作業 3.2）と、
  *   写真 1 枚を移す・戻す手順（holdPhoto・restorePhoto。作業 3.3）と、
  *   アカウントの状態・投稿数の数え直し（readAccountState・recountPosts。作業 3.4）と、
- *   show（cmdShow。作業 4.1）。
+ *   show（cmdShow。作業 4.1）と、posts（cmdPosts。作業 4.2）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -69,6 +69,7 @@ const { createPostPhotoGateway } = require("./postModerationStorage");
 // 写真の手順（作業 3.3）は、状態の表・鍵の付け替え・置き場所の行き来も Core から借りる（判定の写しを書かない）
 // show（作業 4.1）は、写真の集め方・運営だけの場所の名前・今の結果・期限も Core から借りる
 // 通報の受け付けた時刻も Core から借りる（期限と同じ判定にするため。作業 4.1a）
+// posts（作業 4.2）は、作成日時の前後の比べ方も Core から借りる
 const {
   readTime,
   millisOf,
@@ -81,6 +82,7 @@ const {
   latestResult,
   deadlineOf,
   receivedTimeOf,
+  compareTimes,
 } = require("./postModerationCore");
 
 // MARK: - 定数
@@ -325,7 +327,7 @@ const COMMANDS = Object.freeze({
   stop: notBuiltYet,
   restore: notBuiltYet,
   unstop: notBuiltYet,
-  posts: notBuiltYet,
+  posts: cmdPosts,
   delete: notBuiltYet,
   review: notBuiltYet,
   pending: notBuiltYet,
@@ -749,15 +751,19 @@ function receivedOf(report) {
 
 /**
  * 持ち主（投稿の userId → 控えの ownerId の順）と、形の問題を調べる。isPrintableId の形でなければ持ち主にしない。
+ * checkVisibility が false なら、公開範囲の形は問題に入れない（posts は持ち主だけを見る。作業 4.2）。
+ * @param {Object|null} post
+ * @param {Object|null} record
+ * @param {{ checkVisibility?: boolean }} [options]
  * @returns {{ ownerId: string|null, problems: string[] }}
  */
-function inspectOwner(post, record) {
+function inspectOwner(post, record, { checkVisibility = true } = {}) {
   const problems = [];
   const postOwnerOk = post !== null && isPrintableId(post.userId);
   const recordOwnerOk = record !== null && isPrintableId(record.ownerId);
   if (post !== null && !postOwnerOk) problems.push("投稿の持ち主（userId）の形が合わない");
   // 欄が無い（古い投稿）は、アプリと同じく公開と読むので問題にしない（2026-12-19 利用者の決定）。知らない値・null は問題
-  if (post !== null && post.visibility !== undefined && !isVisibility(post.visibility)) {
+  if (checkVisibility && post !== null && post.visibility !== undefined && !isVisibility(post.visibility)) {
     problems.push("投稿の公開範囲（visibility）の形が合わない");
   }
   if (record !== null && !recordOwnerOk) problems.push("控えの持ち主（ownerId）の形が合わない");
@@ -768,6 +774,25 @@ function inspectOwner(post, record) {
   if (post !== null) ownerId = postOwnerOk ? post.userId : null;
   else if (record !== null) ownerId = recordOwnerOk ? record.ownerId : null;
   return { ownerId, problems };
+}
+
+/**
+ * 投稿の公開範囲の表示（show と posts で同じ書き方にする）。欄が無い古い投稿は、アプリと同じく公開と読む。
+ * @param {Object} post
+ * @returns {string}
+ */
+function visibilityText(post) {
+  return post.visibility === undefined ? `${ABSENT}（アプリは public と読む）` : shown(post.visibility, isVisibility);
+}
+
+/**
+ * 投稿の写真の枚数の表示（images の要素の数＝アプリで見える枚数。show と posts で同じ数え方にする）。
+ * @param {Object} post
+ * @returns {string}
+ */
+function photoCountText(post) {
+  if (post.images === undefined) return ABSENT;
+  return Array.isArray(post.images) ? `${post.images.length} 枚` : MALFORMED;
 }
 
 /**
@@ -921,8 +946,8 @@ async function cmdShow(deps, { postId }) {
     lines.push(
       "投稿の文書: あり",
       `  作成日時: ${formatTime(post.createdAt)}`,
-      `  公開範囲: ${post.visibility === undefined ? `${ABSENT}（アプリは public と読む）` : shown(post.visibility, isVisibility)}`,
-      `  写真: ${post.images === undefined ? ABSENT : Array.isArray(post.images) ? `${post.images.length} 枚` : MALFORMED}`
+      `  公開範囲: ${visibilityText(post)}`,
+      `  写真: ${photoCountText(post)}`
     );
   }
   if (record === null) lines.push("隠しているか: 隠していない");
@@ -959,6 +984,79 @@ async function cmdShow(deps, { postId }) {
   // 6. 次に流す 1 行
   lines.push("次に流す 1 行:", ...nextCommandLines({ postId, post, record, reportCount: reports.length, latest, problems }));
   return { lines, exitCode };
+}
+
+// MARK: - posts（作業 4.2・design.md「post-admin」の「posts の細部」・要件 5.1〜5.3, 5.6）
+//
+// 同じ人の投稿の一覧（読むだけ）。出すのは、相手の 1 行・投稿ごとの 4 項目・合計の件数だけ。
+// ⚠️ 読み込みの失敗は投げる（main が種類だけを出して 1）。0 件・「無い」と読み替えない（要件 5.6）。
+
+/**
+ * posts: 同じ人の投稿の一覧を見る（読むだけ）。
+ * 相手は、投稿の userId（投稿があるとき）→ 控えの ownerId（投稿が無いとき）→ --uid。
+ * 持ち主の形が合わない・投稿と控えの持ち主が違うときは、一覧を出さずに 1（show と同じ。2026-12-20 利用者の決定）。
+ * @param {Object} deps PostAdminDeps（db だけを使う）
+ * @param {{ postId: string|null, uid: string|null }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function cmdPosts(deps, { postId, uid }) {
+  const { db } = deps;
+  // 1. 相手を決める（失敗は投げる。投稿の読み込みに失敗しても、控えへは進まない）
+  let ownerId;
+  let source;
+  const lines = [];
+  if (postId === null) {
+    ownerId = uid;
+    source = "渡した uid";
+  } else {
+    lines.push(`投稿 ID: ${postId}`);
+    const postSnap = await db.collection("posts").doc(postId).get();
+    const recordSnap = await db.collection("moderationRecords").doc(postId).get();
+    const post = postSnap.exists ? postSnap.data() : null;
+    const record = recordSnap.exists ? recordSnap.data() : null;
+    if (post === null && record === null) {
+      lines.push(
+        "投稿の文書も控えも無いので、相手が分からない（投稿 ID を確かめる）",
+        `  uid が分かっていれば: ${COMMAND_PREFIX} posts --uid <uid>`
+      );
+      return { lines, exitCode: 1 };
+    }
+    // 見るのは持ち主の 2 項目だけ（公開範囲の形では断らない）
+    const inspected = inspectOwner(post, record, { checkVisibility: false });
+    if (inspected.problems.length > 0) {
+      for (const problem of inspected.problems) lines.push(`⚠️ ${problem}`);
+      lines.push("一覧は出さない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる");
+      return { lines, exitCode: 1 };
+    }
+    ownerId = inspected.ownerId;
+    source = post !== null ? "投稿の文書の持ち主" : "控えの持ち主（投稿の文書は無い）";
+  }
+
+  // 2. 一覧を読む（等式だけ。並び順・上限なし＝複合インデックスが要らない・作成日時の無い文書も落ちない）
+  const snap = await db.collection("posts").where("userId", "==", ownerId).get();
+  const rows = snap.docs.map((doc) => {
+    const data = doc.data();
+    return { id: doc.id, data, time: readTime(data.createdAt) };
+  });
+  // 作成日時の無い・読めない投稿が先頭、ほかは新しい順。同じなら投稿 ID の順（毎回同じ並びにするため）
+  rows.sort((a, b) => {
+    if ((a.time === null) !== (b.time === null)) return a.time === null ? -1 : 1;
+    const byTime = a.time === null ? 0 : compareTimes(b.time, a.time);
+    if (byTime !== 0) return byTime;
+    if (a.id === b.id) return 0;
+    return a.id < b.id ? -1 : 1;
+  });
+
+  // 3. 出す（投稿ごとに 4 項目だけ）
+  lines.push(`相手（uid）: ${shown(ownerId, isPrintableId)}（${source}）`);
+  for (const { id, data } of rows) {
+    lines.push(
+      `  - ${shown(id, isPostIdArg)}・作成日時: ${formatTime(data.createdAt)}・` +
+        `公開範囲: ${visibilityText(data)}・写真: ${photoCountText(data)}`
+    );
+  }
+  lines.push(`合計: ${rows.length} 件`);
+  return { lines, exitCode: 0 };
 }
 
 // MARK: - 本体
@@ -1041,5 +1139,6 @@ module.exports = {
   readAccountState,
   recountPosts,
   cmdShow,
+  cmdPosts,
   main,
 };

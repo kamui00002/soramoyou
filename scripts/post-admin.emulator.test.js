@@ -28,6 +28,8 @@
 //       show の後に文書が書き換わっていない
 //   4.1a E8: 本物のスナップショットの作成時刻・更新時刻で、作った後に書かれていない 2 項目は今の結果に数えず期限に数える。
 //       対照: 作った後に 2 項目を書けば数える。通報は firebase-admin で置く
+//   4.2 E8（投稿の分）: posts（post-admin.js の cmdPosts）が、posts を userId の等式だけで読み、持ち主の投稿だけを並べる。
+//       作成日時の無い投稿も落ちずに先頭に並ぶ。控えだけが残る投稿 ID からも引ける。投稿の無い人は 0 件。読むだけ
 //   ※ 1.4 の要確認 3（世代の条件）は外れた（2026-12-18）。利用者の決定で、エミュレーターでは測らない。
 //     世代の条件で断られたときの動きは、偽のゲートウェイを使う単体の試験で見る（tasks.md の 2.4・3.3）
 //
@@ -60,6 +62,10 @@
 // 【結果 2026-12-19・作業 4.1a】4.1a E8 の 2 本を足し、4.1 E8 の 1 本目の期待を作成時刻に変えて、このファイルだけで 103 本が緑。
 //   陽性対照: 道具（postModerationCore.js・post-admin.js）を 1 か所ずつ壊して（毎回控えから戻す）3 回流した（数え方の確かめを
 //   外す・show で更新時刻を渡さない・受け付けた時刻に createdAt を戻す）。狙った 1 本だけが not ok になり、ほかの 102 本は緑だった。
+// 【結果 2026-12-20・作業 4.2】4.2 E8 の 4 本を足して、このファイルだけで 107 本が緑。
+//   陽性対照: 道具（post-admin.js）を 1 か所ずつ壊して（毎回控えから戻す）4 回流した（並び順を足す・持ち主で絞らない・
+//   控えから引かない・投稿に書く）。4.2 E8 の 4 本が、全部どれかで 1 回 not ok になり、ほかの 103 本はどの回も緑だった。
+//   並び順を足した回は、作成日時の無い投稿が一覧から落ちて赤になった。
 //
 
 "use strict";
@@ -973,5 +979,103 @@ describe("4.1 E8 show の通報の問い合わせ（cmdShow）", () => {
     assert.ok(lines.includes(`今の結果: violation（違反・${jstText(snap.get("reviewedAt"))}）`), lines.join("\n"));
     assert.ok(lines.includes("期限: 結果の無い通報は無い"), lines.join("\n"));
     assert.deepEqual(misuse, []);
+  });
+});
+
+// MARK: - 4.2 E8 posts の問い合わせ（道具の cmdPosts で）
+//
+// posts は where userId == の等式だけで読む（並び順・上限なし）。作成日時の無い投稿も落ちずに先頭に並ぶ。
+// 別の人の投稿は入らない。投稿の文書が無く控えだけが残る投稿 ID からも引ける（要件 5.3）。
+// Auth・写真のゲートウェイ・書く口は、呼ばれたら投げる偽物（posts は Firestore を読むだけ）。
+
+const { cmdPosts } = require("./post-admin");
+
+describe("4.2 E8 posts の問い合わせ（cmdPosts）", () => {
+  const OWNER_P = `e8p-owner-${RUN}`;
+  const OTHER_P = `e8p-other-${RUN}`;
+  /** 投稿の無い人 */
+  const NOBODY = `e8p-nobody-${RUN}`;
+  const NEWER = `e8p-newer-${RUN}`;
+  const OLDER = `e8p-older-${RUN}`;
+  /** 作成日時の欄が無い投稿 */
+  const NO_TIME = `e8p-notime-${RUN}`;
+  /** 公開範囲の欄が無い古い投稿 */
+  const NO_VISIBILITY = `e8p-novis-${RUN}`;
+  /** 控えだけが残る投稿 ID（投稿の文書は無い） */
+  const GONE = `e8p-gone-${RUN}`;
+  const OWN_POSTS = [NEWER, OLDER, NO_TIME, NO_VISIBILITY];
+  /** 呼ばれてはいけない口の名前を残す */
+  const misuse = [];
+  const refuse = (name) => async () => {
+    misuse.push(name);
+    throw new Error(`E8: ${name} は posts では呼ばない口`);
+  };
+  const deps = () => ({
+    db,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos: { stat: refuse("stat"), list: refuse("list"), copy: refuse("copy"), remove: refuse("remove") },
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: Date.now,
+    serverTimestamp: refuse("serverTimestamp"),
+  });
+  /** 持ち主の一覧の行（作成日時の無い投稿が先頭、ほかは新しい順） */
+  const ownLines = () => [
+    `  - ${NO_TIME}・作成日時: （無い）・公開範囲: followers・写真: 1 枚`,
+    `  - ${NEWER}・作成日時: 2026-12-19 01:00（日本時間）・公開範囲: private・写真: 2 枚`,
+    `  - ${NO_VISIBILITY}・作成日時: 2026-12-19 00:00（日本時間）・公開範囲: （無い）（アプリは public と読む）・写真: 1 枚`,
+    `  - ${OLDER}・作成日時: 2026-12-18 23:00（日本時間）・公開範囲: public・写真: 1 枚`,
+  ];
+
+  before(async () => {
+    // 下ごしらえは firebase-admin で直に置く（ルールを通らない）
+    const at = (hourUtc) => Timestamp.fromMillis(Date.UTC(2026, 11, 18, hourUtc, 0, 0));
+    const image = (name) => ({ storagePath: `posts/${OWNER_P}/public/${name}.jpg` });
+    const batch = db.batch();
+    batch.set(db.doc(`posts/${NEWER}`), {
+      userId: OWNER_P,
+      visibility: "private",
+      createdAt: at(16),
+      images: [image("a"), image("b")],
+    });
+    batch.set(db.doc(`posts/${OLDER}`), { userId: OWNER_P, visibility: "public", createdAt: at(14), images: [image("c")] });
+    batch.set(db.doc(`posts/${NO_TIME}`), { userId: OWNER_P, visibility: "followers", images: [image("d")] });
+    batch.set(db.doc(`posts/${NO_VISIBILITY}`), { userId: OWNER_P, createdAt: at(15), images: [image("e")] });
+    batch.set(db.doc(`posts/e8p-others-${RUN}`), { userId: OTHER_P, visibility: "public", createdAt: at(17), images: [] });
+    batch.set(db.doc(`moderationRecords/${GONE}`), { postId: GONE, ownerId: OWNER_P, originalVisibility: "public", photos: [] });
+    await batch.commit();
+  });
+
+  test("4.2 E8: 等式だけの問い合わせで、持ち主の投稿 4 件を出す。作成日時の無い投稿も先頭に並び、別の人の投稿は出ない", async () => {
+    const { lines, exitCode } = await cmdPosts(deps(), { postId: NEWER, uid: null });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(lines, [`投稿 ID: ${NEWER}`, `相手（uid）: ${OWNER_P}（投稿の文書の持ち主）`, ...ownLines(), "合計: 4 件"]);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("4.2 E8（要件 5.3）: 投稿の文書が無く控えだけが残る投稿 ID からも、控えの持ち主の一覧を出す", async () => {
+    const { lines, exitCode } = await cmdPosts(deps(), { postId: GONE, uid: null });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(lines, [
+      `投稿 ID: ${GONE}`,
+      `相手（uid）: ${OWNER_P}（控えの持ち主（投稿の文書は無い））`,
+      ...ownLines(),
+      "合計: 4 件",
+    ]);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("4.2 E8: --uid で渡した、投稿の無い人は「合計: 0 件」で 0", async () => {
+    const { lines, exitCode } = await cmdPosts(deps(), { postId: null, uid: NOBODY });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(lines, [`相手（uid）: ${NOBODY}（渡した uid）`, "合計: 0 件"]);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("4.2 E8: posts の後も、投稿の文書は書き換わっていない（読むだけ）", async () => {
+    for (const postId of OWN_POSTS) {
+      const snap = await db.doc(`posts/${postId}`).get();
+      assert.equal(snap.updateTime.isEqual(snap.createTime), true, postId);
+    }
   });
 });

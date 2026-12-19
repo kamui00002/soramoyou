@@ -762,6 +762,27 @@ const U21_SCENES = [
     argv: ["show", POST],
     makeDeps: () => markerShowWorld({ ownerOverride: MARKERS.displayName }),
   },
+  // 作業 4.2 posts。偽の世界は、ファイルの終わりの markerPostsWorld
+  {
+    label: "posts（目印入りの投稿・目印の投稿 ID・目印入りの別の人の投稿）",
+    argv: ["posts", POST],
+    makeDeps: () => markerPostsWorld("list"),
+  },
+  {
+    label: "posts（--uid に目印のメールアドレス）",
+    argv: ["posts", "--uid", MARKERS.email],
+    makeDeps: () => markerPostsWorld("email"),
+  },
+  {
+    label: "posts（投稿の持ち主の欄が目印の文字）",
+    argv: ["posts", POST],
+    makeDeps: () => markerPostsWorld("owner"),
+  },
+  {
+    label: "posts（一覧の問い合わせが目印入りのエラーで失敗）",
+    argv: ["posts", POST],
+    makeDeps: () => markerPostsWorld("queryError"),
+  },
 ];
 
 for (const scene of U21_SCENES) {
@@ -2118,10 +2139,17 @@ function showCommand(rest) {
  * 呼ばれたら misuse に名前を残して投げる（どの試験でも misuse が空であることを見る＝書く口を 1 回も呼ばない）。
  *   - docs: { "posts/<id>": 中身, "moderationRecords/<id>": 中身 }。doc().get() はここから答える
  *   - reports: [{ data, createTime, updateTime }]。collection("reports").where(…).get() は、where の等式で本当に絞って答える
+ *   - posts: [{ id, data }]（作業 4.2 の posts で足した）。collection("posts").where(…).get() も、等式で本当に絞って id 付きで答える
  *   - account: { user } か { error }（getUser の答え）
  *   - hooks: getError(path)・queryError(collection)（undefined なら差し込まない）
  */
-function fakeShowWorld({ docs = {}, reports = [], account = { user: { uid: UID, disabled: false } }, hooks = {} } = {}) {
+function fakeShowWorld({
+  docs = {},
+  reports = [],
+  posts = [],
+  account = { user: { uid: UID, disabled: false } },
+  hooks = {},
+} = {}) {
   const reads = [];
   const misuse = [];
   const refuse =
@@ -2138,11 +2166,12 @@ function fakeShowWorld({ docs = {}, reports = [], account = { user: { uid: UID, 
       reads.push({ op: "query", collection, filters });
       const error = hooks.queryError ? hooks.queryError(collection) : undefined;
       if (error !== undefined) throw error;
-      const source = collection === "reports" ? reports : [];
+      const sources = { reports, posts };
+      const source = Object.hasOwn(sources, collection) ? sources[collection] : [];
       return {
         docs: source
-          .filter((report) => filters.every((f) => f.operator === "==" && report.data[f.field] === f.value))
-          .map((report) => ({ data: () => report.data, createTime: report.createTime, updateTime: report.updateTime })),
+          .filter((item) => filters.every((f) => f.operator === "==" && item.data[f.field] === f.value))
+          .map((item) => ({ id: item.id, data: () => item.data, createTime: item.createTime, updateTime: item.updateTime })),
       };
     },
     orderBy: refuse("orderBy"),
@@ -2724,6 +2753,237 @@ test("U14 show（読み込みの失敗）: 投稿・控え・通報の失敗は�
     assert.deepEqual(out, ["🔌 接続先 Firebase プロジェクト: soramoyou-ios"]);
     assert.deepEqual(world.misuse, []);
   }
+});
+
+// MARK: - 4.2 posts（U20・design.md「post-admin」の「posts の細部」・要件 5.1〜5.3, 5.6）
+//
+// 偽の世界は show と同じ fakeShowWorld（posts の問い合わせも、userId の等式で本当に絞って id 付きで答える）。
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から呼ばれるため）。
+
+/** 一覧の種の投稿 ID（作り物。番号は並びの試しに使う） */
+function postsId(n) {
+  return `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa${String(n).padStart(2, "0")}`;
+}
+
+/** 別の人の uid（この人の投稿は、どの一覧にも出ない） */
+function postsOtherUid() {
+  return "dddddddddddddddddddddddddddd";
+}
+
+/**
+ * 一覧の種（posts の問い合わせが答える物）。並びの試しのため、わざと並びの順と違う順に置く。
+ * 持ち主の投稿 8 件（投稿 ID の形が合わない 1 件を含む）と、別の人の投稿 1 件。
+ */
+function postsSeed() {
+  const own = (data) => ({ userId: UID, visibility: "public", images: [{}], ...data });
+  return [
+    { id: postsId(3), data: own({ createdAt: jstMidnightPlus(0) }) },
+    // 作成日時・公開範囲・写真の欄が無い古い投稿
+    { id: postsId(5), data: { userId: UID } },
+    { id: POST, data: showPost() },
+    { id: postsId(1), data: own({ visibility: "private", createdAt: jstMidnightPlus(60), images: [{}, {}] }) },
+    { id: "aaaa aaaa", data: own({ createdAt: jstMidnightPlus(-120) }) },
+    // 読めない作成日時（コンソールで書いた map の形）
+    { id: postsId(4), data: own({ visibility: "followers", createdAt: { seconds: 1, nanoseconds: 0 } }) },
+    { id: postsId(2), data: own({ createdAt: jstMidnightPlus(0) }) },
+    // postsId(2)・(3) より 1 ナノ秒だけ新しい
+    { id: postsId(6), data: own({ createdAt: new HandmadeTimestamp(MIDNIGHT_JST_SECONDS, 1) }) },
+    { id: postsId(7), data: { userId: postsOtherUid(), visibility: "public", createdAt: jstMidnightPlus(90), images: [{}] } },
+  ];
+}
+
+/** postsSeed の持ち主の一覧の行（作成日時の無い・読めない投稿が先頭、ほかは新しい順、同じなら投稿 ID の順） */
+function postsListLines() {
+  return [
+    `  - ${postsId(4)}・作成日時: （形が合わない）・公開範囲: followers・写真: 1 枚`,
+    `  - ${postsId(5)}・作成日時: （無い）・公開範囲: （無い）（アプリは public と読む）・写真: （無い）`,
+    `  - ${postsId(1)}・作成日時: 2026-12-19 01:00（日本時間）・公開範囲: private・写真: 2 枚`,
+    `  - ${postsId(6)}・作成日時: 2026-12-19 00:00（日本時間）・公開範囲: public・写真: 1 枚`,
+    `  - ${postsId(2)}・作成日時: 2026-12-19 00:00（日本時間）・公開範囲: public・写真: 1 枚`,
+    `  - ${postsId(3)}・作成日時: 2026-12-19 00:00（日本時間）・公開範囲: public・写真: 1 枚`,
+    `  - ${POST}・作成日時: 2026-12-18 23:00（日本時間）・公開範囲: public・写真: 1 枚`,
+    "  - （形が合わない）・作成日時: 2026-12-18 22:00（日本時間）・公開範囲: public・写真: 1 枚",
+  ];
+}
+
+/** 持ち主の一覧の問い合わせ（読んだ記録の形） */
+function postsQueryRead(uid) {
+  return { op: "query", collection: "posts", filters: [{ field: "userId", operator: "==", value: uid }] };
+}
+
+/** 投稿 ID から引くときの、文書 2 つの読み（読んだ記録の形） */
+function postsDocReads() {
+  return [
+    { op: "get", path: `posts/${POST}` },
+    { op: "get", path: `moderationRecords/${POST}` },
+  ];
+}
+
+/**
+ * U21 の posts の場面の世界。
+ *   - list: 目印入りの投稿・目印の投稿 ID・目印入りの別の人の投稿
+ *   - email: --uid に目印のメールアドレスを渡す（その値を持ち主にした投稿が 1 件ある）
+ *   - owner: 投稿の持ち主の欄が目印の文字
+ *   - queryError: 一覧の問い合わせが目印入りのエラーで失敗する
+ */
+function markerPostsWorld(kind) {
+  const docs = { [`posts/${POST}`]: markerPostData(kind === "owner" ? { userId: MARKERS.displayName } : {}) };
+  let posts = [
+    { id: POST, data: markerPostData() },
+    {
+      id: MARKERS.caption,
+      data: markerPostData({
+        createdAt: { seconds: 1, nanoseconds: 0, note: MARKERS.city },
+        visibility: MARKERS.hashtag,
+        images: MARKERS.landmark,
+      }),
+    },
+    { id: postsId(7), data: markerPostData({ userId: postsOtherUid(), caption: MARKERS.bio }) },
+  ];
+  if (kind === "email") posts = [{ id: postsId(1), data: markerPostData({ userId: MARKERS.email }) }];
+  const hooks = kind === "queryError" ? { queryError: (collection) => (collection === "posts" ? markerError() : undefined) } : {};
+  const world = fakeShowWorld({ docs, posts, hooks });
+  return { deps: world.deps, reads: () => world.reads.length };
+}
+
+test("U20 posts（投稿から）: 持ち主の投稿だけを、作成日時の無い・読めない投稿を先頭に新しい順で出して 0。書く口は 0 回", async () => {
+  const world = fakeShowWorld({ docs: { [`posts/${POST}`]: showPost() }, posts: postsSeed() });
+  const { lines, exitCode } = await admin.cmdPosts(world.deps, { postId: POST, uid: null });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    ...postsListLines(),
+    "合計: 8 件",
+  ]);
+  assert.deepEqual(world.reads, [...postsDocReads(), postsQueryRead(UID)]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U20 posts（控えから・要件 5.3）: 投稿の文書が無くても、控えの持ち主で一覧を出して 0（相手が分からない、の対照）", async () => {
+  const world = fakeShowWorld({
+    docs: { [`moderationRecords/${POST}`]: showRecord() },
+    posts: postsSeed().filter((item) => item.id !== POST),
+  });
+  const { lines, exitCode } = await admin.cmdPosts(world.deps, { postId: POST, uid: null });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（控えの持ち主（投稿の文書は無い））`,
+    ...postsListLines().filter((line) => !line.includes(POST)),
+    "合計: 7 件",
+  ]);
+  assert.deepEqual(world.reads, [...postsDocReads(), postsQueryRead(UID)]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U20 posts（断る側・相手が分からない）: 投稿も控えも無ければ、一覧を問い合わせずに --uid の形を案内して 1", async () => {
+  const world = fakeShowWorld({ posts: postsSeed() });
+  const { lines, exitCode } = await admin.cmdPosts(world.deps, { postId: POST, uid: null });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    "投稿の文書も控えも無いので、相手が分からない（投稿 ID を確かめる）",
+    `  uid が分かっていれば: ${showCommand("posts --uid <uid>")}`,
+  ]);
+  assert.deepEqual(world.reads, postsDocReads());
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U20 posts（--uid）: 文書を読まずに、渡した uid の一覧を出して 0。別の人の uid なら、その人の投稿だけ", async () => {
+  const world = fakeShowWorld({ posts: postsSeed() });
+  const own = await admin.cmdPosts(world.deps, { postId: null, uid: UID });
+  assert.equal(own.exitCode, 0);
+  assert.deepEqual(own.lines, [`相手（uid）: ${UID}（渡した uid）`, ...postsListLines(), "合計: 8 件"]);
+  const other = await admin.cmdPosts(world.deps, { postId: null, uid: postsOtherUid() });
+  assert.equal(other.exitCode, 0);
+  assert.deepEqual(other.lines, [
+    `相手（uid）: ${postsOtherUid()}（渡した uid）`,
+    `  - ${postsId(7)}・作成日時: 2026-12-19 01:30（日本時間）・公開範囲: public・写真: 1 枚`,
+    "合計: 1 件",
+  ]);
+  assert.deepEqual(world.reads, [postsQueryRead(UID), postsQueryRead(postsOtherUid())]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U20 posts（--uid の形）: isPrintableId の形でない uid は、問い合わせはするが値を出さない", async () => {
+  const world = fakeShowWorld({ posts: postsSeed() });
+  const { lines, exitCode } = await admin.cmdPosts(world.deps, { postId: null, uid: "名前の形" });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, ["相手（uid）: （形が合わない）（渡した uid）", "合計: 0 件"]);
+  assert.deepEqual(world.reads, [postsQueryRead("名前の形")]);
+});
+
+test("U20 posts（0 件と失敗を分ける・要件 5.6）: 投稿が無ければ「合計: 0 件」で 0。問い合わせの失敗は同じ失敗を投げ、main は種類だけで 1", async (t) => {
+  const empty = fakeShowWorld({ posts: postsSeed() });
+  const none = await admin.cmdPosts(empty.deps, { postId: null, uid: "eeeeeeeeeeeeeeeeeeeeeeeeeeee" });
+  assert.equal(none.exitCode, 0);
+  assert.deepEqual(none.lines, ["相手（uid）: eeeeeeeeeeeeeeeeeeeeeeeeeeee（渡した uid）", "合計: 0 件"]);
+
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  const failing = () =>
+    fakeShowWorld({
+      docs: { [`posts/${POST}`]: showPost() },
+      posts: postsSeed(),
+      hooks: { queryError: (collection) => (collection === "posts" ? failure : undefined) },
+    });
+  await assert.rejects(admin.cmdPosts(failing().deps, { postId: POST, uid: null }), (err) => err === failure);
+  const viaMain = await runMain(t, ["posts", POST], { env: {}, loadDeps: () => failing().deps });
+  assert.equal(viaMain.exitCode, 1);
+  assert.deepEqual(viaMain.err, ["❌ 失敗しました: 14"]);
+  assert.deepEqual(viaMain.out, ["🔌 接続先 Firebase プロジェクト: soramoyou-ios"]);
+});
+
+test("U20 posts（読み込みの失敗）: 投稿の文書の失敗では控えへ進まず、控えの失敗では一覧へ進まず、同じ失敗を投げる", async () => {
+  for (const failedPath of [`posts/${POST}`, `moderationRecords/${POST}`]) {
+    const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+    const world = fakeShowWorld({
+      docs: { [`posts/${POST}`]: showPost(), [`moderationRecords/${POST}`]: showRecord() },
+      posts: postsSeed(),
+      hooks: { getError: (path) => (path === failedPath ? failure : undefined) },
+    });
+    await assert.rejects(admin.cmdPosts(world.deps, { postId: POST, uid: null }), (err) => err === failure, failedPath);
+    const stopAt = postsDocReads().findIndex((read) => read.path === failedPath);
+    assert.deepEqual(world.reads, postsDocReads().slice(0, stopAt + 1), failedPath);
+  }
+});
+
+test("U20 posts（断る側・持ち主の形）: 投稿の持ち主の形が合わない・控えの持ち主の形が合わない・2 つが違う、のどれも一覧を問い合わせずに 6 章を案内して 1", async () => {
+  const cases = [
+    ["投稿の持ち主の形", showPost({ userId: "名前の形" }), null, "⚠️ 投稿の持ち主（userId）の形が合わない"],
+    ["控えの持ち主の形", showPost(), showRecord({ ownerId: "名前の形" }), "⚠️ 控えの持ち主（ownerId）の形が合わない"],
+    ["持ち主が違う", showPost(), showRecord({ ownerId: postsOtherUid() }), "⚠️ 投稿の持ち主と、控えの持ち主が違う（値は出さない）"],
+  ];
+  for (const [label, post, record, problem] of cases) {
+    const docs = { [`posts/${POST}`]: post };
+    if (record !== null) docs[`moderationRecords/${POST}`] = record;
+    const world = fakeShowWorld({ docs, posts: postsSeed() });
+    const { lines, exitCode } = await admin.cmdPosts(world.deps, { postId: POST, uid: null });
+    assert.equal(exitCode, 1, label);
+    assert.deepEqual(
+      lines,
+      [`投稿 ID: ${POST}`, problem, "一覧は出さない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる"],
+      label
+    );
+    assert.deepEqual(world.reads, postsDocReads(), label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U20 posts（対照・持ち主の形）: 控えの持ち主が同じなら一覧を出す。投稿の公開範囲の形が合わないだけでは断らない", async () => {
+  const world = fakeShowWorld({
+    docs: { [`posts/${POST}`]: showPost({ visibility: "secret" }), [`moderationRecords/${POST}`]: showRecord() },
+    posts: postsSeed(),
+  });
+  const { lines, exitCode } = await admin.cmdPosts(world.deps, { postId: POST, uid: null });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `相手（uid）: ${UID}（投稿の文書の持ち主）`,
+    ...postsListLines(),
+    "合計: 8 件",
+  ]);
+  assert.deepEqual(world.reads, [...postsDocReads(), postsQueryRead(UID)]);
 });
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）
