@@ -819,6 +819,27 @@ const U21_SCENES = [
     argv: ["unstop", POST],
     makeDeps: () => markerStopWorld("unstopReadError"),
   },
+  // 作業 5.3 hide。偽の世界は、ファイルの終わりの markerHideWorld
+  {
+    label: "hide（目印入りの投稿・目印のファイル名と鍵と属性の写真・別のバケットの URL）",
+    argv: ["hide", POST],
+    makeDeps: () => markerHideWorld("hide"),
+  },
+  {
+    label: "hide（写す・読み直す・状態を書く・数え直すが目印入りのエラーで失敗）",
+    argv: ["hide", POST],
+    makeDeps: () => markerHideWorld("hideErrors"),
+  },
+  {
+    label: "hide（投稿の持ち主の欄が目印の文字）",
+    argv: ["hide", POST],
+    makeDeps: () => markerHideWorld("hideOwner"),
+  },
+  {
+    label: "hide（隠すトランザクションが目印入りのエラーで失敗）",
+    argv: ["hide", POST],
+    makeDeps: () => markerHideWorld("hideTxError"),
+  },
 ];
 
 for (const scene of U21_SCENES) {
@@ -3984,6 +4005,729 @@ test("U15 hideInTransaction（要件 8.5）: 控えにも答えにも、写真�
   assert.deepEqual(result.skipped, ["images[0].thumbnail"]);
   assert.deepEqual(findMarkers([JSON.stringify(record), JSON.stringify(result)]), []);
 });
+
+// MARK: - U15 の後半 hide（作業 5.3・design.md「post-admin」の「hide の仕上げの細部」）
+//
+// 偽の世界は、隠すトランザクション（fakeHideWorld）と写真（fakePhotoWorld）をそのまま組み合わせ、数え直しの口
+// （posts の where … count() と、users・publicProfiles の update）を足す。どの偽物の既定も変えない。
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から呼ばれるため）。
+
+/**
+ * hide の偽の世界。
+ *   - docs: fakeHideWorld と同じ表（posts・moderationRecords に加えて、users・publicProfiles も置ける）
+ *   - photos: fakePhotoWorld に最初に置く写真。photoHooks は fakePhotoWorld の hooks
+ *   - hooks: fakeHideWorld の hooks（どのトランザクションにも効く）に加えて、txError(n)（n 回目のトランザクションを
+ *     始めずに投げる）・countError(filters)・updateError(path)（数え直しの口）
+ *   - 数え直しは、隠すトランザクションと同じ表を読んで書く（隠した後の公開範囲で数えるため）。数えるのは posts/ の文書だけ。
+ *     トランザクションの外の update は users・publicProfiles だけに許す（ほかは fakeHideWorld のとおり misuse に残して投げる）
+ *   - log: 口の呼ばれた順（"tx"・"stat <path>"・"copy <元>→<先>"・"remove <path>"・"count"・"update <path>"）
+ * @param {{ docs?: Object, photos?: Object[], hooks?: Object, photoHooks?: Object }} [options]
+ */
+function fakeHideCommandWorld({ docs = {}, photos = [], hooks = {}, photoHooks = {} } = {}) {
+  const hideWorld = fakeHideWorld({ docs, hooks });
+  const photoWorld = fakePhotoWorld(photos, photoHooks);
+  const { store, misuse } = hideWorld;
+  const log = [];
+  let txCount = 0;
+  const refuse =
+    (name) =>
+    (..._args) => {
+      misuse.push(name);
+      throw new Error(`偽の世界: ${name} は hide では呼ばない口`);
+    };
+  const countQuery = (filters) => ({
+    where: (field, operator, value) => countQuery([...filters, { field, operator, value }]),
+    count: () => ({
+      async get() {
+        log.push("count");
+        const error = hooks.countError ? hooks.countError(filters) : undefined;
+        if (error !== undefined) throw error;
+        let count = 0;
+        for (const [path, data] of store) {
+          if (!path.startsWith("posts/")) continue;
+          if (filters.every((f) => f.operator === "==" && data[f.field] === f.value)) count += 1;
+        }
+        return { data: () => ({ count }) };
+      },
+    }),
+    get: refuse("問い合わせの get"),
+    orderBy: refuse("orderBy"),
+    limit: refuse("limit"),
+  });
+  const db = {
+    collection(collection) {
+      const base = hideWorld.deps.db.collection(collection);
+      return {
+        doc(id) {
+          const ref = base.doc(id);
+          if (collection !== "users" && collection !== "publicProfiles") return ref;
+          return {
+            ...ref,
+            async update(data) {
+              log.push(`update ${ref.path}`);
+              const error = hooks.updateError ? hooks.updateError(ref.path) : undefined;
+              if (error !== undefined) throw error;
+              if (!store.has(ref.path)) throw Object.assign(new Error("偽の世界: 文書が無い"), { code: 5 });
+              store.set(ref.path, { ...store.get(ref.path), ...data });
+            },
+          };
+        },
+        where: collection === "posts" ? (field, operator, value) => countQuery([{ field, operator, value }]) : refuse("where"),
+        get: refuse("問い合わせの get"),
+        add: refuse("add"),
+      };
+    },
+    doc: refuse("db.doc"),
+    batch: refuse("batch"),
+    getAll: refuse("getAll"),
+    async runTransaction(fn) {
+      txCount += 1;
+      log.push("tx");
+      const error = hooks.txError ? hooks.txError(txCount) : undefined;
+      if (error !== undefined) throw error;
+      return hideWorld.deps.db.runTransaction(fn);
+    },
+  };
+  const gateway = {
+    async stat(path) {
+      log.push(`stat ${path}`);
+      return photoWorld.photos.stat(path);
+    },
+    async list() {
+      misuse.push("photos.list");
+      throw new Error("偽の世界: hide は list を呼ばない");
+    },
+    async copy(src, destPath, custom) {
+      log.push(`copy ${src.path}→${destPath}`);
+      return photoWorld.photos.copy(src, destPath, custom);
+    },
+    async remove(path, generation) {
+      log.push(`remove ${path}`);
+      return photoWorld.photos.remove(path, generation);
+    },
+  };
+  return {
+    deps: { ...hideWorld.deps, db, photos: gateway },
+    store,
+    misuse,
+    log,
+    hideCalls: hideWorld.calls,
+    photoWorld,
+    serverCalls: hideWorld.serverCalls,
+  };
+}
+
+/** 元の場所の名前から、運営だけの場所の名前を作る（試験の期待。uid の段を抜いて moderation/{uid}/{postId}/ の下へ） */
+function hideHeldPath(path) {
+  return `moderation/${UID}/${POST}/${path.replace(`/${UID}/`, "/")}`;
+}
+
+/** 同じ持ち主の、もう 1 件の公開の投稿（数え直しの数を、隠す投稿だけで決まらないようにする） */
+function hideOtherPostId() {
+  return "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+}
+
+/**
+ * hide の既定の種。隠す投稿（今の形の写真 3 枚・公開）・同じ持ち主の公開の投稿 1 件・users と publicProfiles の記録
+ * （最初の postsCount は、数え直しの答えと違う 40・41）。写真は 3 枚とも元の場所にある。
+ * @param {{ post?: Object, record?: Object, records?: boolean }} [options]
+ */
+function hideCommandSeed({ post = hidePostData(), record, records = true } = {}) {
+  const docs = {
+    [HIDE_POST_PATH]: post,
+    [`posts/${hideOtherPostId()}`]: { userId: UID, visibility: "public" },
+  };
+  if (record !== undefined) docs[HIDE_RECORD_PATH] = record;
+  if (records) {
+    docs[`users/${UID}`] = { postsCount: 40, bio: "種の自己紹介" };
+    docs[`publicProfiles/${UID}`] = { postsCount: 41, displayName: "種の表示名" };
+  }
+  return { docs, photos: HIDE_PLANNED.map(({ path }) => appPhoto(path)) };
+}
+
+/** 写真 1 枚を「元あり・先なし」から移すときの口の順（読む → 写す → 読み戻す → 元を消す → 読み直す） */
+function hideHoldOps(path) {
+  const held = hideHeldPath(path);
+  return [`stat ${path}`, `stat ${held}`, `copy ${path}→${held}`, `stat ${held}`, `remove ${path}`, `stat ${path}`];
+}
+
+/** 読み直しの口の順（元 → 先） */
+function hideRecheckOps(path) {
+  return [`stat ${path}`, `stat ${hideHeldPath(path)}`];
+}
+
+/** 数え直しの口の順 */
+function hideRecountOps() {
+  return ["count", "count", `update users/${UID}`, `update publicProfiles/${UID}`];
+}
+
+/**
+ * hide の次に流す 1 行。流し直せば進みうる「まだ」があれば（pending）、続きからの 1 行が先頭に付く。
+ * コンソールで見る「まだ」だけなら（consoleOnly）、その案内が先頭に付く
+ */
+function hideNextLines({ pending = false, consoleOnly = false } = {}) {
+  return [
+    "次に流す 1 行:",
+    ...(pending ? [`  続きから（同じ 1 行をもう一度）: ${showCommand(`hide ${POST}`)}`] : []),
+    ...(consoleOnly ? ["  上の「まだ」はコンソールで見る（同じ 1 行を流し直しても進まない）"] : []),
+    `  ほかの投稿を見る: ${showCommand(`posts ${POST}`)}`,
+    `  今の状態を見る: ${showCommand(`show ${POST}`)}`,
+  ];
+}
+
+/** 読み直しの行 */
+function hideRecheckLine(held, remaining, neither, unreadable = 0) {
+  const tail = unreadable > 0 ? `・読み直せなかった ${unreadable} 枚` : "";
+  return (
+    `読み直した結果（元の場所と運営だけの場所を、もう一度読んだ）: 運営だけの場所にある ${held} 枚・` +
+    `元の場所に残っている ${remaining} 枚・どちらにも無い ${neither} 枚${tail}`
+  );
+}
+
+/** 控えの写真の一覧（置き場所と state の組） */
+function hideRecordPhotos(states) {
+  return HIDE_PLANNED.map(({ path }, i) => ({ path, state: states[i] }));
+}
+
+/** 「まだのこと」の行だけを取り出す（「まだのこと:」の次から、読み直しの行の前まで） */
+function hidePendingOf(lines) {
+  const start = lines.findIndex((line) => line.startsWith("まだのこと"));
+  const end = lines.findIndex((line) => line.startsWith("読み直した結果"));
+  return lines.slice(start + 1, end);
+}
+
+const [HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL] = HIDE_PLANNED.map(({ path }) => path);
+
+test("U15 hide（控えなし・公開・写真 3 枚）: 隠す → 1 枚ずつ移す → 状態を書く → 読み直す → 数え直す の順。決まった行を出して 0", async () => {
+  const seed = hideCommandSeed();
+  const world = fakeHideCommandWorld(seed);
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `持ち主（uid）: ${UID}（投稿の文書の持ち主）`,
+    "済んだこと:",
+    "  - 公開範囲: private にした",
+    "  - 控え: 作った",
+    "  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 3 枚・もともと無かった 0 枚",
+    "  - 控えの写真ごとの状態: 3 枚分を書いた",
+    "  - 投稿数: users は数え直した・publicProfiles は数え直した",
+    "まだのこと: 無い",
+    hideRecheckLine(3, 0, 0),
+    ...hideNextLines(),
+  ]);
+  // 順番: 隠すトランザクション → 写真（1 枚ずつ、並んだ順）→ 状態を書くトランザクション → 読み直し → 数え直し
+  assert.deepEqual(world.log, [
+    "tx",
+    ...HIDE_PLANNED.flatMap(({ path }) => hideHoldOps(path)),
+    "tx",
+    ...HIDE_PLANNED.flatMap(({ path }) => hideRecheckOps(path)),
+    ...hideRecountOps(),
+  ]);
+  // 控え: 写真ごとに moved（ほかの項目は、隠すトランザクションが書いたまま）。状態を書くトランザクションは photos だけを update
+  const record = world.store.get(HIDE_RECORD_PATH);
+  assert.deepEqual(record.photos, hideRecordPhotos(["moved", "moved", "moved"]));
+  assert.equal(record.originalVisibility, "public");
+  assert.deepEqual(world.hideCalls.slice(4), [
+    { op: "get", path: HIDE_RECORD_PATH },
+    { op: "update", path: HIDE_RECORD_PATH, data: { photos: hideRecordPhotos(["moved", "moved", "moved"]) } },
+  ]);
+  // 投稿は visibility だけ・写真は運営だけの場所へ・投稿数は全部 2・公開だけ 1（隠した投稿は公開に数えない）
+  assert.deepEqual(world.store.get(HIDE_POST_PATH), { ...seed.docs[HIDE_POST_PATH], visibility: "private" });
+  for (const { path } of HIDE_PLANNED) {
+    assert.equal(world.photoWorld.store.has(path), false, path);
+    assert.equal(world.photoWorld.store.has(hideHeldPath(path)), true, path);
+  }
+  assert.deepEqual(world.store.get(`users/${UID}`), { postsCount: 2, bio: "種の自己紹介" });
+  assert.deepEqual(world.store.get(`publicProfiles/${UID}`), { postsCount: 1, displayName: "種の表示名" });
+  // アカウント（getUser・updateUser）と今の時刻（nowMs）には触れない
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（同じ 1 行をもう一度・要件 2.8）: 2 回目は写さず消さず、控えにも投稿にも書かない。数え直しは同じ値。0", async () => {
+  const world = fakeHideCommandWorld(hideCommandSeed());
+  await admin.cmdHide(world.deps, { postId: POST });
+  const record = world.store.get(HIDE_RECORD_PATH);
+  const post = world.store.get(HIDE_POST_PATH);
+  const logBefore = world.log.length;
+  const callsBefore = world.hideCalls.length;
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines.slice(2, 9), [
+    "済んだこと:",
+    "  - 公開範囲: もう private だった（書いていない）",
+    "  - 控え: もうあった（最初の控えは書き換えていない）",
+    "  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 3 枚・もともと無かった 0 枚",
+    "  - 控えの写真ごとの状態: 書くものは無かった",
+    "  - 投稿数: users は数え直した・publicProfiles は数え直した",
+    "まだのこと: 無い",
+  ]);
+  // 写真は読むだけ（写す・消す 0 回）。トランザクションは読むだけ（書く口 0 回）
+  const again = world.log.slice(logBefore);
+  assert.deepEqual(
+    again.filter((entry) => entry.startsWith("copy") || entry.startsWith("remove")),
+    []
+  );
+  assert.deepEqual(
+    world.hideCalls.slice(callsBefore).map(({ op }) => op),
+    ["get", "get", "get"]
+  );
+  assert.equal(world.store.get(HIDE_RECORD_PATH), record);
+  assert.equal(world.store.get(HIDE_POST_PATH), post);
+  assert.equal(world.store.get(`publicProfiles/${UID}`).postsCount, 1);
+  assert.equal(world.serverCalls(), 1);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（1 枚が失敗しても残りを続ける・済んだ分だけ書く＝利用者の決定②）: 失敗と中身の違いは「まだ」で 1。もう一度流すと続きから", async () => {
+  const seed = hideCommandSeed();
+  // 元の写真（originals）は、運営だけの場所に中身の違う写真が先にある（conflict）
+  seed.photos.push(heldPhoto(hideHeldPath(HIDE_ORIGINAL), { size: 99 }));
+  let failCopy = true;
+  const failure = Object.assign(new Error("偽の失敗"), { code: 503 });
+  const world = fakeHideCommandWorld({
+    ...seed,
+    photoHooks: {
+      copy: (src) => {
+        if (failCopy && src.path === HIDE_THUMB) throw failure;
+        return undefined;
+      },
+    },
+  });
+  const first = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(first.exitCode, 1);
+  assert.deepEqual(hidePendingOf(first.lines), [
+    `  - ${HIDE_THUMB}: 移す途中で失敗した（503）`,
+    `  - ${HIDE_ORIGINAL}: 元の場所と運営だけの場所の両方にあって、中身が違う（触っていない。コンソールで見る）`,
+  ]);
+  assert.ok(first.lines.includes("  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 1 枚・もともと無かった 0 枚"));
+  assert.ok(first.lines.includes("  - 控えの写真ごとの状態: 1 枚分を書いた"));
+  assert.ok(first.lines.includes(hideRecheckLine(2, 2, 0)));
+  assert.deepEqual(first.lines.slice(-4), hideNextLines({ pending: true }));
+  // 済んだ 1 枚だけ moved。失敗・中身の違う写真は planned のまま。中身の違う写真は、元も先も触らない
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "planned", "planned"]));
+  assert.equal(world.photoWorld.store.has(HIDE_ORIGINAL), true);
+  assert.equal(world.photoWorld.store.get(hideHeldPath(HIDE_ORIGINAL)).size, 99);
+  // 写真が「まだ」でも、数え直しまで流れている
+  assert.deepEqual(world.log.slice(-4), hideRecountOps());
+
+  // もう一度（失敗を外す）: 済んだ 1 枚は写さず、失敗した 1 枚だけを移す。中身の違う写真は「まだ」のまま
+  failCopy = false;
+  const logBefore = world.log.length;
+  const second = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(second.exitCode, 1);
+  assert.deepEqual(
+    world.log.slice(logBefore).filter((entry) => entry.startsWith("copy")),
+    [`copy ${HIDE_THUMB}→${hideHeldPath(HIDE_THUMB)}`]
+  );
+  assert.deepEqual(hidePendingOf(second.lines), [
+    `  - ${HIDE_ORIGINAL}: 元の場所と運営だけの場所の両方にあって、中身が違う（触っていない。コンソールで見る）`,
+  ]);
+  // 残ったのは流し直しても進まない「まだ」だけなので、続きからの 1 行でなく、コンソールの案内を出す
+  assert.deepEqual(second.lines.slice(-4), hideNextLines({ consoleOnly: true }));
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "moved", "planned"]));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（写真の「まだ」の理由）: 置き直された・写した先が違う・消した後も残る、をそれぞれの文で出す。元は消さない", async () => {
+  const scenes = [
+    ["changed", { copy: (src) => (src.path === HIDE_MAIN ? "changed" : undefined) }, "読んだ後に写真が置き直されたか"],
+    [
+      "mismatch",
+      { stat: (path, n) => (path === hideHeldPath(HIDE_MAIN) && n === 2 ? heldPhoto(path, { size: 1 }) : undefined) },
+      "写した先が期待と違った",
+    ],
+    ["remains", { stat: (path, n) => (path === HIDE_MAIN && n === 2 ? appPhoto(path) : undefined) }, "元を消した後も、元の場所に写真がある"],
+  ];
+  for (const [reason, photoHooks, words] of scenes) {
+    const world = fakeHideCommandWorld({ ...hideCommandSeed(), photoHooks });
+    const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+    assert.equal(exitCode, 1, reason);
+    const pending = hidePendingOf(lines);
+    assert.equal(pending.length, 1, reason);
+    assert.ok(pending[0].startsWith(`  - ${HIDE_MAIN}: まだ移せていない（${words}`), reason);
+    assert.equal(world.store.get(HIDE_RECORD_PATH).photos[0].state, "planned", reason);
+    assert.deepEqual(world.misuse, [], reason);
+  }
+});
+
+test("U15 hide（利用者の決定①）: 控えが moved の写真が元にも先にも無ければ、控えは書き換えずに「まだ」で 1。対照: planned なら missing と書いて 0", async () => {
+  // 控えの 1 枚目が moved。その写真は、元にも先にも無い（ほかの 2 枚は元の場所にある）
+  const record = hideRecordData({ originalVisibility: "public", photos: hideRecordPhotos(["moved", "planned", "planned"]) });
+  const seed = hideCommandSeed({ post: hidePostData({ visibility: "private" }), record });
+  seed.photos = seed.photos.filter((photo) => photo.path !== HIDE_MAIN);
+  const world = fakeHideCommandWorld(seed);
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(hidePendingOf(lines), [
+    `  - ${HIDE_MAIN}: 控えでは移したのに、元の場所にも運営だけの場所にも無い（控えは書き換えていない。コンソールで確かめる）`,
+  ]);
+  assert.ok(lines.includes("  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 2 枚・もともと無かった 0 枚"));
+  assert.ok(lines.includes(hideRecheckLine(2, 0, 1)));
+  assert.deepEqual(lines.slice(-4), hideNextLines({ consoleOnly: true }));
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "moved", "moved"]));
+
+  // 対照: 同じ写真が planned なら、もともと無かった（missing）と書いて済み
+  const control = fakeHideCommandWorld({
+    ...seed,
+    docs: { ...seed.docs, [HIDE_RECORD_PATH]: { ...record, photos: hideRecordPhotos(["planned", "planned", "planned"]) } },
+  });
+  const result = await admin.cmdHide(control.deps, { postId: POST });
+  assert.equal(result.exitCode, 0);
+  assert.ok(result.lines.includes("  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 2 枚・もともと無かった 1 枚"));
+  assert.ok(result.lines.includes("  - 控えの写真ごとの状態: 3 枚分を書いた"));
+  assert.deepEqual(control.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["missing", "moved", "moved"]));
+  assert.deepEqual([...world.misuse, ...control.misuse], []);
+});
+
+test("U15 hide（state の進め方）: missing の写真が運営だけの場所にあれば moved に進める。moved・missing のままのものは書かない", async () => {
+  const record = hideRecordData({ originalVisibility: "public", photos: hideRecordPhotos(["missing", "missing", "moved"]) });
+  const seed = hideCommandSeed({ post: hidePostData({ visibility: "private" }), record });
+  // 1 枚目は先にある（missing → moved）・2 枚目は元にも先にも無い（missing のまま）・3 枚目は先にある（moved のまま）
+  seed.photos = [heldPhoto(hideHeldPath(HIDE_MAIN)), heldPhoto(hideHeldPath(HIDE_ORIGINAL))];
+  const world = fakeHideCommandWorld(seed);
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("  - 控えの写真ごとの状態: 1 枚分を書いた"));
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "missing", "moved"]));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（形が合わない写真・要件 4.4）: 動かさず消さずに、件数と位置を出して 1。ほかの写真は移す", async () => {
+  const post = hidePostData({
+    images: [
+      { storagePath: HIDE_MAIN, thumbnailStoragePath: HIDE_THUMB },
+      { storagePath: "posts/cccccccccccccccccccccccccccc/public/cccc.jpg" },
+    ],
+  });
+  const seed = hideCommandSeed({ post });
+  seed.photos.push(appPhoto("posts/cccccccccccccccccccccccccccc/public/cccc.jpg"));
+  const world = fakeHideCommandWorld(seed);
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(hidePendingOf(lines), [
+    "  - 形が合わない写真: 1 件（位置: images[1].storagePath。道具では動かさない・消さない。コンソールで見る）",
+  ]);
+  assert.deepEqual(lines.slice(-4), hideNextLines({ consoleOnly: true }));
+  // 形の合わない写真には、読みにも行かない（元のまま）
+  assert.equal(world.log.some((entry) => entry.includes("cccccccccccccccccccccccccccc")), false);
+  assert.equal(world.photoWorld.store.has("posts/cccccccccccccccccccccccccccc/public/cccc.jpg"), true);
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "moved", "moved"]));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（控えの写真の置き場所の形が合わない要素）: 移さず読まず、置き場所は出さずに何枚目かだけを出して 1。ほかの写真は移す", async () => {
+  const strange = "posts/cccccccccccccccccccccccccccc/public/目印でない.jpg";
+  const record = hideRecordData({
+    originalVisibility: "public",
+    photos: [...hideRecordPhotos(["planned", "planned", "planned"]), { path: strange, state: "planned" }],
+  });
+  const seed = hideCommandSeed({ post: hidePostData({ visibility: "private" }), record });
+  const world = fakeHideCommandWorld(seed);
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(hidePendingOf(lines), ["  - 控えの写真の 4 枚目: 置き場所の形が合わない（動かしていない。コンソールで見る）"]);
+  assert.deepEqual(lines.slice(-4), hideNextLines({ consoleOnly: true }));
+  assert.equal(
+    lines.some((line) => line.includes("cccccccccccccccccccccccccccc")),
+    false
+  );
+  assert.equal(
+    world.log.some((entry) => entry.includes("cccccccccccccccccccccccccccc")),
+    false
+  );
+  // 済んだ 3 枚は moved。形の合わない要素はそのまま
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, [
+    ...hideRecordPhotos(["moved", "moved", "moved"]),
+    { path: strange, state: "planned" },
+  ]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（要件 4.6）: 出す枚数は読み直しから作る。読み直しで元の場所に写真があれば「まだ」で 1。済みの枚数にも数えない", async () => {
+  // 1 枚目の元を、3 回目に読んだとき（読み直し）だけ「ある」と答える（写真の手は moved と答えている）
+  const world = fakeHideCommandWorld({
+    ...hideCommandSeed(),
+    photoHooks: { stat: (path, n) => (path === HIDE_MAIN && n === 3 ? appPhoto(path) : undefined) },
+  });
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  assert.ok(lines.includes("  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 2 枚・もともと無かった 0 枚"));
+  assert.ok(lines.includes(hideRecheckLine(3, 1, 0)));
+  assert.deepEqual(hidePendingOf(lines), [
+    `  - ${HIDE_MAIN}: 読み直したら、移した直後と違った（元の場所: ある・運営だけの場所: ある）`,
+  ]);
+  // 読み直しの食い違いは、流し直せば進みうる
+  assert.deepEqual(lines.slice(-4), hideNextLines({ pending: true }));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（要件 5.6）: 読み直せなかった写真は 0 と数えず、読み直せなかった枚数と種類を出して 1", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 403 });
+  const world = fakeHideCommandWorld({
+    ...hideCommandSeed(),
+    photoHooks: {
+      stat: (path, n) => {
+        if (path === hideHeldPath(HIDE_THUMB) && n === 3) throw failure;
+        return undefined;
+      },
+    },
+  });
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  assert.ok(lines.includes(hideRecheckLine(2, 0, 0, 1)));
+  assert.ok(lines.includes("  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 2 枚・もともと無かった 0 枚"));
+  assert.deepEqual(hidePendingOf(lines), [`  - ${HIDE_THUMB}: 読み直せなかった（403）`]);
+  assert.deepEqual(lines.slice(-4), hideNextLines({ pending: true }));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（控えの state）: 書くトランザクションが失敗・隠した後に控えが変わった、のどちらも「まだ」で 1。読み直しと数え直しは続ける", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 10 });
+  const failing = fakeHideCommandWorld({ ...hideCommandSeed(), hooks: { txError: (n) => (n === 2 ? failure : undefined) } });
+  const first = await admin.cmdHide(failing.deps, { postId: POST });
+  assert.equal(first.exitCode, 1);
+  assert.deepEqual(hidePendingOf(first.lines), ["  - 控えの写真ごとの状態: 書けなかった（10）"]);
+  assert.deepEqual(first.lines.slice(-4), hideNextLines({ pending: true }));
+  assert.deepEqual(failing.store.get(HIDE_RECORD_PATH).photos, HIDE_PLANNED);
+  assert.deepEqual(failing.log.slice(-4), hideRecountOps());
+
+  // 写真を移している間に、控えに restoredAt が付いた（ほかの手が戻した）: 控えに書かない
+  let changed = false;
+  const world = fakeHideCommandWorld({
+    ...hideCommandSeed(),
+    photoHooks: {
+      stat: (path, n) => {
+        if (!changed && path === HIDE_ORIGINAL && n === 2) {
+          changed = true;
+          world.store.set(HIDE_RECORD_PATH, { ...world.store.get(HIDE_RECORD_PATH), restoredAt: 1 });
+        }
+        return undefined;
+      },
+    },
+  });
+  const second = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(second.exitCode, 1);
+  assert.deepEqual(hidePendingOf(second.lines), [
+    `  - 控えの写真ごとの状態: 書かなかった（隠した後に控えが変わっていた。${showCommand(`show ${POST}`)} で確かめる）`,
+  ]);
+  assert.deepEqual(second.lines.slice(-4), hideNextLines({ pending: true }));
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, HIDE_PLANNED);
+  assert.deepEqual([...failing.misuse, ...world.misuse], []);
+});
+
+test("U15 hide（数え直し・要件 11.4）: 失敗は「まだ」で 1。記録が無いのは失敗にせず、作らずに 0", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 4 });
+  const failing = fakeHideCommandWorld({ ...hideCommandSeed(), hooks: { countError: () => failure } });
+  const first = await admin.cmdHide(failing.deps, { postId: POST });
+  assert.equal(first.exitCode, 1);
+  assert.deepEqual(hidePendingOf(first.lines), ["  - 投稿数: 数え直せなかった（4）"]);
+  assert.deepEqual(first.lines.slice(-4), hideNextLines({ pending: true }));
+  assert.equal(failing.store.get(`users/${UID}`).postsCount, 40);
+
+  const world = fakeHideCommandWorld(hideCommandSeed({ records: false }));
+  const second = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(second.exitCode, 0);
+  assert.ok(
+    second.lines.includes(
+      "  - 投稿数: users は記録が無いので数えない（作らない）・publicProfiles は記録が無いので数えない（作らない）"
+    )
+  );
+  assert.equal(world.store.has(`users/${UID}`), false);
+  assert.equal(world.store.has(`publicProfiles/${UID}`), false);
+  assert.deepEqual([...failing.misuse, ...world.misuse], []);
+});
+
+test("U15 hide（古い形の写真・欄が無い古い投稿）: 古い形（3 段）も運営だけの場所へ移し、元の公開範囲は absent と控えて 0", async () => {
+  const legacy = [`posts/${UID}/aaab.jpg`, `thumbnails/${UID}/aaab.jpg`];
+  const post = hidePostData({ images: [{ storagePath: legacy[0], thumbnailStoragePath: legacy[1] }] });
+  delete post.visibility;
+  delete post.originalImages;
+  const seed = hideCommandSeed({ post });
+  seed.photos = legacy.map((path) => appPhoto(path));
+  const world = fakeHideCommandWorld(seed);
+  const { exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  for (const path of legacy) {
+    assert.equal(world.photoWorld.store.has(path), false, path);
+    assert.equal(world.photoWorld.store.has(hideHeldPath(path)), true, path);
+  }
+  assert.equal(hideHeldPath(legacy[0]), `moderation/${UID}/${POST}/posts/aaab.jpg`);
+  assert.equal(world.store.get(HIDE_RECORD_PATH).originalVisibility, "absent");
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（restoredAt のある控え＝戻した後・後始末の前）: 書き直して、元の場所に戻っていた写真を移し直す。運営だけの場所に残った写しを確かめて元を消し、0", async () => {
+  const record = hideRecordData({
+    originalVisibility: "public",
+    photos: hideRecordPhotos(["moved", "moved", "moved"]),
+    restoredAt: new HandmadeTimestamp(MIDNIGHT_JST_SECONDS + 120, 0),
+  });
+  const seed = hideCommandSeed({ record });
+  // 戻した後なので、元の場所に写真があり、運営だけの場所にも写しが残っている（後始末の前）
+  seed.photos.push(...HIDE_PLANNED.map(({ path }) => heldPhoto(hideHeldPath(path))));
+  const world = fakeHideCommandWorld(seed);
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 0, lines.join("\n"));
+  assert.deepEqual(lines.slice(2, 10), [
+    "済んだこと:",
+    "  - 公開範囲: private にした",
+    "  - 控え: 戻した後だったので、新しく隠すものとして書き直した",
+    "  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 3 枚・もともと無かった 0 枚",
+    "  - 控えの写真ごとの状態: 3 枚分を書いた",
+    "  - 投稿数: users は数え直した・publicProfiles は数え直した",
+    "まだのこと: 無い",
+    hideRecheckLine(3, 0, 0),
+  ]);
+  // 残っていた写しを確かめて元を消すだけ（写さない）
+  assert.deepEqual(
+    world.log.filter((entry) => entry.startsWith("copy")),
+    []
+  );
+  for (const { path } of HIDE_PLANNED) assert.equal(world.photoWorld.store.has(path), false, path);
+  const rewritten = world.store.get(HIDE_RECORD_PATH);
+  assert.equal(Object.hasOwn(rewritten, "restoredAt"), false);
+  assert.deepEqual(rewritten.photos, hideRecordPhotos(["moved", "moved", "moved"]));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（控えあり・写真が増えた）: 控えに無い写真を足した枚数を出し、足した写真も移して 0", async () => {
+  const record = hideRecordData({ originalVisibility: "public", photos: [{ path: HIDE_MAIN, state: "moved" }] });
+  const seed = hideCommandSeed({ post: hidePostData({ visibility: "private" }), record });
+  seed.photos = [heldPhoto(hideHeldPath(HIDE_MAIN)), appPhoto(HIDE_THUMB), appPhoto(HIDE_ORIGINAL)];
+  const world = fakeHideCommandWorld(seed);
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 0, lines.join("\n"));
+  assert.deepEqual(lines.slice(3, 8), [
+    "  - 公開範囲: もう private だった（書いていない）",
+    "  - 控え: もうあった（最初の控えは書き換えていない）・控えに無い写真を 2 枚足した",
+    "  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 3 枚・もともと無かった 0 枚",
+    "  - 控えの写真ごとの状態: 2 枚分を書いた",
+    "  - 投稿数: users は数え直した・publicProfiles は数え直した",
+  ]);
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "moved", "moved"]));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（写真 0 枚の投稿）: 写真には触れず、状態も書かず（トランザクションも始めない）、数え直して 0", async () => {
+  const post = hidePostData({ images: [] });
+  delete post.originalImages;
+  const world = fakeHideCommandWorld({ ...hideCommandSeed({ post }), photos: [] });
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines.slice(2), [
+    "済んだこと:",
+    "  - 公開範囲: private にした",
+    "  - 控え: 作った",
+    "  - 写真: 控えに写真が無い（移すものは無い）",
+    "  - 控えの写真ごとの状態: 書くものは無かった",
+    "  - 投稿数: users は数え直した・publicProfiles は数え直した",
+    "まだのこと: 無い",
+    hideRecheckLine(0, 0, 0),
+    ...hideNextLines(),
+  ]);
+  assert.deepEqual(world.log, ["tx", ...hideRecountOps()]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（断る側: 投稿が無い・要件 2.5）: 写真にも数え直しにも触れずに 1。控えが残っていれば delete の 1 行。対照は 1 本目の試験", async () => {
+  for (const withRecord of [false, true]) {
+    const docs = withRecord ? { [HIDE_RECORD_PATH]: hideRecordData() } : {};
+    const world = fakeHideCommandWorld({ docs, photos: HIDE_PLANNED.map(({ path }) => appPhoto(path)) });
+    const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+    assert.equal(exitCode, 1);
+    assert.deepEqual(lines, [
+      `投稿 ID: ${POST}`,
+      "投稿の文書が無いので、何も隠さない（隠すのは、投稿の文書がある投稿だけ）",
+      withRecord ? `  消す（控えと運営だけの場所が残っている）: ${showCommand(`delete ${POST}`)}` : "  投稿 ID を確かめる",
+    ]);
+    assert.deepEqual(world.log, ["tx"]);
+    assert.deepEqual(world.photoWorld.calls, []);
+    assert.deepEqual(world.misuse, []);
+  }
+});
+
+test("U15 hide（断る側: 形が合わない）: 写真にも数え直しにも触れずに、問題と 6 章を出して 1", async () => {
+  const world = fakeHideCommandWorld(hideCommandSeed({ post: hidePostData({ userId: "a/b" }) }));
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    "⚠️ 投稿の持ち主（userId）の形が合わない",
+    "隠さない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる",
+  ]);
+  assert.deepEqual(world.log, ["tx"]);
+  assert.deepEqual(world.photoWorld.calls, []);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide（隠すトランザクションの失敗・Error Handling）: main が種類だけを出して 1。写真にも数え直しにも進まない", async (t) => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  const world = fakeHideCommandWorld({ ...hideCommandSeed(), hooks: { getError: () => failure } });
+  const { exitCode, out, err } = await runMain(t, ["hide", POST], { env: {}, loadDeps: () => world.deps });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(err, ["❌ 失敗しました: 14"]);
+  assert.equal(out.length, 1, "接続先の行のほかに、何か出た");
+  assert.deepEqual(world.log, ["tx"]);
+  assert.deepEqual(world.photoWorld.calls, []);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), false);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 hide: コマンドの表の hide は cmdHide（takedown はまだ作っていない）", () => {
+  assert.equal(admin.COMMANDS.hide, admin.cmdHide);
+  assert.equal(admin.COMMANDS.takedown, admin.notBuiltYet);
+});
+
+/**
+ * U21 の hide の場面の世界。投稿・写真の属性・users・publicProfiles に目印を入れる。
+ *   - hide: 目印入りの投稿（目印のファイル名の写真 1 枚・別のバケットの URL の写真）を隠す。写真の鍵と属性も目印入り
+ *   - hideErrors: 写真を写す・状態を書く・数え直す、がどれも目印入りのエラーで失敗する
+ *   - hideOwner: 投稿の持ち主の欄が目印の文字
+ *   - hideTxError: 隠すトランザクションが、目印入りのエラーで失敗する
+ * @param {"hide"|"hideErrors"|"hideOwner"|"hideTxError"} kind
+ */
+function markerHideWorld(kind) {
+  const markedPath = `posts/${UID}/public/目印の空.jpg`;
+  const plainPath = `posts/${UID}/public/aaaa.jpg`;
+  const post = markerPostData({
+    images: [
+      { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
+      { storagePath: plainPath, width: 1, height: 1, order: 1 },
+    ],
+    ...(kind === "hideOwner" ? { userId: MARKERS.displayName } : {}),
+  });
+  const docs = {
+    [`posts/${POST}`]: post,
+    [`users/${UID}`]: markerUserData(),
+    [`publicProfiles/${UID}`]: { displayName: MARKERS.displayName, photoURL: MARKERS.profilePhotoUrl, postsCount: 1 },
+  };
+  const photos = [
+    appPhoto(markedPath, {
+      custom: { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption },
+      headers: { contentType: "image/jpeg", contentDisposition: `inline; filename="${MARKERS.landmark}.jpg"` },
+    }),
+    appPhoto(plainPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token } }),
+  ];
+  const hooks = {};
+  const photoHooks = {};
+  if (kind === "hideErrors") {
+    // 目印のファイル名の写真は写すときに、ふつうの写真は読み直すときに失敗する。状態を書く・数え直すも失敗する
+    photoHooks.copy = (src) => {
+      if (src.path === markedPath) throw markerError();
+      return undefined;
+    };
+    photoHooks.stat = (path, n) => {
+      if (path === plainPath && n === 3) throw markerError();
+      return undefined;
+    };
+    hooks.txError = (n) => (n === 2 ? markerError() : undefined);
+    hooks.countError = () => markerError();
+  }
+  if (kind === "hideTxError") hooks.getError = () => markerError();
+  const world = fakeHideCommandWorld({ docs, photos, hooks, photoHooks });
+  return { deps: world.deps, reads: () => world.hideCalls.length };
+}
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）
 

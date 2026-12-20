@@ -9,8 +9,8 @@
  *   アカウントの状態・投稿数の数え直し（readAccountState・recountPosts。作業 3.4）と、
  *   show（cmdShow。作業 4.1）と、posts（cmdPosts。作業 4.2）と、
  *   stop・unstop（cmdStop・cmdUnstop と、止める・戻す芯の setAccountDisabled。作業 5.1）と、
- *   hide の最初の手（控えを書くのと非公開にするのを 1 つのトランザクションで行う hideInTransaction。作業 5.2。
- *   hide はまだ COMMANDS につないでいない＝5.3 で写真を移す手と一緒につなぐ）。
+ *   hide の最初の手（控えを書くのと非公開にするのを 1 つのトランザクションで行う hideInTransaction。作業 5.2）と、
+ *   hide（cmdHide と、隠した後の残りの手の finishHiding。作業 5.3）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -337,7 +337,7 @@ async function notBuiltYet(_deps, { command }) {
 const COMMANDS = Object.freeze({
   show: cmdShow,
   takedown: notBuiltYet,
-  hide: notBuiltYet,
+  hide: cmdHide,
   stop: cmdStop,
   restore: notBuiltYet,
   unstop: cmdUnstop,
@@ -1383,6 +1383,339 @@ async function hideInTransaction(deps, postId) {
   });
 }
 
+// MARK: - hide の仕上げ（作業 5.3・design.md「post-admin」の「hide の仕上げの細部」・要件 2.2, 2.7, 2.8, 4.1, 4.4〜4.6, 5.5, 11.4）
+//
+// 順番: 隠すトランザクション → 控えの写真を 1 枚ずつ移す → 済んだ写真の state を控えに書く → 元の場所と移した先を読み直す
+//   → 投稿数を数え直す。takedown（作業 5.4）は、隠すトランザクションと写真の間に「止める」を挟んで、同じ部品を使う。
+// ⚠️ 隠すトランザクションが済んだ後は投げない（main は投げられると行を捨てるので、隠したことと「まだ」が出なくなる・要件 2.7）。
+//    写真・控えの state・読み直し・数え直しの失敗は、1 つずつ受けて「まだ」に入れ、残りを続ける。出すのは種類だけ。
+// ⚠️ 控えの state を進めてよいのは planned → moved・missing と、missing → moved だけ。moved は書き換えない
+//    （作業 5.3 の前に利用者が決めた。移したはずの写真が元にも先にも無いときは、控えはそのままで「まだ」）。
+// ⚠️ 出す値は、形を確かめた置き場所・決まった語・数だけ。写真の URL・鍵・キャプションは出さない（要件 8.5）。
+//    置き場所は、運営だけの場所の名前を作れた（＝持ち主の写真の形に合った）物だけを出す。
+
+/** 隠すトランザクションの控えの答えの表示 */
+const HIDE_RECORD_LABELS = Object.freeze({
+  created: "作った",
+  kept: "もうあった（最初の控えは書き換えていない）",
+  rewritten: "戻した後だったので、新しく隠すものとして書き直した",
+});
+
+/** 写真 1 枚の「まだ」の理由の表示（holdPhoto の pending の理由。どれも元は消していないか、消す答えの後に元が残っている） */
+const HOLD_PENDING_LABELS = Object.freeze({
+  changed: "まだ移せていない（読んだ後に写真が置き直されたか、答えが知らない語だった。元は消していない）",
+  mismatch: "まだ移せていない（写した先が期待と違った。元は消していない）",
+  remains: "まだ移せていない（元を消した後も、元の場所に写真がある）",
+});
+
+/** 投稿数の数え直しの答えの表示（recountPosts の答え） */
+const POSTS_COUNT_LABELS = Object.freeze({
+  updated: "数え直した",
+  no_record: "記録が無いので数えない（作らない）",
+});
+
+/**
+ * 控えの写真 1 枚の state を、写真の手の答えで進める（作業 5.3 の前に利用者が決めた）。
+ * 進めてよいのは planned → moved・missing と、missing → moved だけ。変えないときは null。
+ * @param {unknown} current 控えのその写真の state
+ * @param {string} outcome holdPhoto の答えの outcome
+ * @returns {"moved"|"missing"|null}
+ */
+function nextPhotoState(current, outcome) {
+  if (outcome === "moved") return current === "planned" || current === "missing" ? "moved" : null;
+  if (outcome === "missing") return current === "planned" ? "missing" : null;
+  return null;
+}
+
+/**
+ * 控えの写真を、並んだ順に 1 枚ずつ運営だけの場所へ移す（holdPhoto）。1 枚が失敗しても、残りを続ける（要件 2.7）。
+ * 運営だけの場所の名前を作れない要素（控えの置き場所の形が、持ち主の写真の形に合わない）は、holdPhoto を呼ばずに
+ * malformed とする（heldPath は null。置き場所は出さない）。失敗は種類（errorKind）だけを残す。
+ * @param {Object} photos PostPhotoGateway
+ * @param {{ ownerId: string, postId: string, entries: Array<{ path: string, state: string }> }} options
+ * @returns {Promise<Array<{ index: number, path: string, heldPath: string|null, state: string, outcome: string,
+ *   reason?: string, kind?: string }>>}
+ */
+async function holdRecordPhotos(photos, { ownerId, postId, entries }) {
+  const results = [];
+  for (const [index, { path, state }] of entries.entries()) {
+    let heldPath = null;
+    try {
+      heldPath = heldPathOf(path, { ownerId, postId });
+      if (heldPath === null) {
+        results.push({ index, path, heldPath, state, outcome: "malformed" });
+        continue;
+      }
+      results.push({ index, path, heldPath, state, ...(await holdPhoto(photos, { path, heldPath })) });
+    } catch (err) {
+      results.push({ index, path, heldPath, state, outcome: "error", kind: errorKind(err) });
+    }
+  }
+  return results;
+}
+
+/**
+ * 済んだ写真（moved・missing）の state を、控えを読み直すトランザクションの中で書く（済んだ分だけ・作業 5.3 の前に利用者が決めた）。
+ * 外で読んだ一覧で上書きしない（読んでから書くまでに、ほかの手が変えた要素を消さないため）。書くのは photos だけ。
+ *   - 控えが無い・restoredAt がある・持ち主が違う・一覧の形が合わない → 書かずに "changed"（隠した後に控えが変わった）
+ *   - 進める要素が無い → 書かずに "unchanged"
+ *   - 書いた → "written"（count は進めた要素の数）
+ * 済んだ写真が 1 枚も無ければ、トランザクションを始めずに "unchanged"。トランザクションの失敗は投げる（呼ぶ側が受ける）。
+ * @param {Object} db
+ * @param {{ postId: string, ownerId: string, results: Array<{ path: string, outcome: string }> }} options
+ * @returns {Promise<{ outcome: "written"|"unchanged"|"changed", count: number }>}
+ */
+async function writePhotoStates(db, { postId, ownerId, results }) {
+  const outcomes = new Map();
+  for (const { path, outcome } of results) {
+    if (outcome === "moved" || outcome === "missing") outcomes.set(path, outcome);
+  }
+  if (outcomes.size === 0) return { outcome: "unchanged", count: 0 };
+  const recordRef = db.collection("moderationRecords").doc(postId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(recordRef);
+    const record = snap.exists ? snap.data() : null;
+    if (
+      record === null ||
+      record.restoredAt !== undefined ||
+      record.ownerId !== ownerId ||
+      !isRecordPhotoList(record.photos)
+    ) {
+      return { outcome: "changed", count: 0 };
+    }
+    let count = 0;
+    const photos = record.photos.map((entry) => {
+      const next = outcomes.has(entry.path) ? nextPhotoState(entry.state, outcomes.get(entry.path)) : null;
+      if (next === null) return entry;
+      count += 1;
+      return { ...entry, state: next };
+    });
+    if (count === 0) return { outcome: "unchanged", count };
+    tx.update(recordRef, { photos });
+    return { outcome: "written", count };
+  });
+}
+
+/**
+ * 写真 1 枚の行の頭（置き場所）。運営だけの場所の名前を作れなかった要素は、置き場所を出さずに何枚目かだけを出す。
+ * @param {{ index: number, path: string, heldPath: string|null }} result
+ * @returns {string}
+ */
+function photoLabel({ index, path, heldPath }) {
+  return heldPath === null ? `控えの写真の ${index + 1} 枚目` : shownPath(path);
+}
+
+/**
+ * 写真の手の答えのうち、「済んだ」に数えないものの行（済んだものは null）。
+ * @param {{ outcome: string, state: string, reason?: string, kind?: string }} result
+ * @returns {string|null}
+ */
+function photoPendingText(result) {
+  switch (result.outcome) {
+    case "moved":
+      return null;
+    case "missing":
+      // もともと無かった（planned・missing）は済み。控えが moved なら書き換えずに「まだ」（利用者の決定）
+      return result.state === "moved"
+        ? "控えでは移したのに、元の場所にも運営だけの場所にも無い（控えは書き換えていない。コンソールで確かめる）"
+        : null;
+    case "conflict":
+      return "元の場所と運営だけの場所の両方にあって、中身が違う（触っていない。コンソールで見る）";
+    case "pending":
+      return HOLD_PENDING_LABELS[result.reason] ?? "まだ移せていない";
+    case "malformed":
+      return "置き場所の形が合わない（動かしていない。コンソールで見る）";
+    default:
+      return `移す途中で失敗した（${result.kind ?? "不明なエラー"}）`;
+  }
+}
+
+/**
+ * 元の場所と運営だけの場所を読み直す（要件 4.6）。出す枚数はこの読み直しから作る（写真の手の答えからは作らない）。
+ * 運営だけの場所の名前を作れなかった要素は読まない。読めなかった写真は 0 と数えず、unreadable に数える。
+ * 写真の手で済んだ写真（moved、もともと無かった missing）は、読み直しの答えが合わなければ「まだ」の行に入れる。
+ * 読めなかった写真と、読み直しが合わなかった写真の番号は unsettled に入れる（「済んだこと」の枚数から外すため）。
+ * @param {Object} photos PostPhotoGateway
+ * @param {Array<Object>} results holdRecordPhotos の答え
+ * @returns {Promise<{ held: number, remaining: number, neither: number, unreadable: number,
+ *   lines: string[], unsettled: Set<number> }>} lines は「まだ」に入れる行
+ */
+async function recheckPhotos(photos, results) {
+  const summary = { held: 0, remaining: 0, neither: 0, unreadable: 0, lines: [], unsettled: new Set() };
+  for (const result of results) {
+    if (result.heldPath === null) continue;
+    let original;
+    let held;
+    try {
+      original = await photos.stat(result.path);
+      held = await photos.stat(result.heldPath);
+    } catch (err) {
+      summary.unreadable += 1;
+      summary.unsettled.add(result.index);
+      summary.lines.push(`${photoLabel(result)}: 読み直せなかった（${errorKind(err)}）`);
+      continue;
+    }
+    if (held !== null) summary.held += 1;
+    if (original !== null) summary.remaining += 1;
+    if (original === null && held === null) summary.neither += 1;
+    // 済んだ写真だけ、読み直しの答えと突き合わせる（ほかは、写真の手の答えで「まだ」に入っている）
+    if (photoPendingText(result) !== null) continue;
+    const expectHeld = result.outcome === "moved";
+    if (original !== null || (held !== null) !== expectHeld) {
+      summary.unsettled.add(result.index);
+      summary.lines.push(
+        `${photoLabel(result)}: 読み直したら、移した直後と違った（元の場所: ${original !== null ? "ある" : "無い"}・` +
+          `運営だけの場所: ${held !== null ? "ある" : "無い"}）`
+      );
+    }
+  }
+  return summary;
+}
+
+/**
+ * 隠すトランザクションを断ったときの行（隠したときは null）。stop と同じ形の文。
+ * @param {string} postId
+ * @param {Object} hidden hideInTransaction の答え
+ * @returns {string[]|null}
+ */
+function hideRefusalLines(postId, hidden) {
+  if (hidden.outcome === "no_post") {
+    return [
+      "投稿の文書が無いので、何も隠さない（隠すのは、投稿の文書がある投稿だけ）",
+      hidden.hasRecord
+        ? `  消す（控えと運営だけの場所が残っている）: ${COMMAND_PREFIX} delete ${postId}`
+        : "  投稿 ID を確かめる",
+    ];
+  }
+  if (hidden.outcome === "malformed") {
+    return [...hidden.problems.map((problem) => `⚠️ ${problem}`), `隠さない。${CONSOLE_CHAPTER_GUIDE}`];
+  }
+  return null;
+}
+
+/**
+ * 隠すトランザクションの「済んだこと」の行。
+ * @param {Object} hidden hideInTransaction の答え（outcome が hidden）
+ * @returns {string[]}
+ */
+function hiddenDoneLines(hidden) {
+  const added = hidden.record === "kept" && hidden.addedPhotos > 0 ? `・控えに無い写真を ${hidden.addedPhotos} 枚足した` : "";
+  return [
+    `公開範囲: ${hidden.madePrivate ? "private にした" : "もう private だった（書いていない）"}`,
+    `控え: ${HIDE_RECORD_LABELS[hidden.record]}${added}`,
+  ];
+}
+
+/**
+ * 隠した後の残りの手（写真を移す → state を書く → 読み直す → 数え直す）。hide と takedown（作業 5.4）が使う。
+ * どの手の失敗も投げずに「まだ」に入れて、残りを続ける。
+ * retryable は、同じ 1 行を流し直せば進みうる「まだ」があるか。中身が違う・置き場所の形が合わない・形が合わない写真・
+ * moved なのに元にも先にも無い、は流し直しても進まない（コンソールで見る）ので数えない。
+ * 「済んだこと」の写真の枚数は、読み直しの後に作る（読み直しが合わない・読めなかった写真は、済みに数えない）。
+ * @param {Object} deps PostAdminDeps（db・photos を使う）
+ * @param {{ postId: string, hidden: Object }} options hidden は hideInTransaction の答え（outcome が hidden）
+ * @returns {Promise<{ done: string[], pending: string[], retryable: boolean, recheckLine: string }>}
+ */
+async function finishHiding(deps, { postId, hidden }) {
+  const { db, photos } = deps;
+  const { ownerId } = hidden;
+  const pending = [];
+  let retryable = false;
+
+  // 1. 写真を 1 枚ずつ移す（1 枚が失敗しても、残りを続ける）
+  const results = await holdRecordPhotos(photos, { ownerId, postId, entries: hidden.photos });
+  for (const result of results) {
+    const text = photoPendingText(result);
+    if (text === null) continue;
+    pending.push(`${photoLabel(result)}: ${text}`);
+    // 世代が変わった・期待と違った・消した後も残る・失敗は、流し直せば進みうる
+    if (result.outcome === "pending" || result.outcome === "error") retryable = true;
+  }
+  if (hidden.skipped.length > 0) {
+    pending.push(
+      `形が合わない写真: ${hidden.skipped.length} 件（位置: ${hidden.skipped.join("・")}。道具では動かさない・消さない。コンソールで見る）`
+    );
+  }
+
+  // 2. 済んだ写真の state を控えに書く（済んだ分だけ）
+  let stateLine = null;
+  try {
+    const written = await writePhotoStates(db, { postId, ownerId, results });
+    if (written.outcome === "written") stateLine = `控えの写真ごとの状態: ${written.count} 枚分を書いた`;
+    else if (written.outcome === "unchanged") stateLine = "控えの写真ごとの状態: 書くものは無かった";
+    else {
+      pending.push(`控えの写真ごとの状態: 書かなかった（隠した後に控えが変わっていた。${COMMAND_PREFIX} show ${postId} で確かめる）`);
+      retryable = true;
+    }
+  } catch (err) {
+    pending.push(`控えの写真ごとの状態: 書けなかった（${errorKind(err)}）`);
+    retryable = true;
+  }
+
+  // 3. 元の場所と移した先を読み直す（出す枚数は、この読み直しから作る）
+  const recheck = await recheckPhotos(photos, results);
+  pending.push(...recheck.lines);
+  if (recheck.lines.length > 0) retryable = true;
+  const unreadable = recheck.unreadable > 0 ? `・読み直せなかった ${recheck.unreadable} 枚` : "";
+  const recheckLine =
+    `読み直した結果（元の場所と運営だけの場所を、もう一度読んだ）: 運営だけの場所にある ${recheck.held} 枚・` +
+    `元の場所に残っている ${recheck.remaining} 枚・どちらにも無い ${recheck.neither} 枚${unreadable}`;
+  // 「済んだこと」の写真の枚数（写真の手で済み、読み直しでも合った写真だけ）
+  let movedCount = 0;
+  let absentCount = 0;
+  for (const result of results) {
+    if (photoPendingText(result) !== null || recheck.unsettled.has(result.index)) continue;
+    if (result.outcome === "moved") movedCount += 1;
+    else absentCount += 1;
+  }
+  const photoLine =
+    results.length === 0
+      ? "写真: 控えに写真が無い（移すものは無い）"
+      : `写真: 控えの ${results.length} 枚のうち、移した（もう移してあった分を含む） ${movedCount} 枚・もともと無かった ${absentCount} 枚`;
+
+  // 4. 投稿数を数え直す（公開範囲を変えたので、公開だけの数が変わる）
+  let countLine = null;
+  try {
+    const counted = await recountPosts(db, ownerId);
+    countLine = `投稿数: users は${POSTS_COUNT_LABELS[counted.users]}・publicProfiles は${POSTS_COUNT_LABELS[counted.publicProfiles]}`;
+  } catch (err) {
+    pending.push(`投稿数: 数え直せなかった（${errorKind(err)}）`);
+    retryable = true;
+  }
+  const done = [photoLine, stateLine, countLine].filter((line) => line !== null);
+  return { done, pending, retryable, recheckLine };
+}
+
+/**
+ * hide: 投稿を隠す（控えを書いて非公開にし、写真を運営だけの場所へ移し、投稿数を数え直す。アカウントは変えない）。
+ * 隠すトランザクションの失敗は投げる（main が種類だけを出して 1。止める・移すへ進まない）。その後は投げない。
+ * 済んだことと、まだのことを分けて出す（要件 2.7）。「まだ」が 1 つでもあれば 1。
+ * @param {Object} deps PostAdminDeps（db・photos・bucketName・serverTimestamp を使う。auth・nowMs は使わない）
+ * @param {{ postId: string }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function cmdHide(deps, { postId }) {
+  const lines = [`投稿 ID: ${postId}`];
+  // 1. 控えを書くのと、非公開にするのを 1 つのトランザクションで（失敗は投げる。まだ何も済んでいない）
+  const hidden = await hideInTransaction(deps, postId);
+  const refused = hideRefusalLines(postId, hidden);
+  if (refused !== null) return { lines: [...lines, ...refused], exitCode: 1 };
+  lines.push(`持ち主（uid）: ${hidden.ownerId}（投稿の文書の持ち主）`);
+
+  // 2〜5. ここから後は投げない（隠したことを出すため）
+  const rest = await finishHiding(deps, { postId, hidden });
+  const done = [...hiddenDoneLines(hidden), ...rest.done];
+  lines.push("済んだこと:", ...done.map((line) => `  - ${line}`));
+  lines.push(rest.pending.length === 0 ? "まだのこと: 無い" : "まだのこと:", ...rest.pending.map((line) => `  - ${line}`));
+  lines.push(rest.recheckLine);
+  lines.push("次に流す 1 行:");
+  // 流し直せば進みうる「まだ」があるときだけ、続きからの 1 行を出す。コンソールで見るものだけなら、そう出す
+  if (rest.retryable) lines.push(`  続きから（同じ 1 行をもう一度）: ${COMMAND_PREFIX} hide ${postId}`);
+  else if (rest.pending.length > 0) lines.push("  上の「まだ」はコンソールで見る（同じ 1 行を流し直しても進まない）");
+  lines.push(`  ほかの投稿を見る: ${COMMAND_PREFIX} posts ${postId}`, `  今の状態を見る: ${COMMAND_PREFIX} show ${postId}`);
+  return { lines, exitCode: rest.pending.length === 0 ? 0 : 1 };
+}
+
 // MARK: - 本体
 
 /**
@@ -1469,5 +1802,6 @@ module.exports = {
   cmdUnstop,
   ORIGINAL_VISIBILITY_ABSENT,
   hideInTransaction,
+  cmdHide,
   main,
 };

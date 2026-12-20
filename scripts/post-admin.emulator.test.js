@@ -1369,3 +1369,151 @@ describe("5.2a E4 の土台 項目の多い投稿でも隠せる（hideInTransac
     assert.deepEqual(misuse, []);
   });
 });
+
+// MARK: - 5.3 E4 の土台 hide の仕上げ（道具の cmdHide で）
+//
+// 本物の Firestore と Storage で、隠す → 写真を移す → 控えの state を書く → 読み直す → 数え直す、を通す（作業 5.3）。
+// 数え直しは隠した後に流れるので、publicProfiles の postsCount は、隠した投稿を公開に数えない値になる。
+// もう一度流しても、トランザクションの書く口と、写真の写す・消す口を 1 回も呼ばない（呼べば失敗する包みで通る）。
+// ⚠️ 更新時刻では「書かない」を測れない（エミュレーターは、同じ値を書き直しても更新時刻が変わらない）ので、包みで見る。
+
+const { cmdHide } = require("./post-admin");
+
+describe("5.3 E4 の土台 hide の仕上げ（cmdHide）", () => {
+  const OWNER_D = `e4d-owner-${RUN}`;
+  /** 隠す投稿（今の形の写真 2 枚＝本体とサムネイル・公開） */
+  const HIDE_D = `e4d-hide-${RUN}`;
+  /** 同じ持ち主の、もう 1 件の公開の投稿（隠さない） */
+  const OTHER_D = `e4d-other-${RUN}`;
+  const PATHS = [`posts/${OWNER_D}/public/${HIDE_D}.jpg`, `thumbnails/${OWNER_D}/public/${HIDE_D}.jpg`];
+  /** 元の場所 → 運営だけの場所（uid の段を抜いて moderation/{uid}/{postId}/ の下へ） */
+  const heldOf = (path) => `moderation/${OWNER_D}/${HIDE_D}/${path.replace(`/${OWNER_D}/`, "/")}`;
+  /** 差し込む失敗（この試験の中で作った物だけ） */
+  const INJECTED = Object.assign(new Error("5.3: 差し込んだ失敗"), { code: "e4d-injected" });
+  const misuse = [];
+  const refuse = (name) => async () => {
+    misuse.push(name);
+    throw new Error(`5.3: ${name} は hide では呼ばない口`);
+  };
+  const gateway = createPostPhotoGateway({ bucket });
+  const deps = ({ database = db, photos = gateway } = {}) => ({
+    db: database,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos,
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => {
+      misuse.push("nowMs");
+      return 0;
+    },
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+  });
+  /** トランザクションの書く口を呼んだら失敗させる db（読む口と、トランザクションの外の口は本物のまま） */
+  const noTxWriteDb = {
+    collection: (name) => db.collection(name),
+    runTransaction: (fn) =>
+      db.runTransaction((tx) => {
+        const fail = () => {
+          throw INJECTED;
+        };
+        return fn({ get: (ref) => tx.get(ref), create: fail, set: fail, update: fail });
+      }),
+  };
+  /** 写す・消す口を呼んだら失敗させるゲートウェイ（読む口は本物のまま） */
+  const readOnlyGateway = {
+    stat: (path) => gateway.stat(path),
+    list: refuse("list"),
+    copy: async () => {
+      throw INJECTED;
+    },
+    remove: async () => {
+      throw INJECTED;
+    },
+  };
+  /** 種を置いた後の投稿の中身 */
+  let seededPost;
+
+  before(async () => {
+    // 写真は、アプリが置いた写真に見立てる（鍵つき）
+    for (const path of PATHS) {
+      await bucket.file(path).save(JPEG, {
+        resumable: false,
+        contentType: "image/jpeg",
+        metadata: { metadata: { firebaseStorageDownloadTokens: TOKEN } },
+      });
+    }
+    // 文書は firebase-admin で直に置く（ルールを通らない）
+    const batch = db.batch();
+    batch.set(db.doc(`posts/${HIDE_D}`), {
+      userId: OWNER_D,
+      visibility: "public",
+      caption: "5.3 の種",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 18, 14, 0, 0)),
+      images: [{ storagePath: PATHS[0], thumbnailStoragePath: PATHS[1] }],
+    });
+    batch.set(db.doc(`posts/${OTHER_D}`), { userId: OWNER_D, visibility: "public", caption: "5.3 の隠さない種" });
+    batch.set(db.doc(`users/${OWNER_D}`), { postsCount: 40, bio: "5.3 の種" });
+    batch.set(db.doc(`publicProfiles/${OWNER_D}`), { postsCount: 41, displayName: "5.3 の種" });
+    await batch.commit();
+    seededPost = (await db.doc(`posts/${HIDE_D}`).get()).data();
+  });
+
+  test("5.3 E4: 隠して写真 2 枚を運営だけの場所へ移し、控えに moved と書き、投稿数を隠した後の公開範囲で数え直して 0", async () => {
+    const { lines, exitCode } = await cmdHide(deps(), { postId: HIDE_D });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("まだのこと: 無い"));
+    assert.ok(
+      lines.includes(
+        "読み直した結果（元の場所と運営だけの場所を、もう一度読んだ）: 運営だけの場所にある 2 枚・元の場所に残っている 0 枚・どちらにも無い 0 枚"
+      )
+    );
+    // 投稿は visibility だけが変わる
+    assert.deepEqual((await db.doc(`posts/${HIDE_D}`).get()).data(), { ...seededPost, visibility: "private" });
+    // 控えは写真ごとに moved
+    const record = (await db.doc(`moderationRecords/${HIDE_D}`).get()).data();
+    assert.deepEqual(
+      record.photos,
+      PATHS.map((path) => ({ path, state: "moved" }))
+    );
+    // 写真: 元の場所に無く、運営だけの場所にある（生の鍵は付いていない）
+    for (const path of PATHS) {
+      assert.equal((await bucket.file(path).exists())[0], false, path);
+      const [meta] = await bucket.file(heldOf(path)).getMetadata();
+      assert.equal(meta.metadata?.firebaseStorageDownloadTokens, undefined, path);
+      assert.equal(meta.metadata?.heldDownloadTokens, TOKEN, path);
+    }
+    // 投稿数: 全部 2・公開だけ 1（隠した投稿は公開に数えない＝数え直しが隠した後に流れた）
+    assert.deepEqual((await db.doc(`users/${OWNER_D}`).get()).data(), { postsCount: 2, bio: "5.3 の種" });
+    assert.deepEqual((await db.doc(`publicProfiles/${OWNER_D}`).get()).data(), { postsCount: 1, displayName: "5.3 の種" });
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.3 E4（要件 2.8）: もう一度流しても、トランザクションの書く口も、写真の写す・消す口も呼ばずに 0。中身も同じ", async () => {
+    const postBefore = (await db.doc(`posts/${HIDE_D}`).get()).data();
+    const recordBefore = (await db.doc(`moderationRecords/${HIDE_D}`).get()).data();
+    const { lines, exitCode } = await cmdHide(deps({ database: noTxWriteDb, photos: readOnlyGateway }), { postId: HIDE_D });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("  - 控えの写真ごとの状態: 書くものは無かった"));
+    assert.deepEqual((await db.doc(`posts/${HIDE_D}`).get()).data(), postBefore);
+    assert.deepEqual((await db.doc(`moderationRecords/${HIDE_D}`).get()).data(), recordBefore);
+    assert.equal((await db.doc(`publicProfiles/${OWNER_D}`).get()).get("postsCount"), 1);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.3 E4（対照）: 写真が元の場所に戻されていれば、同じ包みでは写せずに「まだ」で 1（包みが写す口を落としていない）", async () => {
+    // 1 枚目を元の場所に置き直す（運営だけの場所にも残っている＝中身は同じ・元の鍵つき）
+    await bucket.file(PATHS[0]).save(JPEG, {
+      resumable: false,
+      contentType: "image/jpeg",
+      metadata: { metadata: { firebaseStorageDownloadTokens: TOKEN } },
+    });
+    const { lines, exitCode } = await cmdHide(deps({ photos: readOnlyGateway }), { postId: HIDE_D });
+    assert.equal(exitCode, 1);
+    assert.ok(lines.some((line) => line.startsWith(`  - ${PATHS[0]}: `)), lines.join("\n"));
+    // 包みを外せば、続きから移して 0
+    const again = await cmdHide(deps(), { postId: HIDE_D });
+    assert.equal(again.exitCode, 0, again.lines.join("\n"));
+    assert.equal((await bucket.file(PATHS[0]).exists())[0], false);
+    assert.deepEqual(misuse, []);
+  });
+});
