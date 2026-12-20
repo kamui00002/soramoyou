@@ -33,6 +33,7 @@
 //   5.2 E4 の土台: 隠すトランザクション（post-admin.js の hideInTransaction）で、控えを作り、投稿は visibility だけが
 //       private になる。欄の無い古い投稿は absent と控える。もう一度流しても書かない。片方の書き込みを失敗させたら、
 //       投稿も控えも変わらない。restoredAt のある控えは、新しく隠すものとして書き直す
+//   5.2a E4 の土台: 小さな項目をたくさん持つ投稿でも、控えを作って非公開にできる（控えの指紋は recordFingerprints）
 //   ※ 1.4 の要確認 3（世代の条件）は外れた（2026-12-18）。利用者の決定で、エミュレーターでは測らない。
 //     世代の条件で断られたときの動きは、偽のゲートウェイを使う単体の試験で見る（tasks.md の 2.4・3.3）
 //
@@ -79,6 +80,9 @@
 //   狙った理由の赤は「控えを外で作る」の 1 本（控えだけが残った）だけだった。
 //   「もう一度」の 1 本は、最初は更新時刻で「書かない」を見ていて、同じ値を書き直す 2 通りで緑のままだった
 //   （エミュレーターは同じ値の書き込みで更新時刻を変えない）。書けば失敗する包みで流す形に直して、2 通りとも赤になった。
+// 【結果 2026-12-20・作業 5.2a】5.2a の 1 本を足して、このファイルだけで 114 本が緑。
+//   陽性対照: 先にこの 1 本だけを足して、直す前の道具（控えの指紋を項目ごとに書く）で流し、この 1 本だけが
+//   赤になることを見た（ほかの 113 本は緑）。recordFingerprints に替えた後に緑になった。
 //
 
 "use strict";
@@ -1102,7 +1106,7 @@ describe("4.2 E8 posts の問い合わせ（cmdPosts）", () => {
 // （文書の口はそのまま本物に渡すので、トランザクションの外で書いた分は残り、赤になる）。
 
 const { hideInTransaction, ORIGINAL_VISIBILITY_ABSENT } = require("./post-admin");
-const { fingerprintFields } = require("./postModerationCore");
+const { recordFingerprints } = require("./postModerationCore");
 
 describe("5.2 E4 の土台 隠すトランザクション（hideInTransaction）", () => {
   const OWNER_H = `e4h-owner-${RUN}`;
@@ -1222,7 +1226,7 @@ describe("5.2 E4 の土台 隠すトランザクション（hideInTransaction）
       postId: CURRENT,
       ownerId: OWNER_H,
       originalVisibility: "public",
-      fieldHashes: fingerprintFields(seeded[CURRENT].data),
+      fieldHashes: recordFingerprints(seeded[CURRENT].data),
       photos: [
         { path: `posts/${OWNER_H}/public/${CURRENT}.jpg`, state: "planned" },
         { path: `thumbnails/${OWNER_H}/public/${CURRENT}.jpg`, state: "planned" },
@@ -1299,13 +1303,69 @@ describe("5.2 E4 の土台 隠すトランザクション（hideInTransaction）
     assert.equal(record.reviewedAt.isEqual(before.reviewedAt), true);
     assert.equal(record.originalVisibility, "followers");
     assert.equal(record.hiddenAt.isEqual(before.hiddenAt), false, "hiddenAt が新しくなっていない");
-    assert.deepEqual(record.fieldHashes, fingerprintFields(seeded[RESTORED].data));
+    assert.deepEqual(record.fieldHashes, recordFingerprints(seeded[RESTORED].data));
     assert.deepEqual(record.photos, [
       { path: `posts/${OWNER_H}/public/${RESTORED}.jpg`, state: "planned" },
       { path: `thumbnails/${OWNER_H}/public/${RESTORED}.jpg`, state: "planned" },
     ]);
     const post = (await db.doc(`posts/${RESTORED}`).get()).data();
     assert.deepEqual(post, { ...seeded[RESTORED].data, visibility: "private" });
+    assert.deepEqual(misuse, []);
+  });
+});
+
+// MARK: - 5.2a E4 の土台 項目の多い投稿でも隠せる（道具の hideInTransaction で）
+//
+// 控えの指紋は、知っている項目は 1 つずつ、ほかの項目はまとめて 1 つにする（控えを小さく保つため・作業 5.2a）。
+// 小さな項目をたくさん持つ投稿でも、控えを作って非公開にできることを、本物のトランザクションで見る。
+
+describe("5.2a E4 の土台 項目の多い投稿でも隠せる（hideInTransaction）", () => {
+  const OWNER_M = `e4m-owner-${RUN}`;
+  const MANY = `e4m-many-${RUN}`;
+  /** 足す小さな項目の数 */
+  const EXTRA_FIELDS = 16000;
+  const misuse = [];
+  const refuse = (name) => async () => {
+    misuse.push(name);
+    throw new Error(`E4: ${name} は隠すトランザクションでは呼ばない口`);
+  };
+  const deps = () => ({
+    db,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos: { stat: refuse("stat"), list: refuse("list"), copy: refuse("copy"), remove: refuse("remove") },
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => {
+      misuse.push("nowMs");
+      return 0;
+    },
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+  });
+  let seededData;
+
+  before(async () => {
+    // 下ごしらえは firebase-admin で直に置く（ルールを通らない）
+    const data = {
+      userId: OWNER_M,
+      visibility: "public",
+      caption: "E4 の項目の多い種",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 18, 14, 0, 0)),
+      images: [{ storagePath: `posts/${OWNER_M}/public/${MANY}.jpg` }],
+    };
+    for (let i = 0; i < EXTRA_FIELDS; i++) data[`x${String(i).padStart(5, "0")}`] = true;
+    await db.doc(`posts/${MANY}`).set(data);
+    seededData = (await db.doc(`posts/${MANY}`).get()).data();
+  });
+
+  test("5.2a E4: 小さな項目を 16,000 個持つ投稿でも、控えを作って非公開にできる。控えの指紋は、知っている項目とまとめた 1 つだけ", async () => {
+    const result = await hideInTransaction(deps(), MANY);
+    assert.equal(result.outcome, "hidden");
+    assert.equal(result.record, "created");
+    const record = (await db.doc(`moderationRecords/${MANY}`).get()).data();
+    assert.ok(Object.keys(record.fieldHashes).length <= 26, "控えの指紋が、項目の数だけ増えた");
+    const post = (await db.doc(`posts/${MANY}`).get()).data();
+    assert.equal(post.visibility, "private");
+    assert.equal(Object.keys(post).length, Object.keys(seededData).length);
     assert.deepEqual(misuse, []);
   });
 });

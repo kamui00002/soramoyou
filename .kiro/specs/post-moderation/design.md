@@ -123,7 +123,7 @@ flowchart TB
     S8 --> S9[読み直して 残りが 0 であることを出す]
 ```
 
-- 「同じ」とは、文書があり・`visibility` が `private` で・`fieldHashes` が全部同じこと。いいねとコメントの数は比べない。
+- 「同じ」とは、文書があり・`visibility` が `private` で・`fieldHashes` が全部同じこと。いいねとコメントの数は比べない。今の文書の指紋も、控えと同じ `recordFingerprints` で作る（作業 5.2a）。
 - 違うときは、違う項目の名前と、今の中身で作った合言葉、`restore <postId> --accept <合言葉>` の 1 行を出す（判断 A）。
 - `--accept` は、今の文書が使っている写真だけを元の場所へ戻す。使われなくなった写真は、後始末で運営だけの場所から消す。その枚数は、合言葉と一緒に先に見せる。控えに無い写真の置き場所の公開範囲が、戻す公開範囲と違えば断る（戻しても、ほかの人に写真が出ないため。コンソールで直す）。公開範囲の段が無い古い形は、この比べから外す。
 - 数え直しに失敗したら控えを消さない。控えが残っていれば、同じ 1 行で後始末をやり直せる。
@@ -191,7 +191,7 @@ U・E は後の「Testing Strategy」の試験。D は文書の読み合わせ�
 | 2.8 | 状態の表・途中で止まったときの続き方 | U4, U15, U16, U17, E4 |
 | 3.1, 3.2, 3.3 | 隠すトランザクション・控え | U15, E1, E4 |
 | 3.4, 3.5 | `restore`・写すときの決まり | U17, E2, E4, P5 |
-| 3.6, 3.7 | `restore`（`fingerprintFields`・`diffFields`・`latestResult`） | U3, U5, U17 |
+| 3.6, 3.7 | `restore`（`fingerprintFields`・`recordFingerprints`・`diffFields`・`latestResult`） | U3, U3a, U5, U17 |
 | 3.8 | `unstop`（投稿と別・`--uid`） | U16 |
 | 4.1, 4.4 | `collectPhotos` | U1, U15, E2 |
 | 4.2 | 写すときの決まり（鍵・元を消す） | U9, E2, P5 |
@@ -242,6 +242,10 @@ function collectPhotos(postData, { ownerId, postId, bucketName }) {}
 function originalPathOf(heldPath) {}
 /** 最上位の項目ごとの指紋（likesCount・commentsCount・visibility は除く） @returns {Record<string, string>} */
 function fingerprintFields(postData) {}
+/** 控えに書く指紋（作業 5.2a）。知っている項目（KNOWN_POST_FIELDS）は fingerprintFields と同じく 1 つずつ、
+ *  ほかの項目はまとめて OTHER_FIELDS_KEY（"(others)"）の 1 つ。ほかの項目が無ければ fingerprintFields と同じ地図
+ *  @returns {Record<string, string>} */
+function recordFingerprints(postData) {}
 /** 違う項目。知っている名前だけを返し、ほかは数だけ @returns {{ names: string[], otherCount: number }} */
 function diffFields(before, after) {}
 /** 状態の表。original・held は、無ければ null
@@ -417,7 +421,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 - 芯は `hideInTransaction(deps, postId)`。`hide`・`takedown`（5.3・5.4）と、`delete` の手順 2 が使う。`hide` を COMMANDS につなぐのは 5.3（写真を移さない `hide` を出さないため）。
 - `runTransaction` の中で、投稿 → 控えの順に `tx.get` で読み、判定もその中で行う（外で読んだ値で書かない）。読むのを全部終えてから書く。
 - 書かずに答えるとき: 投稿が無い（`no_post`。控えの有無を添える）／持ち主か公開範囲の形が合わない・投稿と控えの持ち主が違う・控えの `photos` が一覧の形でない（`malformed`。問題の語だけ）。公開範囲の欄が無いのは問題にしない。控えの `photos` を確かめるのは、その一覧に書き足すため（要素ごとに、`path` が文字列・`state` が 3 つの語のどれか）。
-- 控えが無い → `tx.create` で作る。`postId`・`ownerId`（文書の `userId`）・`originalVisibility`（欄が無ければ `absent`）・`hiddenAt`（サーバーの時刻）・`fieldHashes`・`photos`（`collectPhotos` の置き場所を `planned` で）・`skippedCount`（`collectPhotos` の `skipped` の数）。
+- 控えが無い → `tx.create` で作る。`postId`・`ownerId`（文書の `userId`）・`originalVisibility`（欄が無ければ `absent`）・`hiddenAt`（サーバーの時刻）・`fieldHashes`（`recordFingerprints`・作業 5.2a）・`photos`（`collectPhotos` の置き場所を `planned` で）・`skippedCount`（`collectPhotos` の `skipped` の数）。
 - 控えがあり、`restoredAt` が無い → `originalVisibility`・`hiddenAt`・`fieldHashes` は書かない。控えに無い写真を `planned` で後ろに足し、`skippedCount` を今の数にする。前の要素は形も `state` も変えない。変わるものが無ければ控えに書かない。
 - 控えがあり、`restoredAt` がある → 新しく隠すものとして `tx.set` で書き直す（`restoredAt` は無くなる）。`postId`・`ownerId`・最初の 3 項目・`skippedCount` は今の文書から作り直し、`photos` は前の一覧の置き場所を残して `state` を `planned` に戻し（写真はもう元の場所にあるため。2026-12-20 に利用者が決めた）、無い写真を `planned` で後ろに足す。結果の 2 項目は、あればそのまま引き継ぐ。
 - 投稿は、公開範囲が `private` でなければ `tx.update(ref, { visibility: "private" })` だけを書く（欄が無い古い投稿も同じ）。`private` なら投稿に書かない。
@@ -458,7 +462,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | `ownerId` | string | 同上（文書の `userId`） | いいえ |
 | `originalVisibility` | `public`・`followers`・`private`・`absent`（欄が無かった） | 同上 | いいえ |
 | `hiddenAt` | Timestamp（サーバーの時刻） | 同上 | いいえ |
-| `fieldHashes` | map（項目の名前 → 指紋） | 同上 | いいえ |
+| `fieldHashes` | map（知っている項目の名前 → 指紋。ほかの項目はまとめて `(others)` の 1 つ。`recordFingerprints`・作業 5.2a） | 同上 | いいえ |
 | `photos` | array of `{ path, state }` | 同上（`planned`）。写真を移し終えたときに `moved`・`missing` | 足す・`state` を進めるだけ |
 | `skippedCount` | number | 隠すたび | はい |
 | `restoredAt` | Timestamp（任意） | 公開範囲を戻すトランザクション | いいえ |
@@ -549,6 +553,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | U1 | 写真の集め方。置き場所だけ・URL だけ・両方・空文字・サムネイル・元の写真・古い形（3 段）。段の数・種類・持ち主・公開範囲・バケットが違うものは位置だけ |
 | U2 | 元の場所と運営だけの場所の名前が、往復で同じになる（今の形と古い形） |
 | U3 | 指紋。キーの順が違っても同じ／Timestamp が 1 ナノ秒違えば違う／配列の順が違えば違う／いいね・コメントの数と公開範囲は入らない |
+| U3a | 控えに書く指紋（作業 5.2a）。知らない項目が無ければ U3 と同じ地図／知らない項目はまとめて 1 つ（値・名前・有無が変われば変わる）／知らない項目の数によらず鍵の数が変わらない |
 | U4 | 状態の表の全部の行（移す・戻すの両方） |
 | U5 | 今の結果。後から書いた方が勝つ・同じ時刻で食い違う・壊れた値・まだ無い。通報は作った後に書かれた 2 項目だけを数える（作成と更新の時刻が同じ・どちらかが読めない → 数えない。対照: 更新が 1 ナノ秒後なら数える）。控えは時刻を見ずに数える |
 | U6 | 期限。結果の無いものの中で最も早い・過ぎた・作成時刻が読めない・全部に結果がある。受け付けた時刻は作成時刻だけ（`createdAt` は見ない）。作った後に書かれていない結果は、結果の無い側に数える |
@@ -613,6 +618,8 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | `scripts/post-admin.test.js` U14 の結果のある通報（保全中・期限の「結果あり」） | 通報の偽物に更新時刻なし | 更新時刻を足す。期待の行は同じ | 足さないと「まだ無い」に変わるため |
 | U14 の受け付けた時刻を動かす 2 本（通報ありの並び・期限の「過ぎた」） | `createdAt` で時刻を動かす | 作成時刻で動かす。期待の行は同じ | 受け付けた時刻を作成時刻だけにしたため |
 | U14 の期限の並び（`createdAt` の無い通報）・E8 の 1 本目 | 受け付けた時刻に「（文書の作成時刻）」を添える。E8 の `createdAt` のある通報は `createdAt` の時刻で出る | 添えない（いつも作成時刻なので）。E8 の通報は 2 件とも、本物の文書の作成時刻で出る | 同上 |
+| `scripts/post-admin.test.js` U15「控えなし・公開」と「restoredAt のある控え」の控えの指紋 | `fingerprintFields(post)` で作った期待 | `recordFingerprints(post)` で作った期待。この 2 本の投稿は知っている項目だけなので、期待の値は同じ | 作業 5.2a で控えの指紋の作り方を変えたため（期待も同じ関数で作る。2026-12-20 に利用者が承認した） |
+| `scripts/post-admin.emulator.test.js` 5.2 E4「控えなし・公開」と「restoredAt のある控え」の控えの指紋 | `fingerprintFields(seeded[…].data)` で作った期待 | `recordFingerprints(seeded[…].data)` で作った期待。同じく期待の値は同じ | 同上 |
 
 ## Migration Strategy（反映の順番と戻し方）
 
@@ -701,6 +708,10 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 
 - `visibility` の欄が無い古い投稿を隠すときは、控えの `originalVisibility` を `absent` にする。`restore` は欄を消して、文書を隠す前と同じに戻す（`public` とは書かない）。
 - `restoredAt` のある控えを書き直すときは、前の写真の `state` を `planned` に戻す（置き場所は残す）。
+
+作業 5.2 の後（2026-12-20）に、次の 1 つも決まった（作業 5.2a・「postModerationCore」の `recordFingerprints`）。
+
+- 控えの `fieldHashes` は、知っている項目は 1 つずつ、ほかの項目はまとめて `(others)` の 1 つにする（控えを小さく保つため）。今の `fingerprintFields` とその試験は変えない。
 
 | 判断 | （ア） | （イ） |
 |---|---|---|

@@ -3492,7 +3492,7 @@ test("U16 setAccountDisabled（断る側）: disabled が真偽値でない・ui
 // 書き込みを溜めておき、中身の関数が通ったときだけまとめて当てる（投げたら 1 つも当てない＝全部か 0 か）。
 // 本物の Firestore で片方が失敗したときの答えは、エミュレーターの試験（5.2 E4 の土台）で見る。
 
-const { fingerprintFields: coreFingerprintFields } = require("./postModerationCore");
+const { recordFingerprints: coreRecordFingerprints, OTHER_FIELDS_KEY } = require("./postModerationCore");
 
 /** 偽のサーバーの時刻（serverTimestamp が返す印） */
 const HIDE_SERVER_TIME = Object.freeze({ fake: "serverTimestamp" });
@@ -3667,7 +3667,7 @@ test("U15 hideInTransaction（控えなし・公開）: 控えを作り、投稿
     ownerId: UID,
     originalVisibility: "public",
     hiddenAt: HIDE_SERVER_TIME,
-    fieldHashes: coreFingerprintFields(post),
+    fieldHashes: coreRecordFingerprints(post),
     photos: HIDE_PLANNED,
     skippedCount: 0,
   };
@@ -3833,7 +3833,7 @@ test("U15 hideInTransaction（restoredAt のある控え）: 新しく隠すも�
     ownerId: UID,
     originalVisibility: "public",
     hiddenAt: HIDE_SERVER_TIME,
-    fieldHashes: coreFingerprintFields(post),
+    fieldHashes: coreRecordFingerprints(post),
     photos,
     skippedCount: 0,
     reviewResult: "no_violation",
@@ -3945,6 +3945,20 @@ test("U15 hideInTransaction（失敗・要件 3.2）: 読めない・書く口�
     assert.equal(world.store.has(HIDE_RECORD_PATH), false, label);
     assert.deepEqual(world.misuse, [], label);
   }
+});
+
+test("U15 hideInTransaction（作業 5.2a）: 控えの指紋は recordFingerprints の形。知らない項目が 16,000 個あっても、知っている項目とまとめた 1 つだけ", async () => {
+  const post = hidePostData({ extraNote: "知らない項目" });
+  for (let i = 0; i < 16000; i++) post[`x${String(i).padStart(5, "0")}`] = true;
+  const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: post } });
+  const result = await admin.hideInTransaction(world.deps, POST);
+  assert.equal(result.record, "created");
+  const { fieldHashes } = world.store.get(HIDE_RECORD_PATH);
+  assert.deepEqual(fieldHashes, coreRecordFingerprints(post));
+  assert.ok(Object.hasOwn(fieldHashes, OTHER_FIELDS_KEY));
+  assert.equal(Object.hasOwn(fieldHashes, "extraNote"), false);
+  assert.ok(Object.keys(fieldHashes).length <= 26, "控えの指紋が、項目の数だけ増えた");
+  assert.deepEqual(world.misuse, []);
 });
 
 test("U15 hideInTransaction（要件 8.5）: 控えにも答えにも、写真の URL・鍵・キャプション・表示名・位置が入らない（目印で見る）", async () => {

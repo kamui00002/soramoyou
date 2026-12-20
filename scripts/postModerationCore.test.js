@@ -43,6 +43,8 @@ const {
   heldPathOf,
   originalPathOf,
   fingerprintFields,
+  OTHER_FIELDS_KEY,
+  recordFingerprints,
   diffFields,
   decidePhotoStep,
   heldCustom,
@@ -1367,6 +1369,91 @@ test("U3 指紋と違う項目: キャプションを変えると caption だけ
   assert.deepEqual(diffFields(before, fingerprintFields({ ...samplePost(), caption: "雲" })), { names: ["caption"], otherCount: 0 });
   assert.deepEqual(diffFields(before, fingerprintFields({ ...samplePost(), likesCount: 100 })), { names: [], otherCount: 0 });
   assert.deepEqual(diffFields(before, fingerprintFields(samplePost())), { names: [], otherCount: 0 });
+});
+
+// MARK: - U3a: 控えに書く指紋（作業 5.2a）
+//
+// 知っている項目は fingerprintFields と同じく 1 つずつ、ほかの項目はまとめて OTHER_FIELDS_KEY の 1 つ（控えを小さく保つため）。
+
+/** samplePost から、知らない名前の項目（point・ref・bytes）を外したもの */
+function knownOnlyPost() {
+  const { point: _point, ref: _ref, bytes: _bytes, ...rest } = samplePost();
+  return rest;
+}
+
+test("U3a recordFingerprints: 知らない項目が無い投稿は、fingerprintFields と同じ地図（OTHER_FIELDS_KEY を作らない）", () => {
+  const post = knownOnlyPost();
+  assert.deepEqual(recordFingerprints(post), fingerprintFields(post));
+  assert.equal(Object.hasOwn(recordFingerprints(post), OTHER_FIELDS_KEY), false);
+  assert.equal(OTHER_FIELDS_KEY, "(others)");
+});
+
+test("U3a recordFingerprints: 知らない項目はまとめて OTHER_FIELDS_KEY の 1 つ。知っている項目の指紋は fingerprintFields と同じ値・キーは文字の順", () => {
+  const post = samplePost();
+  const record = recordFingerprints(post);
+  const full = fingerprintFields(post);
+  const known = Object.keys(fingerprintFields(knownOnlyPost()));
+  assert.deepEqual(Object.keys(record), [...known, OTHER_FIELDS_KEY].sort());
+  for (const key of known) assert.equal(record[key], full[key], key);
+  for (const key of ["point", "ref", "bytes", ...UNFINGERPRINTED]) assert.equal(Object.hasOwn(record, key), false, key);
+  assert.match(record[OTHER_FIELDS_KEY], /^[0-9a-f]{64}$/);
+});
+
+test("U3a まとめた指紋は、知らない項目の値・名前・有無が変われば変わる（対照: キーの順・知っている項目・いいねの数だけの違いでは同じ）", () => {
+  const base = recordFingerprints(samplePost())[OTHER_FIELDS_KEY];
+  const othersOf = (post) => recordFingerprints(post)[OTHER_FIELDS_KEY];
+  assert.notEqual(othersOf({ ...samplePost(), bytes: Buffer.from([1, 2, 4]) }), base, "値");
+  const { point, ...renamed } = samplePost();
+  assert.notEqual(othersOf({ ...renamed, point2: point }), base, "名前");
+  assert.notEqual(othersOf({ ...samplePost(), extra: true }), base, "足した");
+  const { bytes: _bytes, ...removed } = samplePost();
+  assert.notEqual(othersOf(removed), base, "外した");
+  // 対照
+  const reversed = Object.fromEntries(Object.entries(samplePost()).reverse());
+  assert.deepEqual(recordFingerprints(reversed), recordFingerprints(samplePost()));
+  assert.equal(othersOf({ ...samplePost(), caption: "雲" }), base);
+  assert.deepEqual(recordFingerprints({ ...samplePost(), likesCount: 100 }), recordFingerprints(samplePost()));
+});
+
+test("U3a 投稿に OTHER_FIELDS_KEY や __proto__ という名前の項目があっても、まとめる側に入る（ぶつからない・値が変われば変わる）", () => {
+  const same = recordFingerprints({ caption: "空", [OTHER_FIELDS_KEY]: "a" });
+  assert.deepEqual(Object.keys(same), [OTHER_FIELDS_KEY, "caption"]);
+  assert.notEqual(recordFingerprints({ caption: "空", [OTHER_FIELDS_KEY]: "b" })[OTHER_FIELDS_KEY], same[OTHER_FIELDS_KEY]);
+  // JSON.parse は __proto__ を自分のキーとして作る
+  const proto = recordFingerprints(JSON.parse('{"caption":"空","__proto__":1}'));
+  assert.deepEqual(Object.keys(proto), [OTHER_FIELDS_KEY, "caption"]);
+  assert.notEqual(recordFingerprints(JSON.parse('{"caption":"空","__proto__":2}'))[OTHER_FIELDS_KEY], proto[OTHER_FIELDS_KEY]);
+});
+
+test("U3a 大きさ: 知らない項目が 16,000 個あっても、鍵は知っている項目と OTHER_FIELDS_KEY だけ（対照: fingerprintFields は項目の数だけ増える）", () => {
+  const post = samplePost();
+  for (let i = 0; i < 16000; i++) post[`x${String(i).padStart(5, "0")}`] = true;
+  const knownCount = Object.keys(fingerprintFields(knownOnlyPost())).length;
+  assert.equal(Object.keys(recordFingerprints(post)).length, knownCount + 1);
+  assert.ok(Object.keys(fingerprintFields(post)).length > 16000);
+});
+
+test("U3a diffFields との組: 知らない項目が変わると、名前は出さず otherCount が 1（対照: キャプションなら caption の名前）", () => {
+  const before = recordFingerprints(samplePost());
+  assert.deepEqual(diffFields(before, recordFingerprints({ ...samplePost(), extra: true, more: 1 })), {
+    names: [],
+    otherCount: 1,
+  });
+  assert.deepEqual(diffFields(before, recordFingerprints({ ...samplePost(), caption: "雲" })), { names: ["caption"], otherCount: 0 });
+  assert.deepEqual(diffFields(before, recordFingerprints(samplePost())), { names: [], otherCount: 0 });
+});
+
+test("U3a recordFingerprints: postData が配列でないオブジェクトでなければ、fingerprintFields と同じ文言の TypeError（対照: {} は {}）", () => {
+  for (const bad of [null, undefined, [], "x", 1]) {
+    let expected;
+    try {
+      fingerprintFields(bad);
+    } catch (err) {
+      expected = err.message;
+    }
+    assert.throws(() => recordFingerprints(bad), (err) => err instanceof TypeError && err.message === expected, String(bad));
+  }
+  assert.deepEqual(recordFingerprints({}), {});
 });
 
 // MARK: - diffFields（作業 2.2）

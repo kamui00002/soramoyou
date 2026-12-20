@@ -710,6 +710,43 @@ function fingerprintFields(postData) {
 }
 
 /**
+ * 控えに書く指紋で、知っている項目のほかの全部をまとめた 1 つの指紋の名前（作業 5.2a）。
+ * KNOWN_POST_FIELDS に無い名前なので、diffFields は名前を返さず数だけを返す。
+ * Firestore が予約する「__」で始まり「__」で終わる形は避けた。
+ */
+const OTHER_FIELDS_KEY = "(others)";
+
+/**
+ * 控え（moderationRecords）に書く指紋（作業 5.2a・design.md「Data Models」の控え）。控えを小さく保つため、
+ * 知っている項目（KNOWN_POST_FIELDS）は fingerprintFields と同じく 1 つずつ、ほかの項目は全部まとめて
+ * OTHER_FIELDS_KEY の 1 つにする（ほかの項目の名前と値を encodeEntries で並べた文字の sha256）。
+ *   - ほかの項目が無ければ OTHER_FIELDS_KEY を作らない（fingerprintFields と同じ地図になる）
+ *   - 投稿に OTHER_FIELDS_KEY と同じ名前の項目があっても、それは「ほかの項目」としてまとめる側に入る（ぶつからない）
+ *   - likesCount・commentsCount・visibility は、どちらにも入れない（fingerprintFields と同じ）
+ * 返すオブジェクトのキーは文字の順。restore（作業 6.1）は、今の文書もこの関数で作って比べる。
+ *
+ * @param {Record<string, unknown>} postData 投稿の文書の中身（posts/{postId} の data()）
+ * @returns {Record<string, string>} 項目の名前（と OTHER_FIELDS_KEY）→ 指紋
+ * @throws {TypeError} postData が配列でないオブジェクトでない（文言は固定。fingerprintFields と同じ）
+ */
+function recordFingerprints(postData) {
+  if (!isRecord(postData)) throw new TypeError(MESSAGES.postData);
+  const entries = [];
+  const others = [];
+  for (const key of Object.keys(postData).sort()) {
+    if (UNFINGERPRINTED_FIELDS.has(key)) continue;
+    if (KNOWN_POST_FIELDS.has(key)) entries.push([key, sha256Hex(encodeValue(postData[key]))]);
+    else others.push([key, postData[key]]);
+  }
+  if (others.length > 0) {
+    // Object.fromEntries は __proto__ のような名前も自分のキーとして入れる（encodeEntries は自分のキーだけを読む）
+    entries.push([OTHER_FIELDS_KEY, sha256Hex(encodeEntries(Object.fromEntries(others)))]);
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+  return Object.fromEntries(entries);
+}
+
+/**
  * 指紋 2 つ（fingerprintFields の答え）を比べて、違う項目を返す（要件 3.6）。
  * 違う項目＝片方にしかないキー、または値が === で違うキー。
  *   - names: 違う項目のうち、知っている名前（KNOWN_POST_FIELDS）だけ。文字の順。
@@ -1174,6 +1211,9 @@ module.exports = {
   heldPathOf,
   originalPathOf,
   fingerprintFields,
+  // 作業 5.2a: 控えに書く指紋（知っている項目は 1 つずつ・ほかはまとめて 1 つ）
+  OTHER_FIELDS_KEY,
+  recordFingerprints,
   diffFields,
   decidePhotoStep,
   heldCustom,

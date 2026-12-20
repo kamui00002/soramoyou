@@ -73,7 +73,7 @@ const { createPostPhotoGateway } = require("./postModerationStorage");
 // show（作業 4.1）は、写真の集め方・運営だけの場所の名前・今の結果・期限も Core から借りる
 // 通報の受け付けた時刻も Core から借りる（期限と同じ判定にするため。作業 4.1a）
 // posts（作業 4.2）は、作成日時の前後の比べ方も Core から借りる
-// 隠すトランザクション（作業 5.2）は、項目ごとの指紋も Core から借りる
+// 隠すトランザクション（作業 5.2）は、控えに書く指紋も Core から借りる（知っている項目は 1 つずつ・ほかはまとめて 1 つ。作業 5.2a）
 const {
   readTime,
   millisOf,
@@ -87,7 +87,7 @@ const {
   deadlineOf,
   receivedTimeOf,
   compareTimes,
-  fingerprintFields,
+  recordFingerprints,
 } = require("./postModerationCore");
 
 // MARK: - 定数
@@ -1348,7 +1348,7 @@ async function hideInTransaction(deps, postId) {
         ownerId,
         originalVisibility: post.visibility === undefined ? ORIGINAL_VISIBILITY_ABSENT : post.visibility,
         hiddenAt: serverTimestamp(),
-        fieldHashes: fingerprintFields(post),
+        fieldHashes: recordFingerprints(post),
         photos,
         skippedCount,
       };
