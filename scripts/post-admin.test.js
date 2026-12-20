@@ -840,6 +840,32 @@ const U21_SCENES = [
     argv: ["hide", POST],
     makeDeps: () => markerHideWorld("hideTxError"),
   },
+  // 作業 5.4 takedown。偽の世界は、ファイルの終わりの markerTakedownWorld
+  {
+    label: "takedown（目印入りの投稿・写真・アカウント・通報。updateUser の答えも目印入り）",
+    argv: ["takedown", POST],
+    makeDeps: () => markerTakedownWorld("takedown"),
+  },
+  {
+    label: "takedown（止める・写す・読み直す・状態を書く・数え直す・通報を読むが目印入りのエラーで失敗）",
+    argv: ["takedown", POST],
+    makeDeps: () => markerTakedownWorld("takedownErrors"),
+  },
+  {
+    label: "takedown（アカウントが目印入りのエラーで読めない）",
+    argv: ["takedown", POST],
+    makeDeps: () => markerTakedownWorld("takedownReadError"),
+  },
+  {
+    label: "takedown（投稿の持ち主の欄が目印の文字）",
+    argv: ["takedown", POST],
+    makeDeps: () => markerTakedownWorld("takedownOwner"),
+  },
+  {
+    label: "takedown（隠すトランザクションが目印入りのエラーで失敗）",
+    argv: ["takedown", POST],
+    makeDeps: () => markerTakedownWorld("takedownTxError"),
+  },
 ];
 
 for (const scene of U21_SCENES) {
@@ -4674,9 +4700,9 @@ test("U15 hide（隠すトランザクションの失敗・Error Handling）: ma
   assert.deepEqual(world.misuse, []);
 });
 
-test("U15 hide: コマンドの表の hide は cmdHide（takedown はまだ作っていない）", () => {
+test("U15 hide: コマンドの表の hide は cmdHide・takedown は cmdTakedown", () => {
   assert.equal(admin.COMMANDS.hide, admin.cmdHide);
-  assert.equal(admin.COMMANDS.takedown, admin.notBuiltYet);
+  assert.equal(admin.COMMANDS.takedown, admin.cmdTakedown);
 });
 
 /**
@@ -4726,6 +4752,528 @@ function markerHideWorld(kind) {
   }
   if (kind === "hideTxError") hooks.getError = () => markerError();
   const world = fakeHideCommandWorld({ docs, photos, hooks, photoHooks });
+  return { deps: world.deps, reads: () => world.hideCalls.length };
+}
+
+// MARK: - U15・U16 takedown（作業 5.4・design.md「post-admin」の「takedown の細部」・要件 2.1, 2.3〜2.8, 5.4, 11.8）
+//
+// 偽の世界は、hide の世界（fakeHideCommandWorld）を包み、Auth（getUser・updateUser）と通報の問い合わせを足したもの。
+// hide の世界の既定は変えない。口の呼ばれた順は、hide の世界と同じ log の 1 本の列で見る。
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から呼ばれるため）。
+
+/**
+ * takedown の偽の世界。
+ *   - docs・photos・hooks・photoHooks: fakeHideCommandWorld と同じ（hooks の名前も同じ意味）
+ *   - account: { user } か { error }（getUser の答え）。updateUser を受けると、user を書き換える
+ *   - reports: showReport の形の配列（reports where … の答え。等式で本当に絞る）
+ *   - authHooks: updateUserError()（updateUser を、書き換えずに投げる値）・reportsError()（通報の問い合わせを投げる値）
+ *   - nowMs は showNowMs を返し、呼ばれた回数を nowCalls() に残す
+ *   - log に足すもの: "getUser <uid>"・"updateUser <uid> <渡した中身の JSON>"・"now"（nowMs）・"reports <項目> <演算子> <値>"
+ * @param {{ docs?: Object, photos?: Object[], hooks?: Object, photoHooks?: Object, account?: Object,
+ *   reports?: Object[], authHooks?: Object }} [options]
+ */
+function fakeTakedownWorld({
+  docs = {},
+  photos = [],
+  hooks = {},
+  photoHooks = {},
+  account = { user: { uid: UID, disabled: false } },
+  reports = [showReport()],
+  authHooks = {},
+} = {}) {
+  const world = fakeHideCommandWorld({ docs, photos, hooks, photoHooks });
+  const { log, misuse } = world;
+  let current = account;
+  let nowCalls = 0;
+  const refuse =
+    (name) =>
+    (..._args) => {
+      misuse.push(name);
+      throw new Error(`偽の世界: ${name} は takedown では呼ばない口`);
+    };
+  const auth = {
+    async getUser(uid) {
+      log.push(`getUser ${uid}`);
+      if (Object.hasOwn(current, "error")) throw current.error;
+      return current.user;
+    },
+    async updateUser(uid, props) {
+      log.push(`updateUser ${uid} ${JSON.stringify(props)}`);
+      const error = authHooks.updateUserError ? authHooks.updateUserError() : undefined;
+      if (error !== undefined) throw error;
+      current = { user: { ...current.user, ...props } };
+      return { ...current.user };
+    },
+  };
+  const baseDb = world.deps.db;
+  const db = {
+    ...baseDb,
+    collection(name) {
+      if (name !== "reports") return baseDb.collection(name);
+      return {
+        where(field, operator, value) {
+          return {
+            async get() {
+              log.push(`reports ${field} ${operator} ${value}`);
+              const error = authHooks.reportsError ? authHooks.reportsError() : undefined;
+              if (error !== undefined) throw error;
+              const hits = reports.filter((report) => operator === "==" && report.data[field] === value);
+              return { docs: hits.map((report, i) => ({ id: `report-${i}`, data: () => report.data })) };
+            },
+            where: refuse("通報の問い合わせの where（2 つ目）"),
+            orderBy: refuse("通報の問い合わせの orderBy"),
+            limit: refuse("通報の問い合わせの limit"),
+          };
+        },
+        doc: refuse("reports の doc"),
+        get: refuse("reports の全件の get"),
+        add: refuse("reports の add"),
+      };
+    },
+  };
+  const deps = {
+    ...world.deps,
+    db,
+    auth,
+    nowMs: () => {
+      nowCalls += 1;
+      log.push("now");
+      return showNowMs();
+    },
+  };
+  return { ...world, deps, nowCalls: () => nowCalls, account: () => current };
+}
+
+/** 止める手の口の順（読む → 止める） */
+function takedownStopOps() {
+  return [`getUser ${UID}`, `updateUser ${UID} {"disabled":true}`];
+}
+
+/** 通報の問い合わせの口 */
+function takedownReportsOp() {
+  return `reports postId == ${POST}`;
+}
+
+/**
+ * takedown の次に流す 1 行。
+ *   - pending: 流し直せば進みうる「まだ」がある（続きからの takedown の 1 行が先頭に付く）
+ *   - consoleOnly: コンソールで見る「まだ」だけ
+ *   - stop: 止める手の答え（changed・unchanged・missing）。null は止められなかった（1 時間後の行の代わりに posts の 1 行）
+ *   - later: 1 時間後の時刻の表示
+ */
+function takedownNextLines({ pending = false, consoleOnly = false, stop = "changed", later } = {}) {
+  return [
+    "次に流す 1 行:",
+    ...(pending ? [`  続きから（同じ 1 行をもう一度）: ${showCommand(`takedown ${POST}`)}`] : []),
+    ...(consoleOnly ? ["  上の「まだ」はコンソールで見る（同じ 1 行を流し直しても進まない）"] : []),
+    ...(stop === null
+      ? [`  ほかの投稿を見る: ${showCommand(`posts ${POST}`)}`]
+      : stopNextLines(UID, { withUnstop: stop !== "missing", ...(later !== undefined ? { later } : {}) })),
+    `  今の状態を見る: ${showCommand(`show ${POST}`)}`,
+  ];
+}
+
+/** 口の記録のうち、書く口（updateUser・写す・消す）だけ */
+function takedownWritesOf(entries) {
+  return entries.filter((entry) => entry.startsWith("updateUser") || entry.startsWith("copy") || entry.startsWith("remove"));
+}
+
+test("U15 takedown（偽物）: 既定の世界は、アカウントを読んで書き換え、通報を等式で絞って答える。ほかの口は misuse に残して投げる", async () => {
+  const world = fakeTakedownWorld({
+    reports: [showReport(), showReport({ postId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" })],
+  });
+  assert.equal((await world.deps.auth.getUser(UID)).disabled, false);
+  await world.deps.auth.updateUser(UID, { disabled: true });
+  assert.equal((await world.deps.auth.getUser(UID)).disabled, true);
+  const snap = await world.deps.db.collection("reports").where("postId", "==", POST).get();
+  assert.equal(snap.docs.length, 1);
+  assert.equal(world.deps.nowMs(), showNowMs());
+  assert.deepEqual(world.misuse, []);
+  assert.throws(() => world.deps.db.collection("reports").doc("x"));
+  assert.deepEqual(world.misuse, ["reports の doc"]);
+});
+
+test("U15 takedown（控えなし・公開・使えるアカウント・要件 2.1, 2.3）: 隠す → 止める → 写真 → 状態 → 読み直し → 数え直し → 通報 の順。決まった行を出して 0", async () => {
+  const seed = hideCommandSeed();
+  const world = fakeTakedownWorld(seed);
+  const { lines, exitCode } = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(lines, [
+    `投稿 ID: ${POST}`,
+    `持ち主（uid）: ${UID}（投稿の文書の持ち主）`,
+    "済んだこと:",
+    "  - 公開範囲: private にした",
+    "  - 控え: 作った",
+    "  - アカウント: 止めた",
+    "  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 3 枚・もともと無かった 0 枚",
+    "  - 控えの写真ごとの状態: 3 枚分を書いた",
+    "  - 投稿数: users は数え直した・publicProfiles は数え直した",
+    "まだのこと: 無い",
+    hideRecheckLine(3, 0, 0),
+    ...takedownNextLines(),
+  ]);
+  // 順番: 隠すトランザクション → 止める → 今の時刻（1 時間後は止めた直後から）→ 写真（1 枚ずつ）
+  //   → 状態を書くトランザクション → 読み直し → 数え直し → 通報（最後）
+  assert.deepEqual(world.log, [
+    "tx",
+    ...takedownStopOps(),
+    "now",
+    ...HIDE_PLANNED.flatMap(({ path }) => hideHoldOps(path)),
+    "tx",
+    ...HIDE_PLANNED.flatMap(({ path }) => hideRecheckOps(path)),
+    ...hideRecountOps(),
+    takedownReportsOp(),
+  ]);
+  // 止めたのは投稿の文書の持ち主・投稿は visibility だけ・控えは moved・今の時刻は止めた後に 1 回だけ
+  assert.equal(world.account().user.disabled, true);
+  assert.deepEqual(world.store.get(HIDE_POST_PATH), { ...seed.docs[HIDE_POST_PATH], visibility: "private" });
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "moved", "moved"]));
+  assert.equal(world.nowCalls(), 1);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 takedown（同じ 1 行をもう一度・要件 2.8）: 2 回目は updateUser・写す・消す・トランザクションの書く口がどれも 0 回で 0。1 時間後は、その回の今から", async () => {
+  const world = fakeTakedownWorld(hideCommandSeed());
+  await admin.cmdTakedown(world.deps, { postId: POST });
+  const record = world.store.get(HIDE_RECORD_PATH);
+  const post = world.store.get(HIDE_POST_PATH);
+  const logBefore = world.log.length;
+  const callsBefore = world.hideCalls.length;
+  // 2 回目は 30 分後に流す
+  const second = await admin.cmdTakedown({ ...world.deps, nowMs: () => showNowMs() + 30 * 60 * 1000 }, { postId: POST });
+  assert.equal(second.exitCode, 0);
+  assert.deepEqual(second.lines, [
+    `投稿 ID: ${POST}`,
+    `持ち主（uid）: ${UID}（投稿の文書の持ち主）`,
+    "済んだこと:",
+    "  - 公開範囲: もう private だった（書いていない）",
+    "  - 控え: もうあった（最初の控えは書き換えていない）",
+    "  - アカウント: もう止めてあった（書いていない）",
+    "  - 写真: 控えの 3 枚のうち、移した（もう移してあった分を含む） 3 枚・もともと無かった 0 枚",
+    "  - 控えの写真ごとの状態: 書くものは無かった",
+    "  - 投稿数: users は数え直した・publicProfiles は数え直した",
+    "まだのこと: 無い",
+    hideRecheckLine(3, 0, 0),
+    ...takedownNextLines({ stop: "unchanged", later: "2026-12-19 04:30（日本時間）" }),
+  ]);
+  assert.deepEqual(takedownWritesOf(world.log.slice(logBefore)), []);
+  assert.deepEqual(
+    world.hideCalls.slice(callsBefore).map(({ op }) => op),
+    ["get", "get", "get"]
+  );
+  assert.equal(world.store.get(HIDE_RECORD_PATH), record);
+  assert.equal(world.store.get(HIDE_POST_PATH), post);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 takedown（断る側・投稿が無い・要件 2.5, 11.8）: 控えの持ち主や通報に書かれた投稿者で止めず、止める・写真・数え直し・通報が 0 回で 1（対照: 投稿があれば updateUser 1 回・0）", async () => {
+  // 落ち先を種に入れる: 生きた持ち主の控え・持ち主を書いた通報・使えるアカウント・元の場所の写真（どれかへ落ちれば口が呼ばれる）
+  const seed = hideCommandSeed({ record: hideRecordData() });
+  delete seed.docs[HIDE_POST_PATH];
+  const world = fakeTakedownWorld(seed);
+  const refused = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(refused.exitCode, 1);
+  assert.deepEqual(refused.lines, [
+    `投稿 ID: ${POST}`,
+    "投稿の文書が無いので、何も隠さず、何も止めない（隠すのも止めるのも、投稿の文書の持ち主だけから決める）",
+    `  消す（控えと運営だけの場所が残っている）: ${showCommand(`delete ${POST}`)}`,
+  ]);
+  assert.deepEqual(world.log, ["tx"]);
+  assert.deepEqual(
+    world.hideCalls.map(({ op }) => op),
+    ["get", "get"]
+  );
+  assert.equal(world.account().user.disabled, false);
+  assert.equal(world.nowCalls(), 0);
+  assert.deepEqual(world.misuse, []);
+
+  // 控えも無ければ、投稿 ID を確かめる
+  const bareSeed = hideCommandSeed();
+  delete bareSeed.docs[HIDE_POST_PATH];
+  const bare = fakeTakedownWorld(bareSeed);
+  const nothing = await admin.cmdTakedown(bare.deps, { postId: POST });
+  assert.equal(nothing.exitCode, 1);
+  assert.deepEqual(nothing.lines.slice(2), ["  投稿 ID を確かめる"]);
+  assert.deepEqual(bare.log, ["tx"]);
+  assert.deepEqual(bare.misuse, []);
+
+  // 対照: 投稿があれば止める（updateUser 1 回・0）
+  const control = fakeTakedownWorld(hideCommandSeed());
+  const done = await admin.cmdTakedown(control.deps, { postId: POST });
+  assert.equal(done.exitCode, 0);
+  assert.deepEqual(
+    control.log.filter((entry) => entry.startsWith("updateUser")),
+    [takedownStopOps()[1]]
+  );
+  assert.deepEqual(control.misuse, []);
+});
+
+test("U15 takedown（断る側・形・Error Handling）: 持ち主の形・公開範囲の形・控えの持ち主が違う・控えの写真の一覧の形、のどれも止めず移さずに 6 章を案内して 1", async () => {
+  const cases = [
+    ["投稿の持ち主の形", { post: hidePostData({ userId: "名前の形" }) }, "⚠️ 投稿の持ち主（userId）の形が合わない"],
+    // stop は公開範囲の形では断らないが、takedown は隠せないので止めない（要件 2.3）
+    ["公開範囲の形", { post: hidePostData({ visibility: "secret" }) }, "⚠️ 投稿の公開範囲（visibility）の形が合わない"],
+    [
+      "控えの持ち主が違う",
+      { record: hideRecordData({ ownerId: "dddddddddddddddddddddddddddd" }) },
+      "⚠️ 投稿の持ち主と、控えの持ち主が違う（値は出さない）",
+    ],
+    ["控えの写真の一覧の形", { record: hideRecordData({ photos: "一覧でない" }) }, "⚠️ 控えの写真の一覧（photos）の形が合わない"],
+  ];
+  for (const [label, seedOptions, problem] of cases) {
+    const world = fakeTakedownWorld(hideCommandSeed(seedOptions));
+    const { lines, exitCode } = await admin.cmdTakedown(world.deps, { postId: POST });
+    assert.equal(exitCode, 1, label);
+    assert.deepEqual(
+      lines,
+      [`投稿 ID: ${POST}`, problem, "隠さない・止めない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる"],
+      label
+    );
+    assert.deepEqual(world.log, ["tx"], label);
+    assert.deepEqual(
+      world.hideCalls.map(({ op }) => op),
+      ["get", "get"],
+      label
+    );
+    assert.equal(world.account().user.disabled, false, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U15 takedown（隠すトランザクションの失敗・要件 2.3）: main が種類だけを出して 1。止める・写真・数え直し・通報へ進まない", async (t) => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  /** [説明, hooks] 読む口の失敗と、書き込みを確定する所の失敗 */
+  const cases = [
+    ["読む口の失敗", { getError: () => failure }],
+    ["確定する所の失敗", { commitError: failure }],
+  ];
+  for (const [label, hooks] of cases) {
+    const world = fakeTakedownWorld({ ...hideCommandSeed(), hooks });
+    const { exitCode, out, err } = await runMain(t, ["takedown", POST], { env: {}, loadDeps: () => world.deps });
+    assert.equal(exitCode, 1, label);
+    assert.deepEqual(err, ["❌ 失敗しました: 14"], label);
+    assert.equal(out.length, 1, `${label}: 接続先の行のほかに、何か出た`);
+    assert.deepEqual(world.log, ["tx"], label);
+    assert.equal(world.account().user.disabled, false, label);
+    assert.equal(world.store.has(HIDE_RECORD_PATH), false, label);
+    assert.equal(world.nowCalls(), 0, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U15 takedown（アカウントが無い・Error Handling）: 止める必要が無いと出して、写真と数え直しを続けて 0。unstop の 1 行は出さない", async () => {
+  const world = fakeTakedownWorld({ ...hideCommandSeed(), account: missingAccount() });
+  const { lines, exitCode } = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  assert.ok(lines.includes("  - アカウント: もう無いので、止める必要が無い（書いていない）"));
+  assert.ok(lines.includes("まだのこと: 無い"));
+  const next = takedownNextLines({ stop: "missing" });
+  assert.deepEqual(lines.slice(-next.length), next);
+  assert.deepEqual(
+    world.log.filter((entry) => entry.startsWith("updateUser")),
+    []
+  );
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "moved", "moved"]));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 takedown（アカウントが読めない・要件 2.7）: 「無い」と読まず「まだ」に入れ、写真は移して 1。1 時間後の行は出さず、続きから takedown（利用者の決定）", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: "auth/internal-error" });
+  const world = fakeTakedownWorld({ ...hideCommandSeed(), account: { error: failure } });
+  const { lines, exitCode } = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(hidePendingOf(lines), ["  - アカウント: 止められなかった（auth/internal-error）"]);
+  // 「済んだこと」には、アカウントの行を出さない（止める必要が無い、と読める行も出さない）
+  const doneLines = lines.slice(lines.indexOf("済んだこと:") + 1, lines.findIndex((line) => line.startsWith("まだのこと")));
+  assert.equal(
+    doneLines.some((line) => line.startsWith("  - アカウント")),
+    false
+  );
+  const next = takedownNextLines({ pending: true, stop: null });
+  assert.deepEqual(lines.slice(-next.length), next);
+  // 止める手の失敗で、残りを止めない（写真は移した・数え直した）
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "moved", "moved"]));
+  assert.deepEqual(world.log.slice(-5), [...hideRecountOps(), takedownReportsOp()]);
+  assert.equal(world.nowCalls(), 0);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 takedown（止める書き込みの失敗 → もう一度・要件 2.7, 2.8）: 1 回目は写真を移して 1。2 回目は updateUser だけを 1 回、写す・消す・トランザクションの書く口は 0 回で 0", async () => {
+  let failUpdate = true;
+  const failure = Object.assign(new Error("偽の失敗"), { code: "auth/internal-error" });
+  const world = fakeTakedownWorld({
+    ...hideCommandSeed(),
+    authHooks: { updateUserError: () => (failUpdate ? failure : undefined) },
+  });
+  const first = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(first.exitCode, 1);
+  assert.deepEqual(hidePendingOf(first.lines), ["  - アカウント: 止められなかった（auth/internal-error）"]);
+  assert.equal(world.account().user.disabled, false);
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH).photos, hideRecordPhotos(["moved", "moved", "moved"]));
+
+  failUpdate = false;
+  const logBefore = world.log.length;
+  const callsBefore = world.hideCalls.length;
+  const second = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(second.exitCode, 0);
+  assert.ok(second.lines.includes("  - アカウント: 止めた"));
+  assert.deepEqual(takedownWritesOf(world.log.slice(logBefore)), [takedownStopOps()[1]]);
+  assert.deepEqual(
+    world.hideCalls.slice(callsBefore).map(({ op }) => op),
+    ["get", "get", "get"]
+  );
+  assert.equal(world.account().user.disabled, true);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 takedown（写真の失敗 → もう一度・要件 2.7, 2.8）: 1 回目は止めて「まだ」で 1・続きから takedown。2 回目は updateUser 0 回で、失敗した 1 枚だけを移して 0", async () => {
+  let failCopy = true;
+  const failure = Object.assign(new Error("偽の失敗"), { code: 503 });
+  const world = fakeTakedownWorld({
+    ...hideCommandSeed(),
+    photoHooks: {
+      copy: (src) => {
+        if (failCopy && src.path === HIDE_THUMB) throw failure;
+        return undefined;
+      },
+    },
+  });
+  const first = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(first.exitCode, 1);
+  assert.deepEqual(hidePendingOf(first.lines), [`  - ${HIDE_THUMB}: 移す途中で失敗した（503）`]);
+  assert.ok(first.lines.includes("  - アカウント: 止めた"));
+  const next = takedownNextLines({ pending: true });
+  assert.deepEqual(first.lines.slice(-next.length), next);
+
+  failCopy = false;
+  const logBefore = world.log.length;
+  const second = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(second.exitCode, 0);
+  assert.ok(second.lines.includes("  - アカウント: もう止めてあった（書いていない）"));
+  assert.deepEqual(takedownWritesOf(world.log.slice(logBefore)), [
+    `copy ${HIDE_THUMB}→${hideHeldPath(HIDE_THUMB)}`,
+    `remove ${HIDE_THUMB}`,
+  ]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 takedown（形が合わない写真・要件 4.4）: 止めて、ほかの写真は移し、コンソールで見る「まだ」だけなら続きからの 1 行を出さずに 1", async () => {
+  const strange = "posts/cccccccccccccccccccccccccccc/public/cccc.jpg";
+  const post = hidePostData({ images: [{ storagePath: HIDE_MAIN, thumbnailStoragePath: HIDE_THUMB }, { storagePath: strange }] });
+  const seed = hideCommandSeed({ post });
+  seed.photos.push(appPhoto(strange));
+  const world = fakeTakedownWorld(seed);
+  const { lines, exitCode } = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(hidePendingOf(lines), [
+    "  - 形が合わない写真: 1 件（位置: images[1].storagePath。道具では動かさない・消さない。コンソールで見る）",
+  ]);
+  assert.ok(lines.includes("  - アカウント: 止めた"));
+  const next = takedownNextLines({ consoleOnly: true });
+  assert.deepEqual(lines.slice(-next.length), next);
+  assert.equal(world.photoWorld.store.has(strange), true);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 takedown（通報に書かれた投稿者の食い違い・要件 2.4, 2.6）: 違う通報の件数だけを最後に出し（値は出さない）、止めるのは投稿の文書の持ち主。0", async () => {
+  const other = "dddddddddddddddddddddddddddd";
+  const world = fakeTakedownWorld({
+    ...hideCommandSeed(),
+    // 1 件目に違う投稿者を置く（通報の値を相手に使えば、getUser がその値で呼ばれる）
+    reports: [showReport({ reportedUserId: other }), showReport(), showReport({ reportedUserId: other })],
+  });
+  const { lines, exitCode } = await admin.cmdTakedown(world.deps, { postId: POST });
+  assert.equal(exitCode, 0);
+  const nextAt = lines.indexOf("次に流す 1 行:");
+  assert.deepEqual(lines.slice(nextAt - 2, nextAt), [
+    hideRecheckLine(3, 0, 0),
+    "⚠️ 通報に書かれた投稿者が、持ち主と違う通報: 2 件（値は出さない。相手にしたのは投稿の文書の持ち主だけ）",
+  ]);
+  assert.equal(
+    lines.some((line) => line.includes(other)),
+    false
+  );
+  assert.deepEqual(
+    world.log.filter((entry) => entry.startsWith("getUser") || entry.startsWith("updateUser")),
+    takedownStopOps()
+  );
+  assert.equal(world.log.at(-1), takedownReportsOp());
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U15 takedown（通報が読めない・利用者の決定）: 止めた行・写真・1 時間後の行は残し、確かめられなかったことと種類を「まだ」に入れて 1・続きから takedown（main も行を捨てない）", async (t) => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  const world = fakeTakedownWorld({ ...hideCommandSeed(), authHooks: { reportsError: () => failure } });
+  const { exitCode, out, err } = await runMain(t, ["takedown", POST], { env: {}, loadDeps: () => world.deps });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(err, []);
+  const lines = out.slice(1);
+  assert.deepEqual(hidePendingOf(lines), ["  - 通報に書かれた投稿者との食い違いを、確かめられなかった（14）"]);
+  assert.ok(lines.includes("  - アカウント: 止めた"));
+  const next = takedownNextLines({ pending: true });
+  assert.deepEqual(lines.slice(-next.length), next);
+  assert.equal(world.account().user.disabled, true);
+  assert.deepEqual(world.misuse, []);
+});
+
+/**
+ * U21 の takedown の場面の世界。hide の場面（markerHideWorld）と同じ目印入りの投稿・写真・users に、
+ * 目印入りのアカウント（updateUser の答えも目印入り）と、目印入りの通報（書かれた投稿者は目印のメールアドレス）を足す。
+ *   - takedown: 目印入りの投稿を隠して、使える目印入りのアカウントを止める
+ *   - takedownErrors: 止める（updateUser）・写す・読み直す・状態を書く・数え直す・通報を読む、がどれも目印入りのエラーで失敗する
+ *   - takedownReadError: アカウントが目印入りのエラーで読めない
+ *   - takedownOwner: 投稿の持ち主の欄が目印の文字
+ *   - takedownTxError: 隠すトランザクションが、目印入りのエラーで失敗する
+ * @param {"takedown"|"takedownErrors"|"takedownReadError"|"takedownOwner"|"takedownTxError"} kind
+ */
+function markerTakedownWorld(kind) {
+  const markedPath = `posts/${UID}/public/目印の空.jpg`;
+  const plainPath = `posts/${UID}/public/aaaa.jpg`;
+  const post = markerPostData({
+    images: [
+      { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
+      { storagePath: plainPath, width: 1, height: 1, order: 1 },
+    ],
+    ...(kind === "takedownOwner" ? { userId: MARKERS.displayName } : {}),
+  });
+  const docs = {
+    [`posts/${POST}`]: post,
+    [`users/${UID}`]: markerUserData(),
+    [`publicProfiles/${UID}`]: { displayName: MARKERS.displayName, photoURL: MARKERS.profilePhotoUrl, postsCount: 1 },
+  };
+  const photos = [
+    appPhoto(markedPath, {
+      custom: { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption },
+      headers: { contentType: "image/jpeg", contentDisposition: `inline; filename="${MARKERS.landmark}.jpg"` },
+    }),
+    appPhoto(plainPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token } }),
+  ];
+  const reports = [
+    showReport({ reason: MARKERS.caption, reportedUserId: MARKERS.email, detail: MARKERS.landmark }),
+    showReport({ reason: "spam" }),
+  ];
+  let account = { user: markerAuthUser() };
+  const hooks = {};
+  const photoHooks = {};
+  const authHooks = {};
+  if (kind === "takedownErrors") {
+    // 目印のファイル名の写真は写すときに、ふつうの写真は読み直すときに失敗する（hide の場面と同じ）
+    photoHooks.copy = (src) => {
+      if (src.path === markedPath) throw markerError();
+      return undefined;
+    };
+    photoHooks.stat = (path, n) => {
+      if (path === plainPath && n === 3) throw markerError();
+      return undefined;
+    };
+    hooks.txError = (n) => (n === 2 ? markerError() : undefined);
+    hooks.countError = () => markerError();
+    authHooks.updateUserError = () => markerError();
+    authHooks.reportsError = () => markerError();
+  }
+  if (kind === "takedownReadError") account = { error: markerError() };
+  if (kind === "takedownTxError") hooks.getError = () => markerError();
+  const world = fakeTakedownWorld({ docs, photos, hooks, photoHooks, account, reports, authHooks });
   return { deps: world.deps, reads: () => world.hideCalls.length };
 }
 

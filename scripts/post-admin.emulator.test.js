@@ -1517,3 +1517,231 @@ describe("5.3 E4 の土台 hide の仕上げ（cmdHide）", () => {
     assert.deepEqual(misuse, []);
   });
 });
+
+// MARK: - 5.4 E4 の前半 takedown（道具の cmdTakedown で）
+//
+// 本物の Firestore と Storage で、隠す → 止める → 写真を移す → 数え直す → 通報を読む、を通す（作業 5.4）。
+// Auth は偽物（エミュレーターに Auth は立てない・design.md の「エミュレーター」）。
+// 止める書き込みと写真を写す口を失敗させてから同じ 1 行をもう一度流し、まだのこと（止める・写真）だけを行うことを見る。
+// 済んだ後にもう一度流しても、トランザクションの書く口・写真の写す・消す口・updateUser を 1 回も呼ばない（呼べば失敗する包みで通る）。
+// ⚠️ 更新時刻では「書かない」を測れない（エミュレーターは、同じ値を書き直しても更新時刻が変わらない）ので、包みで見る。
+
+const { cmdTakedown } = require("./post-admin");
+
+describe("5.4 E4 の前半 takedown（cmdTakedown）", () => {
+  const OWNER_T = `e4t-owner-${RUN}`;
+  /** 隠して止める投稿（今の形の写真 2 枚＝本体とサムネイル・公開） */
+  const TAKE_T = `e4t-take-${RUN}`;
+  /** 同じ持ち主の、もう 1 件の公開の投稿（隠さない） */
+  const OTHER_T = `e4t-other-${RUN}`;
+  /** 文書の無い投稿 ID（通報だけがある＝断る側の落ち先） */
+  const MISSING_T = `e4t-missing-${RUN}`;
+  /** 通報に書かれた、持ち主と違う投稿者（出力に出ないことを見る） */
+  const REPORTED_OTHER = `e4t-reported-${RUN}`;
+  const PATHS = [`posts/${OWNER_T}/public/${TAKE_T}.jpg`, `thumbnails/${OWNER_T}/public/${TAKE_T}.jpg`];
+  /** 元の場所 → 運営だけの場所（uid の段を抜いて moderation/{uid}/{postId}/ の下へ） */
+  const heldOf = (path) => `moderation/${OWNER_T}/${TAKE_T}/${path.replace(`/${OWNER_T}/`, "/")}`;
+  /** 差し込む失敗（この試験の中で作った物だけ） */
+  const INJECTED = Object.assign(new Error("5.4: 差し込んだ失敗"), { code: "e4t-injected" });
+  const misuse = [];
+  const refuse = (name) => async () => {
+    misuse.push(name);
+    throw new Error(`5.4: ${name} は takedown では呼ばない口`);
+  };
+  const gateway = createPostPhotoGateway({ bucket });
+
+  /** 偽の Auth のアカウント（持ち主のものだけ）と、口の呼ばれた記録 */
+  const account = { disabled: false };
+  const authCalls = [];
+  const userNotFound = () => Object.assign(new Error("5.4: 無いアカウント"), { code: "auth/user-not-found" });
+  const fakeAuth = {
+    async getUser(uid) {
+      authCalls.push(`getUser ${uid}`);
+      if (uid !== OWNER_T) throw userNotFound();
+      return { uid, disabled: account.disabled };
+    },
+    async updateUser(uid, props) {
+      authCalls.push(`updateUser ${uid} ${JSON.stringify(props)}`);
+      if (uid !== OWNER_T) throw userNotFound();
+      account.disabled = props.disabled;
+      return { uid };
+    },
+  };
+  /** updateUser を呼んだら失敗させる Auth（読む口は fakeAuth のまま） */
+  const noUpdateAuth = {
+    getUser: (uid) => fakeAuth.getUser(uid),
+    async updateUser(uid, props) {
+      authCalls.push(`updateUser ${uid} ${JSON.stringify(props)}`);
+      throw INJECTED;
+    },
+  };
+  /** トランザクションの書く口を呼んだら失敗させる db（読む口と、トランザクションの外の口は本物のまま） */
+  const noTxWriteDb = {
+    collection: (name) => db.collection(name),
+    runTransaction: (fn) =>
+      db.runTransaction((tx) => {
+        const fail = () => {
+          throw INJECTED;
+        };
+        return fn({ get: (ref) => tx.get(ref), create: fail, set: fail, update: fail });
+      }),
+  };
+  /** 写す・消す口を呼んだら失敗させるゲートウェイ（読む口は本物のまま） */
+  const readOnlyGateway = {
+    stat: (path) => gateway.stat(path),
+    list: refuse("list"),
+    copy: async () => {
+      throw INJECTED;
+    },
+    remove: async () => {
+      throw INJECTED;
+    },
+  };
+  const deps = ({ database = db, photos = gateway, auth = fakeAuth } = {}) => ({
+    db: database,
+    auth,
+    photos,
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => Date.UTC(2026, 11, 20, 3, 0, 0),
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+  });
+  /** 種を置いた後の投稿の中身 */
+  let seededPost;
+
+  before(async () => {
+    // 写真は、アプリが置いた写真に見立てる（鍵つき）
+    for (const path of PATHS) {
+      await bucket.file(path).save(JPEG, {
+        resumable: false,
+        contentType: "image/jpeg",
+        metadata: { metadata: { firebaseStorageDownloadTokens: TOKEN } },
+      });
+    }
+    // 文書と通報は firebase-admin で直に置く（ルールを通らない）
+    const batch = db.batch();
+    batch.set(db.doc(`posts/${TAKE_T}`), {
+      userId: OWNER_T,
+      visibility: "public",
+      caption: "5.4 の種",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 19, 14, 0, 0)),
+      images: [{ storagePath: PATHS[0], thumbnailStoragePath: PATHS[1] }],
+    });
+    batch.set(db.doc(`posts/${OTHER_T}`), { userId: OWNER_T, visibility: "public", caption: "5.4 の隠さない種" });
+    batch.set(db.doc(`users/${OWNER_T}`), { postsCount: 40, bio: "5.4 の種" });
+    batch.set(db.doc(`publicProfiles/${OWNER_T}`), { postsCount: 41, displayName: "5.4 の種" });
+    batch.set(db.doc(`reports/e4t-report-same-${RUN}`), { postId: TAKE_T, reportedUserId: OWNER_T, reason: "spam" });
+    batch.set(db.doc(`reports/e4t-report-other-${RUN}`), { postId: TAKE_T, reportedUserId: REPORTED_OTHER, reason: "spam" });
+    // 文書の無い投稿への通報（持ち主を書いてある＝通報から相手を決めれば、持ち主のアカウントに触れる）
+    batch.set(db.doc(`reports/e4t-report-missing-${RUN}`), { postId: MISSING_T, reportedUserId: OWNER_T, reason: "spam" });
+    await batch.commit();
+    seededPost = (await db.doc(`posts/${TAKE_T}`).get()).data();
+  });
+
+  test("5.4 E4（途中で失敗させる・要件 2.3, 2.7）: 止める書き込みと写真を写す口が失敗しても、隠して控えを作り、「まだ」と続きからの 1 行を出して 1", async () => {
+    const { lines, exitCode } = await cmdTakedown(deps({ photos: readOnlyGateway, auth: noUpdateAuth }), { postId: TAKE_T });
+    assert.equal(exitCode, 1, lines.join("\n"));
+    assert.ok(lines.some((line) => line.startsWith("  - アカウント: 止められなかった（")), lines.join("\n"));
+    assert.ok(lines.includes(`  続きから（同じ 1 行をもう一度）: node scripts/post-admin.js takedown ${TAKE_T}`));
+    // 投稿は visibility だけが変わる・控えは作られて写真は planned のまま・写真は元の場所・アカウントは使えるまま
+    assert.deepEqual((await db.doc(`posts/${TAKE_T}`).get()).data(), { ...seededPost, visibility: "private" });
+    const record = (await db.doc(`moderationRecords/${TAKE_T}`).get()).data();
+    assert.deepEqual(
+      record.photos,
+      PATHS.map((path) => ({ path, state: "planned" }))
+    );
+    for (const path of PATHS) {
+      assert.equal((await bucket.file(path).exists())[0], true, path);
+      assert.equal((await bucket.file(heldOf(path)).exists())[0], false, path);
+    }
+    assert.equal(account.disabled, false);
+    // 通報に書かれた投稿者との食い違いは、件数だけ（値は出さない・要件 2.6）。止めようとした相手は持ち主
+    assert.ok(
+      // 止められなかった回でも、止めた体の文にしない
+      lines.includes("⚠️ 通報に書かれた投稿者が、持ち主と違う通報: 1 件（値は出さない。相手にしたのは投稿の文書の持ち主だけ）"),
+      lines.join("\n")
+    );
+    assert.equal(
+      lines.some((line) => line.includes(REPORTED_OTHER)),
+      false
+    );
+    assert.deepEqual(authCalls, [`getUser ${OWNER_T}`, `updateUser ${OWNER_T} {"disabled":true}`]);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.4 E4（同じ 1 行をもう一度・要件 2.8）: まだのこと（止める・写真を移す）だけを行って 0。控えの最初の値は変わらない", async () => {
+    const recordBefore = (await db.doc(`moderationRecords/${TAKE_T}`).get()).data();
+    const callsBefore = authCalls.length;
+    const { lines, exitCode } = await cmdTakedown(deps(), { postId: TAKE_T });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("  - 控え: もうあった（最初の控えは書き換えていない）"));
+    assert.ok(lines.includes("  - アカウント: 止めた"));
+    assert.ok(lines.includes("まだのこと: 無い"));
+    assert.deepEqual(authCalls.slice(callsBefore), [`getUser ${OWNER_T}`, `updateUser ${OWNER_T} {"disabled":true}`]);
+    assert.equal(account.disabled, true);
+    // 控え: 最初の値（元の公開範囲・隠した日時・指紋）はそのまま、写真は moved
+    assert.deepEqual((await db.doc(`moderationRecords/${TAKE_T}`).get()).data(), {
+      ...recordBefore,
+      photos: PATHS.map((path) => ({ path, state: "moved" })),
+    });
+    // 写真: 元の場所に無く、運営だけの場所にある（生の鍵は付いていない）
+    for (const path of PATHS) {
+      assert.equal((await bucket.file(path).exists())[0], false, path);
+      const [meta] = await bucket.file(heldOf(path)).getMetadata();
+      assert.equal(meta.metadata?.firebaseStorageDownloadTokens, undefined, path);
+      assert.equal(meta.metadata?.heldDownloadTokens, TOKEN, path);
+    }
+    // 投稿は visibility だけ・投稿数は全部 2・公開だけ 1（隠した投稿は公開に数えない）
+    assert.deepEqual((await db.doc(`posts/${TAKE_T}`).get()).data(), { ...seededPost, visibility: "private" });
+    assert.deepEqual((await db.doc(`users/${OWNER_T}`).get()).data(), { postsCount: 2, bio: "5.4 の種" });
+    assert.deepEqual((await db.doc(`publicProfiles/${OWNER_T}`).get()).data(), { postsCount: 1, displayName: "5.4 の種" });
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.4 E4（済んだ後にもう一度・要件 2.8）: トランザクションの書く口・写す・消す口・updateUser を呼ばずに 0。中身も同じ", async () => {
+    const postBefore = (await db.doc(`posts/${TAKE_T}`).get()).data();
+    const recordBefore = (await db.doc(`moderationRecords/${TAKE_T}`).get()).data();
+    const callsBefore = authCalls.length;
+    const { lines, exitCode } = await cmdTakedown(
+      deps({ database: noTxWriteDb, photos: readOnlyGateway, auth: noUpdateAuth }),
+      { postId: TAKE_T }
+    );
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("  - アカウント: もう止めてあった（書いていない）"));
+    assert.ok(lines.includes("  - 控えの写真ごとの状態: 書くものは無かった"));
+    assert.deepEqual(authCalls.slice(callsBefore), [`getUser ${OWNER_T}`]);
+    assert.deepEqual((await db.doc(`posts/${TAKE_T}`).get()).data(), postBefore);
+    assert.deepEqual((await db.doc(`moderationRecords/${TAKE_T}`).get()).data(), recordBefore);
+    assert.equal((await db.doc(`publicProfiles/${OWNER_T}`).get()).get("postsCount"), 1);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.4 E4（対照）: アカウントを使える状態に戻すと、同じ包みでは止められずに 1（包みが updateUser を落としていない）。包みを外せば止めて 0", async () => {
+    account.disabled = false;
+    const wrapped = await cmdTakedown(deps({ database: noTxWriteDb, photos: readOnlyGateway, auth: noUpdateAuth }), {
+      postId: TAKE_T,
+    });
+    assert.equal(wrapped.exitCode, 1);
+    assert.ok(wrapped.lines.some((line) => line.startsWith("  - アカウント: 止められなかった（")), wrapped.lines.join("\n"));
+    assert.equal(account.disabled, false);
+    const again = await cmdTakedown(deps(), { postId: TAKE_T });
+    assert.equal(again.exitCode, 0, again.lines.join("\n"));
+    assert.equal(account.disabled, true);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("5.4（断る側・投稿が無い・要件 2.5, 11.8）: 通報に持ち主が書かれていても、隠さず止めず（getUser・updateUser 0 回）、控えも作らずに 1。対照は上の 2 本目", async () => {
+    const callsBefore = authCalls.length;
+    const { lines, exitCode } = await cmdTakedown(deps(), { postId: MISSING_T });
+    assert.equal(exitCode, 1);
+    assert.deepEqual(lines, [
+      `投稿 ID: ${MISSING_T}`,
+      "投稿の文書が無いので、何も隠さず、何も止めない（隠すのも止めるのも、投稿の文書の持ち主だけから決める）",
+      "  投稿 ID を確かめる",
+    ]);
+    assert.deepEqual(authCalls.slice(callsBefore), []);
+    assert.equal((await db.doc(`moderationRecords/${MISSING_T}`).get()).exists, false);
+    assert.equal((await db.doc(`posts/${MISSING_T}`).get()).exists, false);
+    assert.deepEqual(misuse, []);
+  });
+});

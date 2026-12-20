@@ -336,7 +336,7 @@ async function notBuiltYet(_deps, { command }) {
 /** コマンドの名前 → 処理。main は試験でこの表を差し替えられる（design.md「利用者が決めたこと」の作業 3.1 の前） */
 const COMMANDS = Object.freeze({
   show: cmdShow,
-  takedown: notBuiltYet,
+  takedown: cmdTakedown,
   hide: cmdHide,
   stop: cmdStop,
   restore: notBuiltYet,
@@ -1574,21 +1574,28 @@ async function recheckPhotos(photos, results) {
 
 /**
  * 隠すトランザクションを断ったときの行（隠したときは null）。stop と同じ形の文。
+ * stops は takedown のとき（止めないことも書く）。既定（hide）の文は変えない。
  * @param {string} postId
  * @param {Object} hidden hideInTransaction の答え
+ * @param {{ stops?: boolean }} [options]
  * @returns {string[]|null}
  */
-function hideRefusalLines(postId, hidden) {
+function hideRefusalLines(postId, hidden, { stops = false } = {}) {
   if (hidden.outcome === "no_post") {
     return [
-      "投稿の文書が無いので、何も隠さない（隠すのは、投稿の文書がある投稿だけ）",
+      stops
+        ? "投稿の文書が無いので、何も隠さず、何も止めない（隠すのも止めるのも、投稿の文書の持ち主だけから決める）"
+        : "投稿の文書が無いので、何も隠さない（隠すのは、投稿の文書がある投稿だけ）",
       hidden.hasRecord
         ? `  消す（控えと運営だけの場所が残っている）: ${COMMAND_PREFIX} delete ${postId}`
         : "  投稿 ID を確かめる",
     ];
   }
   if (hidden.outcome === "malformed") {
-    return [...hidden.problems.map((problem) => `⚠️ ${problem}`), `隠さない。${CONSOLE_CHAPTER_GUIDE}`];
+    return [
+      ...hidden.problems.map((problem) => `⚠️ ${problem}`),
+      `${stops ? "隠さない・止めない" : "隠さない"}。${CONSOLE_CHAPTER_GUIDE}`,
+    ];
   }
   return null;
 }
@@ -1716,6 +1723,88 @@ async function cmdHide(deps, { postId }) {
   return { lines, exitCode: rest.pending.length === 0 ? 0 : 1 };
 }
 
+// MARK: - takedown（作業 5.4・design.md「post-admin」の「takedown の細部」・要件 2.1, 2.3〜2.8, 5.4, 11.8）
+//
+// 順番: 隠すトランザクション → 止める → 写真を移す・state を書く・読み直す・数え直す（finishHiding）
+//   → 通報に書かれた投稿者との食い違いを確かめる（最後・2026-12-20 利用者の決定）。
+// ⚠️ 隠すのに失敗した・断ったときは、止めない・移さない（要件 2.3）。隠すトランザクションの失敗は投げる（main が種類だけを出して 1）。
+// ⚠️ 隠した後は 1 つも投げない（cmdStop と違う所）。止める・通報を読むの失敗も受けて「まだ」に入れ、残りを続ける（要件 2.7）。
+// ⚠️ 止める相手は、隠すトランザクションの中で読んだ投稿の文書の持ち主（hidden.ownerId）だけ。
+//    通報に書かれた投稿者は、相手に使わない（件数を知らせるだけ・要件 2.4, 2.6）。
+
+/**
+ * takedown: 投稿を隠して、持ち主のアカウントを止める（隠す → 止める → 写真を移す → 投稿数を数え直す）。
+ *   - 隠すのを断った（投稿が無い・形が合わない）→ 止めない・移さない。文は hide と同じ形に「止めない」を足す
+ *   - アカウントがもう無い → 止める必要が無いと出して、残りを続ける（ほかに「まだ」が無ければ 0）
+ *   - 止めるのに失敗した → 「まだ」に入れて写真へ進む。1 時間後の行は出さない（止めていないため。2026-12-20 利用者の決定）
+ *   - 通報に書かれた投稿者との食い違いは、最後に件数だけを出す（値は出さない）。読めなければ「まだ」
+ * 1 時間後の時刻は、止める手の直後の時刻から数える（要件 5.4。写真を移す時間を足さない）。
+ * @param {Object} deps PostAdminDeps（db・auth・photos・bucketName・nowMs・serverTimestamp を使う）
+ * @param {{ postId: string }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function cmdTakedown(deps, { postId }) {
+  const { db, auth, nowMs } = deps;
+  const lines = [`投稿 ID: ${postId}`];
+  // 1. 控えを書くのと、非公開にするのを 1 つのトランザクションで（失敗は投げる。まだ何も済んでいない）
+  const hidden = await hideInTransaction(deps, postId);
+  const refused = hideRefusalLines(postId, hidden, { stops: true });
+  if (refused !== null) return { lines: [...lines, ...refused], exitCode: 1 };
+  const { ownerId } = hidden;
+  lines.push(`持ち主（uid）: ${ownerId}（投稿の文書の持ち主）`);
+
+  // ここから後は投げない（隠したことを出すため）
+  const done = [...hiddenDoneLines(hidden)];
+  const pending = [];
+  let retryable = false;
+
+  // 2. 止める（読めない・書けないときは「まだ」に入れて、写真へ進む）
+  let stopOutcome = null;
+  try {
+    stopOutcome = await setAccountDisabled(auth, ownerId, true);
+  } catch (err) {
+    pending.push(`アカウント: 止められなかった（${errorKind(err)}）`);
+    retryable = true;
+  }
+  // 1 時間後は、止める手の直後から数える（止められなかったときは数えない）
+  const laterMs = stopOutcome === null ? null : nowMs() + HOUR_MS;
+  if (stopOutcome !== null) done.push(`アカウント: ${STOP_LABELS[stopOutcome]}`);
+
+  // 3〜5. 写真を移す → state を書く → 読み直す → 数え直す（hide と同じ部品）
+  const rest = await finishHiding(deps, { postId, hidden });
+  done.push(...rest.done);
+  pending.push(...rest.pending);
+  if (rest.retryable) retryable = true;
+
+  // 6. 通報に書かれた投稿者との食い違い（値は並べず、件数だけ。止める相手は変えない・要件 2.6）
+  let mismatchLine = null;
+  try {
+    const reportsSnap = await db.collection("reports").where("postId", "==", postId).get();
+    const differ = reportsSnap.docs.filter((doc) => doc.data().reportedUserId !== ownerId).length;
+    if (differ > 0) {
+      // 止める手の答え（止められなかった・アカウントが無い）によらない文にする（止めた体の行を出さないため）
+      mismatchLine = `⚠️ 通報に書かれた投稿者が、持ち主と違う通報: ${differ} 件（値は出さない。相手にしたのは投稿の文書の持ち主だけ）`;
+    }
+  } catch (err) {
+    pending.push(`通報に書かれた投稿者との食い違いを、確かめられなかった（${errorKind(err)}）`);
+    retryable = true;
+  }
+
+  // 7. 出す（済んだこと・まだのこと・読み直し・食い違い・次に流す 1 行）
+  lines.push("済んだこと:", ...done.map((line) => `  - ${line}`));
+  lines.push(pending.length === 0 ? "まだのこと: 無い" : "まだのこと:", ...pending.map((line) => `  - ${line}`));
+  lines.push(rest.recheckLine);
+  if (mismatchLine !== null) lines.push(mismatchLine);
+  lines.push("次に流す 1 行:");
+  if (retryable) lines.push(`  続きから（同じ 1 行をもう一度）: ${COMMAND_PREFIX} takedown ${postId}`);
+  else if (pending.length > 0) lines.push("  上の「まだ」はコンソールで見る（同じ 1 行を流し直しても進まない）");
+  // 止めた・もう止めてあった・無い、のときだけ 1 時間後の行（止められなかったときは、hide と同じ posts の 1 行）
+  if (stopOutcome !== null) lines.push(...afterStopLines(ownerId, stopOutcome, laterMs));
+  else lines.push(`  ほかの投稿を見る: ${COMMAND_PREFIX} posts ${postId}`);
+  lines.push(`  今の状態を見る: ${COMMAND_PREFIX} show ${postId}`);
+  return { lines, exitCode: pending.length === 0 ? 0 : 1 };
+}
+
 // MARK: - 本体
 
 /**
@@ -1803,5 +1892,6 @@ module.exports = {
   ORIGINAL_VISIBILITY_ABSENT,
   hideInTransaction,
   cmdHide,
+  cmdTakedown,
   main,
 };
