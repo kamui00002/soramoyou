@@ -1512,6 +1512,88 @@ final class SkyAlbumFakesTests: XCTestCase {
             problems, expected: ["非表示の写真がスキャンの範囲に出る"], "非表示をスキャンの範囲に出す作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 21. 偽物の写真ライブラリ：アルバムの並び（タスク17.12）
+
+    /// テストが手で作る・入れるときはライブラリの並びで後ろに足し、加える口は規則の入れ方で書く。
+    /// 全部もう入っていれば書かず、印も進めない。外した写真と消した写真は、並びからも抜ける
+    /// - 加える並びは識別子の順と違える。外す・消すの確かめは直前の並びから見る（前の行の破れを持ち越さないため）
+    private func orderProblems(_ placement: @escaping FakeSkyLibrary.PlacementRule) async -> [String] {
+        let p = SkyFixture.photos(1 ... 6) // ライブラリの並び（新しい順）は p01 → p06
+        let base = FakeSkyLibrary(photos: p, placement: placement)
+        var problems: [String] = []
+        let album = base.makeAlbum(titled: "見本", members: [p[3], p[1]])
+        if base.order(of: album) != [p[1], p[3]] {
+            problems.append("作ったアルバムの並びがライブラリの並びでない")
+        }
+        base.putPhotos([p[4], p[0], p[1]], into: album)
+        if base.order(of: album) != [p[1], p[3], p[0], p[4]] {
+            problems.append("手で入れた写真が、ライブラリの並びで後ろに付かない")
+        }
+        do {
+            _ = try await base.add([p[5], p[2], p[3]], to: album)
+            if base.order(of: album) != [p[5], p[2], p[1], p[3], p[0], p[4]] {
+                problems.append("写真があるアルバムで、頼んだ並びのまま先頭に入らない")
+            }
+            let tokenBefore = base.token
+            let nothing = try await base.add([p[3], p[5]], to: album)
+            if nothing.before != nothing.after || base.token != tokenBefore {
+                problems.append("全部もう入っている加えるで印が進む")
+            }
+            let beforeRemoval = base.order(of: album)
+            _ = try await base.remove([p[2]], from: album)
+            if base.order(of: album) != beforeRemoval?.filter({ $0 != p[2] }) {
+                problems.append("外した写真が並びから抜けない")
+            }
+            let beforeDeletion = base.order(of: album)
+            base.deletePhotos([p[1]])
+            if base.order(of: album) != beforeDeletion?.filter({ $0 != p[1] }) {
+                problems.append("消した写真が並びから抜けない")
+            }
+            let empty = try await base.createAlbum(titled: "空")
+            _ = try await base.add([p[4], p[0]], to: empty)
+            if base.order(of: empty) != [p[4], p[0]] {
+                problems.append("空のアルバムで、頼んだ並びのまま入らない")
+            }
+        } catch {
+            problems.append("途中で失敗した：\(error)")
+        }
+        return problems
+    }
+
+    func testFakeLibraryAlbumOrderFollowsContract() async {
+        let problems = await orderProblems { SkyAlbumWriteRules.placement(current: $0, requested: $1, canRearrange: $2) }
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：いつも後ろに足す規則を渡すと赤になる（偽物が渡された規則で並びを決めているか）
+    func testFakeLibraryAlbumOrderPositiveControlAlwaysAppendsFails() async {
+        let problems = await orderProblems { current, requested, _ in
+            var seen: Set<SkyPhotoID> = []
+            let list = requested.filter { !current.contains($0) && seen.insert($0).inserted }
+            return list.isEmpty ? .nothingToWrite : .append(list)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["写真があるアルバムで、頼んだ並びのまま先頭に入らない"],
+            "いつも後ろに足す規則では確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：もう入っている写真も外さない規則を渡すと赤になる（全部もう入っていても書いて、印が進む）
+    func testFakeLibraryAlbumOrderPositiveControlKeepsPresentFails() async {
+        let problems = await orderProblems { current, requested, _ in
+            var seen: Set<SkyPhotoID> = []
+            let list = requested.filter { seen.insert($0).inserted }
+            if list.isEmpty { return .nothingToWrite }
+            return current.isEmpty ? .append(list) : .insertAtFront(list)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["写真があるアルバムで、頼んだ並びのまま先頭に入らない", "全部もう入っている加えるで印が進む"],
+            "もう入っている写真も外さない規則では確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 確かめの道具（このファイルの中だけ）

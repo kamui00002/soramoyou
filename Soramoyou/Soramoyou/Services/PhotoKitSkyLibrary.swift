@@ -365,7 +365,8 @@ enum SkyAlbumFetchRules {
 
 // MARK: - 加える・外すの規則（写真ライブラリに触れない・単体テストで呼ぶ）
 
-/// 加える・外すを書くか、何を書くかを決める規則（8.14〜8.16・9.2・9.3）
+/// 加える・外すを書くか、何を書くかを決める規則（8.14〜8.16・9.2・9.3）と、
+/// 加える写真をアルバムのどこに入れるかを決める規則（8.23・タスク17.12）
 ///
 /// SDK のヘッダー（PHAssetCollectionChangeRequest.h・PhotosTypes.h・PHCollection.h）で確かめたこと（2026-11-26）：
 /// - アルバムが許さない変更を頼むと例外になる。頼む前に canPerformEditOperation で確かめる
@@ -420,6 +421,36 @@ enum SkyAlbumWriteRules {
         case .remove:
             return present.isEmpty ? .nothingToWrite : .write(present)
         }
+    }
+
+    /// 加える写真の入れ方（8.16・8.23・設計の「先頭に入れる決め事」）
+    enum Placement: Equatable, Sendable {
+        /// 入れる写真が残らない（変更を頼まない）
+        case nothingToWrite
+        /// 後ろに足す（addAssets）。並びはこの配列の順
+        case append([SkyPhotoID])
+        /// 先頭（位置 0..<n）に差し込む（insertAssets）。並びはこの配列の順
+        case insertAtFront([SkyPhotoID])
+    }
+
+    /// 加える写真の入れ方と並びを決める（plan が「書く」と決めた後に呼ぶ）
+    /// - Parameters:
+    ///   - current: アルバムの今の中身の並び（述語も並べ替えも付けずに取った順）
+    ///   - requested: 頼まれた並び（新しい順）
+    ///   - canRearrange: アルバムが並べ替え（rearrangeContent）を許すか
+    /// - もうある写真は外す（数が合わない・もうある写真を渡すと、Swift の catch に来ない例外で落ちうるため）。
+    ///   重なりは、先に出た位置を残して 1 つにする。並びは頼まれた順のまま変えない。残らなければ書かない
+    /// - 中身が空なら、並べ替えを許すかに関係なく後ろに足す（空のアルバムへ数千枚を入れる道は、実機で確かめた addAssets のまま）
+    /// - 中身があり、並べ替えを許すなら先頭に差し込む。許さなければ後ろに足す（2026-12-20 の利用者の決定）
+    static func placement(current: [SkyPhotoID], requested: [SkyPhotoID], canRearrange: Bool) -> Placement {
+        let present = Set(current)
+        var seen: Set<SkyPhotoID> = []
+        let list = requested.filter { !present.contains($0) && seen.insert($0).inserted }
+        guard !list.isEmpty else { return .nothingToWrite }
+        if current.isEmpty || !canRearrange {
+            return .append(list)
+        }
+        return .insertAtFront(list)
     }
 }
 
@@ -601,6 +632,16 @@ private struct PhotoKitSkyAlbumBackend: SkyPhotoKitAlbumBackend {
         }
         guard let collection else { return .refused(.albumMissing) }
 
+        // 加えるとき、アルバムに写真があれば、並びの規則で入れ方を決める（8.23・設計の「先頭に入れる決め事」）。
+        // 中身は 1 回だけ取り、規則の入力と変更の頼みの両方に使う。述語も並べ替えも付けない（位置の数え始めをアルバムの先頭にそろえる）。
+        // 非表示の写真の頼み方は、今もある写真と同じ。中身が空なら、下の今の形のまま加える
+        if kind == .add {
+            let current = PHAsset.fetchAssets(in: collection, options: SkyScanFetchRules.existenceFetchOptions())
+            if current.count > 0 {
+                return try await addToFilledAlbum(ids, assets: assets, collection: collection, current: current)
+            }
+        }
+
         // 頼まれた順のまま、重なりを 1 つにして並べる
         var seen: Set<SkyPhotoID> = []
         var ordered: [PHAsset] = []
@@ -618,6 +659,62 @@ private struct PhotoKitSkyAlbumBackend: SkyPhotoKitAlbumBackend {
             case .remove:
                 // アルバムから外すだけ。写真ライブラリからは消さない（9.3）
                 request.removeAssets(list)
+            }
+            applied.mark()
+        }
+        // 変更の頼みが作れなかったときは、何も書いていない
+        return applied.value ? .completed : .refused(.notEditable)
+    }
+
+    /// 写真があるアルバムに加える（8.16・8.23）。並びの規則で、先頭に差し込むか後ろに足すかと、その並びを決める
+    /// - Parameters:
+    ///   - assets: 頼まれた写真の表（plan で全部見つかっている）
+    ///   - current: アルバムの今の中身（performWrite で 1 回だけ取ったもの。規則の入力と、変更の頼みの両方に使う）
+    private static func addToFilledAlbum(
+        _ ids: [SkyPhotoID],
+        assets: [SkyPhotoID: PHAsset],
+        collection: PHAssetCollection,
+        current: PHFetchResult<PHAsset>
+    ) async throws -> SkyAlbumWriteAttempt {
+        var currentIDs: [SkyPhotoID] = []
+        currentIDs.reserveCapacity(current.count)
+        current.enumerateObjects { asset, _, _ in
+            currentIDs.append(SkyPhotoID(rawValue: asset.localIdentifier))
+        }
+        // 位置を決めて入れるので、足すことに加えて並べ替えも許されているかを見る
+        // （試作と同じ。SDK のヘッダーは insertAssets に要る許しを書いていない。足すことは plan で見た）
+        let placement = SkyAlbumWriteRules.placement(
+            current: currentIDs, requested: ids, canRearrange: collection.canPerform(.rearrangeContent)
+        )
+        let chosen: [SkyPhotoID]
+        let atFront: Bool
+        switch placement {
+        case .nothingToWrite:
+            // 入れる写真が残らない（全部もう入っている）。変更を頼まない
+            return .completed
+        case let .append(list):
+            chosen = list
+            atFront = false
+        case let .insertAtFront(list):
+            chosen = list
+            atFront = true
+        }
+        // 規則の並びのまま写真に引き直す。数が合わなければ書かない（差し込む位置の数は、並べ終えた配列から取る）
+        let ordered = chosen.compactMap { assets[$0] }
+        guard ordered.count == chosen.count else { return .refused(.photosMissing) }
+        let list = NSArray(array: ordered)
+        let positions = IndexSet(integersIn: 0 ..< ordered.count)
+        let applied = SkyWriteAppliedFlag()
+        try await PHPhotoLibrary.shared().performChanges {
+            // このアルバムの変更の頼みだけを作る。写真の変更の頼みは作らない（写真そのものを変えない・8.15）
+            if atFront {
+                // 取った中身を渡して頼む（ヘッダーの説明：取った後に外から変えられても、位置を追える）
+                guard let request = PHAssetCollectionChangeRequest(for: collection, assets: current) else { return }
+                // 位置 0..<n に、並べた順（新しい順）のまま差し込む
+                request.insertAssets(list, at: positions)
+            } else {
+                guard let request = PHAssetCollectionChangeRequest(for: collection) else { return }
+                request.addAssets(list)
             }
             applied.mark()
         }

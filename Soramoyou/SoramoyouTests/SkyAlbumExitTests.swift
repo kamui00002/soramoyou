@@ -21,6 +21,8 @@
 //  - 期待は直に書く（出口や規則と同じ計算で作らない）
 //  - 出口は場面ごとの名前で組む（既定は決まった名前＝設定の albumTitle）。名前を違えた場面（T1〜T3・タスク12.4）は、
 //    前からの場面の名前だけを差し替えた写しで、出口が渡された名前を使うか（設定の名前を出口の中で直に使わないか）を見る
+//  - タスク17.12 で、確定で入る並びの確かめ（O1・O2）を足した。台本の 3 項目は並びを見ないので、表の外の確かめにした
+//    （表に項目を足すと、陽性対照の期待の破れが全部動くため）
 //  - タスク14.5 で、追加済みの写真をアルバムから外す口（removeFromAlbum）の場面（M1〜M17）を末尾に足した。
 //    結果は、外せたか（true・false）か投げたエラーで見る。読み直しの前にアルバムが消される場面（M11）と、
 //    外している間に状態が書き換えられる場面（M17）は、偽物のライブラリの呼び出しの前に呼ぶ処理（setCallHook）で作る
@@ -1775,6 +1777,49 @@ enum SkyAlbumExitScript {
     ]
 }
 
+// MARK: - 確定で入る並び（タスク17.12）
+
+extension SkyAlbumExitScript {
+    /// 確定で渡した写真が、アルバムのどこに入るかを見る（タスク17.12・要件8.23）。破れの文を返す（空なら守れている）
+    ///
+    /// 台本の 3 項目（結果・呼び出し・記録）は並びを見ないので、本物の出口に流した後で、偽物のアルバムの並びを別に読む。
+    /// 偽物の加える口は、渡された規則（既定は本番の SkyAlbumWriteRules.placement）で入れ方と並びを決める。
+    /// そのため、この確かめは規則から独立していない（規則そのものは SkyAlbumWriteRulesTests の表で見る）。期待の並びは直に書く
+    /// - O1（D2 と同じ組み方）：写真が 1 枚あるアルバムへ 3 枚を渡す。もう入っている 1 枚を飛ばし、残り 2 枚を計画の並びのまま先頭に入れる
+    /// - O2：空のアルバムへ確定し、もう一度確定する。1 回目は計画の並びのまま入り、2 回目の 3 枚は計画の並びのまま先頭に入る
+    static func orderProblems(
+        placement: @escaping FakeSkyLibrary.PlacementRule = {
+            SkyAlbumWriteRules.placement(current: $0, requested: $1, canRearrange: $2)
+        }
+    ) async -> [String] {
+        var problems: [String] = []
+
+        // O1
+        let first = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 3), placement: placement)
+        first.makeAlbum(titled: decidedTitle, members: [photoID(2)]) // a01
+        let firstStore = FakeSkyRecordStore(records: [candidate(1), candidate(2), candidate(3)], state: configured(albumID(1)))
+        _ = await real(first, first, firstStore, decidedTitle, stoppedClock).deliver(plan(add: [3, 2, 1]))
+        if first.order(of: albumID(1)) != photoList([3, 1, 2]) {
+            problems.append("O1：並びが期待と違う")
+        }
+
+        // O2（同じ出口で 2 回確定する）
+        let second = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 5), placement: placement)
+        second.makeAlbum(titled: decidedTitle) // a01（空）
+        let secondStore = FakeSkyRecordStore(records: (1 ... 5).map { candidate($0) }, state: configured(albumID(1)))
+        let secondExit = real(second, second, secondStore, decidedTitle, stoppedClock)
+        _ = await secondExit.deliver(plan(add: [4, 2]))
+        if second.order(of: albumID(1)) != photoList([4, 2]) {
+            problems.append("O2・1 回目：並びが期待と違う")
+        }
+        _ = await secondExit.deliver(plan(add: [5, 1, 3]))
+        if second.order(of: albumID(1)) != photoList([5, 1, 3, 4, 2]) {
+            problems.append("O2・2 回目：並びが期待と違う")
+        }
+        return problems
+    }
+}
+
 // MARK: - 本物のテスト
 
 /// 出口の準備と、選んだ結果の受け方（タスク12.1）と、確かめた写真を渡す部分（タスク12.2）と、
@@ -1834,5 +1879,11 @@ final class SkyAlbumExitTests: XCTestCase {
         let scenes = SkyAlbumExitScript.removalScenes
         let problems = await SkyAlbumExitScript.problems(scenes, SkyAlbumExitScript.real)
         XCTAssertEqual(SkyRuleTable.holdProblems(labels: scenes.map(\.code), problems: problems), [])
+    }
+
+    /// 確定で入る並び（O1・O2・タスク17.12）。陽性対照は SkyAlbumExitPositiveControlTests の 99
+    func testDeliveryOrderPutsNewPhotosAtFront() async {
+        let problems = await SkyAlbumExitScript.orderProblems()
+        XCTAssertEqual(problems, [])
     }
 }

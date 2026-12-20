@@ -1438,6 +1438,23 @@ final class SkyAlbumExitPositiveControlTests: XCTestCase {
             "前後が同じ印の窓を外せなかったとする作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 確定で入る並び（タスク17.12）
+
+    /// 陽性対照 99（タスク17.12・要件8.23）：偽物の加える口に、いつも後ろに足す規則を渡すと赤になる
+    /// （出口は壊さない。17.12 より前の本番と同じ入れ方では、写真があるアルバムへ入れる 2 か所だけが赤になる）
+    func testPositiveControl99AlwaysAppendingPlacementFails() async {
+        let problems = await SkyAlbumExitScript.orderProblems { current, requested, _ in
+            var seen: Set<SkyPhotoID> = []
+            let list = requested.filter { !current.contains($0) && seen.insert($0).inserted }
+            return list.isEmpty ? .nothingToWrite : .append(list)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["O1：並びが期待と違う", "O2・2 回目：並びが期待と違う"],
+            "いつも後ろに足す規則では確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 壊した出口

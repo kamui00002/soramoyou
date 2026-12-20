@@ -221,6 +221,10 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
 /// - 加える・外すは本物と同じ順に見る：許可 → 直前の印 → アルバム → 写真 → 書く → 直後の印。
 ///   加えるのは全部か無しか（1 枚でも無ければ addFailed(other)）。外すとき、無い写真はもう外れているものとする。
 ///   書くものが無ければ書かずに印だけを返す（前と後が同じ印）
+/// - アルバムの中身は並び（写真アプリのアルバムの並び。先頭がいちばん上）で持ち、中身の集合は並びから作る（タスク17.12）。
+///   加えるときの入れ方と並びは、渡された規則（既定は本番の SkyAlbumWriteRules.placement）で決める。アルバムはどれも並べ替えを許す。
+///   規則が「書かない」と決めたら（全部もう入っている）、書かずに印も進めない（本物の窓口と同じ）。
+///   テストが手で作る・入れるときは、ライブラリの並び（新しい順。非表示の写真は識別子の順で後ろ）で後ろに足す
 final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReading, SkyPhotoChangeHistoryReading,
     SkyAlbumAccessing, @unchecked Sendable
 {
@@ -231,6 +235,10 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     typealias RequestHook = @Sendable () async -> Void
     /// 門のある口の呼び出しの前に呼ぶ処理（タスク14.4）。来た呼び出しを受け取る。鍵の外で、許可を確かめる前に呼ぶ
     typealias CallHook = @Sendable (_ call: FakeSkyLibraryCall) async -> Void
+    /// 加える写真の入れ方と並びを決める規則（アルバムの今の並び・頼まれた並び・並べ替えを許すか。タスク17.12）
+    typealias PlacementRule = @Sendable (
+        _ current: [SkyPhotoID], _ requested: [SkyPhotoID], _ canRearrange: Bool
+    ) -> SkyAlbumWriteRules.Placement
 
     /// わざと失敗させる設定（使う側のテストが決める）
     struct Failures: Sendable {
@@ -250,10 +258,17 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// アルバムの中身
     private struct Album {
         var title: String
-        var members: Set<SkyPhotoID>
+        /// 中身の並び（先頭がいちばん上。重なりは無い）
+        var order: [SkyPhotoID]
+
+        /// 中身の集合（並びから作る。並びと別に持つと、書き換えの漏れで食い違うため）
+        var members: Set<SkyPhotoID> {
+            Set(order)
+        }
     }
 
     private let lock = NSLock()
+    private let placement: PlacementRule
     private var state: SkyLibraryAuthorization
     private var requestResultValue: SkyLibraryAuthorization = .authorized
     private var photoOrder: [SkyPhotoID]
@@ -277,10 +292,17 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     ///   - photos: ライブラリの写真（新しい順。非表示でない写真）
     ///   - hiddenPhotos: 非表示の写真（既定は無し。スキャンの対象に出ない・タスク15.7）
     ///   - authorization: 許可の状態（既定は全写真）
-    init(photos: [SkyPhotoID] = [], hiddenPhotos: [SkyPhotoID] = [], authorization: SkyLibraryAuthorization = .authorized) {
+    ///   - placement: 加える写真の入れ方と並びを決める規則（既定は本番の規則。陽性対照だけが壊した規則を渡す・タスク17.12）
+    init(
+        photos: [SkyPhotoID] = [],
+        hiddenPhotos: [SkyPhotoID] = [],
+        authorization: SkyLibraryAuthorization = .authorized,
+        placement: @escaping PlacementRule = { SkyAlbumWriteRules.placement(current: $0, requested: $1, canRearrange: $2) }
+    ) {
         photoOrder = photos
         hiddenSet = Set(hiddenPhotos)
         state = authorization
+        self.placement = placement
     }
 
     // MARK: 準備（テストが手で変える）
@@ -337,7 +359,7 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
             photoOrder.removeAll { photos.contains($0) }
             hiddenSet.subtract(photos)
             for id in albumOrder {
-                albumsByID[id]?.members.subtract(photos)
+                albumsByID[id]?.order.removeAll { photos.contains($0) }
             }
             tokenNumber += 1
         }
@@ -349,10 +371,13 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         lock.withLock { insertAlbum(titled: title, members: members) }
     }
 
-    /// 利用者が写真アプリで写真をアルバムへ入れた（ライブラリに無い写真は入らない。非表示の写真は入る）。印を進める
+    /// 利用者が写真アプリで写真をアルバムへ入れた（ライブラリに無い写真は入らない。非表示の写真は入る）。印を進める。
+    /// まだ入っていない写真を、ライブラリの並びで後ろに足す
     func putPhotos(_ photos: Set<SkyPhotoID>, into album: SkyAlbumID) {
         lock.withLock {
-            albumsByID[album]?.members.formUnion(photos.intersection(libraryIDs))
+            if let present = albumsByID[album]?.members {
+                albumsByID[album]?.order.append(contentsOf: inLibraryOrder(photos.subtracting(present)))
+            }
             tokenNumber += 1
         }
     }
@@ -394,6 +419,12 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// アルバムの今の中身（無ければ nil）
     func members(of album: SkyAlbumID) -> Set<SkyPhotoID>? {
         lock.withLock { albumsByID[album]?.members }
+    }
+
+    /// アルバムの今の並び（先頭がいちばん上。無ければ nil・タスク17.12）。
+    /// アルバムの口には足さない（呼び出しにも残さない）。テストが読むだけ
+    func order(of album: SkyAlbumID) -> [SkyPhotoID]? {
+        lock.withLock { albumsByID[album]?.order }
     }
 
     /// 今の変更履歴の印
@@ -523,12 +554,18 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     func add(_ ids: [SkyPhotoID], to album: SkyAlbumID) async throws -> SkySelfWriteWindow {
         await beforeCall(.add(ids, to: album))
         return try gated(.add(ids, to: album)) {
-            try write(ids, album: album, failure: failuresValue.add.map(SkyAlbumError.addFailed)) { requested, existing in
+            try write(ids, album: album, failure: failuresValue.add.map(SkyAlbumError.addFailed)) { order, requested, existing in
                 // 1 枚でも無ければ書かない（一部だけ加えない）
                 guard requested.isSubset(of: existing) else { throw SkyAlbumError.addFailed(.other) }
-                return requested
-            } apply: { members, chosen in
-                members.formUnion(chosen)
+                // 入れ方と並びは規則で決める（偽物のアルバムはどれも並べ替えを許す・タスク17.12）
+                switch placement(order, ids, true) {
+                case .nothingToWrite:
+                    return nil
+                case let .append(list):
+                    return order + list
+                case let .insertAtFront(list):
+                    return list + order
+                }
             }
         }
     }
@@ -536,11 +573,10 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     func remove(_ ids: [SkyPhotoID], from album: SkyAlbumID) async throws -> SkySelfWriteWindow {
         await beforeCall(.remove(ids, from: album))
         return try gated(.remove(ids, from: album)) {
-            try write(ids, album: album, failure: failuresValue.remove.map(SkyAlbumError.removeFailed)) { requested, existing in
+            try write(ids, album: album, failure: failuresValue.remove.map(SkyAlbumError.removeFailed)) { order, requested, existing in
                 // 無い写真は、もう外れているものとする
-                requested.intersection(existing)
-            } apply: { members, chosen in
-                members.subtract(chosen)
+                let chosen = requested.intersection(existing)
+                return chosen.isEmpty ? nil : order.filter { !chosen.contains($0) }
             }
         }
     }
@@ -569,26 +605,24 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// 加える・外すの共通の流れ（鍵を持って呼ぶ）。直前の印 → アルバム → 写真 → 書く → 直後の印
     /// - Parameters:
     ///   - failure: 書くときに出す PhotoKit のエラー（書くものが無ければ頼まないので出ない）
-    ///   - choose: 頼まれた写真と、そのうちライブラリにある写真から、書く写真を決める（書かないなら投げる）
-    ///   - apply: アルバムの中身に書く
+    ///   - change: アルバムの今の並びと、頼まれた写真と、そのうちライブラリにある写真から、書いた後の並びを決める
+    ///     （書くものが無ければ nil。書かないなら投げる）
     private func write(
         _ ids: [SkyPhotoID],
         album: SkyAlbumID,
         failure: SkyAlbumError?,
-        choose: (_ requested: Set<SkyPhotoID>, _ existing: Set<SkyPhotoID>) throws -> Set<SkyPhotoID>,
-        apply: (_ members: inout Set<SkyPhotoID>, _ chosen: Set<SkyPhotoID>) -> Void
+        change: (_ order: [SkyPhotoID], _ requested: Set<SkyPhotoID>, _ existing: Set<SkyPhotoID>) throws -> [SkyPhotoID]?
     ) throws -> SkySelfWriteWindow {
         guard !failuresValue.historyUnavailable else { throw SkyAlbumError.historyUnavailable }
         let before = Self.token(tokenNumber)
         guard var target = albumsByID[album] else { throw SkyAlbumError.albumMissing }
         let requested = Set(ids)
         // 非表示の写真も、ライブラリにある写真として書ける（認証をオフにした端末の本物と同じ引き方・タスク15.7）
-        let chosen = try choose(requested, requested.intersection(libraryIDs))
-        if !chosen.isEmpty {
+        if let newOrder = try change(target.order, requested, requested.intersection(libraryIDs)) {
             if let failure {
                 throw failure
             }
-            apply(&target.members, chosen)
+            target.order = newOrder
             albumsByID[album] = target
             tokenNumber += 1
         }
@@ -602,14 +636,21 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         Set(photoOrder).union(hiddenSet)
     }
 
-    /// アルバムを足して印を進める（鍵を持って呼ぶ。非表示の写真も中身に入る）
+    /// アルバムを足して印を進める（鍵を持って呼ぶ。非表示の写真も中身に入る。並びはライブラリの並び）
     private func insertAlbum(titled title: String, members: Set<SkyPhotoID>) -> SkyAlbumID {
         albumCount += 1
         let id = SkyFixture.album(albumCount)
-        albumsByID[id] = Album(title: title, members: members.intersection(libraryIDs))
+        albumsByID[id] = Album(title: title, order: inLibraryOrder(members))
         albumOrder.append(id)
         tokenNumber += 1
         return id
+    }
+
+    /// ライブラリにある写真だけを、ライブラリの並び（新しい順）にする。非表示の写真は識別子の順で後ろに置く
+    /// （鍵を持って呼ぶ。テストが手で作る・入れるときの並びを決まった形にするため・タスク17.12）
+    private func inLibraryOrder(_ photos: Set<SkyPhotoID>) -> [SkyPhotoID] {
+        photoOrder.filter { photos.contains($0) }
+            + hiddenSet.intersection(photos).sorted { $0.rawValue < $1.rawValue }
     }
 
     /// 写真の画像（初めてなら作って覚える。鍵を持って呼ぶ）
