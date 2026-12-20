@@ -204,11 +204,15 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
     private struct SkyGazePreviewSwitch: ViewModifier {
         /// 見本を出す起動の引数
         private static let argument = "-SkyGazePreview"
+        /// 写真と余白の見本を出す起動の引数（sky-gaze 5.2。描いた絵で 1 枚の中身を試す）
+        private static let photoSampleArgument = "-SkyGazePhotoSample"
 
         @ViewBuilder
         func body(content: Content) -> some View {
             if ProcessInfo.processInfo.arguments.contains(Self.argument) {
                 SkyGazePagerSampleView()
+            } else if ProcessInfo.processInfo.arguments.contains(Self.photoSampleArgument) {
+                SkyGazePhotoSampleView()
             } else {
                 content
             }
