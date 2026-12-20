@@ -75,6 +75,10 @@ class AdService: NSObject, AdServiceProtocol {
             logger.info("Requesting ATT authorization")
             let status = await ATTrackingManager.requestTrackingAuthorization()
             isATTRequested = true
+            // Sprint 1 計測: ATT のダイアログの答え ⭐️
+            // ダイアログを出したこの枝でだけ送る（もう答えが決まっている人には毎回送らない）。
+            // ATT を初回投稿の後へ移すのは別の作業なので、今は出している場所（広告の初期化）のまま
+            GrowthAnalytics.logATTResult(status: status)
 
             switch status {
             case .authorized:
@@ -203,6 +207,10 @@ extension AdService: BannerViewDelegate {
 
     func bannerViewDidRecordImpression(_ bannerView: BannerView) {
         logger.info("Banner ad impression recorded")
+        // Sprint 1 計測: 広告を表示した ⭐️
+        // AdMob が「表示された」と記録したときに送る（読み込めただけでは送らない）。
+        // バナーは自動更新されるので、同じ画面を開いたままでも更新のたびに 1 回届く
+        GrowthAnalytics.logAdShown(type: .banner)
     }
 
     func bannerViewWillPresentScreen(_ bannerView: BannerView) {

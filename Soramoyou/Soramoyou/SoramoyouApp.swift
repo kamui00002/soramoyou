@@ -113,6 +113,9 @@ struct SoramoyouApp: App {
         .onChange(of: scenePhase) { newPhase in
             // フォアグラウンド復帰のたびに、有効ならゴールデンアワー通知の14日窓を洗い替えする
             if newPhase == .active {
+                // アプリを開いた日数を数える（同じ日なら増えない・Sprint 1 計測の open_day_count）⭐️
+                // 後で全画面広告を出すかの判定にも使う。バックグラウンド起動（通知の受信など）は数えない
+                AppOpenDayCounter.shared.recordOpen()
                 // インストール済みウィジェットの数・サイズを起動後1回だけ計測（普及度 KPI）
                 WidgetCacheManager.shared.logActiveWidgetsOncePerLaunch()
                 // すでに通知を許可しているユーザーは、無言で APNs 登録（＝FCMトークン発行）する。

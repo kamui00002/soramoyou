@@ -45,6 +45,9 @@ struct SkyZukanView: View {
             // 画面計測。`.onAppear` は SwiftUI の仕様で複数回発火しうるため `.task` を使う
             // （このシートは表示のたびに新規生成されるので「表示1回＝イベント1回」になる）。
             LoggingService.shared.logScreen("空図鑑")
+            // Sprint 1 計測: 図鑑を開いた（読み込みの成否によらず、開いたら 1 回）⭐️
+            // 既存の sky_zukan_viewed は読み込みに成功したときだけ出るので、そのまま残す
+            GrowthAnalytics.logZukanViewed()
             await viewModel.load(userId: userId)
         }
     }
