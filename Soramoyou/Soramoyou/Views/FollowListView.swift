@@ -55,6 +55,14 @@ struct FollowListView: View {
     // MARK: - Body
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(viewModel.listType == .followers ? .followers : .following)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         ZStack {
             // 空のグラデーション背景（他画面と統一）
             LinearGradient(
@@ -101,12 +109,10 @@ struct FollowListView: View {
         } message: { _ in
             Text("相手に通知されません。相手はあなたを再びフォローできます。")
         }
-        // ⚠️ 画面計装は .task で行う。.onAppear は復帰のたびに複数回発火するため
+        // ⚠️ 開いたイベントの計装は .task で行う。.onAppear は復帰のたびに複数回発火するため
         //    （cf. TagDetailView / SkyZukanView のコメント）。
         .task {
-            LoggingService.shared.logScreen(
-                viewModel.listType == .followers ? "フォロワー一覧" : "フォロー中一覧"
-            )
+            // 画面名の記録は body の `.trackScreen` が行う（followers / following。旧: 「フォロワー一覧」「フォロー中一覧」）
             LoggingService.shared.logEvent("follow_list_opened", parameters: [
                 "list_type": viewModel.listType.rawValue,
                 "is_own_list": viewModel.ownUserId == viewModel.targetUserId,

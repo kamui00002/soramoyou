@@ -21,6 +21,14 @@ struct SkyZukanView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.zukan)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         NavigationView {
             ZStack {
                 // アプリ本体（ProfileView）と同じ空のグラデーション背景
@@ -42,9 +50,7 @@ struct SkyZukanView: View {
             Text(viewModel.errorMessage ?? "")
         }
         .task {
-            // 画面計測。`.onAppear` は SwiftUI の仕様で複数回発火しうるため `.task` を使う
-            // （このシートは表示のたびに新規生成されるので「表示1回＝イベント1回」になる）。
-            LoggingService.shared.logScreen("空図鑑")
+            // 画面名の記録は body の `.trackScreen(.zukan)` が行う（旧: logScreen("空図鑑")）
             // Sprint 1 計測: 図鑑を開いた（読み込みの成否によらず、開いたら 1 回）⭐️
             // 既存の sky_zukan_viewed は読み込みに成功したときだけ出るので、そのまま残す
             GrowthAnalytics.logZukanViewed()

@@ -113,6 +113,48 @@ final class CommentViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.hasMoreComments)
     }
 
+    // MARK: - 読み込みの失敗と再読み込み（Sprint 1・PR #305）⭐️
+
+    /// 読み込みが終わるまでは「終わった」印が立たない（「まだコメントはありません」を一瞬出さないため）
+    func testInitialLoadIsNotFinishedBeforeFetching() {
+        let viewModel = CommentViewModel(
+            firestoreService: MockFirestoreServiceForComments(), authService: MockAuthService(), sendAnalytics: { _, _ in }
+        )
+        XCTAssertFalse(viewModel.hasFinishedInitialLoad)
+        XCTAssertNil(viewModel.loadError)
+    }
+
+    /// 失敗したら種類を覚えて送り、再読み込みで成功したら消す
+    func testFetchFailureThenReload() async {
+        let firestore = MockFirestoreServiceForComments()
+        firestore.fetchCommentsError = FirestoreServiceError.fetchFailed(
+            NSError(domain: FirestoreErrorDomain, code: FirestoreErrorCode.deadlineExceeded.rawValue)
+        )
+        var sent: [(name: String, parameters: [String: Any]?)] = []
+        let viewModel = CommentViewModel(
+            firestoreService: firestore, authService: MockAuthService(),
+            sendAnalytics: { name, parameters in sent.append((name, parameters)) }
+        )
+
+        await viewModel.fetchComments(postId: "p1")
+
+        XCTAssertEqual(viewModel.loadError, .timeout)
+        XCTAssertTrue(viewModel.hasFinishedInitialLoad)
+        XCTAssertTrue(viewModel.comments.isEmpty)
+        XCTAssertEqual(sent.map(\.name), ["post_detail_load_failed"])
+        XCTAssertEqual(sent.first?.parameters?["target"] as? String, "comments")
+        XCTAssertEqual(sent.first?.parameters?["error_type"] as? String, "timeout")
+
+        firestore.fetchCommentsError = nil
+        firestore.commentPages = [(comments: makeComments(2), lastDocument: nil, hasMore: false)]
+        await viewModel.reload(postId: "p1")
+
+        XCTAssertNil(viewModel.loadError)
+        XCTAssertEqual(viewModel.comments.count, 2)
+        XCTAssertEqual(sent.map(\.name), ["post_detail_load_failed", "post_detail_reload_tapped"])
+        XCTAssertEqual(sent.last?.parameters?["target"] as? String, "comments")
+    }
+
     // MARK: - Helpers
 
     /// テスト用のコメントを count 件作る
@@ -130,6 +172,8 @@ private final class MockFirestoreServiceForComments: FirestoreServiceProtocol {
     var capturedAuthorName: String?
     var capturedAuthorPhotoURL: String?
     var addCommentWasCalled = false
+    /// fetchComments を失敗させたいときに設定する（Sprint 1・PR #305）
+    var fetchCommentsError: Error?
     /// fetchComments が返すページ（呼ばれるたびに先頭から 1 つずつ取り出す）
     var commentPages: [(comments: [Comment], lastDocument: DocumentSnapshot?, hasMore: Bool)] = []
 
@@ -144,6 +188,7 @@ private final class MockFirestoreServiceForComments: FirestoreServiceProtocol {
         limit _: Int,
         lastDocument _: DocumentSnapshot?
     ) async throws -> (comments: [Comment], lastDocument: DocumentSnapshot?, hasMore: Bool) {
+        if let fetchCommentsError { throw fetchCommentsError }
         guard !commentPages.isEmpty else {
             XCTFail("fetchComments が用意したページ数より多く呼ばれた")
             return (comments: [], lastDocument: nil, hasMore: false)

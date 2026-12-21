@@ -422,6 +422,8 @@ struct PostView: View {
                         onCancel: { showCamera = false },
                         onEvent: { event in CameraCaptureService.log(event: event) }
                     )
+                    // PostHog の画面名 ⭐️（カメラ本体はパッケージ側なので、出す側で名前を付ける）
+                    .trackScreen(.camera)
                 }
                 .alert("カメラを使えません", isPresented: $showCameraDeniedAlert) {
                     Button("設定を開く") {

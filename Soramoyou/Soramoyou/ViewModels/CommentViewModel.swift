@@ -17,22 +17,34 @@ class CommentViewModel: ObservableObject {
     @Published var isSending = false
     @Published var errorMessage: String?
     @Published var hasMoreComments = true
+    /// 最初のページの読み込みを一度でも終えたか ⭐️
+    /// 画面を開いてから読み込みが始まるまでの一瞬に「まだコメントはありません」が出ないよう、
+    /// 終わるまでは読み込み中として扱うために使う
+    @Published private(set) var hasFinishedInitialLoad = false
+    /// 最初のページの読み込みに失敗した種類（nil＝失敗していない）⭐️
+    /// 失敗したときは「まだコメントはありません」ではなく、失敗した旨と「再読み込み」ボタンを出す
+    @Published private(set) var loadError: LoadErrorType?
 
     private let firestoreService: FirestoreServiceProtocol
     private let authService: AuthServiceProtocol
     private var lastDocument: DocumentSnapshot?
     private let pageSize = 20
+    /// 計測の送り先（テストでは記録用の関数を渡す）
+    private let sendAnalytics: GrowthAnalytics.Sender
 
     init(firestoreService: FirestoreServiceProtocol = FirestoreService(),
-         authService: AuthServiceProtocol = AuthService()) {
+         authService: AuthServiceProtocol = AuthService(),
+         sendAnalytics: @escaping GrowthAnalytics.Sender = GrowthAnalytics.defaultSender) {
         self.firestoreService = firestoreService
         self.authService = authService
+        self.sendAnalytics = sendAnalytics
     }
 
     /// コメント一覧を取得（初回読み込み）
     func fetchComments(postId: String) async {
         isLoading = true
         errorMessage = nil
+        loadError = nil
         comments = []
         lastDocument = nil
         hasMoreComments = true
@@ -52,9 +64,25 @@ class CommentViewModel: ObservableObject {
         } catch {
             ErrorHandler.logError(error, context: "CommentViewModel.fetchComments")
             errorMessage = error.userFriendlyMessage
+            // 失敗の種類だけを計測に送る（エラー文は送らない・取り消しは数えない）⭐️
+            // このモデルは投稿詳細の画面でだけ使っている（HomeView の PostDetailView / GalleryDetailView）
+            if let errorType = LoadErrorType.classify(error) {
+                loadError = errorType
+                GrowthAnalytics.logPostDetailLoadFailed(target: .comments, errorType: errorType, send: sendAnalytics)
+            }
         }
 
         isLoading = false
+        hasFinishedInitialLoad = true
+    }
+
+    /// 「再読み込み」ボタンからコメントを読み込み直す（押した回数も計測に送る）⭐️
+    /// - Parameter postId: 投稿ID
+    func reload(postId: String) async {
+        // 読み込み中に何度も押されても、重ねて読みに行かない
+        guard !isLoading else { return }
+        GrowthAnalytics.logPostDetailReloadTapped(target: .comments, send: sendAnalytics)
+        await fetchComments(postId: postId)
     }
 
     /// 次のページのコメントを取得

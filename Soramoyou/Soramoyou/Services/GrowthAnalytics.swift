@@ -47,7 +47,12 @@ enum GrowthEventName {
     /// ATT（トラッキング許可）のダイアログの答え
     static let attResult = "att_result"
 
-    /// 12 個すべて（テストで重複・取りこぼしを確かめるため）
+    /// 投稿詳細で、投稿者・コメントの読み込みに失敗した（Sprint 1 の追加・PR #305）
+    static let postDetailLoadFailed = "post_detail_load_failed"
+    /// 投稿詳細の「再読み込み」ボタンを押した（Sprint 1 の追加・PR #305）
+    static let postDetailReloadTapped = "post_detail_reload_tapped"
+
+    /// Android と揃える 12 個すべて（テストで重複・取りこぼしを確かめるため）
     static let all: [String] = [
         firstPostCompleted, postCompleted, tomorrowCardShown, tomorrowCardTapped,
         zukanViewed, paywallViewed, purchaseCompleted, purchaseResult,
@@ -67,6 +72,10 @@ enum GrowthPropertyName {
     static let result = "result"
     /// `ad_shown`: 広告の種類
     static let type = "type"
+    /// `post_detail_load_failed` / `post_detail_reload_tapped`: 何の読み込みか（author / comments）
+    static let target = "target"
+    /// `post_detail_load_failed`: エラーの種類（network / timeout / not_found / unknown）。エラー文そのものは送らない
+    static let errorType = "error_type"
 }
 
 // MARK: - プロパティの値（列挙の値だけ）
@@ -112,6 +121,14 @@ enum ATTResult: String, CaseIterable {
     }
 }
 
+/// `post_detail_load_failed` / `post_detail_reload_tapped` の `target`
+enum PostDetailLoadTarget: String, CaseIterable {
+    /// 投稿者（公開プロフィール）
+    case author
+    /// コメント一覧（最初のページ）
+    case comments
+}
+
 // MARK: - イベント
 
 /// Sprint 1 の計測イベント（名前とプロパティの組を型で決める）
@@ -128,6 +145,8 @@ enum GrowthEvent: Equatable {
     case adRewardCompleted
     case notificationOptinResult(NotificationOptinResult)
     case attResult(ATTResult)
+    case postDetailLoadFailed(target: PostDetailLoadTarget, errorType: LoadErrorType)
+    case postDetailReloadTapped(target: PostDetailLoadTarget)
 
     /// イベント名
     var name: String {
@@ -144,6 +163,8 @@ enum GrowthEvent: Equatable {
         case .adRewardCompleted: GrowthEventName.adRewardCompleted
         case .notificationOptinResult: GrowthEventName.notificationOptinResult
         case .attResult: GrowthEventName.attResult
+        case .postDetailLoadFailed: GrowthEventName.postDetailLoadFailed
+        case .postDetailReloadTapped: GrowthEventName.postDetailReloadTapped
         }
     }
 
@@ -168,6 +189,13 @@ enum GrowthEvent: Equatable {
             [GrowthPropertyName.result: .value(result.rawValue)]
         case let .attResult(result):
             [GrowthPropertyName.result: .value(result.rawValue)]
+        case let .postDetailLoadFailed(target, errorType):
+            [
+                GrowthPropertyName.target: .value(target.rawValue),
+                GrowthPropertyName.errorType: .value(errorType.rawValue),
+            ]
+        case let .postDetailReloadTapped(target):
+            [GrowthPropertyName.target: .value(target.rawValue)]
         }
     }
 
@@ -280,6 +308,24 @@ enum GrowthAnalytics {
         guard let result = ATTResult(status: status) else { return false }
         log(.attResult(result), send: send)
         return true
+    }
+}
+
+// MARK: - 投稿詳細の読み込み
+
+extension GrowthAnalytics {
+    /// 投稿詳細で読み込みに失敗した（種類だけを送る。エラー文は送らない）
+    static func logPostDetailLoadFailed(
+        target: PostDetailLoadTarget,
+        errorType: LoadErrorType,
+        send: Sender = defaultSender
+    ) {
+        log(.postDetailLoadFailed(target: target, errorType: errorType), send: send)
+    }
+
+    /// 投稿詳細の「再読み込み」を押した
+    static func logPostDetailReloadTapped(target: PostDetailLoadTarget, send: Sender = defaultSender) {
+        log(.postDetailReloadTapped(target: target), send: send)
     }
 }
 

@@ -46,6 +46,25 @@ final class GrowthAnalyticsTests: XCTestCase {
         XCTAssertEqual(GrowthEventName.all.count, 12)
     }
 
+    // MARK: - 投稿詳細の読み込み（PR #305 で追加した 2 個）
+
+    func testPostDetailLoadEvents() {
+        XCTAssertEqual(
+            GrowthEvent.postDetailLoadFailed(target: .comments, errorType: .notFound).name,
+            "post_detail_load_failed"
+        )
+        XCTAssertEqual(
+            GrowthEvent.postDetailLoadFailed(target: .comments, errorType: .notFound).parameters,
+            ["target": .value("comments"), "error_type": .value("not_found")]
+        )
+        XCTAssertEqual(GrowthEvent.postDetailReloadTapped(target: .author).name, "post_detail_reload_tapped")
+        XCTAssertEqual(GrowthEvent.postDetailReloadTapped(target: .author).parameters, ["target": .value("author")])
+        XCTAssertEqual(PostDetailLoadTarget.allCases.map(\.rawValue), ["author", "comments"])
+        // Android と揃える 12 個の一覧には入れない（iOS だけの調査用）
+        XCTAssertFalse(GrowthEventName.all.contains("post_detail_load_failed"))
+        XCTAssertFalse(GrowthEventName.all.contains("post_detail_reload_tapped"))
+    }
+
     // MARK: - 値の一覧（Android と揃える）
 
     func testEnumValuesMatchSpec() {
