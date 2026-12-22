@@ -37,6 +37,10 @@
         var maxConcurrent: Int
         /// 新しい順に何枚まで判定するか
         var photoLimit: Int
+
+        /// 「全部」の印。読み口が返した写真を全部流す
+        /// （3000 枚でも約 2 分で終わり、自動ロックより長い回と電池の減りが取れないため。2026-12-23 に利用者が足すと決めた）
+        static let allPhotos = Int.max
     }
 
     /// 電池の読み
@@ -661,8 +665,8 @@
     final class SkyScanLoadProbeModel: ObservableObject {
         /// 選べる同時に判定する数（並びは 1→2→3→1 で流す。利用者が承認した案）
         static let concurrencyChoices = [1, 2, 3]
-        /// 選べる枚数
-        static let limitChoices = [100, 300, 1000, 3000]
+        /// 選べる枚数（いちばん後ろは「全部」）
+        static let limitChoices = [100, 300, 1000, 3000, SkyScanLoadRequest.allPhotos]
 
         @Published var maxConcurrent = 1
         @Published var photoLimit = 300
@@ -829,6 +833,11 @@
             return String(format: "%.1f ポイント", drop * 100)
         }
 
+        /// 枚数の選び肢の名前（「全部」の印は「全部」、ほかは数のまま）
+        static func limitTitle(_ value: Int) -> String {
+            value == SkyScanLoadRequest.allPhotos ? "全部" : "\(value)"
+        }
+
         static func invalidReasons(_ report: SkyScanLoadReport) -> String {
             var reasons: [String] = []
             if !report.isCompleted { reasons.append("最後まで回し終えていない") }
@@ -891,7 +900,7 @@
                 .disabled(model.isRunning)
                 Picker("新しい順に何枚まで", selection: $model.photoLimit) {
                     ForEach(SkyScanLoadProbeModel.limitChoices, id: \.self) { value in
-                        Text("\(value)").tag(value)
+                        Text(SkyScanLoadPresentation.limitTitle(value)).tag(value)
                     }
                 }
                 .disabled(model.isRunning)

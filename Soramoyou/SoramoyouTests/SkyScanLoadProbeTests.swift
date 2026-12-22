@@ -410,6 +410,29 @@
             }
         }
 
+        // MARK: - 10. 「全部」で流す
+
+        /// 「全部」を選ぶと、読み口が返した写真を全部流す（偽物の写真は 5 枚）
+        func testRunWithAllPhotosLimitJudgesEveryPhoto() async throws {
+            let clock = ProbeClock()
+            let runner = makeRunner(clock: clock, step: 0.1)
+            let request = SkyScanLoadRequest(maxConcurrent: 1, photoLimit: SkyScanLoadRequest.allPhotos)
+            let report = try await runner.run(request) { _ in }.get()
+
+            XCTAssertEqual(report.targetCount, 5)
+            XCTAssertEqual(report.last?.phase, .completed)
+            XCTAssertEqual(report.last?.judged, 5)
+            XCTAssertTrue(report.isValid)
+        }
+
+        /// 枚数の選び肢の名前：「全部」の印は「全部」、ほかは数のまま。選び肢の最後が「全部」
+        @MainActor
+        func testLimitTitleShowsAllForAllPhotosAndNumberOtherwise() {
+            XCTAssertEqual(SkyScanLoadPresentation.limitTitle(SkyScanLoadRequest.allPhotos), "全部")
+            XCTAssertEqual(SkyScanLoadPresentation.limitTitle(3000), "3000")
+            XCTAssertEqual(SkyScanLoadProbeModel.limitChoices.last, SkyScanLoadRequest.allPhotos)
+        }
+
         // MARK: - 見本
 
         /// 2 秒に一時停止を流し、7 秒に「ふつう」が来て、9 秒に回し終えた
