@@ -569,6 +569,8 @@
         @State private var isWriteProbePresented = false
         /// 出荷版の窓口の確かめを全画面で出しているか（タスク 8.5）
         @State private var isGatewayProbePresented = false
+        /// スキャンの重さを測る道具を全画面で出しているか（タスク 17.8）
+        @State private var isScanLoadProbePresented = false
 
         var body: some View {
             List {
@@ -602,6 +604,12 @@
             .fullScreenCover(isPresented: $isGatewayProbePresented) {
                 NavigationStack {
                     SkyAlbumGatewayProbeView()
+                }
+            }
+            // スキャンの重さを測る道具（タスク 17.8）。長く流すので、下へ引いても閉じない全画面で出す
+            .fullScreenCover(isPresented: $isScanLoadProbePresented) {
+                NavigationStack {
+                    SkyScanLoadProbeView()
                 }
             }
         }
@@ -695,6 +703,10 @@
                 // 出荷版の窓口の確かめ（タスク 8.5）。全画面で出す（body の fullScreenCover の説明と同じ理由）
                 Button("出荷版の窓口の確かめ") {
                     isGatewayProbePresented = true
+                }
+                // スキャンの重さを測る道具（タスク 17.8）。全画面で出す（body の fullScreenCover の説明）
+                Button("スキャンの重さを測る") {
+                    isScanLoadProbePresented = true
                 }
             } footer: {
                 Text("書き込みの試作は、専用アルバムを作って素材の写真を足し・外し、確認の表示と変更履歴を記録する。窓口の確かめは、出荷版の窓口で同じ素材を作る・読む・加える・外す。テスト端末だけで使う。")
