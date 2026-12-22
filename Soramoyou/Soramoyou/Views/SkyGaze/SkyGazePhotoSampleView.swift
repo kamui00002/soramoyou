@@ -15,9 +15,15 @@
 //    四隅に色違いの四角、外周に白い枠、真ん中に丸と十字を描く（端が切れたら目で分かる）。余白の色が見えるよう、色のある skyColors を付ける
 //  - 最初の 1 回だけ失敗し、「やり直す」を押すと読めるページ（やり直しの回数が 0 のときは必ず失敗する。ページを作り直すと、また 0 から）
 //  - 読み込みが遅いページ（起動の引数 `-SkyGazePhotoSampleSlowSeconds <秒>` で待つ秒数を変えられる。既定 3 秒）
+//  - 写真が 3 枚の投稿・10 枚の投稿（sky-gaze 5.3。横めくりと、何枚目かのドット ●○○ を試す。並びの最後に足した）
+//    絵は枚目ごとに形と色を変える（横長 1500×1000・縦に長い 1000×2200・正方形 1200×1200 の繰り返し）。
+//    縦に長い絵は安全領域の上の端まで届くので、明るい絵の上にドットが載ったときの見え方を確かめられる。
+//    3 枚の投稿は、余白の色も明るくしてある（明るい空の上のドットの見え方を確かめる）
+//  - 写真が 2 枚で、2 枚目が最初の 1 回だけ失敗する投稿（sky-gaze 5.3。横めくりのページの中の「やり直す」が、上に重ねた幕とドットに邪魔されずに押せるかを試す）
 //
 //  ほかの起動の引数:
-//  - `-SkyGazePhotoSampleStart <ページの名前>`: 最初に見せるページ（landscape・portrait・square・panorama・vertical-panorama・fail-once・slow。既定は landscape）
+//  - `-SkyGazePhotoSampleStart <ページの名前>`: 最初に見せるページ（landscape・portrait・square・panorama・vertical-panorama・fail-once・slow・multi-3・multi-10・multi-fail。既定は landscape）
+//  - `-SkyGazePhotoSampleHUDAtBottom`: 計測の文字を左下に出す（既定は左上。左上だと、画面の上の段に出るドットに重なって見えないため。5.3）
 //
 //  左上の小さい文字が計測。UI テスト（SkyGazePhotoUITests）は、ここを識別子（SkyGazePhotoSample.*）で読む。
 //  - current: 今のページ（`onSettle` で変わる）
@@ -47,7 +53,8 @@
         var body: some View {
             // GeometryReader は安全領域の中に置かれるので、その枠が「画面の安全領域」になる（UI テストの物差し）
             GeometryReader { proxy in
-                ZStack(alignment: .topLeading) {
+                // 計測の文字は左上（起動の引数 `-SkyGazePhotoSampleHUDAtBottom` のときだけ左下。上の段のドットに重ねないため）
+                ZStack(alignment: model.isHUDAtBottom ? .bottomLeading : .topLeading) {
                     SkyGazePager(
                         pages: model.pages,
                         currentPage: model.currentPage,
@@ -83,14 +90,45 @@
         case failOnce = "fail-once"
         /// 読み込みが遅い（絵は縦長と同じ大きさ）
         case slow
+        /// 写真が 3 枚の投稿（横めくりと、何枚目かのドット。sky-gaze 5.3）
+        case multi3 = "multi-3"
+        /// 写真が 10 枚の投稿（1 投稿の上限。ドットが 10 個。sky-gaze 5.3）
+        case multi10 = "multi-10"
+        /// 写真が 2 枚の投稿。2 枚目は最初の 1 回だけ失敗し、やり直すと読める（横めくりのページの中の「やり直す」。sky-gaze 5.3）
+        case multiFail = "multi-fail"
 
         /// 投稿の ID（識別子の後ろに付く。UI テストはこの名前で写真・くるくる・失敗の文・やり直すボタンを探す）
         var postID: String {
             "sample-\(rawValue)"
         }
 
+        /// 写真の数（複数枚の種類だけ 2 以上。ほかは 1）
+        var photoCount: Int {
+            switch self {
+            case .landscape, .portrait, .square, .panorama, .verticalPanorama, .failOnce, .slow:
+                1
+            case .multi3:
+                3
+            case .multi10:
+                10
+            case .multiFail:
+                2
+            }
+        }
+
+        /// 複数枚の種類の、絵の大きさ（ピクセル）の繰り返し（横長・縦に長い・正方形）
+        ///
+        /// 2 つ目の縦に長い形（1000×2200）は、iPhone の縦向きで高さが決まり、安全領域の上の端まで届く
+        /// （上の段のドットが、絵の上に載る）。絵は小さめにする（見本を開くときに全部描くので、大きいと起動が遅くなるため）。
+        private static let multiPixelSizes = [
+            CGSize(width: 1500, height: 1000),
+            CGSize(width: 1000, height: 2200),
+            CGSize(width: 1200, height: 1200),
+        ]
+
         /// 描く絵の大きさ（ピクセル）
-        var pixelSize: CGSize {
+        /// - Parameter photoIndex: 何枚目か（0 始まり。複数枚の種類だけ、枚目で形を変える）
+        func pixelSize(photoIndex: Int) -> CGSize {
             switch self {
             case .landscape, .failOnce:
                 CGSize(width: 3000, height: 2000)
@@ -102,6 +140,8 @@
                 CGSize(width: 6000, height: 1200)
             case .verticalPanorama:
                 CGSize(width: 1200, height: 6000)
+            case .multi3, .multi10, .multiFail:
+                Self.multiPixelSizes[photoIndex % Self.multiPixelSizes.count]
             }
         }
 
@@ -122,11 +162,19 @@
                 ["#78909C", "#37474F"]
             case .slow:
                 ["#90CAF9", "#1565C0"]
+            case .multi3:
+                // 明るい空（白に近い色）。この上でドットが見えるかを確かめる
+                ["#E1F5FE", "#FFFFFF"]
+            case .multi10:
+                ["#FFCC80", "#EF5350"]
+            case .multiFail:
+                ["#B0BEC5", "#455A64"]
             }
         }
 
         /// 絵の地の色
-        var fillColor: UIColor {
+        /// - Parameter photoIndex: 何枚目か（0 始まり。複数枚の種類だけ、枚目で色を変える）
+        func fillColor(photoIndex: Int) -> UIColor {
             switch self {
             case .landscape:
                 UIColor(red: 0.56, green: 0.77, blue: 1.0, alpha: 1)
@@ -142,11 +190,15 @@
                 UIColor(red: 0.95, green: 0.75, blue: 0.75, alpha: 1)
             case .slow:
                 UIColor(red: 0.75, green: 0.85, blue: 0.95, alpha: 1)
+            case .multi3, .multi10, .multiFail:
+                // 枚目ごとに色相をずらした、明るい色（隣の枚目と見分けられ、明るい絵の上のドットの見え方も確かめられる）
+                UIColor(hue: CGFloat(photoIndex % 10) / 10, saturation: 0.25, brightness: 1, alpha: 1)
             }
         }
 
         /// 絵に描く名前
-        var title: String {
+        /// - Parameter photoIndex: 何枚目か（0 始まり。複数枚の種類だけ、「何枚中の何枚目か」を入れる）
+        func title(photoIndex: Int) -> String {
             switch self {
             case .landscape:
                 "横長"
@@ -162,8 +214,18 @@
                 "1回だけ失敗"
             case .slow:
                 "遅い"
+            case .multi3, .multi10, .multiFail:
+                "\(photoCount)枚の\(photoIndex + 1)"
             }
         }
+    }
+
+    /// 見本の絵 1 枚（ページの種類と、その中の何枚目か。描いた絵の置き場の鍵にも使う）
+    struct SkyGazeSamplePicture: Hashable {
+        /// ページの種類
+        let kind: SkyGazePhotoSampleKind
+        /// 何枚目か（0 始まり。写真が 1 枚の種類は 0 だけ）
+        let photoIndex: Int
     }
 
     // MARK: - 並びと読み先
@@ -177,6 +239,8 @@
         static let slowSecondsArgument = "-SkyGazePhotoSampleSlowSeconds"
         /// 最初に見せるページを変える起動の引数
         static let startArgument = "-SkyGazePhotoSampleStart"
+        /// 計測の文字を左下に出す起動の引数（既定は左上。上の段に出るドットに重ねないため。sky-gaze 5.3）
+        static let hudAtBottomArgument = "-SkyGazePhotoSampleHUDAtBottom"
         /// 遅いページの待つ秒数の既定
         static let defaultSlowSeconds: Double = 3
 
@@ -186,6 +250,8 @@
         let pages: [SkyGazePage]
         /// 今のページ（`onSettle` で変わる）
         @Published var currentPage: SkyGazePage?
+        /// 計測の文字を左下に出すか（起動の引数 `-SkyGazePhotoSampleHUDAtBottom`）
+        let isHUDAtBottom: Bool
 
         /// 遅いページの待つ秒数
         private let slowSeconds: Double
@@ -201,11 +267,17 @@
         init(arguments: [String] = ProcessInfo.processInfo.arguments) {
             var postsByID: [String: (kind: SkyGazePhotoSampleKind, post: Post)] = [:]
             for kind in SkyGazePhotoSampleKind.allCases {
-                // 写真の情報は使わない（読み先は見本の口で差し替える）ので、images は空にする
-                postsByID[kind.postID] = (kind, Post(id: kind.postID, userId: "sample", images: [], skyColors: kind.skyColors))
+                // 写真の情報の中身は使わない（読み先は見本の口で差し替える）。枚数だけは本番と同じく `images.count` で伝えるので、
+                // 中身の無い写真の情報を枚数ぶん入れる（1 枚の種類は 1 つ。横めくりにするかは、本番と同じ決まりで決まる）
+                let images = (0 ..< kind.photoCount).map { index in
+                    let size = kind.pixelSize(photoIndex: index)
+                    return ImageInfo(url: "", width: Int(size.width), height: Int(size.height), order: index)
+                }
+                postsByID[kind.postID] = (kind, Post(id: kind.postID, userId: "sample", images: images, skyColors: kind.skyColors))
             }
             self.postsByID = postsByID
             pages = SkyGazePhotoSampleKind.allCases.map { .post($0.postID) }
+            isHUDAtBottom = arguments.contains(Self.hudAtBottomArgument)
             slowSeconds = Self.parseSlowSeconds(from: arguments)
             let startKind = Self.parseStartKind(from: arguments) ?? .landscape
             currentPage = .post(startKind.postID)
@@ -222,8 +294,15 @@
             if case let .post(id) = page, let entry = postsByID[id] {
                 SkyGazeSlideView(
                     post: entry.post,
-                    samplePhotoProvider: { [launchToken, slowSeconds] retryCount in
-                        Self.provider(for: entry.kind, retryCount: retryCount, launchToken: launchToken, slowSeconds: slowSeconds)
+                    // 本番と同じ口（今のページでなくなったら、複数枚の横めくりが 1 枚目に戻る）
+                    isCurrentPage: page == currentPage,
+                    samplePhotoProvider: { [launchToken, slowSeconds] photoIndex, retryCount in
+                        Self.provider(
+                            for: SkyGazeSamplePicture(kind: entry.kind, photoIndex: photoIndex),
+                            retryCount: retryCount,
+                            launchToken: launchToken,
+                            slowSeconds: slowSeconds
+                        )
                     }
                 )
             } else {
@@ -241,24 +320,32 @@
 
         // MARK: - Private Methods
 
-        /// 種類とやり直しの回数から、写真の読み先を作る
+        /// 絵（種類と何枚目か）とやり直しの回数から、写真の読み先を作る
         ///
-        /// 鍵は「起動ごとの頭＋種類」。失敗のページは、やり直しの回数が 0 のときは必ず失敗し、1 以上で読める
+        /// 鍵は「起動ごとの頭＋種類」（複数枚の種類だけ、後ろに何枚目かを付けて枚ごとに分ける）。
+        /// 失敗のページは、やり直しの回数が 0 のときは必ず失敗し、1 以上で読める
         /// （ページを作り直すと回数が 0 に戻るので、また失敗する。読めた後はメモリのキャッシュから出る）。
+        /// 2 枚目が失敗する投稿（multi-fail）は、2 枚目だけが同じ動きをする。
         private nonisolated static func provider(
-            for kind: SkyGazePhotoSampleKind,
+            for picture: SkyGazeSamplePicture,
             retryCount: Int,
             launchToken: String,
             slowSeconds: Double
         ) -> any ImageDataProvider {
-            let cacheKey = "SkyGazePhotoSample-\(launchToken)-\(kind.rawValue)"
+            let kind = picture.kind
+            var cacheKey = "SkyGazePhotoSample-\(launchToken)-\(kind.rawValue)"
+            if kind.photoCount > 1 {
+                cacheKey += "-\(picture.photoIndex + 1)"
+            }
             switch kind {
             case .failOnce where retryCount == 0:
                 return SkyGazeSampleFailingPhotoProvider(cacheKey: cacheKey)
+            case .multiFail where picture.photoIndex == 1 && retryCount == 0:
+                return SkyGazeSampleFailingPhotoProvider(cacheKey: cacheKey)
             case .slow:
-                return SkyGazeSampleDrawnPhotoProvider(cacheKey: cacheKey, kind: kind, delaySeconds: slowSeconds)
+                return SkyGazeSampleDrawnPhotoProvider(cacheKey: cacheKey, picture: picture, delaySeconds: slowSeconds)
             default:
-                return SkyGazeSampleDrawnPhotoProvider(cacheKey: cacheKey, kind: kind, delaySeconds: 0)
+                return SkyGazeSampleDrawnPhotoProvider(cacheKey: cacheKey, picture: picture, delaySeconds: 0)
             }
         }
 
@@ -285,16 +372,16 @@
     struct SkyGazeSampleDrawnPhotoProvider: ImageDataProvider {
         /// キャッシュの鍵
         let cacheKey: String
-        /// 描く絵の種類
-        let kind: SkyGazePhotoSampleKind
+        /// 描く絵（種類と何枚目か）
+        let picture: SkyGazeSamplePicture
         /// 返すまで待つ秒数（0 なら待たない）
         let delaySeconds: Double
 
         func data(handler: @escaping @Sendable (Result<Data, any Error>) -> Void) {
             // Kingfisher はここを main から呼ぶことがある。大きな絵を描くので、main を止めないよう裏で描く
-            let kind = kind
+            let picture = picture
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delaySeconds) {
-                if let data = SkyGazeSampleDrawing.jpegData(for: kind) {
+                if let data = SkyGazeSampleDrawing.jpegData(for: picture) {
                     handler(.success(data))
                 } else {
                     handler(.failure(SkyGazeSampleError.drawingFailed))
@@ -325,21 +412,21 @@
 
     // MARK: - 絵を描く
 
-    /// 見本の絵を描いて JPEG にする（種類ごとに 1 回だけ描き、後は写しを返す）
+    /// 見本の絵を描いて JPEG にする（絵ごとに 1 回だけ描き、後は写しを返す）
     enum SkyGazeSampleDrawing {
-        /// 描いた絵の置き場（種類ごと。どのスレッドからも読めるよう、鍵をかけて持つ）
+        /// 描いた絵の置き場（絵＝種類と何枚目か、ごと。どのスレッドからも読めるよう、鍵をかけて持つ）
         private final class Store: @unchecked Sendable {
             private let lock = NSLock()
-            private var dataByKind: [SkyGazePhotoSampleKind: Data] = [:]
+            private var dataByPicture: [SkyGazeSamplePicture: Data] = [:]
 
-            func data(for kind: SkyGazePhotoSampleKind, make: () -> Data?) -> Data? {
+            func data(for picture: SkyGazeSamplePicture, make: () -> Data?) -> Data? {
                 lock.lock()
                 defer { lock.unlock() }
-                if let data = dataByKind[kind] {
+                if let data = dataByPicture[picture] {
                     return data
                 }
                 let data = make()
-                dataByKind[kind] = data
+                dataByPicture[picture] = data
                 return data
             }
         }
@@ -347,21 +434,24 @@
         /// 描いた絵の置き場
         private static let store = Store()
 
-        /// 種類の絵の JPEG（描けなければ nil）
-        static func jpegData(for kind: SkyGazePhotoSampleKind) -> Data? {
-            store.data(for: kind) { draw(kind) }
+        /// 絵の JPEG（描けなければ nil）
+        static func jpegData(for picture: SkyGazeSamplePicture) -> Data? {
+            store.data(for: picture) { draw(picture) }
         }
 
-        /// 全部の種類の絵を描いておく（見本を開いたときに 1 回。描いた後は写しを返すだけになる）
+        /// 全部の種類の絵（複数枚の種類は全部の枚目）を描いておく（見本を開いたときに 1 回。描いた後は写しを返すだけになる）
         static func prepareAll() {
             for kind in SkyGazePhotoSampleKind.allCases {
-                _ = jpegData(for: kind)
+                for photoIndex in 0 ..< kind.photoCount {
+                    _ = jpegData(for: SkyGazeSamplePicture(kind: kind, photoIndex: photoIndex))
+                }
             }
         }
 
         /// 絵を描く（地の色・外周の白い枠・四隅の色違いの四角・真ん中の丸と十字・名前と大きさ）
-        private static func draw(_ kind: SkyGazePhotoSampleKind) -> Data? {
-            let size = kind.pixelSize
+        private static func draw(_ picture: SkyGazeSamplePicture) -> Data? {
+            let kind = picture.kind
+            let size = kind.pixelSize(photoIndex: picture.photoIndex)
             let format = UIGraphicsImageRendererFormat()
             // 1 ピクセル＝1 点で描く（絵のピクセルの大きさを pixelSize にそろえる）
             format.scale = 1
@@ -373,7 +463,7 @@
                 let shortSide = min(size.width, size.height)
 
                 // 地の色
-                kind.fillColor.setFill()
+                kind.fillColor(photoIndex: picture.photoIndex).setFill()
                 cgContext.fill(bounds)
 
                 // 外周の白い枠（端が切れると、枠が途切れて見える）
@@ -408,7 +498,7 @@
                 cgContext.strokePath()
 
                 // 名前と大きさ（真ん中の丸の上）
-                let text = "\(kind.title) \(Int(size.width))×\(Int(size.height))" as NSString
+                let text = "\(kind.title(photoIndex: picture.photoIndex)) \(Int(size.width))×\(Int(size.height))" as NSString
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: UIFont.boldSystemFont(ofSize: shortSide * 0.07),
                     .foregroundColor: UIColor.black,
