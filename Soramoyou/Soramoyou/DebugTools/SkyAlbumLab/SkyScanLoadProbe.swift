@@ -611,6 +611,50 @@
         }
     }
 
+    // MARK: - 回の間だけ画面を消さない
+
+    /// 回の間だけ、自動ロックで画面が消えないようにする（2026-12-23 に利用者が選んだ案・Debug だけ）
+    ///
+    /// - 自動ロックで背面に回ると、その回は無効になる（この道具には再開が無い）。利用者に自動ロックの設定を変えてもらわないための作り
+    /// - 始めるときに今の値を控えて、消さない側にする。終わるときは控えた値へ戻す（もともと消さない側なら、そのまま）
+    /// - 始めていないのに終わりを呼んでも、何も変えない。続けて 2 回始めても、控えるのは最初の値だけ
+    @MainActor
+    final class SkyScanLoadIdleTimerGuard {
+        private let read: @MainActor () -> Bool
+        private let write: @MainActor (Bool) -> Void
+        /// 始めたときの値（始めていなければ nil）
+        private var previous: Bool?
+
+        /// - Parameters:
+        ///   - read: 今の値を読む口（テストでは偽物）
+        ///   - write: 値を書く口（テストでは偽物）
+        init(
+            read: @escaping @MainActor () -> Bool = { UIApplication.shared.isIdleTimerDisabled },
+            write: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
+        ) {
+            self.read = read
+            self.write = write
+        }
+
+        /// 回を始める：今の値を控えて、画面を消さない側にする
+        func begin() {
+            guard previous == nil else {
+                return
+            }
+            previous = read()
+            write(true)
+        }
+
+        /// 回が終わった：控えた値へ戻す
+        func end() {
+            guard let previous else {
+                return
+            }
+            write(previous)
+            self.previous = nil
+        }
+    }
+
     // MARK: - 画面のモデル
 
     @MainActor
@@ -637,6 +681,8 @@
 
         private let environment: SkyScanLoadEnvironment
         private let runner: SkyScanLoadRunner
+        /// 回の間だけ画面を消さない係
+        private let idleTimer = SkyScanLoadIdleTimerGuard()
 
         init(configuration: SkyAlbumConfiguration = .current, environment: SkyScanLoadEnvironment = .live()) {
             self.environment = environment
@@ -665,6 +711,8 @@
                 return
             }
             isRunning = true
+            // 回の間は自動ロックで画面を消さない（finish で元へ戻す）
+            idleTimer.begin()
             notice = nil
             report = nil
             progress = nil
@@ -714,6 +762,8 @@
 
         private func finish(_ result: Result<SkyScanLoadReport, SkyScanLoadRunner.Failure>) {
             isRunning = false
+            // 始めたときの値へ戻す
+            idleTimer.end()
             refreshThermal()
             switch result {
             case let .success(report):
@@ -856,7 +906,7 @@
             } header: {
                 Text("条件")
             } footer: {
-                Text("回ごとにアプリを起動し直してから流す（メモリの山は起動からの値のため）。温度が nominal のときだけ始める。電池は電源を抜いた回だけ出る。背面に回ると止めて、その回は比べに使わない。記録は使い捨てで、本物の記録・アルバム・写真には触らず、どこへも送らない。結果は画面だけ。")
+                Text("回ごとにアプリを起動し直してから流す（メモリの山は起動からの値のため）。温度が nominal のときだけ始める。電池は電源を抜いた回だけ出る。背面に回ると止めて、その回は比べに使わない（回の間は自動ロックで画面を消さない）。記録は使い捨てで、本物の記録・アルバム・写真には触らず、どこへも送らない。結果は画面だけ。")
             }
         }
 

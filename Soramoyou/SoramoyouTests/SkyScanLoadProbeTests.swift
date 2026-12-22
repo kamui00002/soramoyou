@@ -373,6 +373,43 @@
             }
         }
 
+        // MARK: - 9. 回の間だけ画面を消さない
+
+        /// 始めると消さない側にし、終わると始めたときの値へ戻す（もともと消さない側なら、そのまま）
+        @MainActor
+        func testIdleTimerGuardKeepsScreenOnOnlyDuringRunAndRestoresPrevious() {
+            let screen = ProbeIdleTimer(value: false)
+            let guardOff = SkyScanLoadIdleTimerGuard(read: { screen.value }, write: { screen.value = $0 })
+            // 始めていないのに終わりを呼んでも、何も書かない
+            guardOff.end()
+            XCTAssertEqual(screen.writes, [])
+            guardOff.begin()
+            XCTAssertTrue(screen.value)
+            // 続けて始めても、控えるのは最初の値だけ（終わると最初の値へ戻る）
+            guardOff.begin()
+            guardOff.end()
+            XCTAssertFalse(screen.value)
+            XCTAssertEqual(screen.writes, [true, false])
+
+            // もともと消さない側だったなら、終わっても消さない側のまま
+            let alreadyOn = ProbeIdleTimer(value: true)
+            let guardOn = SkyScanLoadIdleTimerGuard(read: { alreadyOn.value }, write: { alreadyOn.value = $0 })
+            guardOn.begin()
+            guardOn.end()
+            XCTAssertTrue(alreadyOn.value)
+        }
+
+        /// 陽性対照：終わりにいつも「消す側」へ戻す作りでは、もともと消さない側だった値を変えてしまう
+        @MainActor
+        func testIdleTimerPositiveControlAlwaysTurningOffAtEndFailsWhenItWasOn() {
+            let alreadyOn = ProbeIdleTimer(value: true)
+            brokenIdleTimerRunAlwaysTurningOff(alreadyOn)
+            let value = alreadyOn.value
+            XCTExpectFailure("終わりにいつも消す側へ戻す作りでは、消さない側のままにならないはず") {
+                XCTAssertTrue(value)
+            }
+        }
+
         // MARK: - 見本
 
         /// 2 秒に一時停止を流し、7 秒に「ふつう」が来て、9 秒に回し終えた
@@ -473,6 +510,13 @@
             endLifetimePeak
         }
 
+        /// 回の始めに消さない側にし、終わりにいつも消す側へ戻す作り（始めたときの値を控えない）
+        @MainActor
+        private func brokenIdleTimerRunAlwaysTurningOff(_ screen: ProbeIdleTimer) {
+            screen.value = true
+            screen.value = false
+        }
+
         /// 始めの見本だけで電源を見る作り
         private func brokenBatteryDropFirstSampleOnly(_ samples: [SkyScanLoadSample]) -> Float? {
             guard let first = samples.first, let last = samples.last, first.battery.isUnplugged,
@@ -497,6 +541,22 @@
 
         func advance(_ seconds: TimeInterval) {
             lock.withLock { value += seconds }
+        }
+    }
+
+    /// 画面を消さない値の偽物（書いた値を順に控える）
+    @MainActor
+    private final class ProbeIdleTimer {
+        var value: Bool {
+            didSet {
+                writes.append(value)
+            }
+        }
+
+        private(set) var writes: [Bool] = []
+
+        init(value: Bool) {
+            self.value = value
         }
     }
 
