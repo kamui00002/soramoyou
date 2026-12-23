@@ -15,7 +15,8 @@
 //    本物の確かめ（破れが空）が XCTExpectFailure の中で赤になることを見る。壊した関数は、各テストのファイルの中に置く
 //    （出荷版に切り替えの旗を置かないため）
 //  - 写真とアルバムの識別子は見本の短い文字列（p01・a01）。ランダムに見える文字列は使わない
-//  - 偽物が持つのは、今ある口だけ（変更履歴の差分・確認待ちなどの絞り込みは、口を足すタスクで偽物にも足す）。
+//  - 偽物が持つのは、今ある口だけ（確認待ちなどの絞り込みは、口を足すタスクで偽物にも足す。変更履歴の差分の口は
+//    タスク 19.1 で足した）。
 //    記録の件数（counts）はタスク14.1 で足した（数え方は本物と同じ SkyRecordCounts(tallying:)）
 //
 
@@ -191,6 +192,7 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
     case classificationImage(SkyPhotoID, longSide: Int, acceptsDegraded: Bool)
     case thumbnail(SkyPhotoID)
     case currentToken
+    case changes(since: SkyChangeToken, selfWrites: [SkySelfWriteWindow])
     case album(SkyAlbumID)
     case albums(titled: String)
     case createAlbum(titled: String)
@@ -217,7 +219,15 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
 ///   （公式の PHAsset.isHidden の頁。その形は、deletePhotos で消した写真と同じに見える）
 /// - 判定用の画像は写真ごとに別の画像を作って覚える。FakeSkyClassifier が画像から写真を引き当てる（呼ばれた順に頼らない）
 /// - アルバムは通常のアルバムだけで、どれも編集できる。名前は文字列の == で比べる（合成済みと分解済みは同じ）
-/// - 変更履歴の印は、ライブラリが変わるたびに 1 つ進む（本機能の書き込みと、テストが手で変えたとき）
+/// - 変更履歴の印は、ライブラリが変わるたびに 1 つ進む（本機能の書き込みと、テストが手で変えたとき）。
+///   進むたびに、その変更を 1 件として残す（タスク 19.1）。写真を撮る＝写真の足された、消す＝写真の消えた、
+///   写真アプリで編集した＝写真の更新、アルバムを作る＝アルバムの足された（中身があれば、その写真の更新も）、
+///   写真を入れる＝アルバムと入れた写真の更新、名前を変える＝アルバムの更新、アルバムを消す＝アルバムの消えた、
+///   本機能の加える・外す＝アルバムと書いた写真の更新（タスク 5.2 の実機の形）。写真を消したときに、それが入っていた
+///   アルバムの更新は出さない（本物で出るかは確かめていない）。どの件も詳細を持つ（詳細なしは作らない）
+/// - 印から後の変更の口は、残した件を本番の畳む規則（SkyChangeHistoryMerge）でそのまま畳む（並びの規則と同じ前例）。
+///   この偽物が作っていない印・まだ来ていない番号の印は、戻せない印と同じく historyUnavailable にする。
+///   印の期限切れと、直後の印の後にもう 1 件出す形は、まだ持たない（使うタスク 19.3・19.4 で足す）
 /// - 加える・外すは本物と同じ順に見る：許可 → 直前の印 → アルバム → 写真 → 書く → 直後の印。
 ///   加えるのは全部か無しか（1 枚でも無ければ addFailed(other)）。外すとき、無い写真はもう外れているものとする。
 ///   書くものが無ければ書かずに印だけを返す（前と後が同じ印）
@@ -278,6 +288,8 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     private var albumOrder: [SkyAlbumID] = []
     private var albumCount = 0
     private var tokenNumber = 0
+    /// 印が進むたびに残す変更（i 番目〔0 から〕は、印 i から印 i+1 への変更・タスク 19.1）
+    private var historyLog: [SkyChangeHistoryEntry] = []
     private var failuresValue = Failures()
     private var imageOutcomes: [SkyPhotoID: FakeSkyImageOutcome] = [:]
     private var images: [SkyPhotoID: CGImage] = [:]
@@ -345,23 +357,32 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         lock.withLock { callHook = hook }
     }
 
-    /// 新しい写真を撮った（並びの先頭＝いちばん新しい側に、渡した順で足す）。印を進める
+    /// 新しい写真を撮った（並びの先頭＝いちばん新しい側に、渡した順で足す）。印を進める（写真の足された）
     func insertPhotos(_ photos: [SkyPhotoID]) {
         lock.withLock {
-            photoOrder = photos.filter { !photoOrder.contains($0) } + photoOrder
-            tokenNumber += 1
+            let added = photos.filter { !photoOrder.contains($0) }
+            photoOrder = added + photoOrder
+            advanceToken(photos: SkyChangeSets(inserted: Set(added), updated: [], deleted: []))
         }
     }
 
-    /// 写真をライブラリから消した（どのアルバムからも消える。非表示の写真も消す）。印を進める
+    /// 写真をライブラリから消した（どのアルバムからも消える。非表示の写真も消す）。印を進める（写真の消えた）
     func deletePhotos(_ photos: Set<SkyPhotoID>) {
         lock.withLock {
+            let removed = photos.intersection(libraryIDs)
             photoOrder.removeAll { photos.contains($0) }
             hiddenSet.subtract(photos)
             for id in albumOrder {
                 albumsByID[id]?.order.removeAll { photos.contains($0) }
             }
-            tokenNumber += 1
+            advanceToken(photos: SkyChangeSets(inserted: [], updated: [], deleted: removed))
+        }
+    }
+
+    /// 写真アプリで写真を編集した・お気に入りを切り替えた（タスク 19.1）。印を進める（ライブラリにある写真の更新）
+    func editPhotos(_ photos: Set<SkyPhotoID>) {
+        lock.withLock {
+            advanceToken(photos: SkyChangeSets(inserted: [], updated: photos.intersection(libraryIDs), deleted: []))
         }
     }
 
@@ -375,27 +396,35 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// まだ入っていない写真を、ライブラリの並びで後ろに足す
     func putPhotos(_ photos: Set<SkyPhotoID>, into album: SkyAlbumID) {
         lock.withLock {
+            var put: [SkyPhotoID] = []
             if let present = albumsByID[album]?.members {
-                albumsByID[album]?.order.append(contentsOf: inLibraryOrder(photos.subtracting(present)))
+                put = inLibraryOrder(photos.subtracting(present))
+                albumsByID[album]?.order.append(contentsOf: put)
             }
-            tokenNumber += 1
+            // アルバムがあれば、アルバムと入れた写真の更新（無いアルバムなら、何も変えずに印だけ進める）
+            advanceToken(
+                photos: SkyChangeSets(inserted: [], updated: Set(put), deleted: []),
+                albums: SkyChangeSets(inserted: [], updated: albumsByID[album] == nil ? [] : [album], deleted: [])
+            )
         }
     }
 
-    /// 利用者が写真アプリでアルバムの名前を変えた。印を進める
+    /// 利用者が写真アプリでアルバムの名前を変えた。印を進める（アルバムの更新）
     func renameAlbum(_ album: SkyAlbumID, to title: String) {
         lock.withLock {
+            let exists = albumsByID[album] != nil
             albumsByID[album]?.title = title
-            tokenNumber += 1
+            advanceToken(albums: SkyChangeSets(inserted: [], updated: exists ? [album] : [], deleted: []))
         }
     }
 
-    /// 利用者が写真アプリでアルバムを消した（写真はライブラリに残る）。印を進める
+    /// 利用者が写真アプリでアルバムを消した（写真はライブラリに残る）。印を進める（アルバムの消えた）
     func deleteAlbum(_ album: SkyAlbumID) {
         lock.withLock {
+            let existed = albumsByID[album] != nil
             albumsByID[album] = nil
             albumOrder.removeAll { $0 == album }
-            tokenNumber += 1
+            advanceToken(albums: SkyChangeSets(inserted: [], updated: [], deleted: existed ? [album] : []))
         }
     }
 
@@ -522,6 +551,20 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         }
     }
 
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        // 呼び出しの前に呼ぶ処理（beforeCall）は呼ばない（偽物の説明の、前に処理を挟める口の一覧に無いため）
+        try gated(.changes(since: token, selfWrites: selfWrites)) {
+            // 読めない設定なら、本物の期限切れ・詳細なしと同じく履歴が使えない
+            guard !failuresValue.historyUnavailable else { throw SkyAlbumError.historyUnavailable }
+            // この偽物が作っていない印・まだ来ていない印は、本物の「印を戻せない」と同じく履歴が使えない
+            guard let start = Self.tokenNumber(of: token), start <= tokenNumber else {
+                throw SkyAlbumError.historyUnavailable
+            }
+            // historyLog の start 番目から後が、印 start より後の変更（畳み方は本物と同じ規則）
+            return try SkyChangeHistoryMerge.changes(Array(historyLog[start...]), since: token, selfWrites: selfWrites)
+        }
+    }
+
     // MARK: アルバムの口
 
     func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
@@ -622,9 +665,14 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
             if let failure {
                 throw failure
             }
+            // 書いた写真（入った・外れた写真）とアルバムの更新として残す（タスク 5.2 の実機の形・タスク 19.1）
+            let written = Set(newOrder).symmetricDifference(target.members)
             target.order = newOrder
             albumsByID[album] = target
-            tokenNumber += 1
+            advanceToken(
+                photos: SkyChangeSets(inserted: [], updated: written, deleted: []),
+                albums: SkyChangeSets(inserted: [], updated: [album], deleted: [])
+            )
         }
         // 直後の印を読めない（書いた後なので、書いたものと進めた印は残す）
         guard !failuresValue.historyUnavailableAfterWrite else { throw SkyAlbumError.historyUnavailable }
@@ -636,14 +684,28 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         Set(photoOrder).union(hiddenSet)
     }
 
-    /// アルバムを足して印を進める（鍵を持って呼ぶ。非表示の写真も中身に入る。並びはライブラリの並び）
+    /// アルバムを足して印を進める（鍵を持って呼ぶ。非表示の写真も中身に入る。並びはライブラリの並び）。
+    /// アルバムの足された（中身があれば、入れた写真の更新も）として残す
     private func insertAlbum(titled title: String, members: Set<SkyPhotoID>) -> SkyAlbumID {
         albumCount += 1
         let id = SkyFixture.album(albumCount)
-        albumsByID[id] = Album(title: title, order: inLibraryOrder(members))
+        let order = inLibraryOrder(members)
+        albumsByID[id] = Album(title: title, order: order)
         albumOrder.append(id)
-        tokenNumber += 1
+        advanceToken(
+            photos: SkyChangeSets(inserted: [], updated: Set(order), deleted: []),
+            albums: SkyChangeSets(inserted: [id], updated: [], deleted: [])
+        )
         return id
+    }
+
+    /// 印を 1 つ進め、その変更を 1 件として残す（鍵を持って呼ぶ・タスク 19.1）。渡さない種類は変更なし
+    private func advanceToken(
+        photos: SkyChangeSets<SkyPhotoID> = SkyChangeSets(inserted: [], updated: [], deleted: []),
+        albums: SkyChangeSets<SkyAlbumID> = SkyChangeSets(inserted: [], updated: [], deleted: [])
+    ) {
+        tokenNumber += 1
+        historyLog.append(SkyChangeHistoryEntry(token: Self.token(tokenNumber), photos: photos, albums: albums))
     }
 
     /// ライブラリにある写真だけを、ライブラリの並び（新しい順）にする。非表示の写真は識別子の順で後ろに置く
@@ -667,6 +729,14 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// 番号から印を作る
     private static func token(_ number: Int) -> SkyChangeToken {
         SkyChangeToken(archived: Data("t\(number)".utf8))
+    }
+
+    /// 印から番号を戻す（この偽物が作った形でなければ nil・タスク 19.1）
+    private static func tokenNumber(of token: SkyChangeToken) -> Int? {
+        guard let text = String(data: token.archived, encoding: .utf8), text.hasPrefix("t"),
+              let number = Int(text.dropFirst()), number >= 0, token == Self.token(number)
+        else { return nil }
+        return number
     }
 }
 

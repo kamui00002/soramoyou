@@ -2770,25 +2770,84 @@ private enum HistoryResult: Equatable {
     }
 }
 
-/// PhotoKit を呼ぶ側の偽物（変更履歴の今の印）。呼ばれた回数を数え、決まった印か、固められないエラーを返す
-private final class RecordingTokenBackend: SkyPhotoKitChangeTokenBackend, @unchecked Sendable {
+/// PhotoKit を呼ぶ側の偽物（変更履歴の今の印・印から後の変更）。呼ばれた回数を数え、決まった印か列か、エラーを返す
+///
+/// - calls は今の印を読んだ回数だけを数える（今の印の確かめ H1〜H7 の数え方は、タスク 19.1 の前と同じ）
+/// - 印から後の変更（タスク 19.1）は historyCalls と readSince で数える
+private final class RecordingTokenBackend: SkyPhotoKitChangeHistoryBackend, @unchecked Sendable {
     /// 読んだときに返す印
     static let answer = SkyChangeToken(archived: Data("token-now".utf8))
 
+    /// 印から後の変更を読んだときに返す列（タスク 19.1）。
+    /// 1 件目は p01 の足されたと a01 の更新、2 件目は p02 の更新（窓 HistoryChangesFixture.window の中）
+    static let history: [SkyChangeHistoryEntry] = [
+        SkyChangeHistoryEntry(
+            token: HistoryChangesFixture.firstToken,
+            photos: SkyChangeSets(inserted: [SkyFixture.photo(1)], updated: [], deleted: []),
+            albums: SkyChangeSets(inserted: [], updated: [SkyFixture.album(1)], deleted: [])
+        ),
+        SkyChangeHistoryEntry(
+            token: HistoryChangesFixture.secondToken,
+            photos: SkyChangeSets(inserted: [], updated: [SkyFixture.photo(2)], deleted: []),
+            albums: SkyChangeSets(inserted: [], updated: [], deleted: [])
+        ),
+    ]
+
     private let failing: Bool
+    private let historyFailing: Bool
     private let lock = NSLock()
     private var count = 0
+    private var historyCount = 0
+    private var sinceTokens: [SkyChangeToken] = []
 
-    init(failing: Bool = false) {
+    init(failing: Bool = false, historyFailing: Bool = false) {
         self.failing = failing
+        self.historyFailing = historyFailing
     }
 
     var calls: Int { lock.withLock { count } }
+
+    /// 印から後の変更を読んだ回数（タスク 19.1）
+    var historyCalls: Int { lock.withLock { historyCount } }
+
+    /// 印から後の変更を読んだときに渡された印（来た順・タスク 19.1）
+    var readSince: [SkyChangeToken] { lock.withLock { sinceTokens } }
 
     func currentChangeToken() throws -> SkyChangeToken {
         lock.withLock { count += 1 }
         if failing { throw NSError(domain: "SkyPhotoChangeHistoryReaderTests.token", code: 1) }
         return Self.answer
+    }
+
+    func changeHistory(since token: SkyChangeToken) throws -> [SkyChangeHistoryEntry] {
+        lock.withLock {
+            historyCount += 1
+            sinceTokens.append(token)
+        }
+        if historyFailing { throw NSError(domain: "SkyPhotoChangeHistoryReaderTests.history", code: 1) }
+        return Self.history
+    }
+}
+
+/// 今の印だけを確かめる壊した読み手（H1〜H7）の印（このファイルの中だけ・タスク 19.1）。
+/// 今の印の確かめは印から後の変更の口を呼ばないので、呼ばれたら確かめの書き間違いとして落とす
+private protocol CurrentTokenOnlyHistoryReader: SkyPhotoChangeHistoryReading {}
+
+extension CurrentTokenOnlyHistoryReader {
+    func changes(since _: SkyChangeToken, selfWrites _: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        XCTFail("今の印の確かめで、印から後の変更の口が呼ばれた")
+        throw SkyAlbumError.cancelled
+    }
+}
+
+/// 印から後の変更だけを確かめる壊した読み手（C1〜C6）の印（このファイルの中だけ・タスク 19.1）。
+/// 印から後の変更の確かめは今の印の口を呼ばないので、呼ばれたら確かめの書き間違いとして落とす
+private protocol ChangesOnlyHistoryReader: SkyPhotoChangeHistoryReading {}
+
+extension ChangesOnlyHistoryReader {
+    func currentToken() async throws -> SkyChangeToken {
+        XCTFail("印から後の変更の確かめで、今の印の口が呼ばれた")
+        throw SkyAlbumError.cancelled
     }
 }
 
@@ -2800,7 +2859,7 @@ private enum RealHistoryReader {
 }
 
 /// 陽性対照 H1：門を通さずに、PhotoKit の側を直に呼ぶ作り
-private struct UngatedHistoryReader: SkyPhotoChangeHistoryReading {
+private struct UngatedHistoryReader: CurrentTokenOnlyHistoryReader {
     let backend: RecordingTokenBackend
 
     static func make(_: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
@@ -2813,7 +2872,7 @@ private struct UngatedHistoryReader: SkyPhotoChangeHistoryReading {
 }
 
 /// 陽性対照 H2：門の外でエラーを受け、どのエラーも historyUnavailable に包む作り
-private struct WrapAllHistoryReader: SkyPhotoChangeHistoryReading {
+private struct WrapAllHistoryReader: CurrentTokenOnlyHistoryReader {
     let gated: SkyPhotoChangeHistoryReader<RecordingTokenBackend>
 
     static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
@@ -2830,7 +2889,7 @@ private struct WrapAllHistoryReader: SkyPhotoChangeHistoryReading {
 }
 
 /// 陽性対照 H3・H4：読む前に、いつも全写真の許可を求めてから門を通す作り
-private struct RequestingHistoryReader: SkyPhotoChangeHistoryReading {
+private struct RequestingHistoryReader: CurrentTokenOnlyHistoryReader {
     let permission: FakePermission
     let gated: SkyPhotoChangeHistoryReader<RecordingTokenBackend>
 
@@ -2845,7 +2904,7 @@ private struct RequestingHistoryReader: SkyPhotoChangeHistoryReading {
 }
 
 /// 陽性対照 H5：許可を読まず、PhotoKit の側も呼ばずに、いつも止めたときの値を投げる作り
-private struct AlwaysBlockingHistoryReader: SkyPhotoChangeHistoryReading {
+private struct AlwaysBlockingHistoryReader: CurrentTokenOnlyHistoryReader {
     static func make(_: FakePermission, _: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
         AlwaysBlockingHistoryReader()
     }
@@ -2856,7 +2915,7 @@ private struct AlwaysBlockingHistoryReader: SkyPhotoChangeHistoryReading {
 }
 
 /// 陽性対照 H6：門の中で、印を固められないときのエラーを直さずに投げる作り
-private struct RawErrorHistoryReader: SkyPhotoChangeHistoryReading {
+private struct RawErrorHistoryReader: CurrentTokenOnlyHistoryReader {
     let gate: SkyPhotoKitGate<RecordingTokenBackend>
 
     static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
@@ -2869,7 +2928,7 @@ private struct RawErrorHistoryReader: SkyPhotoChangeHistoryReading {
 }
 
 /// 陽性対照 H7：historyUnavailable なら、1 回だけ読み直す作り
-private struct RetryingHistoryReader: SkyPhotoChangeHistoryReading {
+private struct RetryingHistoryReader: CurrentTokenOnlyHistoryReader {
     let gated: SkyPhotoChangeHistoryReader<RecordingTokenBackend>
 
     static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
@@ -2881,6 +2940,285 @@ private struct RetryingHistoryReader: SkyPhotoChangeHistoryReading {
             return try await gated.currentToken()
         } catch SkyAlbumError.historyUnavailable {
             return try await gated.currentToken()
+        }
+    }
+}
+
+// MARK: - 印から後の変更（タスク 19.1）
+
+/// 印から後の変更を読む操作（SkyPhotoChangeHistoryReader.changes）が門を通るかのテスト（4.4・10.9・10.11・14.3）
+///
+/// - 偽物の許可の口と PhotoKit の側は、今の印のテストと同じもの（FakePermission・RecordingTokenBackend）を使う
+/// - 確かめは 3 つ（全写真でない 4 つの状態・全写真の許可・PhotoKit の側が読めないとき）。
+///   畳み方そのものは SkyChangeHistoryMergeTests の表で確かめ、ここでは読み手が畳む規則に渡した物と返した物を見る
+final class SkyPhotoChangeHistoryChangesTests: XCTestCase {
+    /// 全写真でない 4 つの状態（4.4・4.8）
+    private static let nonFullStates: [SkyLibraryAuthorization] = [.notDetermined, .restricted, .denied, .limited]
+
+    // MARK: - 確かめ（本物にも、壊した作りにも同じものを掛ける）
+
+    /// 全写真でない状態ごとに 1 回呼び、決まりを破った点を集める
+    private func blockingViolations(_ make: HistoryReaderFactory) async -> [String] {
+        var problems: [String] = []
+        for state in Self.nonFullStates {
+            let permission = FakePermission([state])
+            let backend = RecordingTokenBackend()
+            let result = await ChangesResult.invoke(make(permission, backend))
+            let name = state.rawValue
+            if backend.historyCalls != 0 { problems.append("\(name): PhotoKit を呼んだ") }
+            if permission.requests != 0 { problems.append("\(name): 許可を求めた") }
+            if result != .thrown(.permissionInsufficient(state)) { problems.append("\(name): 止めたときの値でない") }
+            if permission.reads != 1 { problems.append("\(name): 許可を読んだ回数が 1 でない") }
+        }
+        return problems
+    }
+
+    /// 全写真の許可で 1 回呼び、決まりを破った点を集める
+    /// （渡した印で 1 回だけ読む・窓を渡して畳んだ差分を返す・許可を求めない・許可を 1 回だけ読む）
+    private func passThroughViolations(_ make: HistoryReaderFactory) async -> [String] {
+        var problems: [String] = []
+        let permission = FakePermission([.authorized])
+        let backend = RecordingTokenBackend()
+        let result = await ChangesResult.invoke(make(permission, backend))
+        if backend.historyCalls != 1 { problems.append("PhotoKit の側を 1 回だけ呼んでいない") }
+        if backend.readSince != [HistoryChangesFixture.since] { problems.append("渡した印で読んでいない") }
+        if result != .changes(HistoryChangesFixture.expected) { problems.append("値が畳んだ差分でない") }
+        if permission.requests != 0 { problems.append("許可を求めた") }
+        if permission.reads != 1 { problems.append("許可を読んだ回数が 1 でない") }
+        return problems
+    }
+
+    /// 全写真の許可で、PhotoKit の側が読めないときに 1 回呼び、決まりを破った点を集める
+    /// （historyUnavailable に直す・頼み直さない・許可を 1 回だけ読む）
+    private func conversionViolations(_ make: HistoryReaderFactory) async -> [String] {
+        var problems: [String] = []
+        let permission = FakePermission([.authorized])
+        let backend = RecordingTokenBackend(historyFailing: true)
+        let result = await ChangesResult.invoke(make(permission, backend))
+        if result != .thrown(.historyUnavailable) { problems.append("読めないときに historyUnavailable でない") }
+        if backend.historyCalls != 1 { problems.append("変更を読む頼みが 1 回でない") }
+        if permission.reads != 1 { problems.append("許可を読んだ回数が 1 でない") }
+        return problems
+    }
+
+    // MARK: - 本物
+
+    func testHistoryChangesNeverCallsPhotoKitOrRequestsAccessUnlessFullAccess() async {
+        let problems = await blockingViolations(RealHistoryReader.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testHistoryChangesReadsOnceAndMergesWithWindowsWithFullAccess() async {
+        let problems = await passThroughViolations(RealHistoryReader.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testHistoryChangesConvertsReadFailureWithoutRetrying() async {
+        let problems = await conversionViolations(RealHistoryReader.make)
+        XCTAssertEqual(problems, [])
+    }
+
+    // MARK: - 陽性対照
+
+    /// 陽性対照 C1：門を通さずに、PhotoKit の側を直に読む作り
+    func testBlockingPositiveControlC1UngatedChanges() async {
+        let problems = await blockingViolations(UngatedChangesReader.make)
+        let expected = Self.nonFullStates.flatMap { state in
+            [
+                "\(state.rawValue): PhotoKit を呼んだ",
+                "\(state.rawValue): 止めたときの値でない",
+                "\(state.rawValue): 許可を読んだ回数が 1 でない",
+            ]
+        }
+        expectViolations(problems, expected)
+    }
+
+    /// 陽性対照 C2：門の外でエラーを受け、門のエラーも historyUnavailable に包む作り（許可が変わったことが分からなくなる）
+    func testBlockingPositiveControlC2GateErrorWrappedAsHistoryUnavailable() async {
+        let problems = await blockingViolations(WrapAllChangesReader.make)
+        expectViolations(problems, Self.nonFullStates.map { "\($0.rawValue): 止めたときの値でない" })
+    }
+
+    /// 陽性対照 C3：PhotoKit の側のエラーを、直さずにそのまま投げる作り
+    func testConversionPositiveControlC3RawError() async {
+        let problems = await conversionViolations(RawErrorChangesReader.make)
+        expectViolations(problems, ["読めないときに historyUnavailable でない"])
+    }
+
+    /// 陽性対照 C4：historyUnavailable なら 1 回だけ読み直す作り
+    func testConversionPositiveControlC4RetriesOnce() async {
+        let problems = await conversionViolations(RetryingChangesReader.make)
+        expectViolations(problems, ["変更を読む頼みが 1 回でない", "許可を読んだ回数が 1 でない"])
+    }
+
+    /// 陽性対照 C5：書き込みの窓を畳む規則に渡さない作り
+    func testPassThroughPositiveControlC5DropsSelfWrites() async {
+        let problems = await passThroughViolations(WindowDroppingChangesReader.make)
+        expectViolations(problems, ["値が畳んだ差分でない"])
+    }
+
+    /// 陽性対照 C6：渡された印でなく、今の印から読む作り
+    func testPassThroughPositiveControlC6ReadsSinceCurrentToken() async {
+        let problems = await passThroughViolations(CurrentTokenSinceChangesReader.make)
+        expectViolations(problems, ["渡した印で読んでいない"])
+    }
+
+    // MARK: - 道具
+
+    /// 本物と同じ「破れなし」の確かめが失敗することと、破れの一覧が壊した所の分だけであることを確かめる
+    private func expectViolations(_ problems: [String], _ expected: [String], line: UInt = #line) {
+        XCTExpectFailure("壊した作りでは「破れなし」の確かめが失敗するはず") {
+            XCTAssertEqual(problems, [], line: line)
+        }
+        XCTAssertEqual(problems, expected, line: line)
+    }
+}
+
+// MARK: - 印から後の変更のテストの道具（このファイルの中だけ）
+
+/// 印から後の変更のテストの見本の値（読み始めの印・列の件の印・窓・期待の差分）
+private enum HistoryChangesFixture {
+    /// 読み始めの印（窓の直前の印とは違う）
+    static let since = SkyChangeToken(archived: Data("since".utf8))
+    /// 列の 1 件目の印（窓の直前の印）
+    static let firstToken = SkyChangeToken(archived: Data("c1".utf8))
+    /// 列の 2 件目の印（窓の直後の印）
+    static let secondToken = SkyChangeToken(archived: Data("c2".utf8))
+    /// 書き込みの窓（2 件目だけを覆い、窓の写真は p02）
+    static let window = SkySelfWriteWindow(before: firstToken, after: secondToken, ids: [SkyFixture.photo(2)])
+    /// 窓を渡して畳んだ差分（p02 の更新は窓の中、次に保存する印は 2 件目の印）
+    static let expected = SkyLibraryChanges(
+        inserted: [SkyFixture.photo(1)],
+        updated: [],
+        deleted: [],
+        changedAlbums: [SkyFixture.album(1)],
+        updatedInsideSelfWrites: [SkyFixture.photo(2)],
+        latestToken: secondToken
+    )
+}
+
+/// 印から後の変更の読み手の結果を、比べられる形にしたもの（本機能のエラーでないエラーは thrownOther）
+private enum ChangesResult: Equatable {
+    case changes(SkyLibraryChanges)
+    case thrown(SkyAlbumError)
+    case thrownOther
+
+    /// 見本の印と窓で 1 回読む
+    static func invoke(_ reader: any SkyPhotoChangeHistoryReading) async -> ChangesResult {
+        do {
+            return try await .changes(reader.changes(
+                since: HistoryChangesFixture.since,
+                selfWrites: [HistoryChangesFixture.window]
+            ))
+        } catch let error as SkyAlbumError {
+            return .thrown(error)
+        } catch {
+            return .thrownOther
+        }
+    }
+}
+
+/// 陽性対照 C1：門を通さずに、PhotoKit の側を直に読んで畳む作り
+private struct UngatedChangesReader: ChangesOnlyHistoryReader {
+    let backend: RecordingTokenBackend
+
+    static func make(_: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        UngatedChangesReader(backend: backend)
+    }
+
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        let entries = try SkyChangeHistoryRead.entries(from: backend, since: token)
+        return try SkyChangeHistoryMerge.changes(entries, since: token, selfWrites: selfWrites)
+    }
+}
+
+/// 陽性対照 C2：門の外でエラーを受け、どのエラーも historyUnavailable に包む作り
+private struct WrapAllChangesReader: ChangesOnlyHistoryReader {
+    let gate: SkyPhotoKitGate<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        WrapAllChangesReader(gate: SkyPhotoKitGate(permission: permission, backend: backend))
+    }
+
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        do {
+            return try await gate.callPhotoKit { backend in
+                let entries = try SkyChangeHistoryRead.entries(from: backend, since: token)
+                return try SkyChangeHistoryMerge.changes(entries, since: token, selfWrites: selfWrites)
+            }
+        } catch {
+            throw SkyAlbumError.historyUnavailable
+        }
+    }
+}
+
+/// 陽性対照 C3：門の中で、PhotoKit の側のエラーを直さずに投げる作り
+private struct RawErrorChangesReader: ChangesOnlyHistoryReader {
+    let gate: SkyPhotoKitGate<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        RawErrorChangesReader(gate: SkyPhotoKitGate(permission: permission, backend: backend))
+    }
+
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        try await gate.callPhotoKit { backend in
+            try SkyChangeHistoryMerge.changes(backend.changeHistory(since: token), since: token, selfWrites: selfWrites)
+        }
+    }
+}
+
+/// 陽性対照 C4：historyUnavailable なら、1 回だけ読み直す作り
+private struct RetryingChangesReader: ChangesOnlyHistoryReader {
+    let gate: SkyPhotoKitGate<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        RetryingChangesReader(gate: SkyPhotoKitGate(permission: permission, backend: backend))
+    }
+
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        let read: () async throws -> SkyLibraryChanges = {
+            try await gate.callPhotoKit { backend in
+                let entries = try SkyChangeHistoryRead.entries(from: backend, since: token)
+                return try SkyChangeHistoryMerge.changes(entries, since: token, selfWrites: selfWrites)
+            }
+        }
+        do {
+            return try await read()
+        } catch SkyAlbumError.historyUnavailable {
+            return try await read()
+        }
+    }
+}
+
+/// 陽性対照 C5：門の中で読むが、書き込みの窓を畳む規則に渡さない作り
+private struct WindowDroppingChangesReader: ChangesOnlyHistoryReader {
+    let gate: SkyPhotoKitGate<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        WindowDroppingChangesReader(gate: SkyPhotoKitGate(permission: permission, backend: backend))
+    }
+
+    func changes(since token: SkyChangeToken, selfWrites _: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        try await gate.callPhotoKit { backend in
+            let entries = try SkyChangeHistoryRead.entries(from: backend, since: token)
+            return try SkyChangeHistoryMerge.changes(entries, since: token, selfWrites: [])
+        }
+    }
+}
+
+/// 陽性対照 C6：門の中で、渡された印でなく今の印から読む作り（畳むときの読み始めの印は渡された印のまま）
+private struct CurrentTokenSinceChangesReader: ChangesOnlyHistoryReader {
+    let gate: SkyPhotoKitGate<RecordingTokenBackend>
+
+    static func make(_ permission: FakePermission, _ backend: RecordingTokenBackend) -> any SkyPhotoChangeHistoryReading {
+        CurrentTokenSinceChangesReader(gate: SkyPhotoKitGate(permission: permission, backend: backend))
+    }
+
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        try await gate.callPhotoKit { backend in
+            let now = try SkyChangeTokenRead.read(from: backend)
+            let entries = try SkyChangeHistoryRead.entries(from: backend, since: now)
+            return try SkyChangeHistoryMerge.changes(entries, since: token, selfWrites: selfWrites)
         }
     }
 }

@@ -1594,6 +1594,171 @@ final class SkyAlbumFakesTests: XCTestCase {
             "もう入っている写真も外さない規則では確かめが失敗するはず"
         )
     }
+
+    // MARK: - 22. 偽物の写真ライブラリ：印から後の変更（タスク 19.1）
+
+    /// 期待の差分（指定しない集合は空）
+    private static func libraryChanges(
+        inserted: Set<SkyPhotoID> = [],
+        updated: Set<SkyPhotoID> = [],
+        deleted: Set<SkyPhotoID> = [],
+        albums: Set<SkyAlbumID> = [],
+        inside: Set<SkyPhotoID> = [],
+        latest: SkyChangeToken
+    ) -> SkyLibraryChanges {
+        SkyLibraryChanges(
+            inserted: inserted, updated: updated, deleted: deleted, changedAlbums: albums,
+            updatedInsideSelfWrites: inside, latestToken: latest
+        )
+    }
+
+    /// 印が進む操作ごとに、その印から読んだ差分がその操作の変更になる。本機能の書き込みは、窓を渡せば窓の中の更新に、
+    /// 渡さなければ更新に出る。まとめて読んだ最後の印は今の印。知らない印・まだ来ていない印・読めない設定は
+    /// historyUnavailable。許可が足りなければ止める。呼び出しが残る
+    private func historyProblems(_ make: MakeLibrary) async -> [String] {
+        let p1 = SkyFixture.photo(1)
+        let p2 = SkyFixture.photo(2)
+        let p3 = SkyFixture.photo(3)
+        let p4 = SkyFixture.photo(4)
+        let p5 = SkyFixture.photo(5)
+        let p9 = SkyFixture.photo(9)
+        let base = FakeSkyLibrary(photos: SkyFixture.photos(1 ... 4))
+        let ports = make(base).ports
+        var problems: [String] = []
+        do {
+            let start = try await ports.currentToken()
+
+            var since = base.token
+            base.insertPhotos([p5])
+            if try await ports.changes(since: since, selfWrites: []) != Self.libraryChanges(inserted: [p5], latest: base.token) {
+                problems.append("撮った写真が足されたに出ない")
+            }
+
+            since = base.token
+            base.editPhotos([p1, p9])
+            if try await ports.changes(since: since, selfWrites: []) != Self.libraryChanges(updated: [p1], latest: base.token) {
+                problems.append("編集した写真が更新に出ない")
+            }
+            if base.calls.last != .changes(since: since, selfWrites: []) {
+                problems.append("呼び出しが残らない")
+            }
+
+            since = base.token
+            base.deletePhotos([p2, p9])
+            if try await ports.changes(since: since, selfWrites: []) != Self.libraryChanges(deleted: [p2], latest: base.token) {
+                problems.append("消した写真が消えたに出ない")
+            }
+
+            since = base.token
+            let album = base.makeAlbum(titled: "見本", members: [p3])
+            if try await ports.changes(since: since, selfWrites: [])
+                != Self.libraryChanges(updated: [p3], albums: [album], latest: base.token)
+            {
+                problems.append("作ったアルバムと入れた写真が出ない")
+            }
+
+            since = base.token
+            base.putPhotos([p4], into: album)
+            if try await ports.changes(since: since, selfWrites: [])
+                != Self.libraryChanges(updated: [p4], albums: [album], latest: base.token)
+            {
+                problems.append("入れた写真とアルバムが更新に出ない")
+            }
+
+            since = base.token
+            base.renameAlbum(album, to: "新しい名前")
+            if try await ports.changes(since: since, selfWrites: []) != Self.libraryChanges(albums: [album], latest: base.token) {
+                problems.append("名前を変えたアルバムが出ない")
+            }
+
+            since = base.token
+            let window = try await ports.add([p1], to: album)
+            if try await ports.changes(since: since, selfWrites: [window])
+                != Self.libraryChanges(albums: [album], inside: [p1], latest: base.token)
+            {
+                problems.append("本機能の書き込みが窓の中の更新に出ない")
+            }
+            if try await ports.changes(since: since, selfWrites: [])
+                != Self.libraryChanges(updated: [p1], albums: [album], latest: base.token)
+            {
+                problems.append("窓を渡さないと、本機能の書き込みが更新に出ない")
+            }
+
+            since = base.token
+            base.deleteAlbum(album)
+            if try await ports.changes(since: since, selfWrites: []) != Self.libraryChanges(albums: [album], latest: base.token) {
+                problems.append("消したアルバムが出ない")
+            }
+
+            if try await ports.changes(since: start, selfWrites: [window]).latestToken != base.token {
+                problems.append("まとめて読んだ最後の印が今の印でない")
+            }
+
+            let unknown = SkyChangeToken(archived: Data("見本".utf8))
+            if await !Self.throwsError(.historyUnavailable, { _ = try await ports.changes(since: unknown, selfWrites: []) }) {
+                problems.append("知らない印が historyUnavailable にならない")
+            }
+            let future = SkyChangeToken(archived: Data("t999".utf8))
+            if await !Self.throwsError(.historyUnavailable, { _ = try await ports.changes(since: future, selfWrites: []) }) {
+                problems.append("まだ来ていない印が historyUnavailable にならない")
+            }
+
+            base.failures.historyUnavailable = true
+            if await !Self.throwsError(.historyUnavailable, { _ = try await ports.changes(since: start, selfWrites: []) }) {
+                problems.append("読めないときに historyUnavailable にならない")
+            }
+            base.failures.historyUnavailable = false
+
+            base.authorization = .limited
+            if await !Self.throwsError(.permissionInsufficient(.limited), {
+                _ = try await ports.changes(since: start, selfWrites: [])
+            }) {
+                problems.append("許可が足りないときに止まらない")
+            }
+        } catch {
+            problems.append("途中で失敗した：\(error)")
+        }
+        return problems
+    }
+
+    func testFakeLibraryHistoryFollowsContract() async {
+        let problems = await historyProblems(Self.realLibrary)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：書き込みの窓を畳む規則に渡さない作りでは赤になる
+    func testFakeLibraryHistoryPositiveControlIgnoresSelfWritesFails() async {
+        let problems = await historyProblems(Self.flawedLibrary(.historyIgnoresSelfWrites))
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["本機能の書き込みが窓の中の更新に出ない"], "窓を渡さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：消えた写真を差分から落とす作りでは赤になる
+    func testFakeLibraryHistoryPositiveControlDropsDeletedFails() async {
+        let problems = await historyProblems(Self.flawedLibrary(.historyDropsDeleted))
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["消した写真が消えたに出ない"], "消えた写真を落とす作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：知らない印・まだ来ていない印でも、空の差分を返す作りでは赤になる
+    func testFakeLibraryHistoryPositiveControlToleratesUnknownTokenFails() async {
+        let problems = await historyProblems(Self.flawedLibrary(.historyToleratesUnknownToken))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["知らない印が historyUnavailable にならない", "まだ来ていない印が historyUnavailable にならない"],
+            "知らない印でも空の差分を返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：許可のエラーを空の差分に直す作りでは赤になる
+    func testFakeLibraryHistoryPositiveControlSoftensPermissionFails() async {
+        let problems = await historyProblems(Self.flawedLibrary(.historySoftensPermission))
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["許可が足りないときに止まらない"], "許可のエラーを空の差分に直す作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 確かめの道具（このファイルの中だけ）
@@ -1699,6 +1864,11 @@ private final class FlawedCallHookLibrary: SkyAlbumAccessing, SkyPhotoChangeHist
 
     func currentToken() async throws -> SkyChangeToken {
         try await passThrough(.currentToken) { try await base.currentToken() }
+    }
+
+    /// 印から後の変更は、呼び出しの前に呼ぶ処理の対象でない（偽物の説明の口の一覧に無い）ので、base へそのまま渡す（タスク 19.1）
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        try await base.changes(since: token, selfWrites: selfWrites)
     }
 
     func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {
@@ -1999,6 +2169,14 @@ private final class FlawedLibrary: SkyAlbumAccessing, SkyPhotoChangeHistoryReadi
         case dropsHiddenFromExisting
         /// スキャンの範囲に、非表示の写真も出す（タスク15.7）
         case scansHidden
+        /// 印から後の変更で、書き込みの窓を渡さない（タスク 19.1）
+        case historyIgnoresSelfWrites
+        /// 印から後の変更から、消えた写真を落とす（タスク 19.1）
+        case historyDropsDeleted
+        /// 知らない印・まだ来ていない印でも、空の差分を返す（読めない設定のときは投げる・タスク 19.1）
+        case historyToleratesUnknownToken
+        /// 印から後の変更で、許可のエラーを空の差分に直す（タスク 19.1）
+        case historySoftensPermission
     }
 
     private let flaw: Flaw
@@ -2076,6 +2254,37 @@ private final class FlawedLibrary: SkyAlbumAccessing, SkyPhotoChangeHistoryReadi
 
     func currentToken() async throws -> SkyChangeToken {
         try await base.currentToken()
+    }
+
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        // 何も変わっていない差分（空の差分を返す壊し方で使う）
+        let empty = SkyLibraryChanges(
+            inserted: [], updated: [], deleted: [], changedAlbums: [], updatedInsideSelfWrites: [], latestToken: token
+        )
+        switch flaw {
+        case .historyIgnoresSelfWrites:
+            return try await base.changes(since: token, selfWrites: [])
+        case .historyDropsDeleted:
+            let read = try await base.changes(since: token, selfWrites: selfWrites)
+            return SkyLibraryChanges(
+                inserted: read.inserted, updated: read.updated, deleted: [], changedAlbums: read.changedAlbums,
+                updatedInsideSelfWrites: read.updatedInsideSelfWrites, latestToken: read.latestToken
+            )
+        case .historyToleratesUnknownToken:
+            do {
+                return try await base.changes(since: token, selfWrites: selfWrites)
+            } catch SkyAlbumError.historyUnavailable where !base.failures.historyUnavailable {
+                return empty
+            }
+        case .historySoftensPermission:
+            do {
+                return try await base.changes(since: token, selfWrites: selfWrites)
+            } catch SkyAlbumError.permissionInsufficient {
+                return empty
+            }
+        default:
+            return try await base.changes(since: token, selfWrites: selfWrites)
+        }
     }
 
     func album(id: SkyAlbumID) async throws -> SkyAlbumSnapshot? {

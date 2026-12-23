@@ -10,6 +10,8 @@
 //  タスク 8.4 で、アルバムの操作の約束（ID で読む・名前で探す・作る）と、それを門を通して呼ぶ側を足した。
 //  タスク 8.5 で、写真を加える・外す操作（書く直前と直後の変更履歴の印つき）を同じ約束に足し、
 //  変更履歴の今の印を読む操作の約束と、それを門を通して呼ぶ側を足した。
+//  タスク 19.1 で、保存した印から後の変更を読む操作（changes(since:selfWrites:)）と、
+//  変更の列を差分に畳む規則（SkyChangeHistoryMerge）を足した。
 //
 //  - このファイルは Foundation と UIKit だけを import する（UIKit は縮小画像の UIImage と CGSize のため）。
 //    Photos は import しない（約束の型に PHAsset・位置情報が出ないようにするため・2.8）
@@ -201,20 +203,66 @@ struct SkyChangeToken: Equatable, Sendable {
 /// - before は書く直前、after は書いた直後に読んだ印
 /// - ids は頼んだ写真の識別子（重なりは 1 つにする）
 /// - タスク 5.2 の実機では、外すときと 1 回目のもう一度の追加で、after の後にも変更が 1 件出た
-///   （窓が自分の書き込みを全部は覆わないことがある。どう扱うかは段階2で決める）
+///   （窓が自分の書き込みを全部は覆わないことがある）。窓は広げず、その 1 件は判定し直す側に数える
+///   （1 回の判定し直しを許す・2026-12-24 の利用者の決定。差分に畳むのは SkyChangeHistoryMerge）
 struct SkySelfWriteWindow: Equatable, Sendable {
     let before: SkyChangeToken
     let after: SkyChangeToken
     let ids: Set<SkyPhotoID>
 }
 
+/// 変更履歴の 1 件の中の、ある種類の物（写真かアルバム）の、足された・更新された・消えた識別子（タスク 19.1）
+struct SkyChangeSets<ID: Hashable & Sendable>: Equatable, Sendable {
+    let inserted: Set<ID>
+    let updated: Set<ID>
+    let deleted: Set<ID>
+}
+
+/// 変更履歴の 1 件（PHPersistentChange を値の型に写したもの・タスク 19.1）
+///
+/// - token は、この件の後の印（PHPersistentChange.changeToken を固めたバイト）。書き込みの窓の端と比べる
+/// - photos・albums は、その件の写真とアルバムの詳細。PhotoKit が詳細を出せなかった（changeDetails が投げた）ときは nil。
+///   nil の件が 1 件でもあれば、差分は組み直せないので「履歴が使えない」にする（SkyChangeHistoryMerge）
+struct SkyChangeHistoryEntry: Equatable, Sendable {
+    let token: SkyChangeToken
+    let photos: SkyChangeSets<SkyPhotoID>?
+    let albums: SkyChangeSets<SkyAlbumID>?
+}
+
+/// 保存した印から後の、写真ライブラリの変更（10.9・10.11・10.12。タスク 19.1）
+///
+/// - inserted・deleted は、列の中で足された・消えた写真の全部。同じ写真が両方に出ることがある（足されて消えた・
+///   消して戻した）。順番で打ち消さない。どう読むかは差分の規則（タスク 19.2）が、今あるかを見て決める
+///   （消して戻した写真が変更履歴に何で出るかは、タスク 18.2 の段 2 で見るまで分からないため）
+/// - updated は、判定し直す理由になる更新（書き込みの窓に覆われなかった更新）。足された写真の更新も入る
+/// - updatedInsideSelfWrites は、窓に覆われた更新しか無かった写真（10.11）。updated とは重ならない
+///   （窓の中と外の両方で更新された写真は、updated だけに入れる。本当の編集を落とさないため）
+/// - changedAlbums は、足された・更新された・消えたアルバム（本機能の書き込みによる変更も入る）
+/// - latestToken は、次に保存する印。列の最後の件の印で、列が空なら渡された印のまま
+///   （読んだ後で今の印を別に読むと、その間の変更を飛ばすため）
+struct SkyLibraryChanges: Equatable, Sendable {
+    let inserted: Set<SkyPhotoID>
+    let updated: Set<SkyPhotoID>
+    let deleted: Set<SkyPhotoID>
+    let changedAlbums: Set<SkyAlbumID>
+    let updatedInsideSelfWrites: Set<SkyPhotoID>
+    let latestToken: SkyChangeToken
+}
+
 /// 変更履歴を読む操作（10.9〜10.12・14.3）。本物は SkyPhotoLibraryAssembly.liveHistory()
 ///
-/// タスク 8.5 で足したのは currentToken だけ。前の印からの変更を読む操作（changes(since:selfWrites:)）は段階2で足す
+/// タスク 8.5 で currentToken を、タスク 19.1 で changes(since:selfWrites:) を足した
 protocol SkyPhotoChangeHistoryReading: Sendable {
     /// 変更履歴の今の印を読む（初回スキャンの前に記録へ残す・タスク 14.3）
     /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。印を読めない・固められなければ historyUnavailable
     func currentToken() async throws -> SkyChangeToken
+    /// 保存した印から後の変更を読み、差分に畳む（10.9・10.11。畳み方は SkyChangeHistoryMerge）
+    /// - Parameters:
+    ///   - token: 保存した印。この印より後の変更を読む
+    ///   - selfWrites: 本機能の書き込みの窓（記録の pendingSelfWrites）。窓の中の、窓の写真の更新を分けて返す
+    /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。印の期限切れ・詳細なし・印を戻せない・
+    ///   件の印を固められないときは historyUnavailable（全件の突き合わせへ回る・6.5）。頼み直さない
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges
 }
 
 /// PhotoKit を呼ぶ側の、変更履歴の今の印を読む約束。門の中でだけ呼ばれる
@@ -222,6 +270,15 @@ protocol SkyPhotoKitChangeTokenBackend: Sendable {
     /// 今の印を読んで固める（許可は門が確かめ済み）
     /// - Throws: 固められなければそのエラー（本機能の種類に直すのは SkyChangeTokenRead）
     func currentChangeToken() throws -> SkyChangeToken
+}
+
+/// PhotoKit を呼ぶ側の、印から後の変更を読む約束（タスク 19.1）。門の中でだけ呼ばれる。
+/// アルバムの操作の側（SkyPhotoKitAlbumBackend）には足さない（変更履歴を読むのは読み手だけのため）
+protocol SkyPhotoKitChangeHistoryBackend: SkyPhotoKitChangeTokenBackend {
+    /// 印から後の変更を、PhotoKit が返した順のまま値の型に写して返す（許可は門が確かめ済み）。
+    /// 件の詳細が取れなければ、その件の photos・albums を nil にする（飛ばさない）
+    /// - Throws: 印を戻せない・期限切れ・件の印を固められないときはそのエラー（本機能の種類に直すのは SkyChangeHistoryRead）
+    func changeHistory(since token: SkyChangeToken) throws -> [SkyChangeHistoryEntry]
 }
 
 /// 印を読むときのエラーを、本機能の historyUnavailable に直す（門の処理の中で使う。門のエラーはここに来ない）
@@ -236,10 +293,116 @@ enum SkyChangeTokenRead {
     }
 }
 
-/// 変更履歴の今の印を、門（SkyPhotoKitGate）を通して読む側
+/// 印から後の変更を読むときのエラーを、本機能の historyUnavailable に直す（タスク 19.1。門の処理の中で使う）
+enum SkyChangeHistoryRead {
+    static func entries(
+        from backend: some SkyPhotoKitChangeHistoryBackend,
+        since token: SkyChangeToken
+    ) throws -> [SkyChangeHistoryEntry] {
+        do {
+            return try backend.changeHistory(since: token)
+        } catch {
+            // 期限切れ（PHPhotosError 3105）・詳細なし（3210）・印を戻せない・件の印を固められない。
+            // 詳しい情報は捨てる（14.3）。全件の突き合わせへ回る（6.5）
+            throw SkyAlbumError.historyUnavailable
+        }
+    }
+}
+
+/// 変更履歴の列を、差分（SkyLibraryChanges）に畳む規則（10.9・10.11。タスク 19.1）。写真ライブラリに触れない
+///
+/// - 詳細の無い件が 1 件でもあれば、全体を historyUnavailable にする（黙って飛ばさない。全件の突き合わせへ回す・6.5）
+/// - 書き込みの窓が覆うのは、直前の印の件の次の件から、直後の印の件までで、窓の写真の更新だけ（10.11）。
+///   直前の印が渡された印と同じなら、列の最初の件から覆う。直後の印の件より後の件は覆わない
+///   （タスク 5.2 の実機で、直後の印の後にも変更が 1 件出た。窓は広げず、1 回の判定し直しを許す・2026-12-24 の利用者の決定）
+/// - 窓の端（直前の印・直後の印）が列に見つからない窓は使わない。前後が同じ印の窓（何も書かなかった）は何も覆わない。
+///   迷う端は判定し直す側に倒す（見逃すと 10.9 を破り、余分な 1 回の判定し直しは 10.10 で状態を変えないため）
+/// - 窓の中と外の両方で更新された写真は、updated だけに入れる
+/// - 足された・消えた写真は、順番で打ち消さずにそのまま返す（SkyLibraryChanges の説明）
+enum SkyChangeHistoryMerge {
+    /// 列を差分に畳む
+    /// - Parameters:
+    ///   - entries: 印から後の変更（PhotoKit が返した順）
+    ///   - token: 読み始めた印（窓の直前の印と比べる・列が空のときの latestToken）
+    ///   - selfWrites: 本機能の書き込みの窓
+    /// - Throws: 詳細の無い件があれば historyUnavailable
+    static func changes(
+        _ entries: [SkyChangeHistoryEntry],
+        since token: SkyChangeToken,
+        selfWrites: [SkySelfWriteWindow]
+    ) throws -> SkyLibraryChanges {
+        // 件の位置ごとに、窓が覆う写真（窓の写真の更新だけを覆う）
+        let covered = coveredPhotos(in: entries, since: token, selfWrites: selfWrites)
+        var inserted: Set<SkyPhotoID> = []
+        var updated: Set<SkyPhotoID> = []
+        var inside: Set<SkyPhotoID> = []
+        var deleted: Set<SkyPhotoID> = []
+        var albums: Set<SkyAlbumID> = []
+        for (position, entry) in entries.enumerated() {
+            // 詳細の無い件が 1 件でもあれば、差分は組み直せない。黙って飛ばさず、全件の突き合わせへ回す（6.5）
+            guard let photos = entry.photos, let albumSets = entry.albums else {
+                throw SkyAlbumError.historyUnavailable
+            }
+            // 足された・消えたは、順番で打ち消さずにそのまま集める（読み方は差分の規則・タスク 19.2）
+            inserted.formUnion(photos.inserted)
+            deleted.formUnion(photos.deleted)
+            // 窓に覆われた更新は窓の中の側へ、覆われなかった更新は判定し直す側へ分ける（10.11）
+            let shield = covered[position] ?? []
+            updated.formUnion(photos.updated.subtracting(shield))
+            inside.formUnion(photos.updated.intersection(shield))
+            // アルバムは、足された・更新された・消えたの全部（本機能の書き込みによる変更も入る）
+            albums.formUnion(albumSets.inserted.union(albumSets.updated).union(albumSets.deleted))
+        }
+        return SkyLibraryChanges(
+            inserted: inserted,
+            updated: updated,
+            deleted: deleted,
+            changedAlbums: albums,
+            // 窓の中と外の両方で更新された写真は updated だけに入れる（本当の編集を落とさないため）
+            updatedInsideSelfWrites: inside.subtracting(updated),
+            // 次に保存する印は列の最後の件の印。列が空なら渡された印のまま（今の印を別に読まない）
+            latestToken: entries.last?.token ?? token
+        )
+    }
+
+    /// 窓ごとに覆う件の位置を決め、位置ごとに覆う写真（窓の写真）を集める
+    ///
+    /// - 覆うのは、直前の印の件の次の件から、直後の印の件まで。直前の印が渡された印と同じなら列の最初の件から
+    /// - 直前の印・直後の印のどちらかが列に見つからない窓は使わない（迷う端は判定し直す側に倒す）
+    /// - 直後の印は、覆い始める件から後ろだけで探す。前後が同じ印の窓は、ここで見つからずに何も覆わない
+    /// - 返す辞書の鍵は、元の列（entries）の位置
+    private static func coveredPhotos(
+        in entries: [SkyChangeHistoryEntry],
+        since token: SkyChangeToken,
+        selfWrites: [SkySelfWriteWindow]
+    ) -> [Int: Set<SkyPhotoID>] {
+        var covered: [Int: Set<SkyPhotoID>] = [:]
+        for window in selfWrites {
+            let first: Int
+            if window.before == token {
+                first = 0
+            } else if let position = entries.firstIndex(where: { $0.token == window.before }) {
+                first = position + 1
+            } else {
+                continue
+            }
+            // entries[first...] の firstIndex は、元の列の位置を返す（付け直さない）
+            guard let last = entries[first...].firstIndex(where: { $0.token == window.after }), first <= last else {
+                continue
+            }
+            for position in first ... last {
+                covered[position, default: []].formUnion(window.ids)
+            }
+        }
+        return covered
+    }
+}
+
+/// 変更履歴を、門（SkyPhotoKitGate）を通して読む側
 ///
 /// - 門のエラーはそのまま投げる（historyUnavailable に直さない。許可が変わったことが分からなくなるため）
-struct SkyPhotoChangeHistoryReader<Backend: SkyPhotoKitChangeTokenBackend>: SkyPhotoChangeHistoryReading {
+/// - 印から後の変更（タスク 19.1）は、門の処理の中で 1 回だけ読み、SkyChangeHistoryMerge で畳む。頼み直さない
+struct SkyPhotoChangeHistoryReader<Backend: SkyPhotoKitChangeHistoryBackend>: SkyPhotoChangeHistoryReading {
     /// 門。PhotoKit を呼ぶ側は門の中にしまい込み、この型には持たない
     private let gate: SkyPhotoKitGate<Backend>
 
@@ -249,6 +412,14 @@ struct SkyPhotoChangeHistoryReader<Backend: SkyPhotoKitChangeTokenBackend>: SkyP
 
     func currentToken() async throws -> SkyChangeToken {
         try await gate.callPhotoKit { backend in try SkyChangeTokenRead.read(from: backend) }
+    }
+
+    func changes(since token: SkyChangeToken, selfWrites: [SkySelfWriteWindow]) async throws -> SkyLibraryChanges {
+        // 門の中で 1 回だけ読み、そのまま畳む（頼み直さない）。門のエラー（許可）はそのまま投げる
+        try await gate.callPhotoKit { backend in
+            let entries = try SkyChangeHistoryRead.entries(from: backend, since: token)
+            return try SkyChangeHistoryMerge.changes(entries, since: token, selfWrites: selfWrites)
+        }
     }
 }
 

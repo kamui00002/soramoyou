@@ -7,7 +7,7 @@
 //  タスク 8.1 で作ったのは、本物の許可の口。タスク 8.2 で、写真を読む操作（スキャンの対象・今もある写真）と、
 //  本物の組み立ての口を足した。タスク 8.3 で、判定用の画像と縮小画像を取り出す操作を足した。
 //  タスク 8.4 で、アルバムの操作（ID で読む・名前で探す・作る）を足した。タスク 8.5 で、写真を加える・外す操作と、
-//  変更履歴の今の印を読む操作を足した
+//  変更履歴の今の印を読む操作を足した。タスク 19.1 で、印から後の変更を読む操作を足した
 //  （どの操作も、SkyPhotoLibraryGateway.swift の門 SkyPhotoKitGate を通して呼ばれる形にする）。
 //
 //  - 本物の許可の口と、写真ライブラリを読む本物の操作は、単体テストでは呼ばない
@@ -803,12 +803,64 @@ private enum PhotoKitSkyChangeToken {
             requiringSecureCoding: true
         ))
     }
+
+    /// 件の印を固める（タスク 19.1。今の印と同じ固め方）
+    static func archive(_ token: PHPersistentChangeToken) throws -> SkyChangeToken {
+        try SkyChangeToken(archived: NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true))
+    }
+
+    /// 固めた印を戻す（タスク 19.1）。戻せなければ投げる（本機能の種類に直すのは SkyChangeHistoryRead）
+    static func unarchive(_ token: SkyChangeToken) throws -> PHPersistentChangeToken {
+        guard let restored = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: PHPersistentChangeToken.self,
+            from: token.archived
+        ) else {
+            throw SkyAlbumError.historyUnavailable
+        }
+        return restored
+    }
 }
 
-/// 本物の PhotoKit で変更履歴の今の印を読む側。門の中でだけ呼ばれる（作るのは SkyPhotoLibraryAssembly だけ）
-private struct PhotoKitSkyChangeTokenBackend: SkyPhotoKitChangeTokenBackend {
+/// 本物の PhotoKit で変更履歴を読む側（今の印と、印から後の変更）。門の中でだけ呼ばれる（作るのは SkyPhotoLibraryAssembly だけ）
+private struct PhotoKitSkyChangeTokenBackend: SkyPhotoKitChangeHistoryBackend {
     func currentChangeToken() throws -> SkyChangeToken {
         try PhotoKitSkyChangeToken.current()
+    }
+
+    /// 印から後の変更を、PhotoKit が返した順のまま写す（タスク 19.1。iOS 16 から・PHPhotoLibrary.h）
+    ///
+    /// - 印の期限切れ（PHPhotosError 3105）・詳細なし（3210）は fetchPersistentChanges が投げる。そのまま投げる
+    /// - 件の印を固められなければ投げる（試作のように空のバイトで代えない。窓の端と比べられなくなるため）
+    /// - 件ごとの詳細（changeDetails）が取れなければ、その種類を nil にして残す（飛ばさない。
+    ///   畳む規則 SkyChangeHistoryMerge が全体を historyUnavailable にする）
+    /// - 見るのは写真（.asset）とアルバム（.assetCollection）だけ。フォルダ（.collectionList）は見ない
+    func changeHistory(since token: SkyChangeToken) throws -> [SkyChangeHistoryEntry] {
+        let since = try PhotoKitSkyChangeToken.unarchive(token)
+        let result = try PHPhotoLibrary.shared().fetchPersistentChanges(since: since)
+        var entries: [SkyChangeHistoryEntry] = []
+        for change in result {
+            let changeToken = try PhotoKitSkyChangeToken.archive(change.changeToken)
+            let photos = try? change.changeDetails(for: .asset)
+            let albums = try? change.changeDetails(for: .assetCollection)
+            entries.append(SkyChangeHistoryEntry(
+                token: changeToken,
+                photos: photos.map { details in
+                    SkyChangeSets(
+                        inserted: Set(details.insertedLocalIdentifiers.map(SkyPhotoID.init(rawValue:))),
+                        updated: Set(details.updatedLocalIdentifiers.map(SkyPhotoID.init(rawValue:))),
+                        deleted: Set(details.deletedLocalIdentifiers.map(SkyPhotoID.init(rawValue:)))
+                    )
+                },
+                albums: albums.map { details in
+                    SkyChangeSets(
+                        inserted: Set(details.insertedLocalIdentifiers.map(SkyAlbumID.init(rawValue:))),
+                        updated: Set(details.updatedLocalIdentifiers.map(SkyAlbumID.init(rawValue:))),
+                        deleted: Set(details.deletedLocalIdentifiers.map(SkyAlbumID.init(rawValue:)))
+                    )
+                }
+            ))
+        }
+        return entries
     }
 }
 
