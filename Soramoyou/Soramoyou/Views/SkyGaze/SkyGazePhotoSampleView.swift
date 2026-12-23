@@ -61,20 +61,38 @@
             GeometryReader { proxy in
                 // 計測の文字は左上（起動の引数 `-SkyGazePhotoSampleHUDAtBottom` のときだけ左下。上の段のドットに重ねないため）
                 ZStack(alignment: model.isHUDAtBottom ? .bottomLeading : .topLeading) {
-                    SkyGazePager(
-                        pages: model.pages,
-                        currentPage: model.currentPage,
-                        onSettle: { model.currentPage = $0 }
-                    ) { page in
-                        model.slide(for: page)
+                    if model.showsOverlay {
+                        // 重ね表示の見本（6.2）: 空だけ表示を必ず戻すきっかけを、本番の SkyGazeView と同じ部品で見張る
+                        pager
+                            .modifier(SkyGazeChromeAutoReveal(
+                                isChromeHidden: $model.isChromeHidden,
+                                screenContent: .pages,
+                                pageKind: model.currentPageKind
+                            ))
+                    } else {
+                        // 引数が無いときは今までと同じ
+                        pager
                     }
-                    .ignoresSafeArea()
 
                     SkyGazePhotoSampleHUD(model: model, safeAreaFrame: proxy.frame(in: .global))
                         // 計測の文字は払いの邪魔をしない（読み上げの要素としては残るので、UI テストから読める）
                         .allowsHitTesting(false)
                 }
             }
+        }
+
+        /// 縦のページ送り（本番の 1 枚の中身を並べる）
+        private var pager: some View {
+            // 空だけ表示か（6.2）を body の中で読む（ページの中で読むのは下のクロージャの中だけ。本番の SkyGazeView の保険と同じ理由）
+            let _ = model.isChromeHidden
+            return SkyGazePager(
+                pages: model.pages,
+                currentPage: model.currentPage,
+                onSettle: { model.currentPage = $0 }
+            ) { page in
+                model.slide(for: page)
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -340,6 +358,8 @@
         @Published private var likedPostIDs: Set<String> = []
         /// 重ね表示の見本で、お気に入りにした投稿（見本の中だけ。FavoriteManager には触らない）
         @Published private var favoritedPostIDs: Set<String> = []
+        /// 空だけ表示か（重ね表示の見本だけ・6.2。本番ではタブの側が持つものを、ここで持つ。計測の「空だけ」に出す）
+        @Published var isChromeHidden = false
 
         /// 遅いページの待つ秒数
         private let slowSeconds: Double
@@ -377,9 +397,12 @@
                 )
             }
             self.postsByID = postsByID
-            pages = SkyGazePhotoSampleKind.allCases.map { .post($0.postID) }
+            let overlay = arguments.contains(Self.overlayArgument)
+            // 重ね表示の見本だけ、最後に写真の無いページ（1 巡した）を 1 枚足す（6.2: 空だけ表示のまま写真の無いページに着いたら戻す、を試すため）。
+            // 引数が無いときの並びは今までと同じ
+            pages = SkyGazePhotoSampleKind.allCases.map { .post($0.postID) } + (overlay ? [.finished] : [])
             isHUDAtBottom = arguments.contains(Self.hudAtBottomArgument)
-            showsOverlay = arguments.contains(Self.overlayArgument)
+            showsOverlay = overlay
             slowSeconds = Self.parseSlowSeconds(from: arguments)
             let startKind = Self.parseStartKind(from: arguments) ?? .landscape
             currentPage = .post(startKind.postID)
@@ -395,28 +418,43 @@
         func slide(for page: SkyGazePage) -> some View {
             if case let .post(id) = page, let entry = postsByID[id] {
                 if showsOverlay {
-                    // 重ね表示の見本（sky-gaze 6.1）: 本番の SkyGazeView と同じく、1 枚の中身の上に重ねる
+                    // 重ね表示の見本（sky-gaze 6.1）: 本番の SkyGazeView と同じく、1 枚の中身の上に重ねる。
+                    // 空だけ表示（6.2）も本番と同じ形でつなぐ（幕とドットを消す・写真と余白の 1 回押し・重ね表示の出し入れ）
                     ZStack {
-                        slideView(entry: entry, page: page)
+                        slideView(entry: entry, page: page, isChromeHidden: isChromeHidden, onTap: { [weak self] in
+                            self?.toggleChrome()
+                        })
                         overlay(for: entry.post)
+                            .modifier(SkyGazeChromeFade(isHidden: isChromeHidden))
                     }
                 } else {
                     // 引数が無いときは今までと同じ中身だけ（重ね表示を置かない。5.2・5.3 の UI テストの画面を変えない）
-                    slideView(entry: entry, page: page)
+                    slideView(entry: entry, page: page, isChromeHidden: false, onTap: nil)
                 }
             } else {
-                // 見本の並びは投稿のページだけなので、ふつうはここに来ない
+                // 引数が無いときの見本の並びは投稿のページだけなので、ここに来るのは重ね表示の見本の最後のページ（1 巡した）だけ
                 Color.black
                     .ignoresSafeArea()
             }
         }
 
         /// 本番の 1 枚の中身（写真だけ、見本の読み先に差し替える）
-        private func slideView(entry: (kind: SkyGazePhotoSampleKind, post: Post), page: SkyGazePage) -> some View {
+        /// - Parameters:
+        ///   - isChromeHidden: 空だけ表示か（幕とドットを消す。重ね表示の見本だけ true になりうる）
+        ///   - onTap: 写真・余白の 1 回押し（重ね表示の見本だけ。nil なら何も付けない＝今までと同じ）
+        private func slideView(
+            entry: (kind: SkyGazePhotoSampleKind, post: Post),
+            page: SkyGazePage,
+            isChromeHidden: Bool,
+            onTap: (() -> Void)?
+        ) -> some View {
             SkyGazeSlideView(
                 post: entry.post,
                 // 本番と同じ口（今のページでなくなったら、複数枚の横めくりが 1 枚目に戻る）
                 isCurrentPage: page == currentPage,
+                showsScrims: !isChromeHidden,
+                showsPhotoDots: !isChromeHidden,
+                onTap: onTap,
                 samplePhotoProvider: { [launchToken, slowSeconds] photoIndex, retryCount in
                     Self.provider(
                         for: SkyGazeSamplePicture(kind: entry.kind, photoIndex: photoIndex),
@@ -460,6 +498,25 @@
                 onAuthor: {
                     // 見本ではプロフィールを開かない（本番は SkyGazeView が全画面で開く）
                 }
+            )
+        }
+
+        /// 今のページの種類（空だけ表示から見て、投稿のページか。本番と同じ純関数で決める）
+        var currentPageKind: SkyGazeChromePageKind {
+            SkyGazeChromePageKind.make(currentPage.map { page in
+                var post: Post?
+                if case let .post(id) = page {
+                    post = postsByID[id]?.post
+                }
+                return SkyGazeViewPageContent.make(page: page, post: post)
+            })
+        }
+
+        /// 写真・余白を 1 回押したとき（決まりは本番と同じ SkyGazeChromeRule）
+        private func toggleChrome() {
+            isChromeHidden = SkyGazeChromeRule.isHidden(
+                after: .tap(pageKind: .post, isVoiceOverRunning: UIAccessibility.isVoiceOverRunning),
+                wasHidden: isChromeHidden
             )
         }
 
@@ -686,6 +743,10 @@
                 row("今", model.currentLabel, key: "current")
                 row("安全領域", safeAreaText, key: "safeArea")
                 row("くるくる", spinnerCountsText, key: "spinnerCounts")
+                if model.showsOverlay {
+                    // 空だけ表示か（6.2。本物のタブバーの代わりの目印。重ね表示の見本だけ出す＝今までの見本の計測は変えない）
+                    row("空だけ", model.isChromeHidden ? "hidden" : "shown", key: "chromeHidden")
+                }
             }
             .font(.caption2.monospacedDigit())
             .foregroundColor(.white)

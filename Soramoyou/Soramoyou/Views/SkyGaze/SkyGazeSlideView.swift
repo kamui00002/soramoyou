@@ -55,6 +55,10 @@ struct SkyGazeSlideView: View {
     let isCurrentPage: Bool
     /// 上下の黒い薄い幕を出すか（「空だけ表示」（6.2）で消せるよう、外から切り替える）
     let showsScrims: Bool
+    /// 複数枚の投稿の「何枚目か」のドットを出すか（「空だけ表示」（6.2）で幕と一緒に消す）
+    let showsPhotoDots: Bool
+    /// 写真・余白（ボタン以外）を 1 回押したときの処理（「空だけ表示」の切り替え。nil なら押しても何も起きない）
+    let onTap: (() -> Void)?
     /// 何枚目かの写真（鍵と KFImage）を作る口（本番は投稿の写真の情報から。見本だけ、通信しない読み先に差し替える）
     private let photoMaker: SkyGazeSlidePhotoMaker
 
@@ -65,10 +69,20 @@ struct SkyGazeSlideView: View {
     ///   - post: この 1 枚の投稿
     ///   - isCurrentPage: この 1 枚が、縦のページ送りの今のページか（今のページでなくなったら、横めくりを 1 枚目に戻す）
     ///   - showsScrims: 上下の黒い薄い幕を出すか（既定は出す）
-    init(post: Post, isCurrentPage: Bool, showsScrims: Bool = true) {
+    ///   - showsPhotoDots: 複数枚の投稿のドットを出すか（既定は出す）
+    ///   - onTap: 写真・余白を 1 回押したときの処理（既定は無し）
+    init(
+        post: Post,
+        isCurrentPage: Bool,
+        showsScrims: Bool = true,
+        showsPhotoDots: Bool = true,
+        onTap: (() -> Void)? = nil
+    ) {
         self.post = post
         self.isCurrentPage = isCurrentPage
         self.showsScrims = showsScrims
+        self.showsPhotoDots = showsPhotoDots
+        self.onTap = onTap
         #if DEBUG
             photoMaker = SkyGazeSlidePhotoMaker(post: post, samplePhotoProvider: nil)
         #else
@@ -86,16 +100,22 @@ struct SkyGazeSlideView: View {
         ///   - post: この 1 枚の投稿（余白の色・識別子・写真の数に使う。写真の情報の中身は使わない）
         ///   - isCurrentPage: この 1 枚が、縦のページ送りの今のページか（本番と同じ口）
         ///   - showsScrims: 上下の黒い薄い幕を出すか（既定は出す）
+        ///   - showsPhotoDots: 複数枚の投稿のドットを出すか（既定は出す）
+        ///   - onTap: 写真・余白を 1 回押したときの処理（既定は無し）
         ///   - samplePhotoProvider: 何枚目か（0 始まり）と、やり直しの回数（0 が最初）から、写真の読み先を作る
         init(
             post: Post,
             isCurrentPage: Bool,
             showsScrims: Bool = true,
+            showsPhotoDots: Bool = true,
+            onTap: (() -> Void)? = nil,
             samplePhotoProvider: @escaping (Int, Int) -> any ImageDataProvider
         ) {
             self.post = post
             self.isCurrentPage = isCurrentPage
             self.showsScrims = showsScrims
+            self.showsPhotoDots = showsPhotoDots
+            self.onTap = onTap
             photoMaker = SkyGazeSlidePhotoMaker(post: post, samplePhotoProvider: samplePhotoProvider)
         }
     #endif
@@ -118,11 +138,21 @@ struct SkyGazeSlideView: View {
                     photoMaker: photoMaker,
                     photoCount: post.images.count,
                     isCurrentPage: isCurrentPage,
-                    showsScrims: showsScrims
+                    showsScrims: showsScrims,
+                    showsPhotoDots: showsPhotoDots,
+                    onTap: onTap
                 )
             } else {
-                // 1 枚（か 0 枚）: 写真・幕・読み込みの状態を、5.2 の順のまま重ねる（横めくりの部品は使わない）
-                SkyGazeSlidePhotoView(photoMaker: photoMaker, photoIndex: 0, photoNumber: nil, showsScrims: showsScrims)
+                // 1 枚（か 0 枚）: 写真・幕・読み込みの状態を、5.2 の順のまま重ねる（横めくりの部品は使わない）。
+                // 幕はこの層の中に置き、見せるかは showsScrims で濃さだけ変える（空だけ表示・6.2）
+                SkyGazeSlidePhotoView(
+                    photoMaker: photoMaker,
+                    photoIndex: 0,
+                    photoNumber: nil,
+                    showsScrims: true,
+                    scrimsVisible: showsScrims,
+                    onTap: onTap
+                )
             }
         }
     }
@@ -269,6 +299,10 @@ private struct SkyGazeSlidePhotoView: View {
     /// 1 枚の投稿は、ここで写真と状態の表示の間に幕を挟む（5.2 の順のまま）。
     /// 2 枚以上の投稿は false にし、幕は横めくりの上に 1 枚だけ重ねる（`SkyGazeSlidePhotoPages`）。
     let showsScrims: Bool
+    /// この層の幕を見せるか（「空だけ表示」（6.2）で、濃さだけ変えて消す。`showsScrims` が false なら使わない）
+    var scrimsVisible: Bool = true
+    /// 写真・余白（ボタン以外）を 1 回押したときの処理（nil なら何も付けない＝5.2・5.3 の見本は今までと同じ）
+    var onTap: (() -> Void)?
 
     /// 「やり直す」を押した回数（写真の鍵に入れて、KFImage を作り直させる）
     @State private var retryCount = 0
@@ -297,14 +331,17 @@ private struct SkyGazeSlidePhotoView: View {
                 photoView(image, key: photo.key, isLoaded: phase == .loaded)
             }
 
-            // 3. 上下の黒い薄い幕（画面いっぱい・指を受けない）
+            // 3. 上下の黒い薄い幕（画面いっぱい・指を受けない）。空だけ表示では濃さだけ 0 にする（6.2）
             if showsScrims {
                 SkyGazeSlideScrims()
+                    .modifier(SkyGazeChromeFade(isHidden: !scrimsVisible))
             }
 
-            // くるくる・読めなかったときの文とボタン（幕で暗くならないよう一番上）
+            // くるくる・読めなかったときの文とボタン（幕で暗くならないよう一番上。空だけ表示でも消さない）
             statusView(phase: phase, key: photo.key)
         }
+        // 写真・余白の 1 回押し（空だけ表示の切り替え・6.2）。「やり直す」のボタンは子なので、先にボタンが指を受ける
+        .modifier(SkyGazeChromeTap(onTap: onTap))
         // 写真の鍵ごとに 0.5 秒を数える（画面から外れた・鍵が変わったら、SwiftUI が待ちを取り消す）
         .task(id: photoKey) {
             await revealSpinnerIfStillLoading(key: photoKey, hasImage: hasImage)
@@ -462,6 +499,10 @@ private struct SkyGazeSlidePhotoPages: View {
     let isCurrentPage: Bool
     /// 上下の黒い薄い幕を出すか
     let showsScrims: Bool
+    /// 何枚目かのドットを出すか（空だけ表示では幕と一緒に消す。6.2）
+    let showsPhotoDots: Bool
+    /// 写真・余白を 1 回押したときの処理（横めくりの各ページの、写真 1 枚の層に付ける。6.2）
+    let onTap: (() -> Void)?
 
     /// 横めくりが最後に止まった枚目（0 始まり。はじめは 1 枚目）
     @State private var settledIndex = 0
@@ -478,6 +519,8 @@ private struct SkyGazeSlidePhotoPages: View {
         let maker = photoMaker
         // この回の横めくりの世代（下の知らせに閉じ込めて、届いたときの世代と比べる）
         let generation = pagerGeneration
+        // 1 回押しの処理（各ページの中身を作る下のクロージャに閉じ込める）
+        let tap = onTap
         ZStack {
             // 1. 横めくり。外側で ignoresSafeArea を付けると、中のページは画面の中の位置から安全領域を受け取る
             // （`SkyGazeHorizontalPager` の説明）。写真の層は ignoresSafeArea を付けないので、写真は安全領域の中に収まる
@@ -491,8 +534,9 @@ private struct SkyGazeSlidePhotoPages: View {
                 },
                 content: { index in
                     if SkyGazePhotoPaging.shouldLoad(index: index, currentIndex: currentIndex, count: count) {
-                        // 幕はページの中に入れない（横めくりの上に 1 枚だけ重ねる）
-                        SkyGazeSlidePhotoView(photoMaker: maker, photoIndex: index, photoNumber: index + 1, showsScrims: false)
+                        // 幕はページの中に入れない（横めくりの上に 1 枚だけ重ねる）。
+                        // 1 回押しはページの中（写真 1 枚の層）に付ける。横めくりのスクロールはこの外側にあるので、横の払いを止めない（6.2）
+                        SkyGazeSlidePhotoView(photoMaker: maker, photoIndex: index, photoNumber: index + 1, showsScrims: false, onTap: tap)
                     } else {
                         // 窓の外: 何も置かない（後ろの余白の色だけが見える。KFImage を木に置かない）
                         Color.clear
@@ -503,10 +547,9 @@ private struct SkyGazeSlidePhotoPages: View {
             .id(pagerGeneration)
             .ignoresSafeArea()
 
-            // 2. 上下の黒い薄い幕（画面いっぱい・指を受けない・横へ動かさない）
-            if showsScrims {
-                SkyGazeSlideScrims()
-            }
+            // 2. 上下の黒い薄い幕（画面いっぱい・指を受けない・横へ動かさない）。空だけ表示では濃さだけ 0 にする（6.2）
+            SkyGazeSlideScrims()
+                .modifier(SkyGazeChromeFade(isHidden: !showsScrims))
 
             // 3. 何枚目かのドット（安全領域の上の端から少し下・横は中央。指を受けない）
             VStack(spacing: 0) {
@@ -520,6 +563,8 @@ private struct SkyGazeSlidePhotoPages: View {
             }
             .frame(maxWidth: .infinity)
             .allowsHitTesting(false)
+            // 空だけ表示では濃さだけ 0 にし、読み上げからも外す（6.2・利用者の決定でドットも消す）
+            .modifier(SkyGazeChromeFade(isHidden: !showsPhotoDots))
         }
         .onChange(of: isCurrentPage) { isCurrent in
             // 今のページでなくなった（縦のページ送りが止まって、今のページがほかへ移った）ときだけ、1 枚目に戻す

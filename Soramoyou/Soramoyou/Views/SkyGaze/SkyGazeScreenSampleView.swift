@@ -102,6 +102,8 @@
         @StateObject private var meter = SkyGazeScreenSampleMeter()
         /// 本物の画面を木に置いているか（「画面を外す／画面を戻す」で切り替える）
         @State private var isScreenAttached = true
+        /// 空だけ表示か（sky-gaze 6.2。本番ではタブの側が持つものを、ここで持つ。本物のタブバーの代わりに計測の「空だけ」で出す）
+        @State private var isChromeHidden = false
 
         // MARK: - Initialization
 
@@ -127,14 +129,19 @@
             // 計測の文字は左下（画面の上の段に出る、複数枚の投稿のドットに重ねないため）
             ZStack(alignment: .bottomLeading) {
                 if isScreenAttached {
-                    SkyGazeView(viewModel: viewModel)
+                    SkyGazeView(viewModel: viewModel, isChromeHidden: $isChromeHidden)
                 } else {
                     // 外した後の地（何も読まない）
                     Color.black
                         .ignoresSafeArea()
                 }
 
-                SkyGazeScreenSampleHUD(viewModel: viewModel, meter: meter, isScreenAttached: $isScreenAttached)
+                SkyGazeScreenSampleHUD(
+                    viewModel: viewModel,
+                    meter: meter,
+                    isScreenAttached: $isScreenAttached,
+                    isChromeHidden: isChromeHidden
+                )
             }
             .task {
                 // 見る人はゲストに固定（viewerId は nil）。いいね・お気に入りの状態は読まない（ゲストでは VM も呼ばない）
@@ -227,6 +234,8 @@
         @ObservedObject var viewModel: SkyGazeViewModel
         @ObservedObject var meter: SkyGazeScreenSampleMeter
         @Binding var isScreenAttached: Bool
+        /// 空だけ表示か（sky-gaze 6.2。本物のタブバーの代わりの目印として「空だけ」の行に出す）
+        let isChromeHidden: Bool
         /// 先読みの部品が持っている URL（`SkyGazePhotoPrefetcherDiagnostics` の写し。知らせが来るたびに写す）
         @State private var prefetchURLs: [URL] = SkyGazePhotoPrefetcherDiagnostics.heldURLs
         /// そのうち、読み終えた先読みの数（同じく写し）
@@ -248,6 +257,7 @@
                     row("空にした後", meter.clearedText, key: "memoryCleared")
                     row("前後", aroundLabel, key: "around")
                     row("画面", isScreenAttached ? "attached" : "detached", key: "screen")
+                    row("空だけ", isChromeHidden ? "hidden" : "shown", key: "chromeHidden")
                     // 先読みの URL の一覧は長いので画面には出さず、読み上げの要素だけにする
                     // （形は接続先の目印 `FirebaseConnectionMarker` と同じ。UI テストから要素として見えている実績のある形）
                     Color.clear

@@ -41,6 +41,9 @@
 
 import SwiftUI
 
+// 押したときに VoiceOver が動いているか（`UIAccessibility.isVoiceOverRunning`）を読むため（6.2）
+import UIKit
+
 // MARK: - 画面
 
 /// 「空を仰ぐ」の画面の全体 ⭐️
@@ -67,12 +70,21 @@ struct SkyGazeView: View {
     /// 全画面で開いている撮った人のプロフィール（撮った人の uid。nil なら開いていない）
     @State private var profileUserId: String?
 
+    /// 空だけ表示か（重ね表示・上下の幕・何枚目かのドットを消しているか。sky-gaze 6.2・design.md の `isChromeHidden`）
+    ///
+    /// 持ち主は外（タブの側がタブバーを出し入れするため。本物のタブバーへの配線は 8.1・8.3）。
+    /// いつ消す・いつ戻すは `SkyGazeChromeRule` の 1 か所で決め、この画面は結果を書き込むだけ。
+    @Binding var isChromeHidden: Bool
+
     // MARK: - Initialization
 
     /// 初期化（ほかのファイルの持ち主から作れるよう、明示的に書く。private な状態を持つ型の自動の初期化子に頼らない）
-    /// - Parameter viewModel: 並び・今のページ・読み込みの状態（持ち主は外。読み込みを始める `loadIfNeeded` も持ち主が呼ぶ）
-    init(viewModel: SkyGazeViewModel) {
+    /// - Parameters:
+    ///   - viewModel: 並び・今のページ・読み込みの状態（持ち主は外。読み込みを始める `loadIfNeeded` も持ち主が呼ぶ）
+    ///   - isChromeHidden: 空だけ表示か（持ち主は外。既定の値は付けない＝渡し忘れると組めない。`isCurrentPage` と同じ考え）
+    init(viewModel: SkyGazeViewModel, isChromeHidden: Binding<Bool>) {
         _viewModel = ObservedObject(wrappedValue: viewModel)
+        _isChromeHidden = isChromeHidden
     }
 
     // MARK: - Body
@@ -120,6 +132,30 @@ struct SkyGazeView: View {
         )) { wrapper in
             profileView(userId: wrapper.id)
         }
+        // 空だけ表示を必ず戻すきっかけ（画面が消えた・バックグラウンド・VoiceOver・投稿でないページ・読み込み中/0 件/失敗）。
+        // 決め直すのは SkyGazeChromeRule だけ（6.2）
+        .modifier(SkyGazeChromeAutoReveal(
+            isChromeHidden: $isChromeHidden,
+            screenContent: SkyGazeViewContent.make(phase: viewModel.phase),
+            pageKind: currentPageKind
+        ))
+    }
+
+    /// 今のページの種類（空だけ表示から見て、投稿のページか）
+    private var currentPageKind: SkyGazeChromePageKind {
+        SkyGazeChromePageKind.make(viewModel.currentPage.map { page in
+            SkyGazeViewPageContent.make(page: page, post: viewModel.post(for: page))
+        })
+    }
+
+    /// 写真・余白を 1 回押したとき（空だけ表示の切り替え。決まりは SkyGazeChromeRule）
+    ///
+    /// VoiceOver が動いているかは、押したその時に読む（要件 7.4）。
+    private func toggleChrome() {
+        isChromeHidden = SkyGazeChromeRule.isHidden(
+            after: .tap(pageKind: .post, isVoiceOverRunning: UIAccessibility.isVoiceOverRunning),
+            wasHidden: isChromeHidden
+        )
     }
 
     // MARK: - 縦のページ送り
@@ -132,6 +168,8 @@ struct SkyGazeView: View {
         // body の中で読んでおけば、「この画面の body はこの値に頼っている」ことがはっきりし、値が変わったときに body が回って
         // ページ送りの更新（refreshContents）が走り、出ているページのボタンが描き直される（ファイルの冒頭の説明）。
         let _ = (likeManager.likedPostIds, likeManager.likeCountOverrides, favoriteManager.favoritedPostIds)
+        // 同じ理由で、空だけ表示か（6.2）もここで読む。ページの中で読むのは下の content クロージャの中だけのため
+        let _ = isChromeHidden
         return SkyGazePager(
             pages: viewModel.pages,
             currentPage: viewModel.currentPage,
@@ -159,9 +197,18 @@ struct SkyGazeView: View {
         case let .slide(post):
             // 重ね表示は 1 枚の中身の上に重ねる（縦のページと一緒に動き、中の横めくりとは一緒に動かない）
             ZStack {
-                // 今のページでなくなったら、複数枚の横めくりが 1 枚目に戻る（5.3 の決まり。渡さないと組めない口）
-                SkyGazeSlideView(post: post, isCurrentPage: page == viewModel.currentPage)
+                // 今のページでなくなったら、複数枚の横めくりが 1 枚目に戻る（5.3 の決まり。渡さないと組めない口）。
+                // 空だけ表示（6.2）では、上下の幕とドットを消す。写真・余白の 1 回押しで切り替える
+                SkyGazeSlideView(
+                    post: post,
+                    isCurrentPage: page == viewModel.currentPage,
+                    showsScrims: !isChromeHidden,
+                    showsPhotoDots: !isChromeHidden,
+                    onTap: { toggleChrome() }
+                )
+                // 空だけ表示では重ね表示を消し、指も受けない（見えないボタンが押せないように。6.2）
                 reactionOverlay(for: post, page: page)
+                    .modifier(SkyGazeChromeFade(isHidden: isChromeHidden))
             }
         case .blank:
             SkyGazeViewBackdrop()
