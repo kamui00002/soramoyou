@@ -330,7 +330,7 @@ func play(_ track: MusicTrack, catalog: any MusicCatalogServiceProtocol, loops: 
 | 5 | タブの入れ替え・検索の引っ越し・ゲスト・計測・お知らせ | **ここで見える** | 中 |
 
 - 1 → 2 →（3 と 4 は並べられる）→ 5。
-- DEBUG だけの入口は、起動の引数 `-SkyGazePreview` にする。`#if DEBUG` で囲み、PR 5 で消す。
+- DEBUG だけの入口は、起動の引数にする。`#if DEBUG` で囲み、PR 5 で消す。引数は 3 つ: `-SkyGazePreview`（色の見本・4.1〜4.2）／`-SkyGazePhotoSample`（描いた絵の見本・5.2〜5.3）／`-SkyGazeScreen`（本物の画面 `SkyGazeView` を手元の Firebase Emulator で通す・5.4。読む順を固定する `-SkyGazeScreenFixedOrder` を足せる）。本物の画面 `SkyGazeView` そのものは `#if DEBUG` で囲まない（PR 5 でタブが使う）。今は呼ぶ所が DEBUG の入口だけなので、Release の実行ファイルには載らない（2026-12-23 に `nm` で 0 行）。
 - PR ごとに、Opus が実装と試験 → Fable が差分を読んで要件と突き合わせ → `/review-full` → 利用者がマージを決める。PR 3 は通報・ブロックに触るので `/security-review` も流す。
 - 戻し方: PR 5 だけを取り消せば、今の 5 つのタブに戻る。
 

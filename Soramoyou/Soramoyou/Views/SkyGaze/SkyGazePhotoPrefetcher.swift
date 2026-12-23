@@ -16,7 +16,7 @@
 //  - 縮め方は表示と同じ（`SkyGazePhotoLoading`）。違うと別物として扱われ、二度読む
 //  - まだ要る先読みは止めない（止めて始め直すと、途中まで読んだ分を捨てて読み直すため）
 //
-//  本物の画面（`SkyGazeView`）へつなぐのは 5.4。`SkyGazeViewModel` は変えない（`post(for:)` を外から渡す）。
+//  本物の画面（`SkyGazeView`）が、5.4 からこの部品を持って先読みする URL を渡している。`SkyGazeViewModel` は変えない（`post(for:)` を外から渡す）。
 //  本番の画面でも使うので `#if DEBUG` では包まない。
 //
 
@@ -172,6 +172,9 @@ final class SkyGazePhotoPrefetcher {
             start(url)
         }
         targets = ordered
+        #if DEBUG
+            recordDiagnostics()
+        #endif
     }
 
     /// 全部の先読みを止めて忘れる（画面から外すとき）
@@ -211,5 +214,48 @@ final class SkyGazePhotoPrefetcher {
     private func markFinished(url: URL, number: Int) {
         guard let entry = entries[url], entry.number == number else { return }
         entry.isFinished = true
+        #if DEBUG
+            recordDiagnostics()
+        #endif
     }
+
+    #if DEBUG
+        /// 今持っている先読みを、DEBUG の計測へ写す（sky-gaze 5.4。持っているものが変わったとき・読み終えたときに呼ぶ）
+        ///
+        /// 受け取った値（targets）でなく、持っている先読み（entries）から写す（止め忘れた先読みが残っていれば、それも数に出るように）。
+        /// 読み終えた数も写す（試験が、遅れて届く先読みを待ってからキャッシュを空にするため）。
+        private func recordDiagnostics() {
+            let needed = Set(targets)
+            let heldURLs = targets.filter { entries[$0] != nil } + entries.keys.filter { !needed.contains($0) }
+            let finishedCount = entries.values.filter(\.isFinished).count
+            SkyGazePhotoPrefetcherDiagnostics.record(heldURLs: heldURLs, finishedCount: finishedCount)
+        }
+    #endif
 }
+
+// MARK: - 計測用の値（DEBUG だけ）
+
+#if DEBUG
+    /// sky-gaze 5.4 の計測用の値 ⭐️（DEBUG だけ）
+    ///
+    /// 本物の画面（`SkyGazeView`）が持つ先読みの部品が、今どの URL の先読みを持っているかを、
+    /// 通しの持ち手の計測が読めるようにする（形は `SkyGazeSlideDiagnostics` と同じ。値を変えたら知らせる）。
+    /// 部品は画面ごとに 1 つなので、最後に `update(targets:)` を呼んだ部品の値を持つ。
+    @MainActor
+    enum SkyGazePhotoPrefetcherDiagnostics {
+        /// 値が変わったときの知らせ（持ち手の計測が受け取り、表示を描き直す）
+        static let didChangeNotification = Notification.Name("SkyGazePhotoPrefetcherDiagnostics.didChange")
+
+        /// 最後に `update(targets:)` を呼んだ部品が持っている先読みの URL（今のページに近い順）
+        fileprivate(set) static var heldURLs: [URL] = []
+        /// そのうち、読み終えた先読みの数（成功・失敗・キャッシュにあって飛ばした、のどれでも数える）
+        fileprivate(set) static var finishedCount = 0
+
+        /// 持っている先読みの URL と、読み終えた数を写し、知らせる
+        fileprivate static func record(heldURLs urls: [URL], finishedCount count: Int) {
+            heldURLs = urls
+            finishedCount = count
+            NotificationCenter.default.post(name: didChangeNotification, object: nil)
+        }
+    }
+#endif
