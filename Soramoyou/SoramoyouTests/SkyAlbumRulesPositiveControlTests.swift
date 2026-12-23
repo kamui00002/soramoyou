@@ -2469,6 +2469,19 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         )
     }
 
+    /// 陽性対照：未処理の記録も返す作りでは赤になる（2026-12-23 夜に、別のコミットで足した）
+    /// - 混ぜた並びにも未処理の 7 番があるので、そこも赤になる
+    func testAutoAddPlanPositiveControlPendingReturnedFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.returnsPending = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("未処理（4 つの理由）", "混ぜた並び"),
+            "未処理も返す作りでは確かめが失敗するはず"
+        )
+    }
+
     // MARK: - 自動追加を止める条件（タスク 21.2・R9 の後半）
 
     /// 止める条件の表を、1 か所だけ壊した写しに流した破れ
@@ -2580,6 +2593,24 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "アルバムにもう入っている写真を外す作りでは確かめが失敗するはず"
         )
     }
+
+    /// 陽性対照：設定の値を見ず、組んだ版が無いときは版を比べない作りでは赤になる（2026-12-23 夜に、別のコミットで足した）
+    /// - 判定を組めなかった行は、止める所が 2 つ重なっている（設定の値・版を比べる所）。片方だけ外しても、
+    ///   もう片方で止まるので赤にならない。だから、この対照は 2 つとも外す
+    /// - 設定の値を見ないので、設定の値の 4 行も赤になる
+    func testAutoAddPlanPositiveControlNoBuiltVersionReturnedFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.checksOffer = false
+            replica.versionAccepted = { version, built in built == nil || version == built }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "高信頼度の線なし", "確認の表示が出る", "確認の表示がまだ分からない", "空の面積だけの端末", "判定を組めなかった"
+            ),
+            "設定の値を見ず、組んだ版が無いときは版を比べない作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 自動で加える写真の、壊せる写し（タスク 21.1・21.2）
@@ -2619,6 +2650,8 @@ private struct SkyAutoAddReplica {
     var keepsDuplicates = false
     /// アルバムにもう入っている写真を外すか
     var dropsAlbumMembers = false
+    /// 未処理の記録も返すか（返すときも、アルバムとの関係・外した選択・判定し直しの印は見る。判定と版は未処理には無い）
+    var returnsPending = false
 
     /// 写しの決め方で、自動で加える写真を返す
     func run(_ input: SkyAutoAddInput) -> [SkyPhotoID] {
@@ -2634,12 +2667,17 @@ private struct SkyAutoAddReplica {
         var seen: Set<SkyPhotoID> = []
         var picked: [SkyPhotoID] = []
         for record in input.judged {
-            guard case let .judged(classification, version) = record.outcome,
-                  classificationAccepted(classification),
+            // 判定の区分と版を見るのは、判定した記録だけ。未処理の記録は returnsPending のときだけ通す
+            let outcomeAccepted: Bool = switch record.outcome {
+            case let .judged(classification, version):
+                classificationAccepted(classification) && versionAccepted(version, input.builtVersion)
+            case .pending:
+                returnsPending
+            }
+            guard outcomeAccepted,
                   membershipAccepted(record.membership),
                   !(checksDropped && record.reviewChoice == .dropped),
                   !(checksRejudge && record.needsRejudge),
-                  versionAccepted(version, input.builtVersion),
                   !members.contains(record.id)
             else { continue }
             if keepsDuplicates || seen.insert(record.id).inserted {
