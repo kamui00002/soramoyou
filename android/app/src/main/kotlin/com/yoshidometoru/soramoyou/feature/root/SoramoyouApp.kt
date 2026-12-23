@@ -38,6 +38,7 @@ import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.data.repository.SessionState
+import com.yoshidometoru.soramoyou.data.repository.displayedLikeCount
 import com.yoshidometoru.soramoyou.di.AppContainer
 import com.yoshidometoru.soramoyou.feature.ads.BannerAdSlot
 import com.yoshidometoru.soramoyou.feature.auth.AuthMode
@@ -524,6 +525,8 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val header by viewModel.header.collectAsStateWithLifecycle()
                 val posts by viewModel.posts.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                // リスト表示のいいね数。詳細で押した結果が、読み直さなくても出るようにする（iOS の likeManager.likeCount と同じ）
+                val likeCountOverrides by container.likeStateStore.countOverrides.collectAsStateWithLifecycle()
                 // 画面名「プロフィール」も、戻る履歴の 1 枚ごとに 1 回だけ送る（ホームと同じ。回転でも、投稿詳細・編集から戻っても
                 // 送り直さない。ホームから開き直せば新しい 1 枚なので送る）
                 var screenLogged by rememberSaveable { mutableStateOf(false) }
@@ -549,6 +552,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     } else {
                         null
                     },
+                    likeCountOf = { post -> displayedLikeCount(likeCountOverrides[post.postId], post.likesCount) },
                 )
             }
             composable<ProfileEditRoute> { entry ->

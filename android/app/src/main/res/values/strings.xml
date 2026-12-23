@@ -53,6 +53,9 @@
     <string name="login_email_placeholder">メールアドレス</string>
     <!-- iOS: Views/LoginView.swift:100 -->
     <string name="login_password_placeholder">パスワード</string>
+    <!-- パスワードの欄の目のマークの TalkBack の説明。Android だけの文言（iOS の目のマークには説明が無い：SkyBackgroundView.swift の GlassInputField） -->
+    <string name="password_show">パスワードを表示</string>
+    <string name="password_hide">パスワードを隠す</string>
     <!-- iOS: Views/LoginView.swift:136 -->
     <string name="action_sign_in">ログイン</string>
     <!-- iOS: Views/SettingsView.swift:69 -->
@@ -119,6 +122,11 @@
     <!-- ── 投稿詳細（feature/detail・タスク 10.2・要件 5.2・5.4・5.5）── -->
     <!-- iOS: Views/GalleryDetailView.swift:602（Text("撮影: \(date.formatted(…))")。DetailStringsTest が突き合わせる） -->
     <string name="detail_captured_at">撮影: %1$s</string>
+    <!-- 投稿詳細の写真（横にめくる・全画面で見る）。読み上げの 2 つは iOS と同じ文（HomeView.swift の multiImageCarousel・PostPhotoViewer.swift）。
+         何枚目かは Android だけの文言（iOS は点の印を OS が読み上げる）。閉じるは action_close -->
+    <string name="detail_photo_description">空の写真</string>
+    <string name="detail_photo_open">全画面で表示します</string>
+    <string name="detail_photo_page">%1$d枚目、全%2$d枚</string>
     <!-- 以下 3 つは Android だけの文言（iOS の詳細は投稿日時を出さず、表示できない投稿の画面も無い。戻るはナビゲーションバーの矢印） -->
     <string name="detail_posted_at">投稿: %1$s</string>
     <string name="detail_unavailable">この投稿は表示できません</string>
@@ -146,6 +154,9 @@
     <string name="profile_posts_label">投稿</string>
     <!-- Android だけの文言（iOS の格子のサムネイルは読み上げの名前を持たない。画像だけのボタンなので TalkBack に読ませる） -->
     <string name="profile_open_post">投稿を開く</string>
+    <!-- 投稿の並べ方の切り替え。iOS: ProfileView.swift の「…」のメニューと同じ文言 -->
+    <string name="profile_show_list">リスト表示</string>
+    <string name="profile_show_grid">グリッド表示</string>
 
     <!-- ── プロフィール編集（feature/profile・タスク 16.3・要件 10.6・10.8・10.10）──
          iOS 版の同じ場面の文言をそのまま使う（SessionScreensStringsTest が iOS のソースと突き合わせる）。キャンセルは action_cancel -->

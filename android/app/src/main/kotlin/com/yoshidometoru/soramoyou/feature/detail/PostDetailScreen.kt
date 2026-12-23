@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -222,7 +221,7 @@ private fun DeleteDialogs(state: PostDeleteUiState, onConfirm: () -> Unit, onCan
  * - 余白：カードの外は md（16dp）、カードの内側は cardPadding（16dp）、中の要素の間は md（16dp。作業の前は 12dp）
  * - ガラスの面は修飾子だけで描くので、意味の節が増えず、押せる塊（投稿者の行）と読み上げの順は今のまま（要件 6.3）
  * - 写真はカードの中身として、ガラスの面より手前に描かれる。半透明の面を写真に重ねない（要件 8.4）。
- *   写真の切り抜き・縦横の比・角丸 12dp は今のまま（要件 8.3。角丸 12dp はトークンに無い外した値として設計書の表にある）
+ *   写真は横にめくる並び（PostPhotoPager）に変えた。背景と角丸 12dp は今のまま（要件 8.3。角丸 12dp はトークンに無い外した値として設計書の表にある）
  */
 @Composable
 private fun PostDetail(
@@ -267,18 +266,9 @@ private fun PostDetail(
                 )
                 Text(text = author?.name.orEmpty(), style = MaterialTheme.typography.titleMedium)
             }
-            // 全ての画像を表示順に（images は order の昇順に並んでいる）。一覧と違い、サムネイルでなく本体を読む
-            post.images.forEach { image ->
-                AsyncImage(
-                    model = image.url,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                )
-            }
+            // 全ての画像を表示順に（images は order の昇順に並んでいる）、横にめくって見る。1 回押すと全画面で開く。
+            // 一覧と違い、サムネイルでなく本体を読む。縦に送るこの画面の中でも、縦の送りと横のめくりは両立する
+            PostPhotoPager(images = post.images)
             post.caption?.let { Text(text = it, style = MaterialTheme.typography.bodyLarge) }
             // ハッシュタグは # を外して保存されている（設計書：ハッシュタグ）ので、表示で付ける
             post.hashtags?.takeIf { it.isNotEmpty() }?.let { tags ->

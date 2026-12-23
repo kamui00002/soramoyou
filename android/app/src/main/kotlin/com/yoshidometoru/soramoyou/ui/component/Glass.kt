@@ -188,6 +188,7 @@ fun GlassButton(
  * @param visualTransformation 見せ方の変換（パスワードを伏せるなど）
  * @param keyboardOptions キーボードの種類と、確定のボタンの働き
  * @param keyboardActions 確定のボタンを押したときの処理
+ * @param trailingIcon 右端に置くもの（パスワードの見せる/隠すの目のマークなど）。無ければ null。渡さない呼び出しの見た目は変わらない
  */
 @Composable
 fun GlassTextField(
@@ -202,6 +203,7 @@ fun GlassTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
+    trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     val glass = LocalSkyPalette.current.glass
     // ガラスの入力欄の見た目（面と角丸。縁の色の並びは空で、Material 3 の枠だけを使う）
@@ -215,6 +217,7 @@ fun GlassTextField(
         enabled = enabled,
         label = label,
         supportingText = supportingText,
+        trailingIcon = trailingIcon,
         isError = isError,
         visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,

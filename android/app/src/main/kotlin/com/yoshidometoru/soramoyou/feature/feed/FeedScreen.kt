@@ -30,7 +30,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -267,6 +269,9 @@ private fun PostCard(
     moderationMenu: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 2 回押しのハートを出す合図（増えるたびにハートが出る。0 は出していない）。写真の中央のハートが読む
+    var heartTrigger by remember { mutableIntStateOf(0) }
+    val isLiked = post.postId in likes.liked
     // カード全体を押すと投稿詳細を開く（要件 5.1）。clickable はボタンの役割を TalkBack に伝える。
     // ガラスの面は修飾子だけで描くので、意味の節が増えず、押せる塊と読み上げは今のまま（android-ui-ios-parity 要件 6.3）
     Column(
@@ -295,7 +300,20 @@ private fun PostCard(
             Text(text = author?.name.orEmpty(), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             moderationMenu()
         }
-        Box(modifier = Modifier.padding(top = DesignTokens.Spacing.sm)) {
+        // 写真の所だけ、1 回押し（詳細を開く）と 2 回押し（いいねを付ける）を見分ける（DoubleTapLike.kt）。
+        // いいねを押せないビルドでは何も付けず、写真もカードの clickable のまま 1 回で即開く。
+        // 写真は読み上げの項目にしない（カードは 1 つの押せる塊のまま。TalkBack でのいいねは下の LikeButton）
+        Box(
+            modifier = Modifier
+                .padding(top = DesignTokens.Spacing.sm)
+                .doubleTapLikePhoto(
+                    enabled = likes.canLike,
+                    isLiked = isLiked,
+                    onClick = onClick,
+                    onToggleLike = onToggleLike,
+                    onShowHeart = { heartTrigger++ },
+                ),
+        ) {
             AsyncImage(
                 model = post.coverImage.listUrl,
                 contentDescription = null,
@@ -306,6 +324,8 @@ private fun PostCard(
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
+            // 2 回押しのハート（押せる邪魔をしない・読み上げに出さない）
+            if (likes.canLike) DoubleTapHeart(heartTrigger)
             // 複数枚の表示は文字なので、TalkBack はそのまま「3枚」と読む
             if (post.hasMultipleImages) {
                 val count = stringResource(R.string.feed_image_count, post.images.size)
@@ -329,7 +349,7 @@ private fun PostCard(
         }
         // ボタンを押してもカードの「詳細を開く」は動かない（中のボタンが押下を受け取る）
         LikeButton(
-            isLiked = post.postId in likes.liked,
+            isLiked = isLiked,
             count = likes.countOf(post),
             enabled = likes.canLike,
             onClick = onToggleLike,
