@@ -81,7 +81,7 @@ struct SkyVerdictThresholds: Equatable, Sendable {
     /// 届いた写真は、空の面積も届けば空、届かなければ保留（2026-12-16 の見直しで空にも使う線になった・D15）
     var hold: Double
     /// 空の面積がこれ以上の「空」を高信頼度にする（D17）。
-    /// タスク 18.3 で設定に入れるまでは nil＝高信頼度を出さない
+    /// nil なら高信頼度を出さない。出荷版の設定には、2026-12-23 にタスク 18.3 で 0.70 を入れた
     var highConfidenceCoverage: Double?
 }
 
@@ -165,7 +165,7 @@ struct SkyCombinedVerdictPolicy: SkyVerdictPolicy {
                 return SkyClassification(verdict: .nonSky, isHighConfidence: false)
             }
             if coverage >= thresholds.coverage {
-                // 高信頼度の線が無い間（タスク 18.3 まで）は、いつも false
+                // 高信頼度の線が無い（nil の）ときは、いつも false
                 let isHigh = thresholds.highConfidenceCoverage.map { coverage >= $0 } ?? false
                 return SkyClassification(verdict: .sky, isHighConfidence: isHigh)
             }

@@ -113,8 +113,9 @@ enum SkyAlbumAssemblyFixture {
         return value
     }()
 
-    /// 組んだ判定の版（設定の revision 2・規則の版 3。偽物の Vision の一覧に屋内・書類のラベルがあるので組み合わせ）
-    static let builtVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 3)
+    /// 組んだ判定の版（設定の revision 2・規則の版 4。偽物の Vision の一覧に屋内・書類のラベルがあるので組み合わせ）。
+    /// 規則の版は、2026-12-23 に高信頼度の線を入れて 3 から 4 に上げた（D17・タスク 18.3）
+    static let builtVersion = SkyClassifierVersion(method: .combined, visionRevision: 2, rulesVersion: 4)
 
     /// 偽物の写真ライブラリの写真（新しい順）
     static let photos = [SkyFixture.photo(1), SkyFixture.photo(2)]

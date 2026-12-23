@@ -339,7 +339,7 @@ struct ComposedSkyPhotoClassifier: SkyPhotoClassifying { init(extractors: [SkySi
 - 方式Bは、`SkyMaskProviderProtocol`の`skyCoverage`と`confidence`だけを使う。既存の部品は変えない（P11）。
 - 将来のCore MLは、新しい`SkySignalExtracting`を足すだけで、呼び出し側は変えない。
 - Risks: 方式Aは、シミュレーターで誤った結果を返す報告がある。自動テストでは判定の部品を偽物にし、方式Aは実機でだけ測る。
-- 上の1行書きから足したのは3つ（タスク7.2）。`judge`は判定して、記録に書く形（`SkyJudgeOutcome.judged`）で版を添えて返す（`SkyPhotoClassifying`の拡張）。`SkyVerdictThresholds`は屋内・書類・空の面積・保留・高信頼度の線を持つ（高信頼度はタスク18.3まで`nil`で、その間は高信頼度を出さない）。`SkyPhotoClassifierAssembly`は採った形で組む部品。規則の実装は`SkyCombinedVerdictPolicy`。
+- 上の1行書きから足したのは3つ（タスク7.2）。`judge`は判定して、記録に書く形（`SkyJudgeOutcome.judged`）で版を添えて返す（`SkyPhotoClassifying`の拡張）。`SkyVerdictThresholds`は屋内・書類・空の面積・保留・高信頼度の線を持つ（高信頼度の線が`nil`なら高信頼度を出さない。出荷版の設定には、2026-12-23にタスク18.3で0.70を入れた）。`SkyPhotoClassifierAssembly`は採った形で組む部品。規則の実装は`SkyCombinedVerdictPolicy`。
 - 組み方の決め事（タスク7.2）。①屋内・書類のラベルが端末に無いときの版は、実際に使った方式（`skyCoverage`・revisionなし）と書く。②部品と版のrevisionは1つの値から作る。屋内・書類のラベルがあるかは、1枚の結果でなく端末のラベルの一覧で決め、無ければ方式Aの部品を組まない。③使えないrevisionは黙って面積だけにせず、エラーを投げる。
 - 規則の見直し（2026-12-16・利用者の決定・タスク17.7）。振り分けの順は、①屋内・書類のラベルが線以上なら非該当、②空・雲のラベルが線未満なら非該当、③空の面積が線以上なら空、④残りは保留。線の型（`SkyVerdictThresholds`）の`hold`は、保留だけでなく空にも使う線になった（名前は変えない）。面積だけの形（`coverageOnly`）は変えない。試作の数え方（`SkyLabPoCEvaluator.holdOutcome`）は、測った数字の記録なので元の順のまま残す。違うのは、面積だけが届いた写真を試作は空・出荷版は非該当とする所だけで、テストで固定する。
 - 見直しの後の限り。屋内・書類のラベルはあるのに空・雲のラベルが1つも無い端末があれば、組み合わせの形のまま、どの写真も非該当になる（見直しの前は、面積で空が出た）。測った端末（iOS 27.2.1）には、Revision1・2とも両方のラベルがあった。そういう端末があるかは確かめておらず、その場合の扱いは決めていない。
@@ -669,9 +669,10 @@ struct SkyAlbumConfiguration: Equatable, Sendable {
 struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var inputLongSide: Int; var thresholds: SkyVerdictThresholds; var rulesVersion: Int }
 ```
 
-- 上の1行書きは、タスク7.3で初めの案から3つ変えた。①`classifierVersion`を、判定を組むための値（`SkyClassifierSettings`）に置き換えた。実際の版は組んだ判定が決める（屋内・書類のラベルが無い端末では「空の面積・revisionなし」になる）ので、設定に版を持たせると組んだ判定の版と食い違いうる。版を比べるときは、組んだ判定の`version`を使う。②`highConfidenceThreshold`は別に持たず、規則の線の高信頼度から読む（同じ値の写しを持たない）。③`SkyScanScope`に、非表示・パソコンから同期した写真・バーストの残りの3つを足した（D19を値で表すため）。`SkyScanScope`と`SkyScanPolicy`の型は、値と同じ設定のファイルに置いた。規則の版の最初の値は1で、2026-12-16の規則の見直しで2に、2026-12-17の空の面積の線の見直しで3に上げた（D15）。設定から判定を組む口（`makeClassifier`）も足した。
+- 上の1行書きは、タスク7.3で初めの案から3つ変えた。①`classifierVersion`を、判定を組むための値（`SkyClassifierSettings`）に置き換えた。実際の版は組んだ判定が決める（屋内・書類のラベルが無い端末では「空の面積・revisionなし」になる）ので、設定に版を持たせると組んだ判定の版と食い違いうる。版を比べるときは、組んだ判定の`version`を使う。②`highConfidenceThreshold`は別に持たず、規則の線の高信頼度から読む（同じ値の写しを持たない）。③`SkyScanScope`に、非表示・パソコンから同期した写真・バーストの残りの3つを足した（D19を値で表すため）。`SkyScanScope`と`SkyScanPolicy`の型は、値と同じ設定のファイルに置いた。規則の版の最初の値は1で、2026-12-16の規則の見直しで2に、2026-12-17の空の面積の線の見直しで3に上げた（D15）。2026-12-23に高信頼度の線を入れて4に上げた（D17・タスク18.3）。設定から判定を組む口（`makeClassifier`）も足した。
 
 - 自動追加のトグルを出すのは、`highConfidenceThreshold`が入り、かつ`addShowsSystemConfirmation == false`のときだけ。値は本書で決めない。
+- トグルを出すかは`offersAutoAdd(builtVersion:)`で答える（タスク18.3）。線が入り、`addShowsSystemConfirmation == false`で、組んだ判定の版が組み合わせ（`.combined`）のときだけ`true`。屋内・書類のラベルが無い端末（版が「空の面積」）と、判定を組めなかったとき（`nil`）は出さない（11.12）。タスク21.2と21.4はこの口を呼ぶ。
 - `scanScope`の値は2026-11-23に決めた。Live Photoを入れ（D1）、スクリーンショットを外す（D3）。期間と枚数の上限は`nil`にする（D2）。非表示・パソコンから同期した写真・バーストの残りは入れない（D19）。
 
 ### 文言（`Utils/SkyAlbumCopy.swift`）— 3.4, 10.15, 13.1〜13.8（許可・件数・エラーの文は 4.x・5.4・6.4・8.18・8.20・12.x の画面が使う）

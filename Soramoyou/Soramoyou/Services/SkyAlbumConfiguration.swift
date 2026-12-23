@@ -12,7 +12,8 @@
 //    版を比べるときは、組んだ判定の version を使う
 //  - スキャンの範囲（SkyScanScope）と進め方（SkyScanPolicy）の型も、値と同じこのファイルに置く
 //    （設計では窓口とスキャンのファイル。使うのはタスク 8.2 と 9）
-//  - 自動追加の線と、追加のたびに OS の確認が出るかは、タスク 18.3 で入れる。それまでは nil のまま
+//  - 自動追加の線（0.70）と、追加のたびに OS の確認が出るか（出ない）は、2026-12-23 にタスク 18.3 で入れた（D17）。
+//    自動追加のトグルを出すかは offersAutoAdd(builtVersion:) が答える
 //  - import は Foundation だけ（Vision の revision は番号で持つ。番号が Vision の定数と同じことはテストで確かめる）
 //
 
@@ -59,7 +60,7 @@ struct SkyClassifierSettings: Equatable, Sendable {
     var visionRevision: Int
     /// 判定用の画像の長辺（D15・12.1）。方式Aと方式Bの両方に同じ値を使う
     var inputLongSide: Int
-    /// 規則の線（D15）。高信頼度の線はタスク 18.3 まで nil＝高信頼度を出さない
+    /// 規則の線（D15）。高信頼度の線は 2026-12-23 に 0.70 を入れた（D17・タスク 18.3。nil なら高信頼度を出さない）
     var thresholds: SkyVerdictThresholds
     /// 規則の版。線・語・振り分けの順を変えたら上げる（上げると、これから判定する写真に新しい版が付く・10.5）
     var rulesVersion: Int
@@ -101,13 +102,30 @@ struct SkyAlbumConfiguration: Equatable, Sendable {
     /// 専用アルバムの名前（8.2）。仮の名前で、決めるのはタスク 17.10（D22）
     var albumTitle: String
     /// 写真を加えるたびに OS の確認の表示が出るか（1.22 の結果）。
-    /// true か nil の間は自動追加をしない（11.11）。入れるのはタスク 18.3
+    /// true か nil の間は自動追加をしない（11.11）。2026-12-23 にタスク 5.2 の結果（出ない）を入れた（D17・タスク 18.3）
     var addShowsSystemConfirmation: Bool?
 
     /// 自動追加の高信頼度の線（11.2）。nil の間は自動追加のトグルを出さない。
     /// 値の正は classifier.thresholds.highConfidenceCoverage（同じ値の写しを持たない）
     var highConfidenceThreshold: Double? {
         classifier.thresholds.highConfidenceCoverage
+    }
+
+    /// 自動追加のトグルを出すか（タスク 18.3・11.2・11.11・11.12・D17）。次の 3 つがそろったときだけ true
+    ///   1. 高信頼度の線が入っている（11.2）
+    ///   2. 写真を加えるたびに OS の確認が出ないと分かっている（false のときだけ。true と nil〔まだ分からない〕は出さない・11.11）
+    ///   3. この端末で組んだ判定の版が組み合わせ（屋内・書類のラベルがある端末・11.12）。
+    ///      屋内・書類のラベルが無く「空の面積」で組まれた端末と、判定を組めなかったとき（nil）は出さない
+    /// - 規則の版の番号は見ない（版が古い記録の扱いは、判定し直しの規則の仕事・10.5）
+    /// - Parameter builtVersion: この端末で組んだ判定の版。組めなかったときは nil
+    /// - Returns: トグルを出すなら true
+    func offersAutoAdd(builtVersion: SkyClassifierVersion?) -> Bool {
+        // 1. 線が無ければ、高信頼度の写真が 1 枚も出ないので、トグルを出しても何も起きない
+        guard highConfidenceThreshold != nil else { return false }
+        // 2. 加えるたびに OS の確認が出る（か、まだ分からない）なら、「確認なしで加える」約束が守れない
+        guard addShowsSystemConfirmation == false else { return false }
+        // 3. 「空の面積」だけで決める端末は高信頼度を出さない（D17）ので、組み合わせの端末に限る
+        return builtVersion?.method == .combined
     }
 }
 
@@ -132,11 +150,13 @@ extension SkyAlbumConfiguration {
                     // 画面の半分。空が主役の写真だけを空にし、空が一部の写真は保留へ回す（2026-12-17 の見直し・D15）
                     coverage: 0.50,
                     hold: 0.10,
-                    highConfidenceCoverage: nil
+                    // 画面の 10 分の 7。空のうち、これ以上の空の面積のものを高信頼度にする（2026-12-23 の決定・D17・タスク 18.3）
+                    highConfidenceCoverage: 0.70
                 ),
                 // 1＝門 6 の規則（面積だけで空）・2＝2026-12-16 の見直し（面積と空・雲のラベルの両方で空・D15）
                 // 3＝2026-12-17 の見直し（空の面積の線を 0.05 から 0.50 へ・D15）
-                rulesVersion: 3
+                // 4＝2026-12-23 に高信頼度の線を入れた（D17・タスク 18.3）
+                rulesVersion: 4
             ),
             scanScope: SkyScanScope(
                 includesLivePhotos: true,
@@ -153,7 +173,8 @@ extension SkyAlbumConfiguration {
                 acceptsDegraded: true
             ),
             albumTitle: "そらもよう｜空",
-            addShowsSystemConfirmation: nil
+            // タスク 5.2 の結果：写真を加えるたびには OS の確認は出ない（D17・2026-12-23 にタスク 18.3 で入れた）
+            addShowsSystemConfirmation: false
         )
     }
 }
