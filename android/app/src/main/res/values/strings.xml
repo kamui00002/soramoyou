@@ -468,7 +468,7 @@
     <string name="color_preset_cyan">シアン</string>
 
     <!-- ── ギャラリー（feature/gallery・組2 が使う）──
-         時間帯は term_time_of_day_*、空の種類は term_sky_type_*、最後まで出したときの文は feed_reached_end を使う -->
+         時間帯と空の種類は TimeOfDay・SkyType の displayName、最後まで出したときの文は feed_reached_end を使う -->
     <!-- iOS: Views/Components/GalleryExploreHeader.swift:46-47, 66, 78 -->
     <string name="gallery_sort_newest">新着</string>
     <string name="gallery_sort_popular">人気</string>

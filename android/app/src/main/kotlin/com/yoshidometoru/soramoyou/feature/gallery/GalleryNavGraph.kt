@@ -6,11 +6,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import com.yoshidometoru.soramoyou.di.AppContainer
 import com.yoshidometoru.soramoyou.feature.root.PostDetailRoute
+import com.yoshidometoru.soramoyou.feature.root.mainScope
 import com.yoshidometoru.soramoyou.feature.root.navigateFrom
 import com.yoshidometoru.soramoyou.platform.ScreenName
 
@@ -20,6 +24,30 @@ import com.yoshidometoru.soramoyou.platform.ScreenName
  */
 fun NavGraphBuilder.galleryGraph(container: AppContainer, navController: NavHostController) {
     composable<GalleryRoute> { entry ->
+        // ViewModel は、ホームと同じくログイン中だけの ViewModelStoreOwner の下に、戻る履歴の 1 枚ごとに作る。
+        // 回転・ダークモードの切り替え・詳細から戻る・タブの行き来では作り直さない（選んだ条件・並び・取得済みの一覧を保つ）
+        val viewModel: GalleryViewModel = viewModel(
+            factory = viewModelFactory {
+                initializer {
+                    GalleryViewModel(
+                        repository = DefaultGalleryRepository(
+                            container.firestoreReader,
+                            container.postDocumentReader,
+                            container.postReadRepository,
+                            container.analytics,
+                        ),
+                        blockListRepository = container.blockListRepository,
+                        authorProfileCache = container.authorProfileCache,
+                        analytics = container.analytics,
+                        isOnline = container.networkMonitor.isOnline,
+                        session = container.authRepository.session,
+                        scope = mainScope(),
+                        blockedUsers = container.blockedUsers.events,
+                        deletedPosts = container.deletedPosts.events,
+                    )
+                }
+            },
+        )
         // 画面名は、ホームと同じく戻る履歴の 1 枚ごとに 1 回だけ送る（回転・戻り・タブの行き来では送り直さない）。
         // iOS はタブを切り替えるたびに送る（MainTabView.swift:130-133）ので、数を比べるときの差になる
         var screenLogged by rememberSaveable { mutableStateOf(false) }
@@ -29,6 +57,9 @@ fun NavGraphBuilder.galleryGraph(container: AppContainer, navController: NavHost
                 container.analytics.logScreen(ScreenName.GALLERY)
             }
         }
-        GalleryScreen(onOpenPost = { postId -> navController.navigateFrom(entry, PostDetailRoute(postId.value)) })
+        GalleryScreen(
+            onOpenPost = { postId -> navController.navigateFrom(entry, PostDetailRoute(postId.value)) },
+            viewModel = viewModel,
+        )
     }
 }

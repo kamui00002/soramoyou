@@ -6,8 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -29,6 +31,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -81,7 +84,7 @@ import java.time.ZoneId
  * @param moderationHandlers 通報・ブロックの操作の入口。
  * @param music 投稿に付いた曲のボタンの状態（曲 PR 8）。[MusicUiState.None] ならボタンを出さない。
  * @param onToggleMusic 曲のボタンを押した（止まっていれば鳴らし、鳴っていれば止める）。
- * @param onOpenTag ハッシュタグのタグ詳細を開く（`#` を含まないタグを渡す）。⚠️ 今のハッシュタグの表示はまだ押せない（組2 でつなぐ）。
+ * @param onOpenTag ハッシュタグのタグ詳細を開く（`#` を含まないタグを渡す）。ハッシュタグの 1 つずつが押せる（iOS: HashtagChipRow.swift）。
  */
 @Composable
 fun PostDetailScreen(
@@ -160,6 +163,7 @@ fun PostDetailScreen(
                 onToggleLike = onToggleLike,
                 onToggleMusic = onToggleMusic,
                 onOpenAuthor = { onOpenAuthor(state.post.userId) },
+                onOpenTag = onOpenTag,
             )
         }
     }
@@ -234,6 +238,7 @@ private fun PostDetail(
     onToggleLike: () -> Unit,
     onToggleMusic: () -> Unit,
     onOpenAuthor: () -> Unit,
+    onOpenTag: (String) -> Unit,
 ) {
     val zone = ZoneId.systemDefault()
     // 縦に送る面は画面いっぱい。カードはその中で、外の余白の内側に置く（カードの高さは中身の量で決まる）
@@ -273,8 +278,11 @@ private fun PostDetail(
             PostPhotoPager(images = post.images)
             post.caption?.let { Text(text = it, style = MaterialTheme.typography.bodyLarge) }
             // ハッシュタグは # を外して保存されている（設計書：ハッシュタグ）ので、表示で付ける
+            // 1 つずつ押せる（押すとそのタグの詳細へ。空のタグは行き先の側が開かない）。折り返して全部出す（文字を大きくしても切れない）
             post.hashtags?.takeIf { it.isNotEmpty() }?.let { tags ->
-                Text(text = tags.joinToString(" ") { "#$it" }, color = MaterialTheme.colorScheme.primary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.sm)) {
+                    tags.forEach { tag -> HashtagChip(tag = tag, onClick = { onOpenTag(tag) }) }
+                }
             }
             // 空の種類・時間帯は iOS と同じ表示名（:contract の displayName。UiStringsTest が iOS と一致を確かめている）
             post.skyType?.let { Text(text = it.displayName, style = MaterialTheme.typography.bodyMedium) }
@@ -294,6 +302,22 @@ private fun PostDetail(
                 onClick = onToggleLike,
             )
         }
+    }
+}
+
+/**
+ * ハッシュタグ 1 つ（`#` を付けて出す。保存されたままの文字で、変えない）。押すとそのタグの詳細を開く。
+ * 押せる範囲は縦横とも 48dp 以上。長いタグは折り返す。TalkBack は「#タグ、ボタン」と読む。
+ */
+@Composable
+private fun HashtagChip(tag: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(text = "#$tag", color = MaterialTheme.colorScheme.primary)
     }
 }
 

@@ -165,8 +165,10 @@ private fun PostList(
     }
     val nearEnd by remember {
         derivedStateOf {
-            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            last >= listState.layoutInfo.totalItemsCount - 1 - LOAD_MORE_THRESHOLD
+            // 項目が 0 なのは、まだ 1 度も配置していないとき（一覧には末尾の表示が必ずある）。末尾が見えたと取り違えて続きを読まない
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 1 - LOAD_MORE_THRESHOLD
         }
     }
     // 件数が増えた・読み込みが終わったときにも判定し直す（末尾が見えたままでも続きを読む。0 件の先読みを上限で止めたときの経路）。
