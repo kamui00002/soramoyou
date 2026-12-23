@@ -20,10 +20,16 @@
 //    縦に長い絵は安全領域の上の端まで届くので、明るい絵の上にドットが載ったときの見え方を確かめられる。
 //    3 枚の投稿は、余白の色も明るくしてある（明るい空の上のドットの見え方を確かめる）
 //  - 写真が 2 枚で、2 枚目が最初の 1 回だけ失敗する投稿（sky-gaze 5.3。横めくりのページの中の「やり直す」が、上に重ねた幕とドットに邪魔されずに押せるかを試す）
+//  - ほぼ真っ白な雲の写真・ほぼ真っ黒な夜の写真（sky-gaze 6.1。重ね表示の文字が、どんな明るさの写真の上でも読めるかを画像で見る。並びの最後に足した）
+//    重ね表示が載る左下と右下に何も描かないよう、四隅の四角・外周の枠・真ん中の丸と十字・名前は描かない。余白の色も白と黒に寄せる
 //
 //  ほかの起動の引数:
-//  - `-SkyGazePhotoSampleStart <ページの名前>`: 最初に見せるページ（landscape・portrait・square・panorama・vertical-panorama・fail-once・slow・multi-3・multi-10・multi-fail。既定は landscape）
+//  - `-SkyGazePhotoSampleStart <ページの名前>`: 最初に見せるページ（landscape・portrait・square・panorama・vertical-panorama・fail-once・slow・multi-3・multi-10・multi-fail・white-cloud・night。既定は landscape）
 //  - `-SkyGazePhotoSampleHUDAtBottom`: 計測の文字を左下に出す（既定は左上。左上だと、画面の上の段に出るドットに重なって見えないため。5.3）
+//  - `-SkyGazePhotoSampleOverlay`: 1 枚の中身の上に、本番の重ね表示（`SkyGazeOverlay`）を重ねる（sky-gaze 6.1）。
+//    付けないときは今までと同じ木のまま（5.2・5.3 の UI テストの画面を変えないため）。
+//    見る人はログイン中に固定し、撮った人の名前は「見本のユーザー」・アイコンは既定（通信しない）。
+//    いいね・お気に入りは見本の中だけで切り替わる（LikeManager・FavoriteManager には触らない）。コメント・撮った人を押しても何もしない
 //
 //  左上の小さい文字が計測。UI テスト（SkyGazePhotoUITests）は、ここを識別子（SkyGazePhotoSample.*）で読む。
 //  - current: 今のページ（`onSettle` で変わる）
@@ -96,6 +102,10 @@
         case multi10 = "multi-10"
         /// 写真が 2 枚の投稿。2 枚目は最初の 1 回だけ失敗し、やり直すと読める（横めくりのページの中の「やり直す」。sky-gaze 5.3）
         case multiFail = "multi-fail"
+        /// ほぼ真っ白な雲の写真（重ね表示の文字が明るい写真の上で読めるか。sky-gaze 6.1）
+        case whiteCloud = "white-cloud"
+        /// ほぼ真っ黒な夜の写真（重ね表示の文字が暗い写真の上で読めるか。sky-gaze 6.1）
+        case night
 
         /// 投稿の ID（識別子の後ろに付く。UI テストはこの名前で写真・くるくる・失敗の文・やり直すボタンを探す）
         var postID: String {
@@ -105,7 +115,7 @@
         /// 写真の数（複数枚の種類だけ 2 以上。ほかは 1）
         var photoCount: Int {
             switch self {
-            case .landscape, .portrait, .square, .panorama, .verticalPanorama, .failOnce, .slow:
+            case .landscape, .portrait, .square, .panorama, .verticalPanorama, .failOnce, .slow, .whiteCloud, .night:
                 1
             case .multi3:
                 3
@@ -142,6 +152,49 @@
                 CGSize(width: 1200, height: 6000)
             case .multi3, .multi10, .multiFail:
                 Self.multiPixelSizes[photoIndex % Self.multiPixelSizes.count]
+            case .whiteCloud, .night:
+                // 縦に長い形（iPhone の縦向きで高さが決まり、横もほぼいっぱい）。重ね表示が載る左下と右下が、写真の上に来るようにする
+                CGSize(width: 1000, height: 2000)
+            }
+        }
+
+        /// 確かめの印（外周の枠・四隅の四角・真ん中の丸と十字・名前）を描くか
+        ///
+        /// 白い雲・夜の写真には描かない（重ね表示が載る左下と右下に色の四角があると、「ほぼ真っ白・ほぼ真っ黒の上で読めるか」を見られないため）
+        var drawsGuides: Bool {
+            switch self {
+            case .whiteCloud, .night:
+                false
+            default:
+                true
+            }
+        }
+
+        /// 重ね表示の札に出す、投稿に保存された時間帯・空の種類・場所（重ね表示の見本だけ。ほかの種類は nil）
+        ///
+        /// 場所には目印の名前（landmark）も入れておく（重ね表示に出ないことを、画面で確かめるため）。緯度・経度は 0（出さない値）。
+        var overlayDetails: (timeOfDay: TimeOfDay, skyType: SkyType, location: Location)? {
+            switch self {
+            case .whiteCloud:
+                (
+                    timeOfDay: TimeOfDay.afternoon,
+                    skyType: SkyType.cloudy,
+                    location: Location(latitude: 0, longitude: 0, city: "渋谷区", prefecture: "東京都", landmark: "見本の目印")
+                )
+            case .night:
+                (
+                    timeOfDay: TimeOfDay.night,
+                    skyType: SkyType.clear,
+                    location: Location(latitude: 0, longitude: 0, city: "札幌市", prefecture: "北海道", landmark: "見本の目印")
+                )
+            case .multi3:
+                (
+                    timeOfDay: TimeOfDay.evening,
+                    skyType: SkyType.sunset,
+                    location: Location(latitude: 0, longitude: 0, city: "鎌倉市", prefecture: "神奈川県", landmark: "見本の目印")
+                )
+            default:
+                nil
             }
         }
 
@@ -169,6 +222,12 @@
                 ["#FFCC80", "#EF5350"]
             case .multiFail:
                 ["#B0BEC5", "#455A64"]
+            case .whiteCloud:
+                // 白に寄せる（写真の横のわずかな余白も明るくする）
+                ["#FFFFFF", "#EEF1F5"]
+            case .night:
+                // 黒に寄せる（#000000 だけだと標準の 3 色になる決まりなので、ほぼ黒にする）
+                ["#05070C", "#020306"]
             }
         }
 
@@ -193,6 +252,12 @@
             case .multi3, .multi10, .multiFail:
                 // 枚目ごとに色相をずらした、明るい色（隣の枚目と見分けられ、明るい絵の上のドットの見え方も確かめられる）
                 UIColor(hue: CGFloat(photoIndex % 10) / 10, saturation: 0.25, brightness: 1, alpha: 1)
+            case .whiteCloud:
+                // ほぼ真っ白（白い雲）
+                UIColor(white: 0.97, alpha: 1)
+            case .night:
+                // ほぼ真っ黒（少し青い夜）
+                UIColor(red: 0.02, green: 0.03, blue: 0.06, alpha: 1)
             }
         }
 
@@ -216,6 +281,11 @@
                 "遅い"
             case .multi3, .multi10, .multiFail:
                 "\(photoCount)枚の\(photoIndex + 1)"
+            case .whiteCloud:
+                // 名前は描かない（drawsGuides が false）が、網羅のために持つ
+                "白い雲"
+            case .night:
+                "夜"
             }
         }
     }
@@ -243,6 +313,18 @@
         static let hudAtBottomArgument = "-SkyGazePhotoSampleHUDAtBottom"
         /// 遅いページの待つ秒数の既定
         static let defaultSlowSeconds: Double = 3
+        /// 1 枚の中身の上に重ね表示を重ねる起動の引数（sky-gaze 6.1）
+        static let overlayArgument = "-SkyGazePhotoSampleOverlay"
+        /// 見本の投稿を撮った人の uid（今までの見本と同じ値）
+        static let sampleAuthorID = "sample"
+        /// 重ね表示の見本で、見ている人の uid（撮った人と違う値にして、撮った人の欄を「押せる」形で出す）
+        static let sampleViewerID = "sample-viewer"
+        /// 重ね表示の見本の、撮った人の名前（人の名前に見えない文字にする）
+        static let sampleAuthorName = "見本のユーザー"
+        /// 重ね表示の見本の、いいね数（付けていないとき）
+        static let sampleLikeCount = 128
+        /// 重ね表示の見本の、コメント数
+        static let sampleCommentCount = 3
 
         // MARK: - Properties
 
@@ -252,6 +334,12 @@
         @Published var currentPage: SkyGazePage?
         /// 計測の文字を左下に出すか（起動の引数 `-SkyGazePhotoSampleHUDAtBottom`）
         let isHUDAtBottom: Bool
+        /// 1 枚の中身の上に重ね表示を重ねるか（起動の引数 `-SkyGazePhotoSampleOverlay`）
+        let showsOverlay: Bool
+        /// 重ね表示の見本で、いいねを付けた投稿（見本の中だけ。LikeManager には触らない）
+        @Published private var likedPostIDs: Set<String> = []
+        /// 重ね表示の見本で、お気に入りにした投稿（見本の中だけ。FavoriteManager には触らない）
+        @Published private var favoritedPostIDs: Set<String> = []
 
         /// 遅いページの待つ秒数
         private let slowSeconds: Double
@@ -273,11 +361,25 @@
                     let size = kind.pixelSize(photoIndex: index)
                     return ImageInfo(url: "", width: Int(size.width), height: Int(size.height), order: index)
                 }
-                postsByID[kind.postID] = (kind, Post(id: kind.postID, userId: "sample", images: images, skyColors: kind.skyColors))
+                // 重ね表示の札に出す値は、重ね表示の見本の種類だけに入れる（ほかの種類は今までと同じ nil）
+                let details = kind.overlayDetails
+                postsByID[kind.postID] = (
+                    kind,
+                    Post(
+                        id: kind.postID,
+                        userId: Self.sampleAuthorID,
+                        images: images,
+                        location: details?.location,
+                        skyColors: kind.skyColors,
+                        timeOfDay: details?.timeOfDay,
+                        skyType: details?.skyType
+                    )
+                )
             }
             self.postsByID = postsByID
             pages = SkyGazePhotoSampleKind.allCases.map { .post($0.postID) }
             isHUDAtBottom = arguments.contains(Self.hudAtBottomArgument)
+            showsOverlay = arguments.contains(Self.overlayArgument)
             slowSeconds = Self.parseSlowSeconds(from: arguments)
             let startKind = Self.parseStartKind(from: arguments) ?? .landscape
             currentPage = .post(startKind.postID)
@@ -292,24 +394,73 @@
         @ViewBuilder
         func slide(for page: SkyGazePage) -> some View {
             if case let .post(id) = page, let entry = postsByID[id] {
-                SkyGazeSlideView(
-                    post: entry.post,
-                    // 本番と同じ口（今のページでなくなったら、複数枚の横めくりが 1 枚目に戻る）
-                    isCurrentPage: page == currentPage,
-                    samplePhotoProvider: { [launchToken, slowSeconds] photoIndex, retryCount in
-                        Self.provider(
-                            for: SkyGazeSamplePicture(kind: entry.kind, photoIndex: photoIndex),
-                            retryCount: retryCount,
-                            launchToken: launchToken,
-                            slowSeconds: slowSeconds
-                        )
+                if showsOverlay {
+                    // 重ね表示の見本（sky-gaze 6.1）: 本番の SkyGazeView と同じく、1 枚の中身の上に重ねる
+                    ZStack {
+                        slideView(entry: entry, page: page)
+                        overlay(for: entry.post)
                     }
-                )
+                } else {
+                    // 引数が無いときは今までと同じ中身だけ（重ね表示を置かない。5.2・5.3 の UI テストの画面を変えない）
+                    slideView(entry: entry, page: page)
+                }
             } else {
                 // 見本の並びは投稿のページだけなので、ふつうはここに来ない
                 Color.black
                     .ignoresSafeArea()
             }
+        }
+
+        /// 本番の 1 枚の中身（写真だけ、見本の読み先に差し替える）
+        private func slideView(entry: (kind: SkyGazePhotoSampleKind, post: Post), page: SkyGazePage) -> some View {
+            SkyGazeSlideView(
+                post: entry.post,
+                // 本番と同じ口（今のページでなくなったら、複数枚の横めくりが 1 枚目に戻る）
+                isCurrentPage: page == currentPage,
+                samplePhotoProvider: { [launchToken, slowSeconds] photoIndex, retryCount in
+                    Self.provider(
+                        for: SkyGazeSamplePicture(kind: entry.kind, photoIndex: photoIndex),
+                        retryCount: retryCount,
+                        launchToken: launchToken,
+                        slowSeconds: slowSeconds
+                    )
+                }
+            )
+        }
+
+        /// 本番の重ね表示（sky-gaze 6.1）。何を出すかは本番と同じ純関数で決める
+        ///
+        /// 見る人はログイン中（`sampleViewerID`）・撮った人は「見本のユーザー」（アイコンの URL は無し＝通信しない）。
+        /// いいね・お気に入りは見本の中の集合だけを切り替える。コメント・撮った人を押しても何もしない。
+        private func overlay(for post: Post) -> some View {
+            let postID = post.id
+            let isLiked = likedPostIDs.contains(postID)
+            return SkyGazeOverlay(
+                postID: postID,
+                content: SkyGazeOverlayContent.make(
+                    post: post,
+                    author: PublicProfile(id: post.userId, displayName: Self.sampleAuthorName),
+                    viewerId: Self.sampleViewerID
+                ),
+                isLiked: isLiked,
+                likeCount: Self.sampleLikeCount + (isLiked ? 1 : 0),
+                commentCount: Self.sampleCommentCount,
+                isFavorited: favoritedPostIDs.contains(postID),
+                onLike: { [weak self] in
+                    // 入っていれば外し、無ければ入れる
+                    self?.likedPostIDs.formSymmetricDifference([postID])
+                },
+                onComment: {
+                    // 見本ではコメントのシートを開かない（6.3 で本番につなぐ）
+                },
+                onFavorite: { [weak self] in
+                    // 入っていれば外し、無ければ入れる
+                    self?.favoritedPostIDs.formSymmetricDifference([postID])
+                },
+                onAuthor: {
+                    // 見本ではプロフィールを開かない（本番は SkyGazeView が全画面で開く）
+                }
+            )
         }
 
         /// 計測に出す、今のページの名前（無ければ "none"）
@@ -465,6 +616,9 @@
                 // 地の色
                 kind.fillColor(photoIndex: picture.photoIndex).setFill()
                 cgContext.fill(bounds)
+
+                // 白い雲・夜の写真は地の色だけ（重ね表示が載る所に、ほかの色を置かない。sky-gaze 6.1）
+                guard kind.drawsGuides else { return }
 
                 // 外周の白い枠（端が切れると、枠が途切れて見える）
                 let borderWidth = shortSide * 0.03

@@ -375,39 +375,19 @@ private struct SkyGazeSlidePhotoView: View {
     }
 
     /// 読めなかったときの文と「やり直す」（ボタンだけが指を受ける。ほかの所の縦の払いは、外の縦のページ送りへ届く）
+    ///
+    /// 見た目は画面の状態の「やり直す」と同じ部品（`SkyGazeActionPanel`。sky-gaze 6.1 で 1 つにまとめた）。識別子は今のまま。
     private var failureView: some View {
-        VStack(spacing: 12) {
-            Text("写真を読み込めませんでした")
-                .font(.callout.weight(.semibold))
-                .foregroundColor(.white)
-                .multilineTextAlignment(.center)
-                .accessibilityIdentifier(SkyGazeSlideView.failureTextIdentifier(postID: post.id, photoNumber: photoNumber))
-            Button {
-                retry()
-            } label: {
-                Text("やり直す")
-                    .font(.callout.weight(.semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 20)
-                    // 指で押しやすい大きさ（44pt 四方以上）にする
-                    .frame(minWidth: 44, minHeight: 44)
-                    .overlay(
-                        Capsule()
-                            .stroke(Color.white.opacity(0.9), lineWidth: 1.5)
-                    )
-                    .contentShape(Capsule())
-            }
-            .accessibilityLabel("やり直す")
-            .accessibilityIdentifier(SkyGazeSlideView.retryButtonIdentifier(postID: post.id, photoNumber: photoNumber))
+        SkyGazeActionPanel(
+            message: SkyGazeActionPanel.Message(
+                text: "写真を読み込めませんでした",
+                identifier: SkyGazeSlideView.failureTextIdentifier(postID: post.id, photoNumber: photoNumber)
+            ),
+            buttonTitle: "やり直す",
+            buttonIdentifier: SkyGazeSlideView.retryButtonIdentifier(postID: post.id, photoNumber: photoNumber)
+        ) {
+            retry()
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-        // 明るい空の色の上でも白い文字が読めるよう、半透明の黒を敷く
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Color.black.opacity(0.35))
-        )
-        .padding(.horizontal, 32)
     }
 
     // MARK: - Private Methods

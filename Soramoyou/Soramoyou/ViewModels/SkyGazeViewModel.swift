@@ -201,6 +201,14 @@ final class SkyGazeViewModel: ObservableObject {
         return authorsByUserId[post.userId]
     }
 
+    /// 見ている人の uid（ゲスト・まだ `loadIfNeeded` を呼んでいないときは nil）。読むだけの口（sky-gaze 6.1）
+    ///
+    /// 画面が、撮った人の欄を出すか（ゲストには出さない。要件 10.5）と、プロフィールを開くときに渡す自分の uid に使う。
+    /// 値そのものは `loadIfNeeded` で覚えた `viewerId` のまま（ここでは変えない）。
+    var viewerUserId: String? {
+        viewerId
+    }
+
     // MARK: - 画面から呼ぶ口
 
     /// 画面を開いたときに呼ぶ。初めてのときだけ読む

@@ -10,13 +10,20 @@
 //  何を出すか（決まりは純関数 `SkyGazeViewContent`・`SkyGazeViewPageContent` の 1 か所）:
 //  - 最初の読み込み中: 白のくるくる
 //  - 公開の投稿が 0 件: 「まだ空がありません」
-//  - 最初の読み込みの失敗: 「やり直す」（design.md の Error Handling の表は「理由と『やり直す』」。理由の文言がまだ決まっていないので、今は出さない。6.1 で決める）
+//  - 最初の読み込みの失敗: 理由の文と「やり直す」（design.md の Error Handling の表。文は `SkyGazeViewMessage` の 1 か所。6.1 で足した）
 //  - 投稿を出せる: 縦のページ送り（`SkyGazePager`）。1 ページの中身は
-//    - 投稿が引けた: 本物の 1 枚の中身（`SkyGazeSlideView`）。`isCurrentPage` に「VM の今のページか」を渡す
+//    - 投稿が引けた: 本物の 1 枚の中身（`SkyGazeSlideView`）の上に、重ね表示（`SkyGazeOverlay`。6.1）。`isCurrentPage` に「VM の今のページか」を渡す
 //    - 投稿が引けない: 余白の色（標準の 3 色）だけ
-//    - 1 巡した（`.finished`）: 「新しい順番で見る」
-//    - 続きを読めない（`.loadFailed`）: 「やり直す」
-//  見た目の仕上げ（文字の大きさ・置き場・色）は 6.1。ここは最小の形にする。
+//    - 1 巡した（`.finished`）: 「すべての空を見終わりました」と「新しい順番で見る」（要件 5.4。文は 6.1 で足した）
+//    - 続きを読めない（`.loadFailed`）: 「やり直す」だけ（要件 12.4 はボタンだけ）
+//  「文＋ボタン」の見た目は、1 枚の中身の「やり直す」と同じ部品（`SkyGazeActionPanel`）を使う。
+//
+//  重ね表示（6.1）の値の渡し方:
+//  縦のページ送りの 1 ページは別の UIHostingController に載るので、ページの中では `@EnvironmentObject` を読まない。
+//  この画面が LikeManager・FavoriteManager を環境から読み（観測する）、いいね済みか・件数・押したときの処理を、
+//  値とクロージャで重ね表示へ渡す。どちらかが変わるとこの画面の body が回り、`SkyGazePager` の更新
+//  （`updateUIViewController` → `refreshContents`）で、生きているページの中身を作り直す。
+//  撮った人のプロフィールは、この画面が持つ状態（`profileUserId`）で全画面に開く（要件 6.4・design.md「コメント」の節）。
 //
 //  先読み（`SkyGazePhotoPrefetcher`）はこの画面が持つ（5.2 から持ち越した仕事）:
 //  - 先読みする URL（`SkyGazePhotoPrefetchPlan.urls`）を、出たとき（onAppear）と、結果が変わるたび（onChange）に渡す
@@ -48,6 +55,17 @@ struct SkyGazeView: View {
 
     /// 先読みの部品の持ち主（画面を出している間は 1 つだけ。描き直しのたびに作り直さない）
     @StateObject private var prefetchOwner = SkyGazePhotoPrefetchOwner()
+
+    /// いいねの状態（ホーム・ギャラリーと同じ物を共有する。要件 6.2）
+    ///
+    /// 環境から読むのはこの画面だけで、ページの中（重ね表示）へは値とクロージャで渡す（ファイルの冒頭の説明）。
+    /// 観測するので、いいねが変わるとこの画面が描き直され、ページ送りの更新でページの中身も作り直される。
+    @EnvironmentObject private var likeManager: LikeManager
+    /// お気に入り（🔖）の状態（likeManager と同じ理由で、この画面だけが環境から読む）
+    @EnvironmentObject private var favoriteManager: FavoriteManager
+
+    /// 全画面で開いている撮った人のプロフィール（撮った人の uid。nil なら開いていない）
+    @State private var profileUserId: String?
 
     // MARK: - Initialization
 
@@ -94,13 +112,27 @@ struct SkyGazeView: View {
             // 消えるとき: 先読みを全部止める（画面から外れた後も通信を続けないため）
             prefetchOwner.prefetcher.stopAll()
         }
+        // 撮った人のプロフィール（要件 6.4）。開き方は HomeView の他ユーザープロフィールと同じ（全画面・NavigationView・「閉じる」）。
+        // ページの中でなく、この画面に付ける（ページの入れ物は縦の払いで作り直されるので、開いた状態を持たせない）
+        .fullScreenCover(item: Binding<IdentifiableString?>(
+            get: { profileUserId.map(IdentifiableString.init) },
+            set: { profileUserId = $0?.id }
+        )) { wrapper in
+            profileView(userId: wrapper.id)
+        }
     }
 
     // MARK: - 縦のページ送り
 
     /// 縦のページ送り（投稿を出せるとき）
     private var pager: some View {
-        SkyGazePager(
+        // 保険（sky-gaze 6.1・指揮の決定）: いいね・お気に入りの変わる元（@Published）を、ここ（body の中）で 1 回読む。
+        // 読んだ値は使わない。重ね表示がいいねの状態を読むのは下の content クロージャの中だけで、そのクロージャは
+        // SwiftUI の body の外（SkyGazePager の updateUIViewController・ページを作るとき）で呼ばれる。
+        // body の中で読んでおけば、「この画面の body はこの値に頼っている」ことがはっきりし、値が変わったときに body が回って
+        // ページ送りの更新（refreshContents）が走り、出ているページのボタンが描き直される（ファイルの冒頭の説明）。
+        let _ = (likeManager.likedPostIds, likeManager.likeCountOverrides, favoriteManager.favoritedPostIds)
+        return SkyGazePager(
             pages: viewModel.pages,
             currentPage: viewModel.currentPage,
             onSettle: { page in
@@ -122,16 +154,25 @@ struct SkyGazeView: View {
     /// `isCurrentPage` は呼ばれたときの VM の今のページで決める（ページ送りは、描き直しのたびにこの中身を作り直す）。
     @ViewBuilder
     private func pageView(for page: SkyGazePage) -> some View {
-        switch SkyGazeViewPageContent.make(page: page, post: viewModel.post(for: page)) {
+        let content = SkyGazeViewPageContent.make(page: page, post: viewModel.post(for: page))
+        switch content {
         case let .slide(post):
-            // 今のページでなくなったら、複数枚の横めくりが 1 枚目に戻る（5.3 の決まり。渡さないと組めない口）
-            SkyGazeSlideView(post: post, isCurrentPage: page == viewModel.currentPage)
+            // 重ね表示は 1 枚の中身の上に重ねる（縦のページと一緒に動き、中の横めくりとは一緒に動かない）
+            ZStack {
+                // 今のページでなくなったら、複数枚の横めくりが 1 枚目に戻る（5.3 の決まり。渡さないと組めない口）
+                SkyGazeSlideView(post: post, isCurrentPage: page == viewModel.currentPage)
+                reactionOverlay(for: post, page: page)
+            }
         case .blank:
             SkyGazeViewBackdrop()
         case .finished:
             ZStack {
                 SkyGazeViewBackdrop()
-                SkyGazeViewActionButton(title: "新しい順番で見る", identifier: Self.newRoundButtonIdentifier) {
+                SkyGazeActionPanel(
+                    message: Self.panelMessage(SkyGazeViewMessage.text(for: content), identifier: Self.finishedTextIdentifier),
+                    buttonTitle: "新しい順番で見る",
+                    buttonIdentifier: Self.newRoundButtonIdentifier
+                ) {
                     // 新しい順番を作って最初から読む（古い順番の読み込みは VM が世代で捨てる）
                     Task { await viewModel.startNewRound() }
                 }
@@ -139,12 +180,82 @@ struct SkyGazeView: View {
         case .loadFailed:
             ZStack {
                 SkyGazeViewBackdrop()
-                SkyGazeViewActionButton(title: "やり直す", identifier: Self.loadMoreRetryButtonIdentifier) {
+                // 文は足さない（要件 12.4 はボタンだけ。`SkyGazeViewMessage` も nil を返す）
+                SkyGazeActionPanel(
+                    message: Self.panelMessage(SkyGazeViewMessage.text(for: content), identifier: Self.loadMoreFailedTextIdentifier),
+                    buttonTitle: "やり直す",
+                    buttonIdentifier: Self.loadMoreRetryButtonIdentifier
+                ) {
                     // 続きの読み込みだけをやり直す（読めている投稿と位置はそのまま）
                     Task { await viewModel.retryLoadMore() }
                 }
             }
         }
+    }
+
+    // MARK: - 重ね表示（6.1）
+
+    /// 投稿のページの重ね表示（撮った人・札・いいね・コメント・お気に入り）
+    ///
+    /// いいね済みか・件数・お気に入り済みかは、ここ（ページの外の画面）で環境の物から読み、値で渡す。
+    /// 何を出すか（撮った人を出すか・名前・札）は純関数 `SkyGazeOverlayContent.make` で決める。
+    /// 名前は SwiftUI の `.overlay` 修飾子と取り違えないよう `reactionOverlay` にした。
+    /// - Parameters:
+    ///   - post: この 1 枚の投稿
+    ///   - page: そのページ（撮った人を VM から引くのに使う）
+    private func reactionOverlay(for post: Post, page: SkyGazePage) -> some View {
+        SkyGazeOverlay(
+            postID: post.id,
+            content: SkyGazeOverlayContent.make(
+                post: post,
+                author: viewModel.author(for: page),
+                viewerId: viewModel.viewerUserId
+            ),
+            isLiked: likeManager.isLiked(post.id),
+            likeCount: likeManager.likeCount(for: post),
+            commentCount: post.commentsCount,
+            isFavorited: favoriteManager.isFavorited(post.id),
+            onLike: {
+                // 押した場所を「空を仰ぐ」と分かる形で記録する（design.md「計測」・要件 14.2）。
+                // ゲストへの案内は 6.5 で足す（今は LikeManager がログインの案内の印を立てるだけで、画面には何も出ない）
+                Task { await likeManager.toggleLike(post: post, source: Self.analyticsSource, method: .button) }
+            },
+            onComment: {
+                // コメントのシートは 6.3 でつなぐ（今は押しても何もしない）
+            },
+            onFavorite: {
+                // ゲストへの案内は 6.5 で足す（いいねと同じ）
+                Task { await favoriteManager.toggleFavorite(post: post, source: Self.analyticsSource) }
+            },
+            onAuthor: {
+                // 撮った人のプロフィールを全画面で開く（自分の投稿では重ね表示がこの口を呼ばない）
+                profileUserId = post.userId
+            }
+        )
+    }
+
+    /// 撮った人のプロフィール（HomeView の他ユーザープロフィールと同じ形）
+    /// - Parameter userId: 撮った人の uid
+    private func profileView(userId: String) -> some View {
+        NavigationView {
+            UserProfileView(
+                targetUserId: userId,
+                ownUserId: viewModel.viewerUserId,
+                likeManager: likeManager,
+                favoriteManager: favoriteManager
+            )
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("閉じる") { profileUserId = nil }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    /// 板に載せる文（文が無ければ nil）
+    private static func panelMessage(_ text: String?, identifier: String) -> SkyGazeActionPanel.Message? {
+        text.map { SkyGazeActionPanel.Message(text: $0, identifier: identifier) }
     }
 
     // MARK: - 画面全体の状態
@@ -174,11 +285,17 @@ struct SkyGazeView: View {
         }
     }
 
-    /// 最初の読み込みの失敗（今は「やり直す」だけ。design.md の Error Handling の表は「理由と『やり直す』」だが、理由の文言がまだ決まっていないので、6.1 で足す）
+    /// 最初の読み込みの失敗（理由の文と「やり直す」。design.md の Error Handling の表・要件 12.3）
+    ///
+    /// ブロックの一覧の失敗もここに来る。失敗の種類では文を変えない（`userFriendlyMessage` は使わない。2026-12-23 利用者の決定）。
     private var failedView: some View {
         ZStack {
             SkyGazeViewBackdrop()
-            SkyGazeViewActionButton(title: "やり直す", identifier: Self.retryButtonIdentifier) {
+            SkyGazeActionPanel(
+                message: Self.panelMessage(SkyGazeViewMessage.text(for: SkyGazeViewContent.failed), identifier: Self.failedTextIdentifier),
+                buttonTitle: "やり直す",
+                buttonIdentifier: Self.retryButtonIdentifier
+            ) {
                 // 同じ順番の続きから読み直す（まだ 1 枚も見せていないので、順番は作り直さない）
                 Task { await viewModel.retry() }
             }
@@ -197,6 +314,53 @@ struct SkyGazeView: View {
     static let newRoundButtonIdentifier = "SkyGazeView.newRoundButton"
     /// 続きを読めないページの「やり直す」
     static let loadMoreRetryButtonIdentifier = "SkyGazeView.loadMoreRetryButton"
+    /// 最初の読み込みの失敗の理由の文（6.1）
+    static let failedTextIdentifier = "SkyGazeView.failedText"
+    /// 1 巡した後の「すべての空を見終わりました」（6.1）
+    static let finishedTextIdentifier = "SkyGazeView.finishedText"
+    /// 続きを読めないページの文（今は出さない。`SkyGazeViewMessage` が文を返すようになったときのための識別子）
+    static let loadMoreFailedTextIdentifier = "SkyGazeView.loadMoreFailedText"
+
+    // MARK: - 計測
+
+    /// いいね・お気に入りの記録に付ける「どこで押したか」（design.md「計測」の source。要件 14.2）
+    static let analyticsSource = "sky_gaze"
+}
+
+// MARK: - 文の決まり（純関数）
+
+/// 画面の状態の板に載せる文 ⭐️（sky-gaze 6.1。文言は 2026-12-23 の利用者の決定どおり。一字も変えない）
+///
+/// 文が出る条件をここ 1 か所に集め、単体の試験（`SkyGazeViewMessageTests`）で固定する。
+enum SkyGazeViewMessage {
+    /// 1 巡した後の文（要件 5.4）
+    static let finished = "すべての空を見終わりました"
+    /// 最初の読み込みの失敗の文（要件 12.3。失敗の種類では変えない）
+    static let firstLoadFailed = "空を読み込めませんでした。通信環境を確認して、もう一度お試しください。"
+
+    /// 画面の全体の状態に出す文（最初の読み込みの失敗だけ。ほかは nil）
+    /// - Parameter content: 画面の全体に出すもの
+    /// - Returns: 文。出さないなら nil
+    nonisolated static func text(for content: SkyGazeViewContent) -> String? {
+        switch content {
+        case .failed:
+            firstLoadFailed
+        case .loading, .empty, .pages:
+            nil
+        }
+    }
+
+    /// 縦のページ送りの 1 ページに出す文（1 巡したページだけ。続きを読めないページは要件 12.4 どおりボタンだけなので nil）
+    /// - Parameter content: 1 ページに出すもの
+    /// - Returns: 文。出さないなら nil
+    nonisolated static func text(for content: SkyGazeViewPageContent) -> String? {
+        switch content {
+        case .finished:
+            finished
+        case .slide, .blank, .loadFailed:
+            nil
+        }
+    }
 }
 
 // MARK: - 何を出すかの決まり（純関数）
@@ -304,36 +468,5 @@ private struct SkyGazeViewPlate: ViewModifier {
                     .fill(Color.black.opacity(0.35))
             )
             .padding(.horizontal, 32)
-    }
-}
-
-/// 画面の状態のボタン（「やり直す」「新しい順番で見る」）
-///
-/// 見た目は 1 枚の中身の「やり直す」に合わせる（白い文字・白い縁の丸い枠・44pt 四方以上）。仕上げは 6.1。
-private struct SkyGazeViewActionButton: View {
-    /// ボタンの文字（読み上げの名前にも使う）
-    let title: String
-    /// UI テストが読む識別子
-    let identifier: String
-    /// 押したときの処理
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.callout.weight(.semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 20)
-                // 指で押しやすい大きさ（44pt 四方以上）にする
-                .frame(minWidth: 44, minHeight: 44)
-                .overlay(
-                    Capsule()
-                        .stroke(Color.white.opacity(0.9), lineWidth: 1.5)
-                )
-                .contentShape(Capsule())
-        }
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(identifier)
-        .modifier(SkyGazeViewPlate())
     }
 }
