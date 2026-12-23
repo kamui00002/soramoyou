@@ -497,7 +497,8 @@ enum SkyAlbumRules {
     static func diffPlan(_ changes: SkyLibraryChanges, records: SkyRecordIndex, version: SkyClassifierVersion) -> SkyDiffPlan
     static func fullResyncPlan(library: Set<SkyPhotoID>, records: SkyRecordIndex, version: SkyClassifierVersion) -> SkyDiffPlan
     static func autoAddPlan(_ judged: [SkyPhotoRecord], kind: SkyScanKind, settings: SkyAlbumSettings,
-                            configuration: SkyAlbumConfiguration, album: SkyAlbumObservation) -> [SkyPhotoID]
+                            configuration: SkyAlbumConfiguration, builtVersion: SkyClassifierVersion?,
+                            album: SkyAlbumObservation) -> [SkyPhotoID]   // builtVersion は 2026-12-23 に足した（タスク21.1）
     static func restore(_ record: SkyPhotoRecord, at date: Date) -> SkyPhotoRecord
     /// 作り直しの後。前の追加済みでライブラリに残るものを確認待ちに戻す（D7・8.22）
     static func afterRecreate(_ records: [SkyPhotoRecord], existing: Set<SkyPhotoID>, at date: Date) -> [SkyPhotoRecord]
@@ -514,7 +515,7 @@ enum SkyAlbumRules {
 - R6: `mergeJudgement`は`membership`を変えない（10.8・10.10）。`reviewChoice`も変えず、判定済みの記録に未処理が来たら記録をそのまま返す（前の判定を残す。この2つは2026-11-28の利用者の決定・タスク10.3）。判定できたら`needsRejudge`を下ろす（タスク10.3）。
 - R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。`applyPlan`が見るのは`membership`が無しの写真だけで、除外と追加済みの写真は`toAdd`にも`toExclude`にも入れない。空は外していなければ`toAdd`に、外していれば`toExclude`に入れる（7.9。除外の写真は`applyPlan`で決め、`applyResult`は記録へ写すだけ。2026-11-28の利用者の決定・タスク10.5）。採っていない保留は、外した選択が残っていても`toExclude`に入れない（7の補足）。判定の版と`needsRejudge`では絞らず、`toAdd`は渡された並びのまま返す（タスク10.5）。`applyResult`は、`toAdd`のうち`delivered`にある写真だけを手の追加済みにし、届かなかった写真は書かない（記録がそのまま残るので、もう一度確定すればやり直せる・8.18）。`toExclude`は`delivered`によらず除外にする（1枚も加わらなかった回でも残す。2026-11-28の利用者の決定）。書き換えるのは`membership`と`updatedAt`だけで、`reviewChoice`・判定・版・`needsRejudge`は残す（`reviewChoice`を残すのは2026-11-28の利用者の決定）。加えた写真はいつも手の追加済みにする（自動で加えた写真の記録の仕方はタスク21.3。2026-11-28の利用者の決定）。`delivered`は、アルバムに入っていると分かった写真と読む（`SkyDeliveryResult`の`delivered`と`alreadyPresent`を合わせて渡す。2026-11-28の利用者の決定）。計画に無い写真と、記録の無い写真は書かない。返すのは書き換えた記録だけで、並びは約束にしない（タスク10.6）。
 - R8: `diffPlan`は`updatedInsideSelfWrites`を、判定し直しの理由に数えない（10.11）。
-- R9: `autoAddPlan`は、`kind`が`diff`のときの高信頼度の空だけを返す。アルバムが`present`でないか、設定で自動追加が使えなければ空を返す（11.3〜11.7・11.11）。
+- R9: `autoAddPlan`は、`kind`が`diff`のときの高信頼度の空だけを返す。アルバムが`present`でないか、設定で自動追加が使えなければ空を返す（11.3〜11.7・11.11）。設定で使えるかは、この端末で組んだ判定の版（`builtVersion`）を渡して`offersAutoAdd(builtVersion:)`で見る（引数を足すと2026-12-23に利用者が決めた・タスク21.1）。本機能か自動追加のトグルがOFFでも空を返す（3.6・11.10。本機能のOFFを見るのは2026-12-23にClaudeが決めた）。高信頼度の空でも、関係なしでないもの（除外・追加済み）は返さない。確認の画面で外したまま確定していないものと、今回の判定でないもの（判定し直しの印が残る・`builtVersion`と違う版で判定した）も返さない（この2つは2026-12-23の利用者の決定）。アルバムの今の中身は見ず（もう入っている写真は加える所の規則が外す・8.23）、中身が空でも読めたなら返す。並びは渡されたままで、重なりは最初の1つにする（この2つと中身を見ないことは2026-12-23にClaudeが決めた）。規則は18の門より先に書いた（タスク18の決定）。D16と非表示の写真の除外の扱いは、どの記録を渡すか（タスク19・20）で決まり、この規則の中身は変わらない。
 - R10: `restore`は、除外を確認待ちの候補に戻す（9.12）。除外の記録は`membership`を無しに、`reviewChoice`を未決にし（選び直してもらう。2026-11-28の利用者の決定・タスク10.4）、`updatedAt`を渡した時刻にする。版・`needsRejudge`は変えない。判定は、判定済みの非該当だけを保留（高信頼度なし）にし、ほかは変えない（非該当のままだと確認の一覧に出ない・R1。空にはせず、利用者が採ったときだけ入る保留にする。2026-12-08の利用者の決定・タスク15.5）。除外でない記録は、時刻も含めてそのまま返す（タスク10.4）。
 - R11: `afterRecreate`は、前の追加済みでライブラリに残る写真だけを確認待ちの候補に戻す。除外は除外のまま残す（8.11・8.22）。追加済み（手で加えたか自動かと、判定は問わない）のうち`existing`にある写真だけを、`membership`を無しに、`reviewChoice`を未決にし（選び直してもらう。除外の取り消しと同じ。2026-11-30の利用者の決定・タスク10.9）、`updatedAt`を渡した時刻にする。版・`needsRejudge`は変えない。判定はR10と同じく、判定済みの非該当だけを保留にする（2026-12-08の利用者の決定・タスク15.5）。非該当・未処理と判定し直された追加済みも戻す（非該当は保留として戻る。追加済みのまま残すと、新しいアルバムと比べたとき除外になる・9.7）。除外・`membership`が無しの写真・`existing`に無い追加済み（追加済みのまま残り、新しいアルバムと比べると`vanished`へ入る・R4）・記録の無い写真は書かない。作り直したアルバムには入れない（入れるのは確認の画面で確定したときだけ・8.11）。返すのは書き換えた記録だけで、並びは約束にしない。`existing`は、追加済みを全部入れて読んだものを渡す（タスク10.9・タスク12.3）。
 

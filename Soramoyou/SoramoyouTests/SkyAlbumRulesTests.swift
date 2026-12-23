@@ -1305,6 +1305,267 @@ enum SkyAfterRecreateTable {
     ]
 }
 
+// MARK: - 自動で加える写真（タスク 21.1・21.2・R9）
+
+/// 自動で加える写真の規則の入力（autoAddPlan の引数をまとめたもの）
+struct SkyAutoAddInput {
+    let judged: [SkyPhotoRecord]
+    let kind: SkyScanKind
+    let settings: SkyAlbumSettings
+    let configuration: SkyAlbumConfiguration
+    let builtVersion: SkyClassifierVersion?
+    let album: SkyAlbumObservation
+}
+
+/// 自動で加える写真の表の見本の値。指定しない所は「止める条件に 1 つも当たらない」値にする
+enum SkyAutoAddFixture {
+    /// 本機能と自動追加の両方が ON
+    static let bothOn = SkyAlbumSettings(isEnabled: true, isAutoAddEnabled: true)
+
+    /// 出荷版の設定（高信頼度の線 0.70・追加のたびに OS の確認は出ない・タスク 18.3）
+    static let decided = SkyAlbumConfiguration.decided(runsIOS17OrLater: true)
+
+    /// 屋内・書類のラベルが無い端末で組んだ版（空の面積だけ・11.12）
+    static let coverageVersion = SkyClassifierVersion(method: .skyCoverage, visionRevision: nil, rulesVersion: 2)
+
+    /// Vision の版だけが今の版と違う版（版は等しいかだけを見ることの確かめ）
+    static let otherRevisionVersion = SkyClassifierVersion(method: .combined, visionRevision: 1, rulesVersion: 2)
+
+    /// 読めた専用アルバム。members はアルバムにもう入っている写真の番号
+    static func present(_ members: [Int] = []) -> SkyAlbumObservation {
+        .present(SkyAlbumSnapshot(
+            id: SkyFixture.album(1),
+            title: "見本",
+            memberIDs: Set(members.map { SkyFixture.photo($0) })
+        ))
+    }
+
+    /// 高信頼度の空の判定（既定は今の版）
+    static func highSky(version: SkyClassifierVersion = SkyFixture.currentVersion) -> SkyJudgeOutcome {
+        SkyFixture.judged(.sky, highConfidence: true, version: version)
+    }
+
+    /// 規則の入力。指定しない所は、差分スキャン・両方 ON・出荷版の設定・今の版・読めた空のアルバム
+    static func input(
+        _ judged: [SkyPhotoRecord],
+        kind: SkyScanKind = .diff,
+        settings: SkyAlbumSettings = bothOn,
+        configuration: SkyAlbumConfiguration = decided,
+        builtVersion: SkyClassifierVersion? = SkyFixture.currentVersion,
+        album: SkyAlbumObservation = present()
+    ) -> SkyAutoAddInput {
+        SkyAutoAddInput(
+            judged: judged,
+            kind: kind,
+            settings: settings,
+            configuration: configuration,
+            builtVersion: builtVersion,
+            album: album
+        )
+    }
+
+    /// 本物の規則
+    static func rule(_ input: SkyAutoAddInput) -> [SkyPhotoID] {
+        SkyAlbumRules.autoAddPlan(
+            input.judged,
+            kind: input.kind,
+            settings: input.settings,
+            configuration: input.configuration,
+            builtVersion: input.builtVersion,
+            album: input.album
+        )
+    }
+}
+
+/// 自動で加える写真を選ぶ表（タスク 21.1・R9 の前半）。止める条件には 1 つも当たらない入力だけを置く
+///
+/// - どの行にも、返るはずの高信頼度の空（1 番など）を混ぜる（いつも空を返す作りでも、どの行も赤になるように）
+/// - 入力の記録の並びは、識別子の順と違えておく（並べ替える作りを赤にするため）
+enum SkyAutoAddPickTable {
+    typealias Row = SkyRuleRow<SkyAutoAddInput, [SkyPhotoID]>
+
+    /// 表の 1 行。期待は写真の番号の並びで書く
+    private static func row(_ label: String, judged: [SkyPhotoRecord], expected: [Int]) -> Row {
+        Row(label: label, input: SkyAutoAddFixture.input(judged), expected: expected.map { SkyFixture.photo($0) })
+    }
+
+    /// 表。行の名前は陽性対照の期待の破れにそのまま出る
+    static let rows: [Row] = [
+        // 関係なしで外していない高信頼度の空は、未決でも採ったでも返す（11.3）。並びは渡されたまま
+        row("高信頼度の空", judged: [
+            SkyFixture.record(3, SkyAutoAddFixture.highSky()),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky(), reviewChoice: .adopted),
+            SkyFixture.record(2, SkyAutoAddFixture.highSky()),
+        ], expected: [3, 1, 2]),
+        // 高信頼度に届かない空は、未決でも採ったでも返さない（11.4）
+        row("高信頼度でない空", judged: [
+            SkyFixture.record(2, SkyFixture.judged(.sky)),
+            SkyFixture.record(3, SkyFixture.judged(.sky), reviewChoice: .adopted),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // 保留は、採ったものも、高信頼度の印が付いていても返さない（11.4。採った保留が入るのは確認の画面の確定だけ・7.5）
+        row("保留", judged: [
+            SkyFixture.record(4, SkyFixture.judged(.hold)),
+            SkyFixture.record(3, SkyFixture.judged(.hold), reviewChoice: .adopted),
+            SkyFixture.record(2, SkyFixture.judged(.hold, highConfidence: true)),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // 非該当は、高信頼度の印が付いていても返さない
+        row("非該当", judged: [
+            SkyFixture.record(3, SkyFixture.judged(.nonSky)),
+            SkyFixture.record(2, SkyFixture.judged(.nonSky, highConfidence: true)),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // 未処理は、4 つの理由のどれでも返さない
+        row("未処理（4 つの理由）", judged: [
+            SkyFixture.record(5, .pending(.iCloudOnly)),
+            SkyFixture.record(4, .pending(.loadFailed)),
+            SkyFixture.record(3, .pending(.permissionChanged)),
+            SkyFixture.record(2, .pending(.interrupted)),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // 除外は、高信頼度の空でも入れ直さない（9.8・11.5）。選択が未決でも採ったでも同じ
+        row("除外", judged: [
+            SkyFixture.record(3, SkyAutoAddFixture.highSky(), membership: .excluded),
+            SkyFixture.record(2, SkyAutoAddFixture.highSky(), membership: .excluded, reviewChoice: .adopted),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // 追加済みは、手でも自動でも返さない（もう入っている）
+        row("追加済み（手と自動）", judged: [
+            SkyFixture.record(3, SkyAutoAddFixture.highSky(), membership: .added(automatically: false)),
+            SkyFixture.record(2, SkyAutoAddFixture.highSky(), membership: .added(automatically: true)),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // 確認の画面で外したまま確定していない写真は返さない（2026-12-23 の利用者の決定）
+        row("外した選択（未確定）", judged: [
+            SkyFixture.record(2, SkyAutoAddFixture.highSky(), reviewChoice: .dropped),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // 判定し直しの印が残る記録（判定し直せず、前の判定が残った）は返さない（2026-12-23 の利用者の決定）
+        row("判定し直しの印", judged: [
+            SkyFixture.record(2, SkyAutoAddFixture.highSky(), needsRejudge: true),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // この端末で組んだ版と違う版で判定した記録は返さない（2026-12-23 の利用者の決定）。
+        // 規則の版だけ違う（3）・Vision の版だけ違う（2）のどちらも、ほかの版にする
+        row("ほかの版", judged: [
+            SkyFixture.record(3, SkyAutoAddFixture.highSky(version: SkyFixture.olderVersion)),
+            SkyFixture.record(2, SkyAutoAddFixture.highSky(version: SkyAutoAddFixture.otherRevisionVersion)),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+        ], expected: [1]),
+        // 同じ写真が重なったら、最初の 1 つだけを残す
+        row("重なり", judged: [
+            SkyFixture.record(2, SkyAutoAddFixture.highSky()),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky()),
+            SkyFixture.record(2, SkyAutoAddFixture.highSky()),
+        ], expected: [2, 1]),
+        // 全部の種類を混ぜても、関係なしで外していない、今の版の高信頼度の空だけが、渡された並びのまま出る
+        row("混ぜた並び", judged: [
+            SkyFixture.record(8, SkyFixture.judged(.hold), reviewChoice: .adopted),
+            SkyFixture.record(3, SkyAutoAddFixture.highSky(), membership: .excluded),
+            SkyFixture.record(11, SkyAutoAddFixture.highSky(), reviewChoice: .adopted),
+            SkyFixture.record(1, SkyFixture.judged(.nonSky)),
+            SkyFixture.record(7, .pending(.interrupted)),
+            SkyFixture.record(2, SkyAutoAddFixture.highSky(), membership: .added(automatically: true)),
+            SkyFixture.record(5, SkyAutoAddFixture.highSky(), reviewChoice: .dropped),
+            SkyFixture.record(6, SkyAutoAddFixture.highSky()),
+            SkyFixture.record(9, SkyAutoAddFixture.highSky(), needsRejudge: true),
+            SkyFixture.record(10, SkyAutoAddFixture.highSky(version: SkyFixture.olderVersion)),
+            SkyFixture.record(4, SkyFixture.judged(.sky)),
+        ], expected: [11, 6]),
+    ]
+}
+
+/// 自動追加を止める条件の表（タスク 21.2・R9 の後半）。記録はどの行も「返るはずの高信頼度の空 2 枚」にする
+/// （止める条件だけが結果を決めるように。空の面積の端末の行だけは、記録の版を組んだ版にそろえる）
+enum SkyAutoAddGateTable {
+    typealias Row = SkyRuleRow<SkyAutoAddInput, [SkyPhotoID]>
+
+    /// どの行にも渡す記録（高信頼度の空 2 枚・並びは識別子の順と違える）
+    private static func twoHighSkies(version: SkyClassifierVersion = SkyFixture.currentVersion) -> [SkyPhotoRecord] {
+        [
+            SkyFixture.record(2, SkyAutoAddFixture.highSky(version: version)),
+            SkyFixture.record(1, SkyAutoAddFixture.highSky(version: version)),
+        ]
+    }
+
+    /// 出荷版の設定から 1 か所だけ変えた設定
+    private static func configuration(_ change: (inout SkyAlbumConfiguration) -> Void) -> SkyAlbumConfiguration {
+        var configuration = SkyAutoAddFixture.decided
+        change(&configuration)
+        return configuration
+    }
+
+    /// 表。行の名前は陽性対照の期待の破れにそのまま出る
+    static let rows: [Row] = [
+        // 止める条件に 1 つも当たらなければ、渡された並びのまま返す（読めた空のアルバムでも返す）
+        Row(label: "差分・全部そろう", input: SkyAutoAddFixture.input(twoHighSkies()), expected: SkyFixture.photos(1 ... 2).reversed()),
+        // 差分スキャンのほかの結果は、自動追加が ON でも返さない（必ず利用者が確かめる・11.6）
+        Row(label: "初回スキャン", input: SkyAutoAddFixture.input(twoHighSkies(), kind: .initial), expected: []),
+        Row(label: "新しい写真の判定", input: SkyAutoAddFixture.input(twoHighSkies(), kind: .newPhotos), expected: []),
+        Row(label: "再スキャン", input: SkyAutoAddFixture.input(twoHighSkies(), kind: .rescan), expected: []),
+        // 自動追加のトグルが OFF なら返さない（11.10）
+        Row(
+            label: "自動追加の OFF",
+            input: SkyAutoAddFixture.input(
+                twoHighSkies(), settings: SkyAlbumSettings(isEnabled: true, isAutoAddEnabled: false)
+            ),
+            expected: []
+        ),
+        // 本機能が OFF なら、自動追加のトグルが残っていても返さない（3.6。2026-12-23 に Claude が決めた）
+        Row(
+            label: "本機能の OFF",
+            input: SkyAutoAddFixture.input(
+                twoHighSkies(), settings: SkyAlbumSettings(isEnabled: false, isAutoAddEnabled: true)
+            ),
+            expected: []
+        ),
+        // アルバムが無い（消えた）・読めないときは返さない（自動追加のためにアルバムを作らない・11.7）
+        Row(label: "アルバムが見つからない", input: SkyAutoAddFixture.input(twoHighSkies(), album: .missing), expected: []),
+        Row(label: "アルバムが読めない", input: SkyAutoAddFixture.input(twoHighSkies(), album: .unreadable), expected: []),
+        // アルバムの今の中身は見ない（もう入っている写真を外すのは、加える所の規則・8.23。2026-12-23 に Claude が決めた）
+        Row(
+            label: "アルバムにもう入っている写真",
+            input: SkyAutoAddFixture.input(twoHighSkies(), album: SkyAutoAddFixture.present([2])),
+            expected: SkyFixture.photos(1 ... 2).reversed()
+        ),
+        // 設定の値がトグルを出さない形なら返さない（offersAutoAdd・タスク 18.3）。
+        // 高信頼度の線が無い（11.2）・追加のたびに OS の確認が出る、またはまだ分からない（11.11）
+        Row(
+            label: "高信頼度の線なし",
+            input: SkyAutoAddFixture.input(
+                twoHighSkies(), configuration: configuration { $0.classifier.thresholds.highConfidenceCoverage = nil }
+            ),
+            expected: []
+        ),
+        Row(
+            label: "確認の表示が出る",
+            input: SkyAutoAddFixture.input(
+                twoHighSkies(), configuration: configuration { $0.addShowsSystemConfirmation = true }
+            ),
+            expected: []
+        ),
+        Row(
+            label: "確認の表示がまだ分からない",
+            input: SkyAutoAddFixture.input(
+                twoHighSkies(), configuration: configuration { $0.addShowsSystemConfirmation = nil }
+            ),
+            expected: []
+        ),
+        // 屋内・書類のラベルが無く「空の面積」で組んだ端末では返さない（11.12）。
+        // 記録の版を組んだ版にそろえ、版の違いでなく、この条件だけで止まることを見る
+        Row(
+            label: "空の面積だけの端末",
+            input: SkyAutoAddFixture.input(
+                twoHighSkies(version: SkyAutoAddFixture.coverageVersion), builtVersion: SkyAutoAddFixture.coverageVersion
+            ),
+            expected: []
+        ),
+        // 判定を組めなかった端末では返さない
+        Row(label: "判定を組めなかった", input: SkyAutoAddFixture.input(twoHighSkies(), builtVersion: nil), expected: []),
+    ]
+}
+
 final class SkyAlbumRulesTests: XCTestCase {
     // MARK: - スキャンの対象（タスク 10.2・R5 の前半）
 
@@ -1380,5 +1641,19 @@ final class SkyAlbumRulesTests: XCTestCase {
     /// （除外・関係なし・ライブラリから消えた写真・記録の無い写真は書かない）
     func testAfterRecreateHolds() {
         SkyRuleTable.assertHolds(SkyAfterRecreateTable.rows, SkyAfterRecreateTable.rule)
+    }
+
+    // MARK: - 自動で加える写真（タスク 21.1・21.2・R9）
+
+    /// 関係なしで外していない、今の版で判定し直しの印の無い高信頼度の空だけが、渡された並びのまま重ならずに出る
+    /// （保留・高信頼度に届かない空・非該当・未処理・除外・追加済みは出ない）
+    func testAutoAddPlanPickHolds() {
+        SkyRuleTable.assertHolds(SkyAutoAddPickTable.rows, SkyAutoAddFixture.rule)
+    }
+
+    /// 差分スキャンでない・本機能か自動追加が OFF・設定がトグルを出さない形・アルバムを読めない／見つからないときは、
+    /// 何も出ない（アルバムの今の中身は見ない）
+    func testAutoAddPlanGateHolds() {
+        SkyRuleTable.assertHolds(SkyAutoAddGateTable.rows, SkyAutoAddFixture.rule)
     }
 }

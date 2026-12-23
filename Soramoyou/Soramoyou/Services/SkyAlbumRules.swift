@@ -10,8 +10,9 @@
 //  - 今あるのはスキャンの対象（タスク 10.2・R5 の前半）と、再スキャンの対象・判定の結果の合わせ方（タスク 10.3・R5 の後半・R6）と、
 //    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）と、追加する写真の決め方・追加の結果の写し方（タスク 10.5・10.6・R7）と、
 //    アルバムを読めないとき・見つからないときの照合（タスク 10.7・R2）と、アルバムを読めたときの比べ方（タスク 10.8・R3・R4）と、
-//    作り直した後に確認待ちへ戻す写真の決め方（タスク 10.9・R11）。差分で判定する写真の規則（タスク 19.2・R8）と、
-//    自動で加える写真の規則（タスク 21.1・21.2・R9）は、その段で足す
+//    作り直した後に確認待ちへ戻す写真の決め方（タスク 10.9・R11）と、自動で加える写真の規則（タスク 21.1・21.2・R9）。
+//    差分で判定する写真の規則（タスク 19.2・R8）は、その段で足す
+//  - 自動で加える写真の規則は、18 の門より先に書いた（2026-12-23 の利用者の決定。呼ぶ所はまだ無い＝タスク 21.3）
 //  - タスク15.5 で、ほかの版で判定した写真があるか（hasOtherVersion・10.7）を足し、確認待ちに戻すとき（R10・R11）に
 //    非該当を保留に書き換えるようにした（2026-12-08 の 15.5 の問2 で利用者が決めた）
 //
@@ -350,6 +351,69 @@ enum SkyAlbumRules {
             let vanished = notInAlbum.subtracting(existing)
             return SkyReconcileResult(newlyExcluded: newlyExcluded, vanished: vanished)
         }
+    }
+
+    /// 差分スキャンで判定した写真のうち、自動で専用アルバムに加える写真を決める（R9・タスク 21.1・21.2）
+    ///
+    /// - 何も返さない（21.2・R9 の後半）：差分スキャン（diff）でないとき（初回・新しい写真の判定・再スキャンの結果は、
+    ///   必ず利用者が確かめる・11.6）。本機能か自動追加のトグルが OFF のとき（3.6・11.10。本機能の OFF は R9 に無いが、
+    ///   安全側に倒した・2026-12-23 に Claude が決めた）。設定の値がトグルを出さない形のとき（offersAutoAdd・11.2・11.11・11.12）。
+    ///   アルバムを読めない・見つからないとき（自動追加のためにアルバムを作らない・11.7）
+    /// - 返す（21.1・R9 の前半）：アルバムと関係なし（除外・追加済みでない・9.8・11.5）で、判定が高信頼度の空（11.3。
+    ///   保留・高信頼度に届かない空・非該当・未処理は返さない・11.4）の写真だけ。さらに、次の 2 つは返さない
+    ///   （どちらも 2026-12-23 の利用者の決定）。確認の画面で外した（dropped）まま確定していない写真。
+    ///   今回の判定でない記録（判定し直しの印が残る・builtVersion と違う版で判定した）
+    /// - アルバムの今の中身（写真の一覧）は見ない。もう入っている写真は、加える所の規則（SkyAlbumWriteRules・8.23）が外す。
+    ///   中身が空のアルバムでも、読めたなら返す
+    /// - 並びは judged のまま。同じ写真が重なったら、最初の 1 つだけを残す
+    /// - 除外の写真がライブラリから消えて戻ったときに記録が残るか（D16）と、非表示にした写真の除外（未決事項の 22）は、
+    ///   どの記録を judged に渡すかで決まり（差分の規則・タスク 19・20）、この規則の中身は変わらない
+    /// - Parameters:
+    ///   - judged: 差分スキャンで判定した写真の記録（判定を記録に合わせた後のもの）
+    ///   - kind: スキャンの種類
+    ///   - settings: 本機能と自動追加の ON・OFF
+    ///   - configuration: 本機能の設定の値（高信頼度の線・追加のたびに OS の確認が出るか）
+    ///   - builtVersion: この端末で組んだ判定の版。組めなかったときは nil（2026-12-23 に利用者が足すと決めた引数）
+    ///   - album: 専用アルバムを読んだ様子
+    /// - Returns: 自動で加える写真（judged の並びのまま・重なりなし）
+    static func autoAddPlan(
+        _ judged: [SkyPhotoRecord],
+        kind: SkyScanKind,
+        settings: SkyAlbumSettings,
+        configuration: SkyAlbumConfiguration,
+        builtVersion: SkyClassifierVersion?,
+        album: SkyAlbumObservation
+    ) -> [SkyPhotoID] {
+        // 止める条件（21.2）。どれか 1 つでも当たれば、記録を 1 枚も見ずに空を返す
+        //   - 差分スキャンでない（初回・新しい写真の判定・再スキャンは、必ず利用者が確かめる・11.6）
+        //   - 本機能か自動追加のトグルが OFF（3.6・11.10）
+        //   - 設定の値がトグルを出さない形（線が無い・OS の確認が出るか分からない・空の面積の端末・組めなかった）
+        //   - アルバムを読めない・見つからない（自動追加のためにアルバムを作らない・11.7）
+        //   - 組んだ版が無い（offersAutoAdd でも止まるが、下で版を比べるために取り出す）
+        guard kind == .diff,
+              settings.isEnabled,
+              settings.isAutoAddEnabled,
+              configuration.offersAutoAdd(builtVersion: builtVersion),
+              case .present = album,
+              let builtVersion
+        else { return [] }
+
+        // 選ぶ（21.1）。渡された並びのまま、同じ写真は最初の 1 つだけを残す
+        var seen = Set<SkyPhotoID>()
+        return judged.filter { record in
+            // アルバムと関係なし（除外・追加済みでない）で、確認の画面で外したままでなく、判定し直しの印が無い
+            guard record.membership == .none,
+                  record.reviewChoice != .dropped,
+                  !record.needsRejudge,
+                  // 判定した記録だけ（未処理は返さない）。この端末で組んだ版と同じ版で判定した、高信頼度の空
+                  case let .judged(classification, version) = record.outcome,
+                  classification.verdict == .sky,
+                  classification.isHighConfidence,
+                  version == builtVersion
+            else { return false }
+            // insert は、初めて入れたときだけ inserted が真になる（2 回目からは外れる）
+            return seen.insert(record.id).inserted
+        }.map(\.id)
     }
 
     /// 除外を取り消し、その写真を確認待ちの候補に戻す（R10・9.12）

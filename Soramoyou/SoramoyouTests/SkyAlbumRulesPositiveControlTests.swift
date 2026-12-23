@@ -2327,4 +2327,325 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "書き込む記録を重ねて返す作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 自動で加える写真を選ぶ（タスク 21.1・R9 の前半）
+
+    /// 選ぶ表を、1 か所だけ壊した写しに流した破れ
+    private func autoAddPickProblems(_ change: (inout SkyAutoAddReplica) -> Void) -> [String] {
+        var replica = SkyAutoAddReplica()
+        change(&replica)
+        return SkyRuleTable.problems(SkyAutoAddPickTable.rows, replica.run)
+    }
+
+    /// 陽性対照（タスクの指定）：保留も返す作りでは赤になる
+    func testAutoAddPlanPositiveControlHoldReturnedFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.classificationAccepted = { ($0.verdict == .sky && $0.isHighConfidence) || $0.verdict == .hold }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("保留", "混ぜた並び"),
+            "保留も返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスクの指定）：除外も返す作りでは赤になる
+    func testAutoAddPlanPositiveControlExcludedReturnedFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.membershipAccepted = { $0 == .none || $0 == .excluded }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外", "混ぜた並び"),
+            "除外も返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：高信頼度を見ない（空なら返す）作りでは赤になる
+    func testAutoAddPlanPositiveControlHighConfidenceIgnoredFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.classificationAccepted = { $0.verdict == .sky }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("高信頼度でない空", "混ぜた並び"),
+            "高信頼度を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定の区分を見ない（高信頼度の印だけを見る）作りでは赤になる
+    func testAutoAddPlanPositiveControlVerdictIgnoredFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.classificationAccepted = { $0.isHighConfidence }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("保留", "非該当"),
+            "判定の区分を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：追加済み（手と自動）も返す作りでは赤になる
+    func testAutoAddPlanPositiveControlAddedReturnedFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.membershipAccepted = { $0 != .excluded }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("追加済み（手と自動）", "混ぜた並び"),
+            "追加済みも返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：確認の画面で外した選択を見ない作りでは赤になる（2026-12-23 の利用者の決定）
+    func testAutoAddPlanPositiveControlDroppedIgnoredFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.checksDropped = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("外した選択（未確定）", "混ぜた並び"),
+            "外した選択を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定し直しの印を見ない作りでは赤になる（2026-12-23 の利用者の決定）
+    func testAutoAddPlanPositiveControlRejudgeMarkIgnoredFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.checksRejudge = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("判定し直しの印", "混ぜた並び"),
+            "判定し直しの印を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定の版を見ない作りでは赤になる（2026-12-23 の利用者の決定）
+    func testAutoAddPlanPositiveControlVersionIgnoredFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.versionAccepted = { _, _ in true }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ほかの版", "混ぜた並び"),
+            "判定の版を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：版を規則の版だけで比べる作りでは赤になる（Vision の版だけ違う記録を返す）
+    func testAutoAddPlanPositiveControlRulesVersionOnlyComparedFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.versionAccepted = { version, built in version.rulesVersion == built?.rulesVersion }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ほかの版"),
+            "版を規則の版だけで比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：識別子の順に並べ替える作りでは赤になる
+    func testAutoAddPlanPositiveControlSortedFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.sortsByID = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("高信頼度の空", "重なり", "混ぜた並び"),
+            "識別子の順に並べ替える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：重なった写真をそのまま残す作りでは赤になる
+    func testAutoAddPlanPositiveControlDuplicatesKeptFails() {
+        let problems = autoAddPickProblems { replica in
+            replica.keepsDuplicates = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("重なり"),
+            "重なった写真を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 自動追加を止める条件（タスク 21.2・R9 の後半）
+
+    /// 止める条件の表を、1 か所だけ壊した写しに流した破れ
+    private func autoAddGateProblems(_ change: (inout SkyAutoAddReplica) -> Void) -> [String] {
+        var replica = SkyAutoAddReplica()
+        change(&replica)
+        return SkyRuleTable.problems(SkyAutoAddGateTable.rows, replica.run)
+    }
+
+    /// 陽性対照（タスクの指定）：初回スキャンの結果も返す作りでは赤になる
+    func testAutoAddPlanPositiveControlInitialScanReturnedFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.kinds = [.diff, .initial]
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("初回スキャン"),
+            "初回スキャンの結果も返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：スキャンの種類を見ない作りでは赤になる
+    func testAutoAddPlanPositiveControlKindIgnoredFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.kinds = Set(SkyScanKind.allCases)
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("初回スキャン", "新しい写真の判定", "再スキャン"),
+            "スキャンの種類を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスクの指定）：アルバムが消えても返す作りでは赤になる
+    func testAutoAddPlanPositiveControlMissingAlbumReturnedFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.albumAccepted = { album in
+                if case .unreadable = album { return false }
+                return true
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("アルバムが見つからない"),
+            "アルバムが消えても返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：アルバムを読めなくても返す作りでは赤になる
+    func testAutoAddPlanPositiveControlUnreadableAlbumReturnedFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.albumAccepted = { album in
+                if case .missing = album { return false }
+                return true
+            }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("アルバムが読めない"),
+            "アルバムを読めなくても返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：自動追加のトグルを見ない作りでは赤になる
+    func testAutoAddPlanPositiveControlAutoAddToggleIgnoredFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.checksAutoAddToggle = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("自動追加の OFF"),
+            "自動追加のトグルを見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：本機能の ON・OFF を見ない作りでは赤になる（2026-12-23 に Claude が決めた条件）
+    func testAutoAddPlanPositiveControlEnabledIgnoredFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.checksEnabled = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("本機能の OFF"),
+            "本機能の ON・OFF を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：設定の値（トグルを出すか・offersAutoAdd）を見ない作りでは赤になる。
+    /// 判定を組めなかった行は、記録の版が組んだ版（nil）と違うので、この作りでも止まる
+    func testAutoAddPlanPositiveControlOfferIgnoredFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.checksOffer = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("高信頼度の線なし", "確認の表示が出る", "確認の表示がまだ分からない", "空の面積だけの端末"),
+            "設定の値を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：アルバムにもう入っている写真を外す作りでは赤になる（中身は見ない・2026-12-23 に Claude が決めた）
+    func testAutoAddPlanPositiveControlAlbumMembersDroppedFails() {
+        let problems = autoAddGateProblems { replica in
+            replica.dropsAlbumMembers = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("アルバムにもう入っている写真"),
+            "アルバムにもう入っている写真を外す作りでは確かめが失敗するはず"
+        )
+    }
+}
+
+// MARK: - 自動で加える写真の、壊せる写し（タスク 21.1・21.2）
+
+/// autoAddPlan と同じ決め方を、1 か所ずつ差し替えられる形で組んだ写し（何も変えなければ本物と同じ決め方）
+///
+/// - 写しが本物と同じかは、本物を同じ表に流す testAutoAddPlanPickHolds・testAutoAddPlanGateHolds と、
+///   陽性対照の「壊した所の行だけが赤」で見る（写しが本物とずれていれば、壊していない行も赤になる）
+private struct SkyAutoAddReplica {
+    /// 返してよいスキャンの種類
+    var kinds: Set<SkyScanKind> = [.diff]
+    /// 本機能の ON・OFF を見るか
+    var checksEnabled = true
+    /// 自動追加のトグルを見るか
+    var checksAutoAddToggle = true
+    /// 設定の値（offersAutoAdd）を見るか
+    var checksOffer = true
+    /// 返してよいアルバムの様子
+    var albumAccepted: (SkyAlbumObservation) -> Bool = { album in
+        if case .present = album { return true }
+        return false
+    }
+
+    /// 返してよい判定
+    var classificationAccepted: (SkyClassification) -> Bool = { $0.verdict == .sky && $0.isHighConfidence }
+    /// 返してよいアルバムとの関係
+    var membershipAccepted: (SkyAlbumMembership) -> Bool = { $0 == .none }
+    /// 外した選択を見るか
+    var checksDropped = true
+    /// 判定し直しの印を見るか
+    var checksRejudge = true
+    /// 返してよい版（記録の版・組んだ版）
+    var versionAccepted: (SkyClassifierVersion, SkyClassifierVersion?) -> Bool = { $0 == $1 }
+    /// 識別子の順に並べ替えるか
+    var sortsByID = false
+    /// 重なった写真を残すか
+    var keepsDuplicates = false
+    /// アルバムにもう入っている写真を外すか
+    var dropsAlbumMembers = false
+
+    /// 写しの決め方で、自動で加える写真を返す
+    func run(_ input: SkyAutoAddInput) -> [SkyPhotoID] {
+        guard kinds.contains(input.kind) else { return [] }
+        if checksEnabled, !input.settings.isEnabled { return [] }
+        if checksAutoAddToggle, !input.settings.isAutoAddEnabled { return [] }
+        if checksOffer, !input.configuration.offersAutoAdd(builtVersion: input.builtVersion) { return [] }
+        guard albumAccepted(input.album) else { return [] }
+        var members: Set<SkyPhotoID> = []
+        if dropsAlbumMembers, case let .present(snapshot) = input.album {
+            members = snapshot.memberIDs
+        }
+        var seen: Set<SkyPhotoID> = []
+        var picked: [SkyPhotoID] = []
+        for record in input.judged {
+            guard case let .judged(classification, version) = record.outcome,
+                  classificationAccepted(classification),
+                  membershipAccepted(record.membership),
+                  !(checksDropped && record.reviewChoice == .dropped),
+                  !(checksRejudge && record.needsRejudge),
+                  versionAccepted(version, input.builtVersion),
+                  !members.contains(record.id)
+            else { continue }
+            if keepsDuplicates || seen.insert(record.id).inserted {
+                picked.append(record.id)
+            }
+        }
+        return sortsByID ? picked.sorted { $0.rawValue < $1.rawValue } : picked
+    }
 }
