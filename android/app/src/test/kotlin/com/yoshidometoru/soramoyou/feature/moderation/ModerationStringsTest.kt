@@ -13,8 +13,8 @@ import kotlin.test.assertTrue
  * 通報理由の選択肢は、iOS が `reason.displayName` をそのまま出していることを確かめる（Android も :contract の
  * ReportReason.displayName を出す。表示名どうしの一致は UiStringsTest が iOS の ReportReason.swift と突き合わせる）。
  *
- * ブロックの確認文だけは、iOS の文の画面の並び（ホーム・ギャラリー・そらとも）を、Android にある画面（ホーム）にした文を使う
- * （2026-11-06 の利用者の決定）。Android でブロックした人の投稿を除くのはフィード（ホーム）だけで、ギャラリーとそらともの画面が無い。
+ * ブロックの確認文だけは、iOS の文の画面の並び（ホーム・ギャラリー・そらとも）を、Android でブロックした人の投稿を除く画面
+ * （ホーム・ギャラリー・検索）にした文を使う（2026-12-24 の利用者の決定）。そらともの画面は Android に無い。
  * 後ろの 2 文（お互いのフォローが外れる・相手に知らされない）は iOS と同じ。両方向のフォローを消すのはサーバーの
  * onUserBlockListChanged（functions/followBlock.js。users/{uid}.blockedUserIds の変化で動き、Android のブロックも同じ所を書く）。
  * 違いが画面の並びだけであることは、Android の文の並びを iOS の並びに替えた文が、iOS の 2 つの画面にそのまま現れることで確かめる。
@@ -60,10 +60,10 @@ class ModerationStringsTest {
     }
 
     private companion object {
-        /** Android のブロックの確認文の画面の並び。ブロックした人の投稿を除くのはフィード（ホーム）だけ（FeedViewModel）。 */
-        const val ANDROID_SCREENS = "、ホームに"
+        /** Android のブロックの確認文の画面の並び。ブロックした人の投稿を除く画面（FeedViewModel・GalleryViewModel・SearchViewModel）。 */
+        const val ANDROID_SCREENS = "、ホーム・ギャラリー・検索に"
 
-        /** iOS のブロックの確認文の画面の並び（HomeView.swift:1204・GalleryDetailView.swift:286）。ギャラリーとそらともは Android に無い画面。 */
+        /** iOS のブロックの確認文の画面の並び（HomeView.swift:1204・GalleryDetailView.swift:286）。そらともは Android に無い画面。 */
         const val IOS_SCREENS = "、ホーム・ギャラリー・そらともに"
     }
 }

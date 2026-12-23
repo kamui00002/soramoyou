@@ -6,15 +6,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,6 +31,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -82,6 +84,7 @@ import java.time.ZoneId
  * @param moderationHandlers 通報・ブロックの操作の入口。
  * @param music 投稿に付いた曲のボタンの状態（曲 PR 8）。[MusicUiState.None] ならボタンを出さない。
  * @param onToggleMusic 曲のボタンを押した（止まっていれば鳴らし、鳴っていれば止める）。
+ * @param onOpenTag ハッシュタグのタグ詳細を開く（`#` を含まないタグを渡す）。ハッシュタグの 1 つずつが押せる（iOS: HashtagChipRow.swift）。
  */
 @Composable
 fun PostDetailScreen(
@@ -104,6 +107,7 @@ fun PostDetailScreen(
     moderationActions: Set<ModerationAction>,
     moderationHandlers: ModerationHandlers,
     modifier: Modifier = Modifier,
+    onOpenTag: (String) -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -159,6 +163,7 @@ fun PostDetailScreen(
                 onToggleLike = onToggleLike,
                 onToggleMusic = onToggleMusic,
                 onOpenAuthor = { onOpenAuthor(state.post.userId) },
+                onOpenTag = onOpenTag,
             )
         }
     }
@@ -222,7 +227,7 @@ private fun DeleteDialogs(state: PostDeleteUiState, onConfirm: () -> Unit, onCan
  * - 余白：カードの外は md（16dp）、カードの内側は cardPadding（16dp）、中の要素の間は md（16dp。作業の前は 12dp）
  * - ガラスの面は修飾子だけで描くので、意味の節が増えず、押せる塊（投稿者の行）と読み上げの順は今のまま（要件 6.3）
  * - 写真はカードの中身として、ガラスの面より手前に描かれる。半透明の面を写真に重ねない（要件 8.4）。
- *   写真の切り抜き・縦横の比・角丸 12dp は今のまま（要件 8.3。角丸 12dp はトークンに無い外した値として設計書の表にある）
+ *   写真は横にめくる並び（PostPhotoPager）に変えた。背景と角丸 12dp は今のまま（要件 8.3。角丸 12dp はトークンに無い外した値として設計書の表にある）
  */
 @Composable
 private fun PostDetail(
@@ -233,6 +238,7 @@ private fun PostDetail(
     onToggleLike: () -> Unit,
     onToggleMusic: () -> Unit,
     onOpenAuthor: () -> Unit,
+    onOpenTag: (String) -> Unit,
 ) {
     val zone = ZoneId.systemDefault()
     // 縦に送る面は画面いっぱい。カードはその中で、外の余白の内側に置く（カードの高さは中身の量で決まる）
@@ -267,22 +273,16 @@ private fun PostDetail(
                 )
                 Text(text = author?.name.orEmpty(), style = MaterialTheme.typography.titleMedium)
             }
-            // 全ての画像を表示順に（images は order の昇順に並んでいる）。一覧と違い、サムネイルでなく本体を読む
-            post.images.forEach { image ->
-                AsyncImage(
-                    model = image.url,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                )
-            }
+            // 全ての画像を表示順に（images は order の昇順に並んでいる）、横にめくって見る。1 回押すと全画面で開く。
+            // 一覧と違い、サムネイルでなく本体を読む。縦に送るこの画面の中でも、縦の送りと横のめくりは両立する
+            PostPhotoPager(images = post.images)
             post.caption?.let { Text(text = it, style = MaterialTheme.typography.bodyLarge) }
             // ハッシュタグは # を外して保存されている（設計書：ハッシュタグ）ので、表示で付ける
+            // 1 つずつ押せる（押すとそのタグの詳細へ。空のタグは行き先の側が開かない）。折り返して全部出す（文字を大きくしても切れない）
             post.hashtags?.takeIf { it.isNotEmpty() }?.let { tags ->
-                Text(text = tags.joinToString(" ") { "#$it" }, color = MaterialTheme.colorScheme.primary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.sm)) {
+                    tags.forEach { tag -> HashtagChip(tag = tag, onClick = { onOpenTag(tag) }) }
+                }
             }
             // 空の種類・時間帯は iOS と同じ表示名（:contract の displayName。UiStringsTest が iOS と一致を確かめている）
             post.skyType?.let { Text(text = it.displayName, style = MaterialTheme.typography.bodyMedium) }
@@ -302,6 +302,22 @@ private fun PostDetail(
                 onClick = onToggleLike,
             )
         }
+    }
+}
+
+/**
+ * ハッシュタグ 1 つ（`#` を付けて出す。保存されたままの文字で、変えない）。押すとそのタグの詳細を開く。
+ * 押せる範囲は縦横とも 48dp 以上。長いタグは折り返す。TalkBack は「#タグ、ボタン」と読む。
+ */
+@Composable
+private fun HashtagChip(tag: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(text = "#$tag", color = MaterialTheme.colorScheme.primary)
     }
 }
 

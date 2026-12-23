@@ -15,6 +15,15 @@ enum class PostDecodeSource(val raw: String) {
 
     /** 他人のプロフィールの公開投稿。 */
     PUBLIC_POSTS("public_posts"),
+
+    /** ギャラリー（iOS: FirestoreService.swift:355）。 */
+    GALLERY("gallery"),
+
+    /** 色の検索（iOS: FirestoreService.swift:894）。 */
+    SEARCH_COLOR("search_color"),
+
+    /** 条件の検索（iOS: FirestoreService.swift:962）。 */
+    SEARCH_POSTS("search_posts"),
 }
 
 /**

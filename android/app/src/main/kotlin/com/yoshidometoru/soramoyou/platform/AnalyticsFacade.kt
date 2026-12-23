@@ -38,14 +38,55 @@ value class EventName private constructor(val value: String) {
          */
         val MUSIC_PLAY_FAILED = EventName("music_play_failed")
 
+        /** ギャラリーで絞り込みを選んだとき（iOS: GalleryViewModel.swift:273, 284）。 */
+        val GALLERY_FILTER_SELECTED = EventName("gallery_filter_selected")
+
+        /** ギャラリーの並べ替えを変えたとき（iOS: GalleryViewModel.swift:298）。 */
+        val GALLERY_SORT_CHANGED = EventName("gallery_sort_changed")
+
+        /** ギャラリーを色で絞ったとき（iOS: GalleryViewModel.swift:313）。 */
+        val GALLERY_COLOR_SEARCHED = EventName("gallery_color_searched")
+
+        /** ギャラリーのシャッフルを切り替えたとき（iOS: GalleryViewModel.swift:325）。 */
+        val GALLERY_SHUFFLE_TOGGLED = EventName("gallery_shuffle_toggled")
+
+        /** ギャラリーの並べ方を切り替えたとき（iOS: GalleryViewModel.swift:341）。 */
+        val GALLERY_LAYOUT_TOGGLED = EventName("gallery_layout_toggled")
+
+        /** 期間のランキングを読み終えたとき（iOS: GalleryViewModel.swift:428）。 */
+        val RANKING_LOADED = EventName("ranking_loaded")
+
+        /** タグ詳細を開いたとき（iOS: TagDetailView.swift:119）。 */
+        val TAG_DETAIL_OPENED = EventName("tag_detail_opened")
+
+        /** 今日のおすすめのカードを出したとき（同じ日の鍵で 1 回）（iOS: DailyPickViewModel.swift:86）。 */
+        val DAILY_PICK_SHOWN = EventName("daily_pick_shown")
+
+        /** 今日のおすすめのカードを押したとき（iOS: DailyPickViewModel.swift:88）。 */
+        val DAILY_PICK_TAPPED = EventName("daily_pick_tapped")
+
+        /** 今日のおすすめを出せなかったとき（同じ日の鍵で 1 回）（iOS: DailyPickViewModel.swift:90）。 */
+        val DAILY_PICK_UNAVAILABLE = EventName("daily_pick_unavailable")
+
+        /** 自分の空カレンダーを開いたとき（iOS: SkyCalendarDiaryView.swift:111）。 */
+        val SKY_CALENDAR_VIEWED = EventName("sky_calendar_viewed")
+
+        /** ホームの連続日数を押したとき（iOS: HomeView.swift:440）。 */
+        val STREAK_CHIP_TAPPED = EventName("streak_chip_tapped")
+
         /** 送ってよいイベント名の全て。 */
         val entries: List<EventName> =
-            listOf(POST_COMPLETED, ERROR_OCCURRED, RETRY_OPERATION, POST_DECODE_FAILED, MUSIC_PLAYED, MUSIC_PLAY_FAILED)
+            listOf(
+                POST_COMPLETED, ERROR_OCCURRED, RETRY_OPERATION, POST_DECODE_FAILED, MUSIC_PLAYED, MUSIC_PLAY_FAILED,
+                GALLERY_FILTER_SELECTED, GALLERY_SORT_CHANGED, GALLERY_COLOR_SEARCHED, GALLERY_SHUFFLE_TOGGLED, GALLERY_LAYOUT_TOGGLED,
+                RANKING_LOADED, TAG_DETAIL_OPENED, DAILY_PICK_SHOWN, DAILY_PICK_TAPPED, DAILY_PICK_UNAVAILABLE,
+                SKY_CALENDAR_VIEWED, STREAK_CHIP_TAPPED,
+            )
     }
 }
 
 /**
- * PostHog に送る画面名。iOS 版が計測している 4 つの画面だけ（設計書「画面名」・Q10）。
+ * PostHog に送る画面名。iOS 版が計測している画面のうちの 8 つだけ（設計書「画面名」・Q10）。
  * [EventName] と同じく、コンストラクタを private にして集合を閉じている。
  */
 @JvmInline
@@ -63,8 +104,20 @@ value class ScreenName private constructor(val value: String) {
         /** 自分のプロフィール（iOS: MainTabView.swift:33 の Tab.profile.title）。 */
         val PROFILE = ScreenName("プロフィール")
 
+        /** ギャラリー（iOS: MainTabView.swift:58 の Tab.gallery.title）。 */
+        val GALLERY = ScreenName("ギャラリー")
+
+        /** 検索（iOS: MainTabView.swift:59 の Tab.search.title）。 */
+        val SEARCH = ScreenName("検索")
+
+        /** タグ詳細（iOS: TagDetailView.swift:118）。 */
+        val TAG_DETAIL = ScreenName("タグ詳細")
+
+        /** 自分の空カレンダー（iOS: SkyCalendarDiaryView.swift:112）。 */
+        val SKY_CALENDAR = ScreenName("空カレンダー")
+
         /** 送ってよい画面名の全て。 */
-        val entries: List<ScreenName> = listOf(HOME, POST, EDIT, PROFILE)
+        val entries: List<ScreenName> = listOf(HOME, POST, EDIT, PROFILE, GALLERY, SEARCH, TAG_DETAIL, SKY_CALENDAR)
     }
 }
 

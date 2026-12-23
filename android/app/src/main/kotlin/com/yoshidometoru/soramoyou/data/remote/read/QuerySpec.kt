@@ -2,7 +2,10 @@
 package com.yoshidometoru.soramoyou.data.remote.read
 
 import com.yoshidometoru.soramoyou.contract.Uid
+import com.yoshidometoru.soramoyou.contract.model.SkyType
+import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
+import java.time.Instant
 
 /**
  * 読み取り口（[FirestoreReader.query]）が受け付けるクエリの形（設計書の QuerySpec。:681）。
@@ -11,6 +14,8 @@ import com.yoshidometoru.soramoyou.data.remote.RawDocument
  *
  * M1 では公開投稿のフィード（設計書のクエリ×インデックス表の 1）を、M2 で自分の投稿と他人の公開投稿（表の 2・3。タスク 15.1）を置いた。
  * M5 で、退会の取得（表の 6〜9。タスク 31.1）として [DrainByField]・[AllOwned] を足した。
+ * 組1 で、ギャラリー・検索・カレンダーの形（[GalleryPosts] から [OwnPostsForCalendar] まで）を足した。どれも firestore.indexes.json に今ある
+ * インデックスにそのまま当たる（QuerySpecIndexTest が確かめる。エミュレータはインデックスの不足を教えてくれない）。
  *
  * 続きの起点（`after`）は、同じ形のクエリのページから得たものだけを渡す。
  */
@@ -97,6 +102,107 @@ sealed interface QuerySpec {
      * @property uid 退会するユーザーの uid（ログイン中の本人）。
      */
     data class AllOwned(val collection: OwnedCollection, val uid: Uid) : QuerySpec
+
+    /**
+     * ギャラリーの新着：公開の投稿を、時間帯・空の種類（どちらも null なら絞らない）で絞り、`createdAt` の新しい順に [PAGE_SIZE] 件。
+     * iOS の同じ形は PostQueryBuilder.swift:102-131（buildGalleryQuery）で、件数は GalleryViewModel.swift:100（30 件）。
+     * インデックスは絞り方で変わる：`visibility+createdAt`・`visibility+timeOfDay+createdAt`・`visibility+skyType+createdAt`・
+     * `visibility+timeOfDay+skyType+createdAt`（4 つともある）。
+     *
+     * @property after 続きの起点。null なら先頭から。
+     */
+    data class GalleryPosts(val timeOfDay: TimeOfDay?, val skyType: SkyType?, val after: RawCursor?) : QuerySpec {
+        companion object {
+            /** 1 ページの件数（iOS の GalleryViewModel の pageSize と同じ 30 件）。 */
+            const val PAGE_SIZE: Int = 30
+        }
+    }
+
+    /**
+     * ギャラリーの人気：公開の投稿を `likesCount` の多い順に [GalleryPosts.PAGE_SIZE] 件。インデックスは複合 `visibility+likesCount`。
+     * 絞り込みは受け取らない。iOS も絞り込み中は新着に固定する（インデックスを増やさないため：GalleryViewModel.swift:180-185）。
+     */
+    data class GalleryPopular(val after: RawCursor?) : QuerySpec
+
+    /**
+     * ギャラリーの「色で探す」：公開の投稿のうち `skyColors` に [color] を含むものを、`createdAt` の新しい順に全部。
+     * iOS の同じ形は FirestoreService.swift:885-893（searchByColor）で、**件数の上限が無い**（続きも読まない）。
+     * インデックスは複合 `visibility+skyColors+createdAt`。
+     *
+     * @property color `#0000FF` の形の文字（SkyColorPreset の hex）。完全一致で探す。
+     */
+    data class GalleryColor(val color: String) : QuerySpec
+
+    /**
+     * ランキングの元になる、[from] から [to] までに押されたいいねを、新しい順に最大 [LIMIT] 件。
+     * iOS の同じ形は FirestoreService.swift:1365-1372（fetchLikes(from:to:limit:)）で、件数は RankingService.swift:59。
+     * 範囲も並びも `createdAt` だけなので、単一フィールドの自動のインデックスで足りる。ここに等値の条件を足さないこと。
+     */
+    data class LikesInPeriod(val from: Instant, val to: Instant) : QuerySpec {
+        companion object {
+            /** 読む件数の上限（iOS の likeReadLimit と同じ 3000 件。達したら期間の古い側を数え漏らしている）。 */
+            const val LIMIT: Int = 3000
+        }
+    }
+
+    /**
+     * 検索：公開の投稿を [condition] で絞り、`createdAt` の新しい順に [LIMIT] 件（続きは読まない）。
+     * iOS の同じ形は PostQueryBuilder.swift:42-86（buildSearchQuery）で、件数は SearchViewModel.swift:68。
+     *
+     * ⚠️ iOS は「ハッシュタグ＋時間帯」「ハッシュタグ＋空の種類」も 1 つの問い合わせにするが、その組み合わせのインデックスは
+     * firestore.indexes.json に無いので、形を作っていない。タグで読んで端末側で絞る（searchPlanOf。利用者の決定 2026-12-23）。
+     */
+    data class SearchPosts(val condition: SearchCondition) : QuerySpec {
+        companion object {
+            /** 読む件数の上限（iOS と同じ 50 件）。 */
+            const val LIMIT: Int = 50
+        }
+    }
+
+    /**
+     * タグ詳細：公開の投稿のうち `hashtags` に [tag] を含むものを、`createdAt` の新しい順に [PAGE_SIZE] 件。
+     * iOS の同じ形は TagFeedService.swift の fetchPostsByHashtag で、件数は TagDetailViewModel.swift の pageSize。
+     * インデックスは複合 `visibility+hashtags+createdAt`。
+     *
+     * @property tag `#` を含まない、投稿に保存されたままの文字（完全一致なので、小文字にするなどの変更をしない）。
+     * @property after 続きの起点。null なら先頭から。
+     */
+    data class TagPosts(val tag: String, val after: RawCursor?) : QuerySpec {
+        companion object {
+            /** 1 ページの件数（iOS と同じ 20 件）。 */
+            const val PAGE_SIZE: Int = 20
+        }
+    }
+
+    /**
+     * 空カレンダー・連続日数・過去の今日の元になる、自分の投稿：公開範囲で絞らずに `createdAt` の新しい順に最大 [LIMIT] 件（続きは読まない）。
+     * iOS も同じ 1 回の取得から出す（CalendarDiaryViewModel.swift・OnThisDayViewModel.swift の fetchLimit。形は FirestoreService.swift:469-474）。
+     * [OwnPosts] と同じく、rules が通るのは [uid] がログイン中の本人のときだけ。インデックスは複合 `userId+createdAt`。
+     */
+    data class OwnPostsForCalendar(val uid: Uid) : QuerySpec {
+        companion object {
+            /** 読む件数の上限（iOS と同じ 1000 件。達したら古い投稿が欠ける）。 */
+            const val LIMIT: Int = 1000
+        }
+    }
+}
+
+/**
+ * [QuerySpec.SearchPosts] の絞り方。インデックスのある、条件 1 つの形だけを置く。
+ * iOS でハッシュタグと色の両方を選んだときは、[Hashtag] で読んでから端末の側で色を絞る（PostQueryBuilder.swift:53-56・:149-155）。
+ */
+sealed interface SearchCondition {
+    /** `hashtags` に [tag] を含む（`#` を含まない文字。完全一致）。インデックスは複合 `visibility+hashtags+createdAt`。 */
+    data class Hashtag(val tag: String) : SearchCondition
+
+    /** `skyColors` に [color] を含む（`#0000FF` の形。完全一致）。インデックスは複合 `visibility+skyColors+createdAt`。 */
+    data class Color(val color: String) : SearchCondition
+
+    /** 時間帯。インデックスは複合 `visibility+timeOfDay+createdAt`。 */
+    data class ByTimeOfDay(val timeOfDay: TimeOfDay) : SearchCondition
+
+    /** 空の種類。インデックスは複合 `visibility+skyType+createdAt`。 */
+    data class BySkyType(val skyType: SkyType) : SearchCondition
 }
 
 /**

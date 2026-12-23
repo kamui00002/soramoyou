@@ -12,6 +12,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.data.model.MusicTrackView
 import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
+import com.yoshidometoru.soramoyou.data.repository.DeletedPosts
 import com.yoshidometoru.soramoyou.data.repository.MUSIC_AUDIO_SIZE_MISMATCH
 import com.yoshidometoru.soramoyou.data.repository.MusicTrackRepository
 import com.yoshidometoru.soramoyou.data.repository.PostDeleter
@@ -124,6 +125,7 @@ class PostDetailViewModelTest {
     private var signedIn: Uid? = Uid("me")
     private val moderationRepository = FakeModerationRepository()
     private val blockedUsers = BlockedUsers()
+    private val deletedPosts = DeletedPosts()
     private val music = FakeMusicTrackRepository()
     private val player = FakeMusicPlayer()
 
@@ -143,6 +145,7 @@ class PostDetailViewModelTest {
             blockedUsers,
             music,
             musicPlayer,
+            deletedPosts.events,
         )
 
     /** 公開中の曲（曲 PR 8）。 */
@@ -403,6 +406,179 @@ class PostDetailViewModelTest {
         assertEquals(Uid("alice"), vm.moderation.state.value.blockedAuthor)
         assertEquals(listOf(Uid("alice")), notified)
         assertEquals(emptyList(), analytics.errors)
+    }
+
+    // ── ほかの画面での削除・ブロックの知らせ（詳細は下のタブを切り替えても残るので、開いたまま知らせが来る）──
+
+    @Test
+    fun `ほかの画面で投稿者をブロックしたら表示できない旨に替え、曲を止めて、通報とブロックの操作と確認を下げる`() {
+        gate = FakeWriteGate(setOf(WriteCapability.REPORT, WriteCapability.BLOCK))
+        val vm = loadedWithMusic(author = "alice")
+        vm.onToggleMusic()
+        music.audioPending.last().complete(AppResult.Ok(audio))
+        assertTrue(player.isPlaying, "前提: 曲が鳴っている")
+        vm.moderation.requestReport(post("P1", "alice"))
+        assertTrue(vm.moderation.state.value.reportTarget != null, "前提: 通報の理由を選ばせている")
+
+        blockedUsers.notify(Uid("alice"))
+
+        assertEquals(PostDetailUiState.Unavailable, vm.state.value)
+        assertFalse(player.isPlaying)
+        assertEquals(MusicUiState.None, vm.music.value)
+        assertEquals(emptySet(), vm.moderationActions.value)
+        assertEquals(null, vm.moderation.state.value.reportTarget)
+        assertEquals(null, vm.moderation.state.value.blockedAuthor, "この画面のブロックではないので、詳細を閉じる合図は出さない")
+    }
+
+    @Test
+    fun `ほかの画面でこの投稿を消したら表示できない旨に替え、削除の操作と確認を下げる`() {
+        val vm = loadedOwnPost()
+        vm.requestDelete()
+        assertTrue(vm.deleteState.value.confirming, "前提: 削除の確認を出している")
+
+        deletedPosts.notify(PostId("P1"))
+
+        assertEquals(PostDetailUiState.Unavailable, vm.state.value)
+        assertEquals(PostDeleteUiState(), vm.deleteState.value)
+        vm.confirmDelete()
+        assertEquals(emptyList(), deleter.calls)
+    }
+
+    @Test
+    fun `別の投稿の削除・別の人のブロックの知らせでは、表示を替えない`() {
+        val vm = loadedWithMusic(author = "alice")
+
+        deletedPosts.notify(PostId("P2"))
+        blockedUsers.notify(Uid("bob"))
+
+        assertTrue(vm.state.value is PostDetailUiState.Loaded)
+        assertEquals(MusicUiState.Ready("あさやけ"), vm.music.value)
+    }
+
+    @Test
+    fun `読み込み中に投稿者のブロックの知らせが来たら、後から投稿が読めても出さず、名前・いいね・曲を取りに行かない`() {
+        val vm = viewModel()
+
+        blockedUsers.notify(Uid("alice"))
+        assertEquals(PostDetailUiState.Loading, vm.state.value, "読めるまでは投稿者が分からない")
+        repository.pending.last().complete(AppResult.Ok(PostLookup.Found(post("P1", "alice").copy(musicTrackId = "sora-001"))))
+
+        assertEquals(PostDetailUiState.Unavailable, vm.state.value)
+        assertEquals(emptySet(), vm.moderationActions.value)
+        assertEquals(emptyList(), authors.ensureCalls)
+        assertTrue(likes.refreshCalls.isEmpty())
+        assertEquals(emptyList(), music.trackCalls)
+    }
+
+    @Test
+    fun `読み込み中にこの投稿の削除の知らせが来たら、後から読めても・失敗しても、表示できない旨のまま`() {
+        listOf<AppResult<PostLookup>>(AppResult.Ok(PostLookup.Found(post("P1", "me"))), AppResult.Err(AppError.Network)).forEach { result ->
+            val vm = viewModel()
+            deletedPosts.notify(PostId("P1"))
+            assertEquals(PostDetailUiState.Unavailable, vm.state.value, "結果を待たずに替える")
+            repository.pending.last().complete(result)
+
+            assertEquals(PostDetailUiState.Unavailable, vm.state.value, result.toString())
+            assertFalse(vm.deleteState.value.available, result.toString())
+        }
+    }
+
+    @Test
+    fun `取得の失敗を出している間にこの投稿の削除の知らせが来たら、再試行を出さず表示できない旨に替える`() {
+        val vm = viewModel()
+        repository.pending.last().complete(AppResult.Err(AppError.Network))
+        assertTrue(vm.state.value is PostDetailUiState.Failed, "前提: 失敗を出している")
+
+        deletedPosts.notify(PostId("P1"))
+
+        assertEquals(PostDetailUiState.Unavailable, vm.state.value)
+    }
+
+    @Test
+    fun `ブロックの確認を出している間に、ほかの画面で同じ投稿者をブロックしたら、確認を下げる`() {
+        gate = FakeWriteGate(setOf(WriteCapability.REPORT, WriteCapability.BLOCK))
+        val vm = viewModel()
+        val alice = post("P1", "alice")
+        repository.pending.last().complete(AppResult.Ok(PostLookup.Found(alice)))
+        vm.moderation.requestBlock(alice)
+        assertTrue(vm.moderation.state.value.blockTarget != null, "前提: ブロックの確認を出している")
+
+        blockedUsers.notify(Uid("alice"))
+
+        assertEquals(PostDetailUiState.Unavailable, vm.state.value)
+        assertEquals(null, vm.moderation.state.value.blockTarget)
+    }
+
+    @Test
+    fun `曲を引いている間・用意している間に知らせが来たら、後から届いてもボタンを出さず鳴らさない`() {
+        val finding = viewModel()
+        repository.pending.last().complete(AppResult.Ok(PostLookup.Found(post("P1", "alice").copy(musicTrackId = "sora-001"))))
+        blockedUsers.notify(Uid("alice"))
+        music.trackPending.last().complete(AppResult.Ok(track))
+        assertEquals(MusicUiState.None, finding.music.value)
+
+        val preparing = loadedWithMusic(author = "bob")
+        preparing.onToggleMusic()
+        blockedUsers.notify(Uid("bob"))
+        music.audioPending.last().complete(AppResult.Ok(audio))
+        assertEquals(MusicUiState.None, preparing.music.value)
+        assertEquals(emptyList(), player.played)
+    }
+
+    @Test
+    fun `この画面で消したときは、知らせが先に来ても後に来ても表示を替えず、今までどおり閉じる合図だけを出す`() {
+        val vm = loadedOwnPost()
+        vm.requestDelete()
+        vm.confirmDelete()
+
+        deletedPosts.notify(PostId("P1")) // 本物の削除は、結果を返す前に知らせる
+        assertTrue(vm.state.value is PostDetailUiState.Loaded, "削除中")
+        deleter.pending.single().complete(AppResult.Ok(Unit))
+        assertTrue(vm.deleteState.value.deleted)
+        deletedPosts.notify(PostId("P1"))
+
+        assertTrue(vm.state.value is PostDetailUiState.Loaded, "削除の後")
+        assertEquals(PostDeleteUiState(available = true, deleted = true), vm.deleteState.value)
+    }
+
+    @Test
+    fun `この画面でブロックしたときは、知らせが先に来ても後に来ても表示を替えず、今までどおり閉じる合図だけを出す`() {
+        gate = FakeWriteGate(setOf(WriteCapability.REPORT, WriteCapability.BLOCK))
+        val vm = viewModel()
+        val alice = post("P1", "alice")
+        repository.pending.last().complete(AppResult.Ok(PostLookup.Found(alice)))
+        vm.moderation.requestBlock(alice)
+        vm.moderation.confirmBlock()
+
+        blockedUsers.notify(Uid("alice"))
+        assertTrue(vm.state.value is PostDetailUiState.Loaded, "ブロックを送っている間")
+        moderationRepository.completeLast(AppResult.Ok(Unit))
+        blockedUsers.notify(Uid("alice"))
+
+        assertTrue(vm.state.value is PostDetailUiState.Loaded, "ブロックの後")
+        assertEquals(Uid("alice"), vm.moderation.state.value.blockedAuthor)
+    }
+
+    @Test
+    fun `この画面の削除・ブロックが失敗したら、その間に見送った知らせで表示できない旨に替える`() {
+        val deleting = loadedOwnPost()
+        deleting.requestDelete()
+        deleting.confirmDelete()
+        deletedPosts.notify(PostId("P1"))
+        deleter.pending.single().complete(AppResult.Err(AppError.NotFound))
+        assertEquals(PostDetailUiState.Unavailable, deleting.state.value)
+        assertEquals(PostDeleteUiState(), deleting.deleteState.value)
+
+        gate = FakeWriteGate(setOf(WriteCapability.REPORT, WriteCapability.BLOCK))
+        val blocking = viewModel()
+        val alice = post("P1", "alice")
+        repository.pending.last().complete(AppResult.Ok(PostLookup.Found(alice)))
+        blocking.moderation.requestBlock(alice)
+        blocking.moderation.confirmBlock()
+        blockedUsers.notify(Uid("alice"))
+        moderationRepository.completeLast(AppResult.Err(AppError.Network))
+        assertEquals(PostDetailUiState.Unavailable, blocking.state.value)
+        assertEquals(emptySet(), blocking.moderationActions.value)
     }
 
     // ============================================================
