@@ -337,8 +337,8 @@
     <!-- 通報・ブロック（feature/moderation・タスク 29.2・要件 11.1〜11.7）。iOS 版の投稿詳細の 2 つの画面
          （Views/HomeView.swift:794-815・:1138-1147、Views/GalleryDetailView.swift:180-292）の文言をそのまま使う
          （ModerationStringsTest が両方のファイルと突き合わせる）。ただしブロックの確認文（block_confirm_message）だけは、iOS の文の
-         画面の並び「ホーム・ギャラリー・そらとも」を、Android にある画面の「ホーム」にした（Android でブロックした人の投稿を除くのは
-         フィードだけで、ギャラリーとそらともの画面が無い。2026-11-06 の利用者の決定。iOS：HomeView.swift:1204・GalleryDetailView.swift:286。
+         画面の並び「ホーム・ギャラリー・そらとも」を、Android でブロックした人の投稿を除く画面の「ホーム・ギャラリー・検索」にした
+         （そらともの画面は無い。2026-12-24 の利用者の決定。iOS：HomeView.swift:1204・GalleryDetailView.swift:286。
          違いが画面の並びだけであることも ModerationStringsTest が確かめる）。通報理由の選択肢は :contract の ReportReason.displayName
          （term_report_reason_* と同じ。UiStringsTest が突き合わせる）。キャンセルは action_cancel、OK は action_ok -->
     <string name="action_report_post">この投稿を通報</string>
@@ -347,7 +347,7 @@
     <string name="report_done_title">通報しました</string>
     <string name="report_done_message">ご報告ありがとうございます。内容を確認いたします。</string>
     <string name="block_confirm_title">ユーザーをブロック</string>
-    <string name="block_confirm_message">この人の投稿が、ホームに表示されなくなります。お互いのフォローも外れます。ブロックしたことは相手に知らされません</string>
+    <string name="block_confirm_message">この人の投稿が、ホーム・ギャラリー・検索に表示されなくなります。お互いのフォローも外れます。ブロックしたことは相手に知らされません</string>
     <string name="action_block">ブロック</string>
     <!-- 以下は Android だけの文言。iOS は「…」をアイコン（ellipsis.circle）で出し、通報・ブロックの失敗を画面に出さず（reportError を
          どの画面も表示しない）、オフラインでも押せる。Android はアイコンの部品を依存に持たないので「…」を文字で出して TalkBack には
