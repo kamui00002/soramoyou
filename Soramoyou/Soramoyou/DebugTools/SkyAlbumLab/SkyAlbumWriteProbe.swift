@@ -1537,6 +1537,277 @@
         }
     }
 
+    // MARK: - 識別子の手（タスク 18.2・未決事項の 22）
+
+    //  - 写真アプリで消して「最近削除した項目」から戻した写真の識別子が、前と同じかだけを示す（値は出さない）
+    //  - 読むだけ。写真ライブラリに書かない（performChanges を呼ばない・アルバムを作らない）ので、片付けは要らない
+    //  - 手は 3 つ：写真を選んで覚える → 今を確かめる（写真アプリで消す・戻す・非表示にするたびに押す）→ 比べる
+    //  - 覚えた識別子はメモリの上だけに置き、ファイルにも画面にも出さない（2026-12-23 の利用者の決定）。
+    //    アプリが落ちたら、最初からやり直す
+    //  - 今あるかは、本体の 9.9 と同じ条件（SkyScanFetchRules.existenceFetchOptions）で探す
+    //    （9.9 で「消えた」とされるかと同じ物差しで見るため。試作の assetStates は条件を渡していない）
+    //  - 今を確かめるたびに、前の印からの変更履歴で、覚えた写真が足された・更新・消えたに出た件数を数える
+    //    （非表示にしたとき、削除と更新のどちらで出るかを見るため。2026-12-23 の利用者の決定で、この手に足した）
+    //  - 「同じ」と答えるのは、覚えた後に「取れない」を見てから、また取れたときだけ。
+    //    一度も取れないを見ていなければ、消えていなかったのと見分けられない
+
+    /// 識別子の手の答え（値は持たない）
+    enum SkyLabIdentityVerdict: String, CaseIterable, Sendable {
+        /// まだ覚えていない（比べる相手が無い）
+        case notComparable
+        /// 覚えた識別子で今も取れるが、覚えた後に「取れない」を見ていない（消えていなかったのと見分けられない）
+        case missingNotSeen
+        /// 識別子は前と同じ（取れないを見た後に覚えた識別子でまた取れた、または選び直した写真の識別子が同じ）
+        case same
+        /// 識別子は前と違う（覚えた識別子で取れず、選び直した写真の識別子が違う）
+        case different
+        /// 覚えた識別子で取れず、選び直していない（まだ戻していないか、戻した写真を選んでいない）
+        case notFound
+    }
+
+    /// 覚えた写真が、前の印からの変更履歴に出た件数（値は持たない）
+    struct SkyLabIdentityHistory: Equatable, Sendable {
+        /// 読めなかった理由（読めたら nil。nil でないときは下の数は 0）
+        let failure: SkyLabHistoryFailure?
+        /// 前の印からの変更の件数
+        let changes: Int
+        /// 覚えた写真が「足された」「更新」「消えた」に出た変更の件数
+        let inserted: Int
+        let updated: Int
+        let deleted: Int
+        /// 写真の詳細（changeDetails(for: .asset)）が取れなかった変更の件数
+        let detailsUnavailable: Int
+        /// 覚えた写真のほかで、どれかの変更に出た写真の数（異なる写真の数。OS や同期の変更も混ざりうる）
+        let otherAssetsChanged: Int
+    }
+
+    /// 今を確かめた 1 回の記録（値は持たない・画面に出すだけ）
+    struct SkyLabIdentityCheck: Equatable, Sendable {
+        /// 覚えた識別子で今取れたか（本体の 9.9 と同じ条件）
+        let presentNow: Bool
+        let history: SkyLabIdentityHistory
+    }
+
+    /// 比べた 1 回の記録（選び直した写真の識別子は持たない）
+    struct SkyLabIdentityComparison: Equatable, Sendable {
+        /// 覚えた識別子で今取れたか（覚えていなくて探さなかったときは nil）
+        let presentNow: Bool?
+        /// 写真を選び直して比べたか
+        let repicked: Bool
+        let verdict: SkyLabIdentityVerdict
+    }
+
+    /// 識別子の手だけの失敗
+    enum SkyLabIdentityError: Error, Equatable, Sendable {
+        /// まだ写真を覚えていない
+        case notRemembered
+
+        /// 画面に出す短い文字列
+        var recordCode: String {
+            switch self {
+            case .notRemembered: "identity-not-remembered"
+            }
+        }
+    }
+
+    // MARK: 識別子の手の集計（入出力を持たない・テストする）
+
+    enum SkyLabIdentityAnalysis {
+        /// 答えを決める
+        /// - remembered: 覚えた写真（覚えていなければ nil）
+        /// - sawMissing: 覚えた後に、覚えた識別子で「取れない」を見たか
+        /// - presentNow: 覚えた識別子で今取れるか
+        /// - repicked: 選び直した写真（選び直していなければ nil）
+        static func verdict(
+            remembered: SkyPhotoID?,
+            sawMissing: Bool,
+            presentNow: Bool,
+            repicked: SkyPhotoID?
+        ) -> SkyLabIdentityVerdict {
+            // 覚えていなければ比べない（覚えも選び直しも無いときに、無いと無いを「同じ」にしない）
+            guard let remembered else { return .notComparable }
+            if presentNow {
+                // 今取れる：前に取れないを見ていれば、同じ識別子で戻った。見ていなければ、消えていなかったのと見分けられない
+                return sawMissing ? .same : .missingNotSeen
+            }
+            // 今は取れない：選び直した写真の識別子で見分ける
+            guard let repicked else { return .notFound }
+            return repicked == remembered ? .same : .different
+        }
+
+        /// 変更履歴から、覚えた写真が出た件数を数える（数え方は SkyLabWriteAnalysis.historyObservation の素材と同じ）
+        static func history(_ read: SkyLabHistoryRead, remembered: SkyPhotoID) -> SkyLabIdentityHistory {
+            let entries: [SkyLabHistoryEntry]
+            switch read {
+            case let .failed(failure):
+                return SkyLabIdentityHistory(
+                    failure: failure,
+                    changes: 0,
+                    inserted: 0,
+                    updated: 0,
+                    deleted: 0,
+                    detailsUnavailable: 0,
+                    otherAssetsChanged: 0
+                )
+            case let .entries(read):
+                entries = read
+            }
+
+            var inserted = 0
+            var updated = 0
+            var deleted = 0
+            var unavailable = 0
+            var others: Set<SkyPhotoID> = []
+            for entry in entries {
+                // 写真の詳細が取れなかった変更は、別に数える（覚えた写真が出たかは分からない）
+                guard let assets = entry.assets else {
+                    unavailable += 1
+                    continue
+                }
+                if assets.inserted.contains(remembered) { inserted += 1 }
+                if assets.updated.contains(remembered) { updated += 1 }
+                if assets.deleted.contains(remembered) { deleted += 1 }
+                others.formUnion(assets.inserted.union(assets.updated).union(assets.deleted))
+            }
+            others.remove(remembered)
+            return SkyLabIdentityHistory(
+                failure: nil,
+                changes: entries.count,
+                inserted: inserted,
+                updated: updated,
+                deleted: deleted,
+                detailsUnavailable: unavailable,
+                otherAssetsChanged: others.count
+            )
+        }
+
+        /// 失敗を画面に出す短い文字列にする
+        static func failureRecord(_ error: Error) -> String {
+            if let identityError = error as? SkyLabIdentityError { return identityError.recordCode }
+            return SkyLabWriteAnalysis.failureRecord(error)
+        }
+    }
+
+    // MARK: 識別子の手の口
+
+    /// 識別子の手が足す口（識別子で今あるかを読む）。今の口（SkyLabWriteBackend）には足さない
+    protocol SkyLabIdentityOperations: Sendable {
+        /// 識別子の写真が今あるか。本体の 9.9 と同じ条件で探す（読むだけ）
+        func isPresent(_ id: SkyPhotoID) async throws -> Bool
+    }
+
+    /// 識別子の手の口の許可の門。呼ばれるたびに許可を読み、authorized 以外なら backend を呼ばずに止める（覚えておかない）
+    struct SkyLabGatedIdentityOperations: SkyLabIdentityOperations {
+        private let authorization: @Sendable () -> SkyLibraryAuthorization
+        private let backend: SkyLabIdentityOperations
+
+        init(authorization: @escaping @Sendable () -> SkyLibraryAuthorization, backend: SkyLabIdentityOperations) {
+            self.authorization = authorization
+            self.backend = backend
+        }
+
+        /// 本物の組み立て。許可は OS の画面を出さずに読むだけ
+        static func live() -> SkyLabGatedIdentityOperations {
+            SkyLabGatedIdentityOperations(
+                authorization: { SkyLibraryAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite)) },
+                backend: PhotoKitWriteLabBackend()
+            )
+        }
+
+        /// 今の許可を 1 回だけ読み、全写真の許可でなければ止める（SkyLabGatedWriteBackend と同じ決まり）
+        private func requireFullAccess() throws {
+            let state = authorization()
+            guard state == .authorized else { throw SkyLabWriteError.permissionInsufficient(state) }
+        }
+
+        func isPresent(_ id: SkyPhotoID) async throws -> Bool {
+            try requireFullAccess()
+            return try await backend.isPresent(id)
+        }
+    }
+
+    // MARK: 識別子の手の流れ
+
+    /// 識別子の手の 1 回分。読むだけで、写真ライブラリに書く口は呼ばない
+    actor SkyLabIdentityProbeSession {
+        /// 印と変更履歴を読む口（currentToken・changes だけを呼ぶ）
+        private let backend: SkyLabWriteBackend
+        private let identity: SkyLabIdentityOperations
+
+        /// 覚えた写真（メモリの上だけ）
+        private var remembered: SkyPhotoID?
+        /// 前の印（覚えたときか、前に確かめたとき）
+        private var lastToken: SkyLabHistoryToken?
+        /// 覚えた後に、覚えた識別子で「取れない」を見たか
+        private(set) var sawMissing = false
+
+        init(backend: SkyLabWriteBackend, identity: SkyLabIdentityOperations) {
+            self.backend = backend
+            self.identity = identity
+        }
+
+        /// 本物の組み立て（どちらの口も許可の門つき）
+        static func live() -> SkyLabIdentityProbeSession {
+            SkyLabIdentityProbeSession(backend: SkyLabGatedWriteBackend.live(), identity: SkyLabGatedIdentityOperations.live())
+        }
+
+        var isRemembering: Bool {
+            remembered != nil
+        }
+
+        /// 選んだ写真を覚え、この時点の印を取る。前に覚えた写真と「取れないを見た」は捨てる。
+        /// 今取れるかを返す（覚えたばかりの写真が取れなければ、探し方が合っていない）
+        func remember(_ id: SkyPhotoID) async throws -> Bool {
+            // 読めずに止まったときに、前の写真の覚えを残さない（途中の状態を作らない）
+            remembered = nil
+            lastToken = nil
+            sawMissing = false
+            let token = try await backend.currentToken()
+            let present = try await identity.isPresent(id)
+            remembered = id
+            lastToken = token
+            return present
+        }
+
+        /// 覚えた識別子で今を確かめ、前の印からの変更履歴を数え、印を進める
+        func check() async throws -> SkyLabIdentityCheck {
+            guard let remembered, let previous = lastToken else { throw SkyLabIdentityError.notRemembered }
+            // 次の印を先に取る（読んでいる間に来た変更を、次の回で取りこぼさないため。重なって 2 回数えることはありうる）
+            let next = try await backend.currentToken()
+            let read = try await backend.changes(since: previous)
+            let present = try await identity.isPresent(remembered)
+            lastToken = next
+            if !present { sawMissing = true }
+            return SkyLabIdentityCheck(presentNow: present, history: SkyLabIdentityAnalysis.history(read, remembered: remembered))
+        }
+
+        /// 覚えた識別子で今を確かめ、選び直した写真（選ばなければ nil）と比べる。覚えていなければ読まずに「比べられない」
+        func compare(repicked: SkyPhotoID?) async throws -> SkyLabIdentityComparison {
+            guard let remembered else {
+                return SkyLabIdentityComparison(presentNow: nil, repicked: repicked != nil, verdict: .notComparable)
+            }
+            let present = try await identity.isPresent(remembered)
+            // 答えは、この回より前に「取れない」を見たかで決める（今取れないときは、選び直しで見分ける）
+            let verdict = SkyLabIdentityAnalysis.verdict(
+                remembered: remembered,
+                sawMissing: sawMissing,
+                presentNow: present,
+                repicked: repicked
+            )
+            if !present { sawMissing = true }
+            return SkyLabIdentityComparison(presentNow: present, repicked: repicked != nil, verdict: verdict)
+        }
+    }
+
+    // MARK: 識別子の手の本物の PhotoKit 実装（単体テストでは呼ばない）
+
+    extension PhotoKitWriteLabBackend: SkyLabIdentityOperations {
+        func isPresent(_ id: SkyPhotoID) async throws -> Bool {
+            // 本体の 9.9（今もある写真を確かめる）と同じ条件で探す
+            PHAsset.fetchAssets(withLocalIdentifiers: [id.rawValue], options: SkyScanFetchRules.existenceFetchOptions()).count > 0
+        }
+    }
+
     // Release に入らないことを確かめる目印（タスク 3・1.21。決まりは SkyAlbumLabMarks の説明）
     extension SkyAlbumLabMarks {
         static let writeProbe = "SKYALBUMLAB-MARK-WRITEPROBE"

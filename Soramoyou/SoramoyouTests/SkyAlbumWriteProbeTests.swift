@@ -1241,6 +1241,413 @@
         }
     }
 
+    // MARK: - 識別子の手（タスク 18.2・未決事項の 22）
+
+    //  - 本物の PhotoKit（PhotoKitWriteLabBackend・SkyLabGatedIdentityOperations.live()・SkyLabIdentityProbeSession.live()・
+    //    SkyAlbumIdentityProbeModel・写真選び）は一切呼ばない。偽物の写真ライブラリ（FakeWriteLibrary）を使う
+    //  - 偽物の「外から消す・戻す・非表示にする」で、変更履歴に何で出るかと識別子が変わるかは、テストが決めた値。
+    //    本物で何が起きるかを見るのは段 2（テスト端末）で、ここで見るのは、起きたことを正しく数えて答えるかだけ
+    //  - 名前に PositiveControl が付くテストが陽性対照。XCTExpectFailure で「壊した作りでは失敗すること」を確かめる
+
+    final class SkyAlbumIdentityProbeTests: XCTestCase {
+        // MARK: 見本
+
+        private static let photo = SkyPhotoID(rawValue: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/L0/001")
+        /// 戻した写真が別の識別子になったときの見本
+        private static let restoredAsNew = SkyPhotoID(rawValue: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/L0/021")
+        /// 偽物の写真ライブラリに初めからある、ほかの写真（FakeWriteLibrary の初期値）
+        private static let otherPhoto = SkyPhotoID(rawValue: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/L0/002")
+        private static let configuration = SkyLabWriteProbeConfiguration(
+            materialAlbumTitle: "見本の素材のアルバム",
+            probeAlbumTitle: "見本の作るアルバム",
+            maximumMaterialCount: 3
+        )
+
+        private func makeLibrary() -> FakeWriteLibrary {
+            FakeWriteLibrary(materials: [Self.photo], configuration: Self.configuration)
+        }
+
+        private func makeSession(_ library: FakeWriteLibrary, identity: SkyLabIdentityOperations? = nil) -> SkyLabIdentityProbeSession {
+            SkyLabIdentityProbeSession(backend: library, identity: identity ?? library)
+        }
+
+        private func errorOf(_ operation: () async throws -> Void) async -> Error? {
+            do {
+                try await operation()
+                return nil
+            } catch {
+                return error
+            }
+        }
+
+        /// 件数の見本（書かなかった数は 0）
+        private static func history(
+            changes: Int,
+            inserted: Int = 0,
+            updated: Int = 0,
+            deleted: Int = 0,
+            unavailable: Int = 0,
+            others: Int = 0
+        ) -> SkyLabIdentityHistory {
+            SkyLabIdentityHistory(
+                failure: nil,
+                changes: changes,
+                inserted: inserted,
+                updated: updated,
+                deleted: deleted,
+                detailsUnavailable: unavailable,
+                otherAssetsChanged: others
+            )
+        }
+
+        // MARK: 1. 答えの表
+
+        private typealias VerdictRule = (SkyPhotoID?, Bool, Bool, SkyPhotoID?) -> SkyLabIdentityVerdict
+
+        private static func realVerdict(
+            _ remembered: SkyPhotoID?,
+            _ sawMissing: Bool,
+            _ presentNow: Bool,
+            _ repicked: SkyPhotoID?
+        ) -> SkyLabIdentityVerdict {
+            SkyLabIdentityAnalysis.verdict(remembered: remembered, sawMissing: sawMissing, presentNow: presentNow, repicked: repicked)
+        }
+
+        /// 覚えた写真・取れないを見たか・今取れるか・選び直した写真 → 答え、の表。ずれた行の番号を返す
+        private func verdictMismatches(_ rule: VerdictRule) -> [Int] {
+            let remembered = Self.photo
+            let other = Self.restoredAsNew
+            let table: [(SkyPhotoID?, Bool, Bool, SkyPhotoID?, SkyLabIdentityVerdict)] = [
+                // 0: 覚えも選び直しも無い（無いと無いを「同じ」にしない）
+                (nil, false, false, nil, .notComparable),
+                // 1: 覚えていなければ、選び直しても比べない
+                (nil, true, true, other, .notComparable),
+                // 2・3: 取れないを見ずに取れた＝消えていなかったのと見分けられない
+                (remembered, false, true, nil, .missingNotSeen),
+                (remembered, false, true, remembered, .missingNotSeen),
+                // 4: 取れないを見た後に、覚えた識別子でまた取れた
+                (remembered, true, true, nil, .same),
+                // 5: 今取れるなら、別の写真を選び直しても答えは「同じ」
+                (remembered, true, true, other, .same),
+                // 6: 取れないが、選び直した写真の識別子が同じ
+                (remembered, true, false, remembered, .same),
+                // 7: 取れず、選び直した写真の識別子が違う
+                (remembered, true, false, other, .different),
+                // 8: 比べるときに初めて取れないを見ても、選び直しで見分けられる
+                (remembered, false, false, other, .different),
+                // 9: 取れず、選び直していない
+                (remembered, true, false, nil, .notFound),
+            ]
+            return table.enumerated()
+                .filter { rule($0.element.0, $0.element.1, $0.element.2, $0.element.3) != $0.element.4 }
+                .map(\.offset)
+        }
+
+        func testVerdictFollowsTable() {
+            XCTAssertEqual(verdictMismatches(Self.realVerdict), [])
+        }
+
+        /// 陽性対照：いつも「同じ」・取れないを見たかを見ない・無いと無いを「同じ」にする作りは、それぞれ狙った行でずれる
+        func testVerdictPositiveControlDetectsAlwaysSameIgnoringMissingAndEmptyEqualsEmpty() {
+            let alwaysSame: VerdictRule = { _, _, _, _ in .same }
+            let ignoresMissing: VerdictRule = { remembered, _, presentNow, repicked in
+                Self.realVerdict(remembered, true, presentNow, repicked)
+            }
+            let emptyEqualsEmpty: VerdictRule = { remembered, sawMissing, presentNow, repicked in
+                if remembered == repicked { return .same }
+                return Self.realVerdict(remembered, sawMissing, presentNow, repicked)
+            }
+            let broken = [alwaysSame, ignoresMissing, emptyEqualsEmpty].map(verdictMismatches)
+            // それぞれの作りが、狙った行で落ちること（表に見分ける力があることの確かめ）
+            XCTAssertEqual(broken[0], [0, 1, 2, 3, 7, 8, 9])
+            XCTAssertEqual(broken[1], [2, 3])
+            XCTAssertEqual(broken[2], [0, 3])
+            for mismatches in broken {
+                XCTExpectFailure("壊した作りでは、ずれの一覧が空にならないはず") {
+                    XCTAssertEqual(mismatches, [])
+                }
+            }
+        }
+
+        // MARK: 2. 変更履歴の件数
+
+        private typealias HistoryRule = (SkyLabHistoryRead, SkyPhotoID) -> SkyLabIdentityHistory
+
+        private static func entry(_ number: Int, _ assets: SkyLabChangeSets<SkyPhotoID>?) -> SkyLabHistoryEntry {
+            SkyLabHistoryEntry(token: SkyLabHistoryToken(archived: Data("t\(number)".utf8)), assets: assets, albums: SkyLabChangeSets())
+        }
+
+        /// 変更履歴 → 覚えた写真（Self.photo）の件数、の表。ずれた行の番号を返す
+        private func historyMismatches(_ rule: HistoryRule) -> [Int] {
+            let photo = Self.photo
+            let new = Self.restoredAsNew
+            let other = Self.otherPhoto
+            let table: [(SkyLabHistoryRead, SkyLabIdentityHistory)] = [
+                // 0: 変更なし
+                (.entries([]), Self.history(changes: 0)),
+                // 1: 消した → 消えた 1
+                (.entries([Self.entry(1, SkyLabChangeSets(deleted: [photo]))]), Self.history(changes: 1, deleted: 1)),
+                // 2: 同じ識別子で戻した → 足された 1
+                (.entries([Self.entry(1, SkyLabChangeSets(inserted: [photo]))]), Self.history(changes: 1, inserted: 1)),
+                // 3: 違う識別子で戻した → 覚えた写真は 0、ほかの写真が 1
+                (.entries([Self.entry(1, SkyLabChangeSets(inserted: [new]))]), Self.history(changes: 1, others: 1)),
+                // 4: 非表示が更新で出た（ほかの写真の更新と一緒）
+                (.entries([Self.entry(1, SkyLabChangeSets(updated: [photo, other]))]), Self.history(changes: 1, updated: 1, others: 1)),
+                // 5: 件数は変更の数・ほかの写真は異なる写真の数・写真の詳細が無い変更は別に数える
+                (
+                    .entries([
+                        Self.entry(1, SkyLabChangeSets(updated: [other])),
+                        Self.entry(2, SkyLabChangeSets(updated: [photo, other])),
+                        Self.entry(3, nil),
+                    ]),
+                    Self.history(changes: 3, updated: 1, unavailable: 1, others: 1)
+                ),
+                // 6: 読めなかったら理由だけ（数は 0）
+                (
+                    .failed(.tokenExpired),
+                    SkyLabIdentityHistory(
+                        failure: .tokenExpired,
+                        changes: 0,
+                        inserted: 0,
+                        updated: 0,
+                        deleted: 0,
+                        detailsUnavailable: 0,
+                        otherAssetsChanged: 0
+                    )
+                ),
+            ]
+            return table.enumerated().filter { rule($0.element.0, photo) != $0.element.1 }.map(\.offset)
+        }
+
+        func testHistoryCountsTheRememberedPhotoByKind() {
+            XCTAssertEqual(historyMismatches { SkyLabIdentityAnalysis.history($0, remembered: $1) }, [])
+        }
+
+        /// 陽性対照：覚えた写真を取り違える作り（ほかの写真を数える）では、表がずれる
+        func testHistoryPositiveControlDetectsCountingTheWrongPhoto() {
+            let mismatches = historyMismatches { read, _ in SkyLabIdentityAnalysis.history(read, remembered: Self.otherPhoto) }
+            XCTAssertEqual(mismatches, [1, 2, 5])
+            XCTExpectFailure("取り違える作りでは、ずれの一覧が空にならないはず") {
+                XCTAssertEqual(mismatches, [])
+            }
+        }
+
+        // MARK: 3. 許可の門
+
+        func testIdentityGateBlocksAndNeverCallsBackendUnlessAuthorized() async {
+            for state in [SkyLibraryAuthorization.notDetermined, .restricted, .denied, .limited] {
+                let backend = CountingIdentityOperations()
+                let gate = SkyLabGatedIdentityOperations(authorization: { state }, backend: backend)
+                let error = await errorOf { _ = try await gate.isPresent(Self.photo) }
+                XCTAssertEqual(error as? SkyLabWriteError, .permissionInsufficient(state), "\(state) で止まらない")
+                XCTAssertEqual(backend.calls, 0, "\(state) で backend が呼ばれた")
+            }
+        }
+
+        func testIdentityGatePassesWhenAuthorizedAndReadsAuthorizationOnEveryCall() async {
+            let backend = CountingIdentityOperations()
+            let auth = SequencedWriteAuthorization([.authorized, .denied])
+            let gate = SkyLabGatedIdentityOperations(authorization: { auth.next() }, backend: backend)
+            let first = await errorOf { _ = try await gate.isPresent(Self.photo) }
+            let second = await errorOf { _ = try await gate.isPresent(Self.photo) }
+            XCTAssertNil(first)
+            XCTAssertEqual(second as? SkyLabWriteError, .permissionInsufficient(.denied))
+            XCTAssertEqual(backend.calls, 1)
+            XCTAssertEqual(auth.reads, 2, "許可の読み取り回数が呼び出しの回数と違う")
+        }
+
+        /// 陽性対照：門を通さない作りでは、denied でも backend が呼ばれる
+        func testIdentityGatePositiveControlUngatedCallsBackendWhenDenied() async {
+            let backend = CountingIdentityOperations()
+            let broken = UngatedIdentityOperations(backend: backend)
+            _ = await errorOf { _ = try await broken.isPresent(Self.photo) }
+            let calls = backend.calls
+            XCTExpectFailure("門が無い作りでは「0 回」の確かめが失敗するはず") {
+                XCTAssertEqual(calls, 0)
+            }
+        }
+
+        // MARK: 4. 流れ（偽物の写真ライブラリ）
+
+        func testCompareWithoutDeletingAnswersMissingNotSeen() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library)
+            let presentAtRemember = try await session.remember(Self.photo)
+            let check = try await session.check()
+            let comparison = try await session.compare(repicked: nil)
+            XCTAssertTrue(presentAtRemember, "覚えたばかりの写真が取れない")
+            XCTAssertEqual(check, SkyLabIdentityCheck(presentNow: true, history: Self.history(changes: 0)))
+            XCTAssertEqual(comparison, SkyLabIdentityComparison(presentNow: true, repicked: false, verdict: .missingNotSeen))
+        }
+
+        func testDeleteThenRestoreWithSameIdentifierAnswersSame() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library)
+            _ = try await session.remember(Self.photo)
+            library.removePhotoExternally(Self.photo, reportedAs: .deleted)
+            let afterDelete = try await session.check()
+            library.addPhotoExternally(Self.photo, reportedAs: .inserted)
+            let afterRestore = try await session.check()
+            let comparison = try await session.compare(repicked: nil)
+            XCTAssertEqual(afterDelete, SkyLabIdentityCheck(presentNow: false, history: Self.history(changes: 1, deleted: 1)))
+            // 印が進んでいるので、2 回目には前の「消えた」が出ない
+            XCTAssertEqual(afterRestore, SkyLabIdentityCheck(presentNow: true, history: Self.history(changes: 1, inserted: 1)))
+            XCTAssertEqual(comparison, SkyLabIdentityComparison(presentNow: true, repicked: false, verdict: .same))
+        }
+
+        func testRestoreWithNewIdentifierAnswersNotFoundThenDifferentAfterRepick() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library)
+            _ = try await session.remember(Self.photo)
+            library.removePhotoExternally(Self.photo, reportedAs: .deleted)
+            _ = try await session.check()
+            library.addPhotoExternally(Self.restoredAsNew, reportedAs: .inserted)
+            let afterRestore = try await session.check()
+            let withoutRepick = try await session.compare(repicked: nil)
+            let withRepick = try await session.compare(repicked: Self.restoredAsNew)
+            XCTAssertEqual(afterRestore, SkyLabIdentityCheck(presentNow: false, history: Self.history(changes: 1, others: 1)))
+            XCTAssertEqual(withoutRepick, SkyLabIdentityComparison(presentNow: false, repicked: false, verdict: .notFound))
+            XCTAssertEqual(withRepick, SkyLabIdentityComparison(presentNow: false, repicked: true, verdict: .different))
+        }
+
+        func testHiddenPhotoIsCountedAsReportedUpdateOrDelete() async throws {
+            let cases: [(ExternalPhotoChange, SkyLabIdentityHistory)] = [
+                (.updated, Self.history(changes: 1, updated: 1)),
+                (.deleted, Self.history(changes: 1, deleted: 1)),
+            ]
+            for (change, expected) in cases {
+                let library = makeLibrary()
+                let session = makeSession(library)
+                _ = try await session.remember(Self.photo)
+                // 非表示にして OS が返さなくなった代わり（変更履歴に何で出るかは、偽物ではテストが決める）
+                library.removePhotoExternally(Self.photo, reportedAs: change)
+                let check = try await session.check()
+                XCTAssertEqual(check, SkyLabIdentityCheck(presentNow: false, history: expected), "\(change)")
+            }
+        }
+
+        func testRememberingAgainForgetsTheMissingSeenBefore() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library)
+            _ = try await session.remember(Self.photo)
+            library.removePhotoExternally(Self.photo, reportedAs: .deleted)
+            _ = try await session.check()
+            let sawMissingBefore = await session.sawMissing
+            library.addPhotoExternally(Self.photo, reportedAs: .inserted)
+            _ = try await session.remember(Self.photo)
+            let sawMissingAfter = await session.sawMissing
+            let comparison = try await session.compare(repicked: nil)
+            XCTAssertTrue(sawMissingBefore)
+            XCTAssertFalse(sawMissingAfter, "覚え直しても、前に見た「取れない」が残っている")
+            XCTAssertEqual(comparison.verdict, .missingNotSeen)
+        }
+
+        func testStepsBeforeRememberingAreRefusedOrNotComparable() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library)
+            let error = await errorOf { _ = try await session.check() }
+            let comparison = try await session.compare(repicked: Self.photo)
+            let remembering = await session.isRemembering
+            XCTAssertEqual(error as? SkyLabIdentityError, .notRemembered)
+            XCTAssertEqual(comparison, SkyLabIdentityComparison(presentNow: nil, repicked: true, verdict: .notComparable))
+            XCTAssertFalse(remembering)
+        }
+
+        func testIdentityStepsNeverWriteToTheLibrary() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library)
+            _ = try await session.remember(Self.photo)
+            library.removePhotoExternally(Self.photo, reportedAs: .deleted)
+            _ = try await session.check()
+            library.addPhotoExternally(Self.restoredAsNew, reportedAs: .inserted)
+            _ = try await session.check()
+            _ = try await session.compare(repicked: nil)
+            _ = try await session.compare(repicked: Self.restoredAsNew)
+            XCTAssertEqual(library.mutationCount, 0, "識別子の手が写真ライブラリに書いた")
+        }
+
+        /// 陽性対照：書き込みが写真ライブラリに届けば数える（「0 回」の確かめが効いていること）
+        func testNeverWritePositiveControlCountsAWriteThatReachedTheLibrary() async throws {
+            let library = makeLibrary()
+            _ = try await library.createAlbum(titled: Self.configuration.probeAlbumTitle)
+            let count = library.mutationCount
+            XCTExpectFailure("書き込みが届いた後は「0 回」の確かめが失敗するはず") {
+                XCTAssertEqual(count, 0)
+            }
+        }
+
+        /// 陽性対照：識別子で探さずにいつも「取れる」と答える作りでは、違う識別子で戻った写真を「違う」と答えられない
+        func testFlowPositiveControlDetectsPresenceThatIgnoresDeletion() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library, identity: AlwaysPresentIdentity())
+            _ = try await session.remember(Self.photo)
+            library.removePhotoExternally(Self.photo, reportedAs: .deleted)
+            _ = try await session.check()
+            library.addPhotoExternally(Self.restoredAsNew, reportedAs: .inserted)
+            let comparison = try await session.compare(repicked: Self.restoredAsNew)
+            XCTExpectFailure("いつも取れると答える作りでは「違う」と答えられないはず") {
+                XCTAssertEqual(comparison.verdict, .different)
+            }
+        }
+
+        /// 陽性対照：印を進めない読み方なら、2 回目の確かめにも前の「消えた」が出る（「0」の確かめが効いていること）
+        func testHistoryPositiveControlNonAdvancingTokenCountsTheOldDeletionAgain() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library)
+            let start = try await library.currentToken()
+            _ = try await session.remember(Self.photo)
+            library.removePhotoExternally(Self.photo, reportedAs: .deleted)
+            _ = try await session.check()
+            library.addPhotoExternally(Self.photo, reportedAs: .inserted)
+            let second = try await session.check()
+            let stale = try await SkyLabIdentityAnalysis.history(library.changes(since: start), remembered: Self.photo)
+            XCTAssertEqual(second.history.deleted, 0)
+            XCTExpectFailure("印を進めない読み方では、前の「消えた」がまた数えられるはず") {
+                XCTAssertEqual(stale.deleted, 0)
+            }
+        }
+
+        // MARK: 5. 記録に識別子が出ない
+
+        /// 文字列にする経路（description・debugDescription・dump）を全部つなげる
+        private func renderedText(_ value: Any) -> String {
+            var dumped = ""
+            dump(value, to: &dumped)
+            return [String(describing: value), String(reflecting: value), dumped].joined(separator: "\n")
+        }
+
+        func testRecordsDoNotCarryIdentifiers() async throws {
+            let library = makeLibrary()
+            let session = makeSession(library)
+            _ = try await session.remember(Self.photo)
+            library.removePhotoExternally(Self.photo, reportedAs: .deleted)
+            let first = try await session.check()
+            library.addPhotoExternally(Self.restoredAsNew, reportedAs: .inserted)
+            let second = try await session.check()
+            let comparison = try await session.compare(repicked: Self.restoredAsNew)
+            let text = renderedText([first, second]) + renderedText(comparison)
+            XCTAssertEqual(comparison.verdict, .different, "記録の中身が見本どおりでない")
+            for raw in [Self.photo.rawValue, Self.restoredAsNew.rawValue] {
+                XCTAssertFalse(text.contains(raw), "記録に識別子が出た")
+            }
+        }
+
+        /// 陽性対照：識別子をそのまま持つ記録なら、同じ確かめが見つける
+        func testRecordLeakPositiveControlFindsLeakyRecord() {
+            let text = renderedText(LeakyIdentityRecord(photo: Self.photo.rawValue, presentNow: false))
+            XCTExpectFailure("識別子を持つ記録では「出ない」の確かめが失敗するはず") {
+                XCTAssertFalse(text.contains(Self.photo.rawValue))
+            }
+        }
+
+        // MARK: 6. 失敗の書き方
+
+        func testFailureRecordUsesShortCodes() {
+            XCTAssertEqual(SkyLabIdentityAnalysis.failureRecord(SkyLabIdentityError.notRemembered), "identity-not-remembered")
+            XCTAssertEqual(SkyLabIdentityAnalysis.failureRecord(SkyLabWriteError.permissionInsufficient(.limited)), "permission-limited")
+        }
+    }
+
     // MARK: - 偽物と壊した作り（このファイルの中だけ）
 
     /// 呼ばれた回数を数える偽物の backend（値は何でもよい）
@@ -1635,5 +2042,82 @@
         let albumTitle: String
         let album: String
         let token: Data
+    }
+
+    // MARK: 識別子の手の偽物と壊した作り
+
+    /// 外から（写真アプリで）写真を消した・戻した・非表示にしたときに、変更履歴に何で出たか（偽物ではテストが決める）
+    private enum ExternalPhotoChange {
+        case inserted
+        case updated
+        case deleted
+    }
+
+    /// 識別子の手の口を、偽物の写真ライブラリに足す（今あるか＝偽物のライブラリにあるか）
+    extension FakeWriteLibrary: SkyLabIdentityOperations {
+        func isPresent(_ id: SkyPhotoID) async throws -> Bool {
+            lock.withLock { states[id] != nil }
+        }
+
+        /// 写真アプリで消した（または非表示にして OS が返さなくなった）代わり。試作の書き込みには数えない
+        func removePhotoExternally(_ id: SkyPhotoID, reportedAs change: ExternalPhotoChange) {
+            lock.withLock {
+                states[id] = nil
+                appendExternalChange(id, change)
+            }
+        }
+
+        /// 写真アプリで戻した代わり（id は戻った後の識別子）。試作の書き込みには数えない
+        func addPhotoExternally(_ id: SkyPhotoID, reportedAs change: ExternalPhotoChange) {
+            lock.withLock {
+                states[id] = SkyLabAssetState(modificationDate: Date(timeIntervalSince1970: 1000), isFavorite: false)
+                appendExternalChange(id, change)
+            }
+        }
+
+        /// 変更履歴に 1 件足す（lock の中から呼ぶ）
+        private func appendExternalChange(_ id: SkyPhotoID, _ change: ExternalPhotoChange) {
+            let assets: SkyLabChangeSets<SkyPhotoID> = switch change {
+            case .inserted: SkyLabChangeSets(inserted: [id])
+            case .updated: SkyLabChangeSets(updated: [id])
+            case .deleted: SkyLabChangeSets(deleted: [id])
+            }
+            history.append(SkyLabHistoryEntry(token: token(history.count + 1), assets: assets, albums: SkyLabChangeSets()))
+        }
+    }
+
+    /// 識別子の手の口が呼ばれた回数を数える偽物（いつも「ある」と答える）
+    private final class CountingIdentityOperations: SkyLabIdentityOperations, @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        var calls: Int { lock.withLock { count } }
+
+        func isPresent(_: SkyPhotoID) async throws -> Bool {
+            lock.withLock { count += 1 }
+            return true
+        }
+    }
+
+    /// 陽性対照の壊した門（許可を読まずに通す）
+    private struct UngatedIdentityOperations: SkyLabIdentityOperations {
+        let backend: SkyLabIdentityOperations
+
+        func isPresent(_ id: SkyPhotoID) async throws -> Bool {
+            try await backend.isPresent(id)
+        }
+    }
+
+    /// 陽性対照の壊した口（識別子で探さず、いつも「ある」と答える）
+    private struct AlwaysPresentIdentity: SkyLabIdentityOperations {
+        func isPresent(_: SkyPhotoID) async throws -> Bool {
+            true
+        }
+    }
+
+    /// 識別子をそのまま持つ記録（陽性対照）
+    private struct LeakyIdentityRecord {
+        let photo: String
+        let presentNow: Bool
     }
 #endif

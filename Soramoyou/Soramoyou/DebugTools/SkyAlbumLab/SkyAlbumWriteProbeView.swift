@@ -19,6 +19,7 @@
 
 #if DEBUG
     import Photos
+    import PhotosUI
     import SwiftUI
 
     // MARK: - 表示用の関数（入出力を持たない）
@@ -285,6 +286,7 @@
                 deviceSection
                 permissionSection
                 orderEntrySection
+                identityEntrySection
                 prepareSection
                 stepsSection
                 ForEach(model.observations.indices, id: \.self) { index in
@@ -360,6 +362,22 @@
                 Text("並びの手（8.23 の門）")
             } footer: {
                 Text("今の 7 つの手とは別の並び。後から入れた写真を、アルバムの先頭に差し込めるかを見る（素材はちょうど 3 枚）。")
+            }
+        }
+
+        // MARK: 識別子の手へ（タスク 18.2・未決事項の 22）
+
+        private var identityEntrySection: some View {
+            Section {
+                NavigationLink("識別子の手を開く") {
+                    SkyAlbumIdentityProbeView()
+                }
+                // 今の手でアルバムを作っている間は開かない（行き来して、片付け忘れを作らないため）
+                .disabled(model.hasOpenAlbum || model.isWorking)
+            } header: {
+                Text("識別子の手（18.2）")
+            } footer: {
+                Text("写真アプリで消して「最近削除した項目」から戻した写真の識別子が、前と同じかだけを見る。読むだけで、写真ライブラリには書かない。")
             }
         }
 
@@ -952,6 +970,329 @@
                 Text("結果")
             } footer: {
                 Text("記録は手のたびに、押す前と後に自動で保存する。ファイルはアプリの中だけに置く（識別子・アルバムの名前・日時の値は書かない）。")
+            }
+        }
+    }
+
+    // MARK: - 識別子の手の画面（タスク 18.2・未決事項の 22）
+
+    //  - 入口は、書き込みの試作の画面の「識別子の手を開く」の行だけ（押し込む形で開く）
+    //  - 写真を選ぶのは OS の写真選び（PHPicker）。写真ライブラリを渡して作り、選んだ写真の識別子だけを受け取る
+    //    （画像は読まない）。識別子は画面に出さず、セッションのメモリの上だけに置く
+    //  - 読むだけで、写真ライブラリに書かない。この画面を閉じると、覚えた写真を忘れる（片付けは要らない）
+    //  - 出すのは「取れる・取れない」「同じ・違う」と件数だけ（識別子・日時の値は出さない）
+
+    enum SkyLabIdentityProbePresentation {
+        static func verdictTitle(_ verdict: SkyLabIdentityVerdict) -> String {
+            switch verdict {
+            case .notComparable: "比べられない（まだ覚えていない）"
+            case .missingNotSeen: "答えにならない（覚えた後に、取れないのを見ていない）"
+            case .same: "同じ"
+            case .different: "違う"
+            case .notFound: "見つからない（まだ戻していないか、選び直していない）"
+            }
+        }
+
+        static func presenceTitle(_ present: Bool?) -> String {
+            switch present {
+            case true?: "取れる"
+            case false?: "取れない"
+            case nil: "—"
+            }
+        }
+
+        /// 変更履歴の件数を、画面の行にする
+        static func historyLines(_ history: SkyLabIdentityHistory) -> [String] {
+            if let failure = history.failure {
+                return ["変更履歴を読めなかった：\(SkyLabWriteProbePresentation.failureTitle(failure))"]
+            }
+            var lines = [
+                "前からの変更 \(history.changes) 件",
+                "覚えた写真：足された \(history.inserted)・更新 \(history.updated)・消えた \(history.deleted)（変更の件数）",
+                "ほかの写真 \(history.otherAssetsChanged) 枚",
+            ]
+            if history.detailsUnavailable > 0 {
+                lines.append("写真の詳細が取れなかった変更 \(history.detailsUnavailable) 件")
+            }
+            return lines
+        }
+    }
+
+    @MainActor
+    final class SkyAlbumIdentityProbeModel: ObservableObject {
+        /// 写真選びを開く目的
+        enum PickPurpose: Int, Identifiable {
+            /// 写真を選んで覚える
+            case remember
+            /// 戻した写真を選び直して比べる
+            case repick
+
+            var id: Int {
+                rawValue
+            }
+        }
+
+        @Published private(set) var authorization: SkyLibraryAuthorization = .notDetermined
+        @Published private(set) var isWorking = false
+        /// 止まった理由（SkyLabIdentityAnalysis.failureRecord など。値は含まない）
+        @Published private(set) var lastError: String?
+        @Published private(set) var isRemembering = false
+        @Published private(set) var sawMissing = false
+        /// 覚えたときに、本体と同じ条件で取れたか（取れなければ、探し方が合っていない）
+        @Published private(set) var presentAtRemember: Bool?
+        @Published private(set) var checks: [SkyLabIdentityCheck] = []
+        @Published private(set) var comparisons: [SkyLabIdentityComparison] = []
+        /// 開いている写真選びの目的（閉じたら nil）
+        @Published var pickPurpose: PickPurpose?
+
+        let device: SkyLabPoCDeviceInfo
+        private let session: SkyLabIdentityProbeSession
+
+        init() {
+            device = SkyLabPoCDevice.live()
+            session = SkyLabIdentityProbeSession.live()
+            refreshAuthorization()
+        }
+
+        var isSimulator: Bool {
+            #if targetEnvironment(simulator)
+                return true
+            #else
+                return false
+            #endif
+        }
+
+        /// 許可の状態を読むだけ（OS の画面は出さない）
+        func refreshAuthorization() {
+            authorization = SkyLibraryAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        }
+
+        /// 写真選びで 1 枚選んだとき。識別子が取れなかったら、止まった理由に出す（値は出さない）
+        func picked(_ id: SkyPhotoID?, for purpose: PickPurpose) {
+            guard let id else {
+                lastError = "選んだ写真の識別子が取れなかった"
+                return
+            }
+            switch purpose {
+            case .remember: remember(id)
+            case .repick: compare(repicked: id)
+            }
+        }
+
+        /// 選んだ写真を覚える。前の記録は消す（覚え直すと、前の写真の記録は意味を失うため）
+        func remember(_ id: SkyPhotoID) {
+            work {
+                self.presentAtRemember = nil
+                self.checks = []
+                self.comparisons = []
+                self.presentAtRemember = try await self.session.remember(id)
+            }
+        }
+
+        /// 覚えた識別子で今を確かめる
+        func check() {
+            work {
+                try await self.checks.append(self.session.check())
+            }
+        }
+
+        /// 比べる（選び直さないときは nil）
+        func compare(repicked: SkyPhotoID?) {
+            work {
+                try await self.comparisons.append(self.session.compare(repicked: repicked))
+            }
+        }
+
+        /// 1 つずつ流す。止まった理由は lastError に出し、最後に覚えているかと許可を読み直す
+        private func work(_ body: @escaping @MainActor () async throws -> Void) {
+            guard !isWorking else { return }
+            isWorking = true
+            lastError = nil
+            Task {
+                do {
+                    try await body()
+                } catch {
+                    self.lastError = SkyLabIdentityAnalysis.failureRecord(error)
+                }
+                self.isRemembering = await self.session.isRemembering
+                self.sawMissing = await self.session.sawMissing
+                self.refreshAuthorization()
+                self.isWorking = false
+            }
+        }
+    }
+
+    /// 1 枚だけ選ぶ OS の写真選び。写真ライブラリを渡して作り、選んだ写真の識別子だけを返す（画像は読まない）
+    struct SkyLabSinglePhotoPicker: UIViewControllerRepresentable {
+        /// 選んで閉じたときだけ呼ぶ（取り消したときは呼ばない）。識別子が無ければ nil。
+        /// 写真選びの受け口は main actor の上で呼ばれる（PHPicker.h の NS_SWIFT_UI_ACTOR）ので、同じ所で呼ぶ
+        let onPicked: @MainActor (SkyPhotoID?) -> Void
+
+        func makeUIViewController(context: Context) -> PHPickerViewController {
+            // 写真ライブラリを渡すと、結果に識別子（assetIdentifier）が入る。渡さない作り方では入らない（PHPicker.h）
+            var configuration = PHPickerConfiguration(photoLibrary: .shared())
+            configuration.selectionLimit = 1
+            configuration.filter = .images
+            let picker = PHPickerViewController(configuration: configuration)
+            picker.delegate = context.coordinator
+            return picker
+        }
+
+        func updateUIViewController(_: PHPickerViewController, context _: Context) {
+            // 更新は不要
+        }
+
+        func makeCoordinator() -> Coordinator {
+            Coordinator(onPicked: onPicked)
+        }
+
+        final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+            private let onPicked: @MainActor (SkyPhotoID?) -> Void
+
+            init(onPicked: @escaping @MainActor (SkyPhotoID?) -> Void) {
+                self.onPicked = onPicked
+            }
+
+            func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+                picker.dismiss(animated: true)
+                // 取り消したときは結果が空。何もしない
+                guard let first = results.first else { return }
+                onPicked(first.assetIdentifier.map(SkyPhotoID.init(rawValue:)))
+            }
+        }
+    }
+
+    /// 識別子の手の画面（タスク 18.2）。入口は書き込みの試作の画面の行だけ
+    struct SkyAlbumIdentityProbeView: View {
+        @StateObject private var model = SkyAlbumIdentityProbeModel()
+        @Environment(\.scenePhase) private var scenePhase
+
+        var body: some View {
+            List {
+                deviceSection
+                stepsSection
+                checksSection
+                comparisonsSection
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("識別子の手")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $model.pickPurpose) { purpose in
+                SkyLabSinglePhotoPicker { id in
+                    model.picked(id, for: purpose)
+                }
+            }
+            .onAppear {
+                model.refreshAuthorization()
+            }
+            .onChange(of: scenePhase) { phase in
+                // 写真アプリから戻ってきたときに読み直す（求めはしない）
+                if phase == .active { model.refreshAuthorization() }
+            }
+        }
+
+        // MARK: この端末と許可
+
+        private var deviceSection: some View {
+            Section {
+                LabeledContent("機種", value: model.device.modelIdentifier)
+                LabeledContent("iOS の版", value: model.device.systemVersion)
+                LabeledContent("全写真の許可", value: SkyLabPoCPresentation.authorizationTitle(model.authorization))
+                if model.authorization != .authorized {
+                    Text("全写真の許可が無いと、どの手も写真ライブラリに触らずに止まる。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                if model.isSimulator {
+                    Text("シミュレーター。落ちないことの確かめだけに使い、答えは使わない。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+            } header: {
+                Text("この端末")
+            }
+        }
+
+        // MARK: 手順
+
+        private var stepsSection: some View {
+            Section {
+                Button("1. 写真を選んで覚える") {
+                    model.pickPurpose = .remember
+                }
+                .disabled(model.isWorking)
+                if let present = model.presentAtRemember {
+                    LabeledContent("覚えたとき", value: SkyLabIdentityProbePresentation.presenceTitle(present))
+                    if !present {
+                        Text("覚えたばかりの写真が取れない。探し方が合っていないので、この先の答えは使わない。")
+                            .font(.footnote)
+                            .foregroundColor(.orange)
+                    }
+                }
+                Button(model.isWorking ? "流している…" : "2. 今を確かめる") {
+                    model.check()
+                }
+                .disabled(model.isWorking || !model.isRemembering)
+                LabeledContent("覚えた後に取れないのを見た", value: model.sawMissing ? "見た" : "まだ")
+                Button("3. 選び直して比べる") {
+                    model.pickPurpose = .repick
+                }
+                .disabled(model.isWorking || !model.isRemembering)
+                Button("3. 選び直さずに比べる") {
+                    model.compare(repicked: nil)
+                }
+                .disabled(model.isWorking || !model.isRemembering)
+                if let error = model.lastError {
+                    Text("止まった：\(error)")
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("手順")
+            } footer: {
+                Text("写真アプリで消す・「最近削除した項目」から戻す・非表示にする・非表示を戻す、のたびに、このアプリに戻って「今を確かめる」を押す。識別子の値は出さない（同じ・違うだけ）。覚えた写真はこの画面のメモリの上だけにあり、閉じると忘れる。写真ライブラリには書かない。")
+            }
+        }
+
+        // MARK: 記録
+
+        private var checksSection: some View {
+            Section {
+                if model.checks.isEmpty {
+                    Text("まだ確かめていない").foregroundColor(.secondary)
+                }
+                ForEach(Array(model.checks.enumerated()), id: \.offset) { index, check in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(index + 1) 回目：覚えた写真は\(SkyLabIdentityProbePresentation.presenceTitle(check.presentNow))")
+                            .font(.footnote.weight(.semibold))
+                        ForEach(Array(SkyLabIdentityProbePresentation.historyLines(check.history).enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.footnote)
+                        }
+                    }
+                }
+            } header: {
+                Text("今を確かめた記録")
+            }
+        }
+
+        private var comparisonsSection: some View {
+            Section {
+                if model.comparisons.isEmpty {
+                    Text("まだ比べていない").foregroundColor(.secondary)
+                }
+                ForEach(Array(model.comparisons.enumerated()), id: \.offset) { index, comparison in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(index + 1) 回目：\(SkyLabIdentityProbePresentation.verdictTitle(comparison.verdict))")
+                            .font(.footnote.weight(.semibold))
+                        Text(
+                            "覚えた写真は\(SkyLabIdentityProbePresentation.presenceTitle(comparison.presentNow))・"
+                                + (comparison.repicked ? "選び直した" : "選び直していない")
+                        )
+                        .font(.footnote)
+                    }
+                }
+            } header: {
+                Text("比べた記録")
             }
         }
     }
