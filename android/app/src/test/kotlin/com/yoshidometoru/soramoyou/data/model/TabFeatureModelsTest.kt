@@ -42,6 +42,23 @@ class TabFeatureModelsTest {
         assertNull(like("createdAt" to "2026-12-23"))
     }
 
+    @Test
+    fun `いいねと今日のおすすめは、FirestoreのIDに使えない値だけを捨てる`() {
+        val unusable = listOf(".", "..", "____", "__P1__", "__P\n1__", "a".repeat(1_501), "空".repeat(501))
+        for (id in unusable) {
+            assertNull(like("postId" to id), "いいね: ${id.take(12)}")
+            assertEquals(listOf("P1"), pick(listOf(id, "P1")), "おすすめ: ${id.take(12)}")
+            assertFailsWith<IllegalArgumentException>("場所: ${id.take(12)}") { DocRef.post(PostId(id)) }
+        }
+        // 似ているが使える値は残す（捨てすぎない）
+        val usable = listOf("...", "a.b", "__P1", "P1__", "___", "a".repeat(1_500), "空".repeat(500))
+        for (id in usable) {
+            assertEquals(PostId(id), like("postId" to id)?.postId, "いいね: ${id.take(12)}")
+            assertEquals(listOf(id), pick(listOf(id)), "おすすめ: ${id.take(12)}")
+            assertEquals("posts/$id", DocRef.post(PostId(id)).path)
+        }
+    }
+
     private fun pick(postIds: Any?): List<String>? =
         DailyPickView.from(RawDocument("2026-10-25", mapOf("postIds" to postIds)))?.postIds?.map { it.value }
 

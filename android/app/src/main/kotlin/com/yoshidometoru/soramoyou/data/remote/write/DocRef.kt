@@ -9,7 +9,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
  * 文字列から自由に作れないよう、構築子を private にして型付きの factory（[user]・[post] など）だけを公開する。
  * コレクション名の綴りと ID の組み立て方は、ここにだけ書く。
  *
- * ID は 1 つの区切りでなければならない。空や `/` を含む ID は、factory が IllegalArgumentException で止める
+ * ID は 1 つの区切りでなければならない。空や `/` を含むなど Firestore の ID に使えない値（[isUsableId]）は、factory が IllegalArgumentException で止める
  * （Uid・PostId は形式を検査しない型のため。Identifiers.kt）。
  *
  * factory は次の 2 種類だけを置いた。
@@ -91,9 +91,27 @@ value class DocRef private constructor(val path: String) {
          */
         fun dailyPick(dateKey: String): DocRef = DocRef("dailyPicks/${segment(dateKey)}")
 
-        /** パスの 1 つの区切りとして使える ID か（空でなく、`/` を含まない）を確かめて返す。 */
+        /** ドキュメント ID の長さの上限（UTF-8 のバイト数。Firestore の決まり）。 */
+        private const val MAX_ID_BYTES = 1_500
+
+        /** Firestore が自分用に取っている ID の形（`__` で始まり `__` で終わる）。改行を挟む値も当てる。 */
+        private val RESERVED_ID = Regex("__.*__", RegexOption.DOT_MATCHES_ALL)
+
+        /**
+         * Firestore のドキュメント ID に使える値か。空・`/` を含む・`.` と `..`・`__…__`・長すぎる値は使えない。
+         * 文書の値から読んだ ID を、読み取りに使う前に確かめるのにも使う（使えるかの決まりは、ここにだけ書く）。
+         */
+        fun isUsableId(id: String): Boolean =
+            id.isNotEmpty() &&
+                '/' !in id &&
+                id != "." &&
+                id != ".." &&
+                !RESERVED_ID.matches(id) &&
+                id.toByteArray(Charsets.UTF_8).size <= MAX_ID_BYTES
+
+        /** パスの 1 つの区切りとして使える ID か（[isUsableId]）を確かめて返す。 */
         private fun segment(id: String): String {
-            require(id.isNotEmpty() && '/' !in id) { "ドキュメント ID に使えない値: 空か、/ を含む" }
+            require(isUsableId(id)) { "ドキュメント ID に使えない値" }
             return id
         }
     }
