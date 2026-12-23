@@ -450,4 +450,107 @@
     <!-- 削除中に通信が切れたときの案内（レビュー F19）。フィードバックの送信中のオフライン（feedback_sending_offline）と同じ言い方。
          Firestore の削除は接続が戻るまで待って続きを消す（AccountDeletionService は再認証の後は取り消さない）。iOS に同じ場面は無い -->
     <string name="account_delete_deleting_offline">接続が戻ると削除を続けます</string>
+
+    <!-- ── 下のタブ（feature/root/MainTabBar.kt・組1）──
+         iOS: Views/MainTabView.swift:54-62（Tab.title）。ホームは feed_title、投稿は compose_title、プロフィールは profile_title を使う。
+         ここから下（組1 で足した文言）は、iOS に同じ場面があるものは iOS の文言のまま（TabFeatureStringsTest が iOS のソースと突き合わせる） -->
+    <string name="gallery_title">ギャラリー</string>
+    <string name="search_title">検索</string>
+
+    <!-- ── 色で探す（ui/theme/SkyColorPresets.kt。ギャラリーと検索で共有）── iOS: Views/SearchView.swift:363-372 -->
+    <string name="color_preset_blue">青</string>
+    <string name="color_preset_red">赤</string>
+    <string name="color_preset_green">緑</string>
+    <string name="color_preset_yellow">黄</string>
+    <string name="color_preset_purple">紫</string>
+    <string name="color_preset_orange">オレンジ</string>
+    <string name="color_preset_pink">ピンク</string>
+    <string name="color_preset_cyan">シアン</string>
+
+    <!-- ── ギャラリー（feature/gallery・組2 が使う）──
+         時間帯は term_time_of_day_*、空の種類は term_sky_type_*、最後まで出したときの文は feed_reached_end を使う -->
+    <!-- iOS: Views/Components/GalleryExploreHeader.swift:46-47, 66, 78 -->
+    <string name="gallery_sort_newest">新着</string>
+    <string name="gallery_sort_popular">人気</string>
+    <string name="gallery_shuffle">シャッフル</string>
+    <string name="gallery_layout_toggle">表示レイアウト切替</string>
+    <!-- iOS: Services/RankingAggregator.swift:39-52（RankingPeriod の displayName と windowDescription） -->
+    <string name="gallery_sort_weekly">週間</string>
+    <string name="gallery_sort_monthly">月間</string>
+    <string name="gallery_ranking_window_weekly">この1週間</string>
+    <string name="gallery_ranking_window_monthly">この30日間</string>
+    <!-- iOS: Views/GalleryView.swift:43-65, 228, 241。%1$s は gallery_ranking_window_* -->
+    <string name="gallery_empty_title">まだ投稿がありません</string>
+    <string name="gallery_empty_message">みんなの空の写真がここに表示されます</string>
+    <string name="gallery_filtered_empty_title">条件に合う投稿がありません</string>
+    <string name="gallery_filtered_empty_message">絞り込みや色の条件を変えてみてください</string>
+    <string name="gallery_ranking_empty_title">%1$sのランキングはまだありません</string>
+    <string name="gallery_ranking_empty_message">空の写真にいいねが集まると、ここに人気の空が並びます</string>
+    <string name="gallery_ranking_caption">%1$sに集まったいいねの数で順位を付けています</string>
+    <string name="gallery_ranking_limit">ランキングは上位%1$d件までです</string>
+    <!-- iOS: Views/Components/RankingListView.swift:649（TalkBack の読み上げ。順位・投稿者の名前・期間中のいいね数） -->
+    <string name="gallery_ranking_description">%1$d位 %2$s 期間中のいいね%3$d件</string>
+
+    <!-- ── 検索（feature/search・組2 が使う）── iOS: Views/SearchView.swift:100-297 -->
+    <string name="search_hashtag_label">ハッシュタグ</string>
+    <string name="search_hashtag_hint">ハッシュタグを入力（#なし）</string>
+    <string name="search_color_label">色</string>
+    <string name="search_color_selected">選択中: %1$s</string>
+    <string name="search_color_clear">クリア</string>
+    <string name="search_time_of_day_label">時間帯</string>
+    <string name="search_sky_type_label">空の種類</string>
+    <string name="search_action">検索</string>
+    <string name="search_searching">検索中...</string>
+    <string name="search_clear">検索条件をクリア</string>
+    <string name="search_prompt">検索条件を入力してください</string>
+    <!-- iOS: Views/Components/EmptyStateView.swift:41, 54, 67（.searchResults） -->
+    <string name="search_empty_title">検索結果がありません</string>
+    <string name="search_empty_message">検索条件を変更してみてください</string>
+    <string name="search_empty_action">条件をクリア</string>
+    <!-- Android だけの文言（iOS の×のボタンには読み上げの説明が無い） -->
+    <string name="search_hashtag_clear">入力を消す</string>
+    <!-- タグ詳細。iOS: Views/TagDetailView.swift:65, 186 -->
+    <string name="tag_detail_title">#%1$s</string>
+    <string name="tag_detail_empty">「#%1$s」の投稿はまだありません</string>
+
+    <!-- ── 今日のおすすめ（feature/dailypick・組2 が使う）── iOS: Views/DailyPickCardView.swift:49, 81, 107 -->
+    <string name="daily_pick_title">今日のおすすめのそらもよう</string>
+    <string name="daily_pick_action">そらに出会う</string>
+    <string name="daily_pick_hint">投稿の詳細を開きます</string>
+
+    <!-- ── 空カレンダー（feature/calendar・組2 が使う）── iOS: Views/SkyCalendarDiaryView.swift -->
+    <string name="calendar_title">空カレンダー</string>
+    <!-- iOS: Views/ProfileView.swift:444（プロフィールの入口） -->
+    <string name="calendar_open">空カレンダーを見る</string>
+    <string name="calendar_intro_title">空の日記</string>
+    <string name="calendar_intro_message">投稿した空が、撮った日のマスに写真で並びます。日付をタップするとその日の投稿を振り返れます。</string>
+    <string name="calendar_month_empty_title">この月はまだ空がありません</string>
+    <string name="calendar_month_empty_message">今日の空を投稿してみましょう。</string>
+    <string name="calendar_no_caption">キャプションなし</string>
+    <string name="calendar_post_images">%1$d枚の投稿</string>
+    <string name="calendar_day_title">%1$d年%2$d月%3$d日</string>
+    <!-- 日のマスの読み上げ。iOS と同じく、日・今日・投稿の件数をこの順につなげる -->
+    <string name="calendar_cell_day">%1$d日</string>
+    <string name="calendar_cell_today">、今日</string>
+    <string name="calendar_cell_posts">、投稿%1$d件</string>
+    <!-- iOS: Views/MonthCalendarGridView.swift:40, 79, 102, 158（月の題は yyyy年M月） -->
+    <string name="calendar_month_title">%1$d年%2$d月</string>
+    <string name="calendar_previous_month">前の月</string>
+    <string name="calendar_next_month">次の月</string>
+    <string name="calendar_weekday_sunday">日</string>
+    <string name="calendar_weekday_monday">月</string>
+    <string name="calendar_weekday_tuesday">火</string>
+    <string name="calendar_weekday_wednesday">水</string>
+    <string name="calendar_weekday_thursday">木</string>
+    <string name="calendar_weekday_friday">金</string>
+    <string name="calendar_weekday_saturday">土</string>
+    <!-- 連続日数。iOS: Views/Components/SkyStreakChipView.swift:28, 34 -->
+    <string name="streak_days">%1$d日連続</string>
+    <string name="streak_not_yet_today">今日も撮ろう</string>
+    <!-- iOS（:50）は「タップで空図鑑を開く」。Android に図鑑は無く、空カレンダーを開くので、そこだけ替えた -->
+    <string name="streak_description">%1$d日連続で投稿中。タップで空カレンダーを開く</string>
+    <!-- 過去の今日。iOS: Views/OnThisDayCardView.swift:40, 53, 73 -->
+    <string name="on_this_day_title">%1$d年前の今日の空</string>
+    <string name="on_this_day_more">ほか %1$d 件のメモリー</string>
+    <string name="on_this_day_description">%1$d年前の今日の空を見る</string>
 </resources>

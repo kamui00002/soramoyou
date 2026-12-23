@@ -77,6 +77,13 @@ class DefaultFirestoreReader internal constructor(
         private const val FIELD_USER_ID = "userId"
         private const val FIELD_CREATED_AT = "createdAt"
 
+        // ギャラリー・検索・タグ詳細で使うフィールド（iOS の PostQueryBuilder と同じ綴り）
+        private const val FIELD_LIKES_COUNT = "likesCount"
+        private const val FIELD_TIME_OF_DAY = "timeOfDay"
+        private const val FIELD_SKY_TYPE = "skyType"
+        private const val FIELD_HASHTAGS = "hashtags"
+        private const val FIELD_SKY_COLORS = "skyColors"
+
         // 退会の取得で使うコレクション・フィールド（iOS の FirestoreService と同じ綴り）
         private const val FOLLOWS = "follows"
         private const val LIKES = "likes"
@@ -145,7 +152,67 @@ class DefaultFirestoreReader internal constructor(
                     after = null,
                 )
             }
+            // ── 組1（ギャラリー・検索・タグ詳細・カレンダー）。インデックスは QuerySpec の各形の説明に書いた ──
+            is QuerySpec.GalleryPosts -> publicPosts(
+                extraEqualTo = listOfNotNull(
+                    spec.timeOfDay?.let { FIELD_TIME_OF_DAY to it.raw },
+                    spec.skyType?.let { FIELD_SKY_TYPE to it.raw },
+                ),
+                limit = QuerySpec.GalleryPosts.PAGE_SIZE,
+                after = spec.after,
+            )
+            is QuerySpec.GalleryPopular ->
+                publicPosts(orderBy = FIELD_LIKES_COUNT, limit = QuerySpec.GalleryPosts.PAGE_SIZE, after = spec.after)
+            // 件数の上限を付けない（iOS の searchByColor と同じ）
+            is QuerySpec.GalleryColor -> publicPosts(arrayContains = FIELD_SKY_COLORS to spec.color, limit = null)
+            // 範囲と並び順を同じ項目だけにして、複合インデックスを要らなくしている
+            is QuerySpec.LikesInPeriod -> QueryPlan(
+                collection = LIKES,
+                equalTo = emptyList(),
+                orderByDescending = listOf(FIELD_CREATED_AT),
+                limit = QuerySpec.LikesInPeriod.LIMIT,
+                after = null,
+                range = InstantRange(FIELD_CREATED_AT, spec.from, spec.to),
+            )
+            is QuerySpec.SearchPosts -> when (val condition = spec.condition) {
+                is SearchCondition.Hashtag ->
+                    publicPosts(arrayContains = FIELD_HASHTAGS to condition.tag, limit = QuerySpec.SearchPosts.LIMIT)
+                is SearchCondition.Color ->
+                    publicPosts(arrayContains = FIELD_SKY_COLORS to condition.color, limit = QuerySpec.SearchPosts.LIMIT)
+                is SearchCondition.ByTimeOfDay ->
+                    publicPosts(listOf(FIELD_TIME_OF_DAY to condition.timeOfDay.raw), limit = QuerySpec.SearchPosts.LIMIT)
+                is SearchCondition.BySkyType ->
+                    publicPosts(listOf(FIELD_SKY_TYPE to condition.skyType.raw), limit = QuerySpec.SearchPosts.LIMIT)
+            }
+            is QuerySpec.TagPosts ->
+                publicPosts(arrayContains = FIELD_HASHTAGS to spec.tag, limit = QuerySpec.TagPosts.PAGE_SIZE, after = spec.after)
+            is QuerySpec.OwnPostsForCalendar -> QueryPlan(
+                collection = POSTS,
+                equalTo = listOf(FIELD_USER_ID to spec.uid.value),
+                orderByDescending = listOf(FIELD_CREATED_AT),
+                limit = QuerySpec.OwnPostsForCalendar.LIMIT,
+                after = null,
+            )
         }
+
+        /**
+         * 公開の投稿を絞って読む計画。公開範囲の条件はここで必ず付ける（外すと、rules が非公開の投稿を含みうるものとして
+         * 問い合わせ全体を拒否する。要件 10.5）。
+         */
+        private fun publicPosts(
+            extraEqualTo: List<Pair<String, Any>> = emptyList(),
+            arrayContains: Pair<String, Any>? = null,
+            orderBy: String = FIELD_CREATED_AT,
+            limit: Int?,
+            after: RawCursor? = null,
+        ): QueryPlan = QueryPlan(
+            collection = POSTS,
+            equalTo = listOf<Pair<String, Any>>(FIELD_VISIBILITY to Visibility.PUBLIC.raw) + extraEqualTo,
+            orderByDescending = listOf(orderBy),
+            limit = limit,
+            after = after,
+            arrayContains = arrayContains,
+        )
 
         /** [collection] の `userId == uid` を、件数の上限も並び順もなしで全件取る計画。 */
         private fun allOwnedByUserId(collection: String, uid: Uid): QueryPlan = QueryPlan(
@@ -164,7 +231,10 @@ class DefaultFirestoreReader internal constructor(
          */
         internal fun sourceOf(spec: QuerySpec, requested: ReadSource): ReadSource = when (spec) {
             is QuerySpec.DrainByField, is QuerySpec.AllOwned -> ReadSource.SERVER
-            is QuerySpec.PublicFeed, is QuerySpec.OwnPosts, is QuerySpec.UserPublicPosts -> requested
+            is QuerySpec.PublicFeed, is QuerySpec.OwnPosts, is QuerySpec.UserPublicPosts,
+            is QuerySpec.GalleryPosts, is QuerySpec.GalleryPopular, is QuerySpec.GalleryColor, is QuerySpec.LikesInPeriod,
+            is QuerySpec.SearchPosts, is QuerySpec.TagPosts, is QuerySpec.OwnPostsForCalendar,
+            -> requested
         }
 
         /**

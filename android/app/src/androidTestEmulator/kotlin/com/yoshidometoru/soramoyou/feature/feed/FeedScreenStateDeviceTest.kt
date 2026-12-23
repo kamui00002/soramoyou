@@ -80,8 +80,6 @@ class FeedScreenStateDeviceTest {
                     onRefresh = { refreshCount++ },
                     onLoadMore = {},
                     onToggleLike = {},
-                    onOpenProfile = {},
-                    onOpenSettings = {},
                     onOpenPost = {},
                     moderation = ModerationUiState(),
                     moderationActionsFor = { emptySet() },

@@ -17,28 +17,46 @@ import kotlin.test.assertTrue
  * - `retry_operation`：Soramoyou/Soramoyou/Services/LoggingService.swift:166
  * - `post_decode_failed`：origin/main の Soramoyou/Soramoyou/Services/PostDocumentDecoder.swift:83（iOS PR #150）
  * - 「ホーム」「投稿」「プロフィール」：Soramoyou/Soramoyou/Views/MainTabView.swift:29, 30, 33（Tab.title）
+ * - 「ギャラリー」「検索」：同 :58, 59（組1 でタブを足したときに加えた）
  * - 「編集」：Soramoyou/Soramoyou/Views/EditView.swift:347
  */
 class AnalyticsNamesTest {
 
     @Test
-    fun `イベント名はiOS版の6つの文字列と一致する`() {
+    fun `イベント名はiOS版の18の文字列と一致する`() {
         assertEquals("post_completed", EventName.POST_COMPLETED.value)
         assertEquals("error_occurred", EventName.ERROR_OCCURRED.value)
         assertEquals("retry_operation", EventName.RETRY_OPERATION.value)
         assertEquals("post_decode_failed", EventName.POST_DECODE_FAILED.value)
         assertEquals("music_played", EventName.MUSIC_PLAYED.value)
         assertEquals("music_play_failed", EventName.MUSIC_PLAY_FAILED.value)
+        assertEquals("gallery_filter_selected", EventName.GALLERY_FILTER_SELECTED.value)
+        assertEquals("gallery_sort_changed", EventName.GALLERY_SORT_CHANGED.value)
+        assertEquals("gallery_color_searched", EventName.GALLERY_COLOR_SEARCHED.value)
+        assertEquals("gallery_shuffle_toggled", EventName.GALLERY_SHUFFLE_TOGGLED.value)
+        assertEquals("gallery_layout_toggled", EventName.GALLERY_LAYOUT_TOGGLED.value)
+        assertEquals("ranking_loaded", EventName.RANKING_LOADED.value)
+        assertEquals("tag_detail_opened", EventName.TAG_DETAIL_OPENED.value)
+        assertEquals("daily_pick_shown", EventName.DAILY_PICK_SHOWN.value)
+        assertEquals("daily_pick_tapped", EventName.DAILY_PICK_TAPPED.value)
+        assertEquals("daily_pick_unavailable", EventName.DAILY_PICK_UNAVAILABLE.value)
+        assertEquals("sky_calendar_viewed", EventName.SKY_CALENDAR_VIEWED.value)
+        assertEquals("streak_chip_tapped", EventName.STREAK_CHIP_TAPPED.value)
     }
 
     @Test
-    fun `イベント名は6つだけで重複しない`() {
+    fun `イベント名は18だけで重複しない`() {
         // 増やすときは、iOS 版と同時に名前を決める（設計書の分析イベント一覧の注記）。増減したらここで気づく
         assertEquals(
-            setOf("post_completed", "error_occurred", "retry_operation", "post_decode_failed", "music_played", "music_play_failed"),
+            setOf(
+                "post_completed", "error_occurred", "retry_operation", "post_decode_failed", "music_played", "music_play_failed",
+                "gallery_filter_selected", "gallery_sort_changed", "gallery_color_searched", "gallery_shuffle_toggled", "gallery_layout_toggled",
+                "ranking_loaded", "tag_detail_opened", "daily_pick_shown", "daily_pick_tapped", "daily_pick_unavailable",
+                "sky_calendar_viewed", "streak_chip_tapped",
+            ),
             EventName.entries.map { it.value }.toSet(),
         )
-        assertEquals(6, EventName.entries.size)
+        assertEquals(18, EventName.entries.size)
     }
 
     @Test
@@ -51,16 +69,20 @@ class AnalyticsNamesTest {
     }
 
     @Test
-    fun `画面名はiOS版の4つの文字列と一致する`() {
+    fun `画面名はiOS版の8つの文字列と一致する`() {
         assertEquals("ホーム", ScreenName.HOME.value)
         assertEquals("投稿", ScreenName.POST.value)
         assertEquals("編集", ScreenName.EDIT.value)
         assertEquals("プロフィール", ScreenName.PROFILE.value)
+        assertEquals("ギャラリー", ScreenName.GALLERY.value)
+        assertEquals("検索", ScreenName.SEARCH.value)
+        assertEquals("タグ詳細", ScreenName.TAG_DETAIL.value)
+        assertEquals("空カレンダー", ScreenName.SKY_CALENDAR.value)
     }
 
     @Test
-    fun `画面名は4つだけで重複しない`() {
-        assertEquals(setOf("ホーム", "投稿", "編集", "プロフィール"), ScreenName.entries.map { it.value }.toSet())
-        assertEquals(4, ScreenName.entries.size)
+    fun `画面名は8つだけで重複しない`() {
+        assertEquals(setOf("ホーム", "投稿", "編集", "プロフィール", "ギャラリー", "検索", "タグ詳細", "空カレンダー"), ScreenName.entries.map { it.value }.toSet())
+        assertEquals(8, ScreenName.entries.size)
     }
 }

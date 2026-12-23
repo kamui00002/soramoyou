@@ -1,0 +1,230 @@
+// ⭐️ 読み取り口の全ての問い合わせの形が、firestore.indexes.json に今あるインデックスで動くことの単体テスト（組1）
+package com.yoshidometoru.soramoyou.data.remote.read
+
+import com.yoshidometoru.soramoyou.contract.Uid
+import com.yoshidometoru.soramoyou.contract.model.SkyType
+import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
+import java.io.File
+import java.time.Instant
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * Firestore のエミュレータは、複合インデックスが無くても問い合わせを通してしまう。本番だけで失敗するのを防ぐため、
+ * 展開した計画（[QueryPlan]）に要るインデックスを、リポジトリの直下の firestore.indexes.json と突き合わせる。
+ *
+ * 要るかどうかの決まり（ここで見る範囲）：
+ * - 並び順も範囲も無く、等値の条件だけ → 自動の単一フィールドのインデックスで足りる
+ * - 条件が無く、範囲と並び順が同じ 1 つの項目だけ → 同じく足りる
+ * - それ以外 → 等値と「配列に含む」の項目（順は問わない）の後に、並び順の項目が続く複合インデックスが、そのままの形で 1 つ要る
+ *
+ * Firestore は複数のインデックスを組み合わせて答えることもあるが、それに頼る形は「当たらない」とみなす（厳しい側に倒す）。
+ */
+class QuerySpecIndexTest {
+
+    /** 複合インデックス 1 つ。[fields] は（項目名, `ASCENDING`・`DESCENDING`・`CONTAINS`）の並び。 */
+    private data class Index(val collection: String, val scope: String, val fields: List<Pair<String, String>>)
+
+    private val indexes: List<Index> by lazy { parse(indexFile().readText()) }
+
+    private fun indexFile(): File {
+        // :app の単体テストの作業ディレクトリは android/app。リポジトリの直下は 2 つ上
+        val file = File(System.getProperty("user.dir"), "../../firestore.indexes.json")
+        assertTrue(file.isFile, "firestore.indexes.json が見つからない: ${file.canonicalPath}")
+        return file
+    }
+
+    /** JSON の読み取りの部品は依存に無いので、このファイルの決まった形だけを読む。読み落としは、件数を比べるテストで気づく。 */
+    private fun parse(json: String): List<Index> =
+        INDEX.findAll(json).map { index ->
+            val (collection, scope, fields) = index.destructured
+            Index(collection, scope, FIELD.findAll(fields).map { it.groupValues[1] to it.groupValues[3] }.toList())
+        }.toList()
+
+    /** [plan] が、今あるインデックス（自動の単一フィールドのものを含む）で動くか。 */
+    private fun isServed(plan: QueryPlan, indexes: List<Index> = this.indexes): Boolean {
+        val filters = plan.equalTo.map { it.first to "ASCENDING" } + listOfNotNull(plan.arrayContains?.let { it.first to "CONTAINS" })
+        val sorted = (plan.orderByDescending + listOfNotNull(plan.range?.field)).distinct()
+        if (sorted.isEmpty() && plan.arrayContains == null) return true
+        if (filters.isEmpty() && sorted.size == 1) return true
+        val order = sorted.map { it to "DESCENDING" }
+        return indexes.any { index ->
+            index.collection == plan.collection &&
+                index.scope == "COLLECTION" &&
+                index.fields.size == filters.size + order.size &&
+                index.fields.take(filters.size).toSet() == filters.toSet() &&
+                index.fields.drop(filters.size) == order
+        }
+    }
+
+    private val uid = Uid("u1")
+
+    /** 全ての形。中の条件の有無でインデックスが変わるものは、組み合わせを全部並べる。 */
+    private val specs: List<QuerySpec> = buildList {
+        add(QuerySpec.PublicFeed(after = null))
+        add(QuerySpec.OwnPosts(uid, after = null))
+        add(QuerySpec.UserPublicPosts(uid, after = null))
+        DrainTarget.entries.forEach { add(QuerySpec.DrainByField(it, uid)) }
+        OwnedCollection.entries.forEach { add(QuerySpec.AllOwned(it, uid)) }
+        for (time in listOf<TimeOfDay?>(null) + TimeOfDay.entries) {
+            for (sky in listOf<SkyType?>(null) + SkyType.entries) add(QuerySpec.GalleryPosts(time, sky, after = null))
+        }
+        add(QuerySpec.GalleryPopular(after = null))
+        add(QuerySpec.GalleryColor("#0000FF"))
+        add(QuerySpec.LikesInPeriod(FROM, TO))
+        add(QuerySpec.SearchPosts(SearchCondition.Hashtag("空")))
+        add(QuerySpec.SearchPosts(SearchCondition.Color("#0000FF")))
+        add(QuerySpec.SearchPosts(SearchCondition.ByTimeOfDay(TimeOfDay.EVENING)))
+        add(QuerySpec.SearchPosts(SearchCondition.BySkyType(SkyType.SUNSET)))
+        add(QuerySpec.TagPosts("空", after = null))
+        add(QuerySpec.OwnPostsForCalendar(uid))
+    }
+
+    /** 形の名前。新しい形を足すと、この when が網羅でなくなりコンパイルが止まる（上の一覧にも足させるため）。 */
+    private fun nameOf(spec: QuerySpec): String = when (spec) {
+        is QuerySpec.PublicFeed -> "PublicFeed"
+        is QuerySpec.OwnPosts -> "OwnPosts"
+        is QuerySpec.UserPublicPosts -> "UserPublicPosts"
+        is QuerySpec.DrainByField -> "DrainByField"
+        is QuerySpec.AllOwned -> "AllOwned"
+        is QuerySpec.GalleryPosts -> "GalleryPosts"
+        is QuerySpec.GalleryPopular -> "GalleryPopular"
+        is QuerySpec.GalleryColor -> "GalleryColor"
+        is QuerySpec.LikesInPeriod -> "LikesInPeriod"
+        is QuerySpec.SearchPosts -> "SearchPosts"
+        is QuerySpec.TagPosts -> "TagPosts"
+        is QuerySpec.OwnPostsForCalendar -> "OwnPostsForCalendar"
+    }
+
+    @Test
+    fun `インデックスのファイルを、1つも読み落とさずに読めている`() {
+        val written = Regex("collectionGroup").findAll(indexFile().readText()).count()
+
+        assertTrue(indexes.isNotEmpty(), "インデックスを 1 つも読めていない（空と比べて通っていないか）")
+        assertEquals(written, indexes.size, "読めなかったインデックスがある")
+        assertTrue(Index("posts", "COLLECTION", listOf("visibility" to "ASCENDING", "createdAt" to "DESCENDING")) in indexes)
+        assertTrue(indexes.all { it.fields.size >= 2 }, "項目を読み落としたインデックスがある: $indexes")
+    }
+
+    @Test
+    fun `全ての問い合わせの形が、今あるインデックスで動く`() {
+        assertEquals(12, specs.map(::nameOf).toSet().size, "確かめていない形がある")
+
+        val unserved = specs.filterNot { isServed(DefaultFirestoreReader.planOf(it)) }
+        assertEquals(emptyList(), unserved, "インデックスの無い問い合わせの形がある")
+    }
+
+    @Test
+    fun `陽性対照：インデックスの無い形を、動くとは言わない`() {
+        val hashtag = plan(QuerySpec.SearchPosts(SearchCondition.Hashtag("空")))
+        val popular = plan(QuerySpec.GalleryPopular(after = null))
+        val likes = plan(QuerySpec.LikesInPeriod(FROM, TO))
+        // もとの形は動く（下の false が、変えた所によるものだと言えるように）
+        listOf(hashtag, popular, likes).forEach { assertTrue(isServed(it), "$it") }
+
+        // iOS が作るが、組み合わせのインデックスが無い形（ハッシュタグ＋時間帯）
+        assertFalse(isServed(hashtag.copy(equalTo = hashtag.equalTo + ("timeOfDay" to "evening"))))
+        // 人気の並びの絞り込み
+        assertFalse(isServed(popular.copy(equalTo = popular.equalTo + ("skyType" to "sunset"))))
+        // 期間のいいねに等値の条件を足した形
+        assertFalse(isServed(likes.copy(equalTo = listOf("postId" to "P1"))))
+        // 公開範囲の条件を外した形
+        assertFalse(isServed(hashtag.copy(equalTo = emptyList())))
+        // インデックスが 1 つも無ければ、複合の要る形は動かない
+        assertFalse(isServed(hashtag, indexes = emptyList()))
+    }
+
+    // ── 展開した形（条件・並び・件数。iOS の出どころは QuerySpec の各形の説明） ──
+
+    private fun plan(spec: QuerySpec): QueryPlan = DefaultFirestoreReader.planOf(spec)
+
+    /** 公開の投稿を [orderBy] の大きい順に読む計画。 */
+    private fun publicPosts(limit: Int?, after: RawCursor? = null, orderBy: String = "createdAt"): QueryPlan =
+        QueryPlan("posts", listOf("visibility" to "public"), listOf(orderBy), limit, after)
+
+    @Test
+    fun `ギャラリーの新着は、選んだ絞り込みだけを足して、30件ずつ新しい順に読む`() {
+        val cursor = RawCursor("前のページの最後の1件")
+        val base = publicPosts(limit = 30, after = cursor)
+
+        assertEquals(base, plan(QuerySpec.GalleryPosts(null, null, cursor)))
+        assertEquals(
+            base.copy(equalTo = base.equalTo + ("timeOfDay" to "morning")),
+            plan(QuerySpec.GalleryPosts(TimeOfDay.MORNING, null, cursor)),
+        )
+        assertEquals(
+            base.copy(equalTo = base.equalTo + ("skyType" to "storm")),
+            plan(QuerySpec.GalleryPosts(null, SkyType.STORM, cursor)),
+        )
+        assertEquals(
+            base.copy(equalTo = base.equalTo + ("timeOfDay" to "night") + ("skyType" to "clear")),
+            plan(QuerySpec.GalleryPosts(TimeOfDay.NIGHT, SkyType.CLEAR, cursor)),
+        )
+    }
+
+    @Test
+    fun `ギャラリーの人気はいいねの多い順に30件ずつ、色で探すは件数の上限なしで読む`() {
+        val cursor = RawCursor("前のページの最後の1件")
+        assertEquals(publicPosts(limit = 30, after = cursor, orderBy = "likesCount"), plan(QuerySpec.GalleryPopular(cursor)))
+        assertEquals(publicPosts(limit = null).copy(arrayContains = "skyColors" to "#FFC0CB"), plan(QuerySpec.GalleryColor("#FFC0CB")))
+    }
+
+    @Test
+    fun `ランキングの元のいいねは、期間の両端を含めて新しい順に3000件まで読む`() {
+        assertEquals(
+            QueryPlan(
+                collection = "likes",
+                equalTo = emptyList(),
+                orderByDescending = listOf("createdAt"),
+                limit = 3000,
+                after = null,
+                range = InstantRange("createdAt", FROM, TO),
+            ),
+            plan(QuerySpec.LikesInPeriod(FROM, TO)),
+        )
+    }
+
+    @Test
+    fun `検索は公開の投稿だけを、選んだ条件1つで、新しい順に50件まで読む`() {
+        val base = publicPosts(limit = 50)
+        assertEquals(base.copy(arrayContains = "hashtags" to "空"), plan(QuerySpec.SearchPosts(SearchCondition.Hashtag("空"))))
+        assertEquals(base.copy(arrayContains = "skyColors" to "#FF0000"), plan(QuerySpec.SearchPosts(SearchCondition.Color("#FF0000"))))
+        assertEquals(
+            base.copy(equalTo = base.equalTo + ("timeOfDay" to "afternoon")),
+            plan(QuerySpec.SearchPosts(SearchCondition.ByTimeOfDay(TimeOfDay.AFTERNOON))),
+        )
+        assertEquals(
+            base.copy(equalTo = base.equalTo + ("skyType" to "sunrise")),
+            plan(QuerySpec.SearchPosts(SearchCondition.BySkyType(SkyType.SUNRISE))),
+        )
+    }
+
+    @Test
+    fun `タグ詳細は公開の投稿を20件ずつ、カレンダーは自分の投稿を公開範囲で絞らずに1000件まで読む`() {
+        val cursor = RawCursor("前のページの最後の1件")
+        assertEquals(
+            publicPosts(limit = 20, after = cursor).copy(arrayContains = "hashtags" to "Sky"),
+            plan(QuerySpec.TagPosts("Sky", cursor)),
+        )
+        assertEquals(
+            QueryPlan("posts", listOf("userId" to "u1"), listOf("createdAt"), limit = 1000, after = null),
+            plan(QuerySpec.OwnPostsForCalendar(uid)),
+        )
+    }
+
+    private companion object {
+        val FROM: Instant = Instant.parse("2026-12-16T00:00:00Z")
+        val TO: Instant = Instant.parse("2026-12-23T00:00:00Z")
+
+        /** インデックス 1 つ（コレクション・範囲・項目の並び）。 */
+        val INDEX = Regex(
+            """"collectionGroup":\s*"(\w+)",\s*"queryScope":\s*"(\w+)",\s*"fields":\s*\[(.*?)\]""",
+            RegexOption.DOT_MATCHES_ALL,
+        )
+
+        /** 項目 1 つ（項目名・並びか配列か・その値）。 */
+        val FIELD = Regex(""""fieldPath":\s*"(\w+)",\s*"(order|arrayConfig)":\s*"(\w+)""")
+    }
+}

@@ -81,6 +81,7 @@ import java.time.ZoneId
  * @param moderationHandlers 通報・ブロックの操作の入口。
  * @param music 投稿に付いた曲のボタンの状態（曲 PR 8）。[MusicUiState.None] ならボタンを出さない。
  * @param onToggleMusic 曲のボタンを押した（止まっていれば鳴らし、鳴っていれば止める）。
+ * @param onOpenTag ハッシュタグのタグ詳細を開く（`#` を含まないタグを渡す）。⚠️ 今のハッシュタグの表示はまだ押せない（組2 でつなぐ）。
  */
 @Composable
 fun PostDetailScreen(
@@ -103,6 +104,7 @@ fun PostDetailScreen(
     moderationActions: Set<ModerationAction>,
     moderationHandlers: ModerationHandlers,
     modifier: Modifier = Modifier,
+    onOpenTag: (String) -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Row(

@@ -3,6 +3,7 @@ package com.yoshidometoru.soramoyou.feature.profile
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -48,7 +49,7 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
 
 /**
- * プロフィールの画面（自分・他人の両方）。上に戻るボタン（と [title]）、その下に見出し、その下に投稿の一覧を出す。
+ * プロフィールの画面（自分・他人の両方）。上に戻るボタン（と [title]。下のタブの一番上の画面では戻るを出さない）、その下に見出し、その下に投稿の一覧を出す。
  * 見出しと一覧は別々に読み込むので、片方の失敗でもう片方を隠さない。一覧の表示はフィードと同じ [feedContentOf] で決める。
  *
  * ⚠️ この画面そのもの（Compose の描画・スクロールでの続きの取得・引っ張って更新の手触り）は、実機・エミュレータで未検証。
@@ -60,6 +61,9 @@ import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
  * @param showDisplayModeToggle 投稿の「リスト表示／グリッド表示」の切り替えを出すか。iOS は自分のプロフィール（ProfileView）にだけ切り替えがあり、
  *   他人のプロフィール（UserProfileView）は格子だけなので、既定は自分の画面だけで渡される [title] の有無で決める（他人は title が null）。
  * @param likeCountOf リスト表示に出すいいね数。自分のプロフィールは、詳細などで押した結果の数を渡す（既定は読み込んだ数。0 未満は 0：要件 9.1）。
+ * @param onBack 前の画面へ戻る。null なら「戻る」を出さない（下のタブの一番上の画面：戻る先が無い）。
+ * @param onOpenSettings 設定を開く。null なら設定の入口を出さない（下のタブの一番上のプロフィールだけで出す）。
+ * @param calendarEntry 見出しのカードの下に置く「空カレンダーを見る」。受け取る Modifier はカードの面（ガラス）で、根に付ける。null なら場所も作らない。
  * @param onEdit プロフィール編集を開く。null なら編集の導線を出さない（他人のプロフィールと、編集の書き込みが無効なビルド：タスク 16.3）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,16 +77,18 @@ fun ProfileScreen(
     onLoadMore: () -> Unit,
     onRetryHeader: () -> Unit,
     onOpenPost: (PostId) -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onEdit: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
+    calendarEntry: (@Composable (Modifier) -> Unit)? = null,
     showDisplayModeToggle: Boolean = title != null,
     likeCountOf: (PostView) -> Long = { it.likesCount.coerceAtLeast(0L) },
 ) {
     // 投稿の並べ方。最初はグリッド。詳細から戻ってきても保つ（rememberSaveable）。切り替えは見せ方だけで、読み直さない
     var displayMode by rememberSaveable { mutableStateOf(ProfileDisplayMode.GRID) }
     Column(modifier = modifier.fillMaxSize()) {
-        // 上の帯。文字を大きくして 1 行に収まらないときは、順序（戻る → 題 → プロフィール編集）を保ったまま次の行へ折り返す
+        // 上の帯。文字を大きくして 1 行に収まらないときは、順序（戻る → 題 → プロフィール編集 → 設定 → 並べ方の切り替え）を保ったまま次の行へ折り返す
         // （android-ui-ios-parity 13.1。1 行の Row だと、文字 200% で両側のボタンが幅を取り、題の「プロフィール」が 1 文字ずつ縦に並んだ）。
         // フィードの見出しの行と同じ形：外の FlowRow の子は「戻ると題」と「プロフィール編集」の 2 つにする。
         // 1 行に収まるときは、両端に寄せる並べ方で、戻ると題が左・プロフィール編集が右になり、今の見た目と同じになる
@@ -95,14 +101,17 @@ fun ProfileScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 戻るは文字のボタン（アイコンの部品は依存に無い：投稿詳細と同じ）。端末の戻る操作でも戻れる
-                TextButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
-                title?.let { Text(it, style = MaterialTheme.typography.titleLarge) }
+                onBack?.let { TextButton(onClick = it) { Text(stringResource(R.string.action_back)) } }
+                // 戻るが無いときは、題の左端を下の見出しのカードにそろえる（帯の余白 sm と合わせて md）
+                val titleStart = if (onBack == null) DesignTokens.Spacing.sm else 0.dp
+                title?.let { Text(it, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = titleStart)) }
             }
-            // 右側の 2 つ（編集・並べ方の切り替え）。どちらも無ければ出さない。ここも FlowRow にして、文字 200% でも折り返す
-            // （外の子は 2 つのまま。iOS のメニューの並びと同じく、編集が先で切り替えが後）
-            if (onEdit != null || showDisplayModeToggle) {
+            // 右側の 3 つ（編集・設定・並べ方の切り替え）。どれも無ければ出さない。ここも FlowRow にして、文字 200% でも折り返す
+            // （外の子は 2 つのまま。並びは iOS のメニューと同じ：ProfileView.swift:109-139）
+            if (onEdit != null || onOpenSettings != null || showDisplayModeToggle) {
                 FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
                     onEdit?.let { TextButton(onClick = it) { Text(stringResource(R.string.action_edit_profile)) } }
+                    onOpenSettings?.let { TextButton(onClick = it) { Text(stringResource(R.string.settings_title)) } }
                     // 文言は押すと起こること（今と逆の並べ方）
                     if (showDisplayModeToggle) {
                         TextButton(onClick = { displayMode = displayMode.toggled() }) {
@@ -113,6 +122,18 @@ fun ProfileScreen(
             }
         }
         ProfileHeader(header, isOnline, onRetryHeader)
+        calendarEntry?.let { entry ->
+            // 上の間は見出しのカードの外の余白が持つので、左右と下だけに付ける
+            Box(
+                modifier = Modifier.padding(
+                    start = DesignTokens.Spacing.md,
+                    end = DesignTokens.Spacing.md,
+                    bottom = DesignTokens.Spacing.md,
+                ),
+            ) {
+                entry(Modifier.fillMaxWidth().glassSurface(LocalSkyPalette.current.glass.card))
+            }
+        }
         // 引っ張って更新の表示は、投稿があるときの読み直しだけに出す（投稿が無いときは LoadingContent が出る）
         PullToRefreshBox(
             isRefreshing = posts.isRefreshing && posts.posts.isNotEmpty(),

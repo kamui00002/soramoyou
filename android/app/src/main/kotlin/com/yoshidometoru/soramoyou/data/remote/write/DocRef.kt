@@ -20,6 +20,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
  *   [follow]・[draft]・[favorite]（users/{uid}/favorites）はタスク 31.2、[likeById]・[comment] はタスク 31.3 で足した
  *
  * 書き込み先でない、読むためだけの場所の [musicTrack] は、曲 PR 8 で足した（読み取りの入口 FirestoreReader も DocRef で場所を受け取るため）。
+ * [dailyPick] も同じ（組1）。
  */
 @JvmInline
 value class DocRef private constructor(val path: String) {
@@ -83,6 +84,12 @@ value class DocRef private constructor(val path: String) {
          * ID の形（[com.yoshidometoru.soramoyou.data.model.MusicTrackId]）は呼び出し側が先に確かめる。
          */
         fun musicTrack(trackId: String): DocRef = DocRef("musicTracks/${segment(trackId)}")
+
+        /**
+         * `dailyPicks/{yyyy-MM-dd}`（今日のおすすめ。組1）。**読むためだけ**の場所で、書くのはサーバーだけ
+         * （rules は鍵を指定した get だけを許し、一覧と書き込みを拒否する。だから問い合わせの形〔QuerySpec〕は作らない）。
+         */
+        fun dailyPick(dateKey: String): DocRef = DocRef("dailyPicks/${segment(dateKey)}")
 
         /** パスの 1 つの区切りとして使える ID か（空でなく、`/` を含まない）を確かめて返す。 */
         private fun segment(id: String): String {
