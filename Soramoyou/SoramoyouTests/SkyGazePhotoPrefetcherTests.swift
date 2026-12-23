@@ -11,8 +11,11 @@
 //     - 今のページが末尾・nil・並びに無いときは空
 //     - 1 枚目だけ（2 枚目以降は読まない）
 //     - `.remote` だけ（Storage のパスで読む写真・読み方が決まらない写真は読まない）
+//     - 1 枚目が同じ URL の投稿が 2 つ並んでも、1 回だけ
 //  5. 先読みを回す部品（`SkyGazePhotoPrefetcher`）: 進んだら要らないものだけ止め、まだ要るものは止めない
 //     （通信の代わりで返事を止めておき、取り消された回数と届いた回数を数える）
+//     - 同じ URL を 2 回渡しても、先読みする URL は 1 つ
+//     - 止めてすぐ戻した URL は、止めた古い先読みの遅れた知らせで「読み終えた」にならない
 //
 //  期待の URL は、ここに直接書く（入力から作った値どうしを比べると、何もしない実装でも緑になるため）。
 //  純関数には、試験用の URL の決まり（policy）を直に渡す（既定の決まりは Firebase の接続情報頼みで、試験では何も通らないことがあるため）。
@@ -88,6 +91,9 @@ final class SkyGazePhotoPrefetcherTests: XCTestCase {
         "f1": followersPost("f1"),
         "u1": unavailablePost("u1"),
         "e1": emptyPost("e1"),
+        // 1 枚目が同じ URL の投稿 2 つ（同じ URL を 1 回だけ読むことを見る）
+        "d1": publicPost("d1", imageNames: ["dup"]),
+        "d2": publicPost("d2", imageNames: ["dup"]),
     ]
 
     /// 純関数を呼ぶ（ページから投稿を引く口は、上の表を引く）
@@ -174,6 +180,12 @@ final class SkyGazePhotoPrefetcherTests: XCTestCase {
         XCTAssertEqual(urls, [])
     }
 
+    func testPlanReadsTheSameFirstPhotoOnlyOnce() {
+        // d1・d2 の 1 枚目は同じ URL → 1 回だけ（近い方の d1 の分）
+        let urls = plan([.post("p1"), .post("d1"), .post("d2")], current: .post("p1"))
+        XCTAssertEqual(urls, [Self.publicURL("dup")])
+    }
+
     // MARK: - 5. 先読みを回す部品
 
     func testAdvancingStopsOnlyTheUnneededPrefetch() async throws {
@@ -223,6 +235,8 @@ final class SkyGazePhotoPrefetcherTests: XCTestCase {
 
         // 読み終えた B がまだ要る間は、同じ URL がまた届いても始め直さない
         prefetcher.update(targets: [urlB, urlC])
+        // 読み終えた印が消えていない（始め直すと、新しい先読みに置き換わって、終わりの知らせが届くまで false になる）。待たずにすぐ見る
+        XCTAssertTrue(prefetcher.hasFinished(urlB), "読み終えた B を、同じ URL がまた届いたときに始め直した")
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(ledger.startCount(urlB), 1)
         XCTAssertEqual(ledger.startCount(urlC), 1)
@@ -230,6 +244,69 @@ final class SkyGazePhotoPrefetcherTests: XCTestCase {
         prefetcher.stopAll()
         XCTAssertEqual(prefetcher.targets, [])
         ledger.release(urlA)
+        cache.clearMemoryCache()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            cache.clearDiskCache { continuation.resume() }
+        }
+    }
+
+    func testUpdateWithTheSameURLTwiceKeepsOneTarget() async throws {
+        let cache = SkyGazeImageTestKit.makeCache()
+        let downloader = SkyGazeImageTestKit.makeDownloader()
+        let ledger = SkyGazeImageURLProtocol.ledger
+        let urlX = SkyGazeImageTestKit.makeURL("x")
+        let data = try SkyGazeImageTestKit.jpeg(width: 300, height: 200)
+        // 返事を止めておく
+        ledger.register(urlX, data: data, holdUntilReleased: true)
+        let prefetcher = SkyGazePhotoPrefetcher(loading: .current, cache: cache, downloader: downloader)
+
+        // 同じ URL を 2 回渡す → 先読みする URL は 1 つだけ（近い方の 1 回）
+        prefetcher.update(targets: [urlX, urlX])
+        // 見張りはこの 1 行（重なりを除かないと、targets に X が 2 回並ぶ）
+        XCTAssertEqual(prefetcher.targets, [urlX])
+        // 通信も 1 回だけ（ただし、これは重なりを除かなくても、まだ持っていない URL だけを始める決まりで 1 回になる。見張りは上の 1 行）
+        try await SkyGazeImageTestKit.waitUntil("X の先読みが届かない") { ledger.startCount(urlX) == 1 }
+
+        // 後片付け
+        prefetcher.stopAll()
+        ledger.release(urlX)
+        cache.clearMemoryCache()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            cache.clearDiskCache { continuation.resume() }
+        }
+    }
+
+    func testLateReportFromAStoppedPrefetchDoesNotFinishTheRestartedOne() async throws {
+        let cache = SkyGazeImageTestKit.makeCache()
+        let downloader = SkyGazeImageTestKit.makeDownloader()
+        let ledger = SkyGazeImageURLProtocol.ledger
+        let urlA = SkyGazeImageTestKit.makeURL("a")
+        let urlB = SkyGazeImageTestKit.makeURL("b")
+        let data = try SkyGazeImageTestKit.jpeg(width: 300, height: 200)
+        // A・B とも返事を止めておく
+        for url in [urlA, urlB] {
+            ledger.register(url, data: data, holdUntilReleased: true)
+        }
+        let prefetcher = SkyGazePhotoPrefetcher(loading: .current, cache: cache, downloader: downloader)
+
+        prefetcher.update(targets: [urlA])
+        try await SkyGazeImageTestKit.waitUntil("A の先読みが届かない") { ledger.startCount(urlA) == 1 }
+        // A を止めて、待たずにすぐ戻す。間に await を置かない（置くと、古い A の終わりの知らせが「A を忘れている間」に届いて、番号の比べを通らない）
+        prefetcher.update(targets: [urlB])
+        prefetcher.update(targets: [urlA])
+        // 止めた古い A の終わりの知らせが遅れて届く分を待つ。
+        // 通信の回数（startCount・cancelCount）は待ちの条件にも期待にも使わない（止めた通信に新しい先読みが相乗りするか、
+        // 別の通信になるかは Kingfisher の中の順番しだいで、どちらもありうるため）
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertFalse(prefetcher.hasFinished(urlA), "止めた古い先読みの知らせで、始め直した A が読み終えたことになった")
+
+        // 新しい A の返事を放すと、読み終わる
+        ledger.release(urlA)
+        try await SkyGazeImageTestKit.waitUntil("始め直した A の先読みが終わらない") { prefetcher.hasFinished(urlA) }
+
+        // 後片付け
+        prefetcher.stopAll()
+        ledger.release(urlB)
         cache.clearMemoryCache()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             cache.clearDiskCache { continuation.resume() }

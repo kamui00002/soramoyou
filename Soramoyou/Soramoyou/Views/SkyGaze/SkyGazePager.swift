@@ -77,7 +77,7 @@ struct SkyGazePager<Content: View>: UIViewControllerRepresentable {
         let pageViewController = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .vertical)
         // 下地を黒にする（2026-12-19 利用者の決定）。途中で次を払うと、次のページが入る前の 1 コマだけ、
         // ページの無い所に後ろ（下地を塗らないと、その後ろの白い地）が帯のように見えることがあったため。
-        // ⚠️ 5.1 で余白の色（写真の周りのグラデーション）が決まったら、この色を見直す
+        // ⚠️ 余白の色は 5.1 で決まった（投稿ごとに違う色）。この下地（黒）を余白に合わせて見直すかは、まだ決めていない（tasks.md の 5.1「未確認のまま残すもの」）
         pageViewController.view.backgroundColor = .black
         context.coordinator.attach(to: pageViewController)
         context.coordinator.receive(pages: pages, currentPage: currentPage)

@@ -10,7 +10,7 @@
 //  何を出すか（決まりは純関数 `SkyGazeViewContent`・`SkyGazeViewPageContent` の 1 か所）:
 //  - 最初の読み込み中: 白のくるくる
 //  - 公開の投稿が 0 件: 「まだ空がありません」
-//  - 最初の読み込みの失敗: 「やり直す」（理由の文は design にまだ無いので出さない。6.1 で決める）
+//  - 最初の読み込みの失敗: 「やり直す」（design.md の Error Handling の表は「理由と『やり直す』」。理由の文言がまだ決まっていないので、今は出さない。6.1 で決める）
 //  - 投稿を出せる: 縦のページ送り（`SkyGazePager`）。1 ページの中身は
 //    - 投稿が引けた: 本物の 1 枚の中身（`SkyGazeSlideView`）。`isCurrentPage` に「VM の今のページか」を渡す
 //    - 投稿が引けない: 余白の色（標準の 3 色）だけ
@@ -174,7 +174,7 @@ struct SkyGazeView: View {
         }
     }
 
-    /// 最初の読み込みの失敗（「やり直す」だけ。理由の文は design にまだ無いので出さない）
+    /// 最初の読み込みの失敗（今は「やり直す」だけ。design.md の Error Handling の表は「理由と『やり直す』」だが、理由の文言がまだ決まっていないので、6.1 で足す）
     private var failedView: some View {
         ZStack {
             SkyGazeViewBackdrop()

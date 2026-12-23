@@ -14,7 +14,8 @@
 //  50・60 度は横にめくれる（横の先が無い端の 50 度だけ、どちらにも動かない）。iPhone の指では、この部品をまだ測っていない（未確認）。
 //  なぜ TabView では外の縦の pan が始まれないのか（UIKit の中の理由）は未確認のまま。
 //
-//  中の横めくりはこの部品にする（sky-gaze の design.md「縦のページ送り」の守ること 6）。今使っているのは見本（`SkyGazePagerSampleView`）だけ。
+//  中の横めくりはこの部品にする（sky-gaze の design.md「縦のページ送り」の守ること 6）。今使っているのは 2 か所。色の見本（`SkyGazePagerSampleView`）と、
+//  本番の 1 枚の中身（`SkyGazeSlideView`。複数枚の投稿の横めくり・5.3）。
 //  本番の画面でも使うので `#if DEBUG` では包まない。
 //
 
@@ -31,7 +32,9 @@ import UIKit
 /// - 何枚目に止まったかは、止まったときに、前に知らせた枚目と違えば 1 回だけ `onIndexChange` で知らせる
 /// - 枠の大きさが変わったら（回転など）、今のページ（最後に止まったページ）の位置にぴったり合わせ直す
 /// - 中身は 1 枚ずつ `UIHostingController` に入れ、容器（`PagerController`）の子として付ける。
-///   全部のページを最初に作る（枚数が少ない前提。見本は 3 枚。多い枚数での重さは未確認）
+///   全部のページを最初に作る（枚数が少ない前提。見本は 3 枚・本番は最大 10 枚＝投稿の写真は 10 枚まで
+///   （`firestore.rules` の `isValidPost`・`PostView` の選べる枚数）。10 枚で入れ物を全部作る重さは、5.4 の 100 回の通し
+///   （途中に 10 枚の投稿が混ざる。メモリを測る位置の前後は横長 1 枚）が落ちず、メモリが増え続けないことで見ただけ（時間は測っていない））
 /// - 画面の外のページは隠す（読み上げの木に、見えていないページの文字を載せないため。`PagerController` の `updatePageVisibility()`）
 ///
 /// 安全領域: 中身の `UIHostingController` は、画面の中の位置から安全領域を受け取る（スクロールは `contentInsetAdjustmentBehavior = .never`
@@ -195,7 +198,8 @@ struct SkyGazeHorizontalPager<Content: View>: UIViewControllerRepresentable {
         ///
         /// ページの数が変わったときは、中身を足し引きして並べ直す。今のページが無くなったら最後のページへ寄せるが、
         /// そのときは知らせない（`updateUIViewController` から同期で呼ばれる道なので、外の状態を変えないため）。
-        /// 見本では数が変わらないので、この道は未確認。
+        /// 色の見本では数が変わらない。本番では `SkyGazeSlideView` が写真の数を渡すので、数が変わると通る
+        /// （見ているのは単体の 1 本だけ。UI テストと実機では未確認）。
         /// - Parameter newCount: ページの数
         func update(pageCount newCount: Int) {
             let count = max(newCount, 0)

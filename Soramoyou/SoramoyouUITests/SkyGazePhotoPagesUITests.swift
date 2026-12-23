@@ -272,7 +272,7 @@ final class SkyGazePhotoPagesUITests: XCTestCase {
         try waitForCurrent(Self.tenPhotoPostID)
         let tenDots = dotsElement(Self.tenPhotoPostID)
         XCTAssertTrue(tenDots.waitForExistence(timeout: 20), "10 枚の投稿にドットが出ない")
-        XCTAssertEqual(tenDots.label, "10 枚中 1 枚目", "縦の払いで、横も動いた")
+        XCTAssertEqual(tenDots.label, "10 枚中 1 枚目", "縦に進んだ先の 10 枚の投稿が 1 枚目で出ていない")
 
         // 下へ払う → 3 枚の投稿へ戻る。もう 1 回下へ → 1 つ前の空（1 枚の投稿）へ
         app.swipeDown()

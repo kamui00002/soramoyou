@@ -177,7 +177,7 @@ final class SkyGazePhotoUITests: XCTestCase {
         for shape in Self.shapes {
             XCTAssertEqual(counts[shape.postID], 0, "\(shape.name): すぐ読める絵なのに、くるくるが \(counts[shape.postID] ?? -1) 回出た")
         }
-        XCTAssertFalse(element("SkyGazeSlide.spinner.sample-panorama").exists, "写真が出ているのに、くるくるが残っている")
+        XCTAssertFalse(element("SkyGazeSlide.spinner.sample-vertical-panorama").exists, "写真が出ているのに、くるくるが残っている")
     }
 
     // MARK: - 起動と読み取り
