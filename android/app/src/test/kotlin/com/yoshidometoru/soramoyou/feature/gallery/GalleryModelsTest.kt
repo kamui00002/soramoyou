@@ -1,6 +1,7 @@
 // ⭐️ ギャラリーの探索状態・写真の比・列数・色の絞り込み・表示文言の単体テスト。期待値は iOS のテストと式から写した
 package com.yoshidometoru.soramoyou.feature.gallery
 
+import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
@@ -264,6 +265,32 @@ class GalleryModelsTest {
         // :59-64
         assertNull(rankingSubtitle(emptyList(), null))
         assertNull(rankingSubtitle(emptyList(), " \n "))
+    }
+
+    // ── 作った投稿の差し込み（iOS に対応物は無い。iOS は画面が出るたびに先頭から読み直す）──
+
+    private fun insertedIds(existing: List<String>, fresh: List<String>, created: String, atHead: Boolean = false): List<String> =
+        insertCreatedPost(existing.map { galleryPost(it) }, fresh.map { galleryPost(it) }, PostId(created), atHead).map { it.postId.value }
+
+    @Test
+    fun `作った投稿は、読み直したページで前にある投稿の直後に入れ、前に無ければ先頭に入れる。ほかの新しい投稿は足さない`() {
+        // 新着：先頭
+        assertEquals(listOf("new", "a", "b"), insertedIds(listOf("a", "b"), listOf("new", "a", "b"), "new"))
+        // 前にあるのが一覧に無い投稿だけでも、先頭。その投稿は足さない
+        assertEquals(listOf("new", "a", "b"), insertedIds(listOf("a", "b"), listOf("other", "new", "a", "b"), "new"))
+        // 人気順：いいねの多い投稿の後ろ
+        assertEquals(listOf("a", "b", "new", "c"), insertedIds(listOf("a", "b", "c"), listOf("a", "b", "other", "new", "c"), "new"))
+    }
+
+    @Test
+    fun `作った投稿は、先頭の指定があれば必ず先頭に入れる`() {
+        assertEquals(listOf("new", "b", "a"), insertedIds(listOf("b", "a"), listOf("a", "new", "b"), "new", atHead = true))
+    }
+
+    @Test
+    fun `作った投稿が、もう一覧にあるか、読み直したページに無ければ、一覧を変えない`() {
+        assertEquals(listOf("a", "new"), insertedIds(listOf("a", "new"), listOf("new", "a"), "new"))
+        assertEquals(listOf("a", "b"), insertedIds(listOf("a", "b"), listOf("other", "a", "b"), "new"))
     }
 
     @Test

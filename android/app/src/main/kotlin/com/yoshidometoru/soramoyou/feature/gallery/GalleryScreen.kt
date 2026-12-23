@@ -216,7 +216,7 @@ private fun GalleryList(
     val columnCount = galleryColumnCount(configuration.screenWidthDp, configuration.screenHeightDp)
     val period = state.selection.rankingPeriod
     val mosaic = state.layoutMode == GalleryLayoutMode.MOSAIC
-    val entries = remember(state.posts, state.currentRanking) { rankingDisplayEntries(state.posts, state.currentRanking) }
+    val entries = remember(state.posts, state.currentRanking) { state.rankingEntries }
 
     val gridState = rememberLazyStaggeredGridState()
     val nearEnd by remember {

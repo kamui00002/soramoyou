@@ -68,7 +68,7 @@ fun NavGraphBuilder.searchGraph(container: AppContainer, navController: NavHostC
                 initializer {
                     TagDetailViewModel(
                         tag,
-                        DefaultTagFeedRepository(container.firestoreReader, container.postDocumentReader),
+                        DefaultTagFeedRepository(container.firestoreReader, container.postDocumentReader, container.reportUnreadableDocument),
                         container.blockListRepository,
                         container.authorProfileCache,
                         container.likeStateStore,

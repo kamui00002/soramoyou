@@ -25,12 +25,17 @@ class FirestoreDailyPickReaderTest {
 
     private fun doc(key: String, data: Map<String, Any?>) = AppResult.Ok(RawDocument(key, data))
 
+    /** 壊れていて「無し」にした文書の（道, 理由）。 */
+    private val reported = mutableListOf<Pair<String, String>>()
+
+    private fun pickReader(reader: FakeFirestoreReader) = FirestoreDailyPickReader(reader) { path, reason -> reported += path to reason }
+
     @Test
     fun `鍵を指定して 1 件だけ、既定の取得元で読む`() = runBlocking {
         // iOS: DailyPickService.swift の db.collection("dailyPicks").document(dateKey).getDocument()（source は既定のまま）
         val fake = FakeFirestoreReader(documents = mapOf("dailyPicks/2026-10-26" to doc("2026-10-26", mapOf("postIds" to listOf("a", "b")))))
 
-        val result = FirestoreDailyPickReader(fake).read("2026-10-26")
+        val result = pickReader(fake).read("2026-10-26")
 
         assertEquals(AppResult.Ok(DailyPickView("2026-10-26", listOf(PostId("a"), PostId("b")))), result)
         assertEquals(listOf("dailyPicks/2026-10-26" to ReadSource.DEFAULT), fake.gets.map { it.first.path to it.second })
@@ -39,7 +44,8 @@ class FirestoreDailyPickReaderTest {
 
     @Test
     fun `文書が無ければ null`() = runBlocking {
-        assertEquals(AppResult.Ok(null), FirestoreDailyPickReader(FakeFirestoreReader()).read("2026-10-26"))
+        assertEquals(AppResult.Ok(null), pickReader(FakeFirestoreReader()).read("2026-10-26"))
+        assertTrue(reported.isEmpty(), "まだ選ばれていない日は正常なので、残さない")
     }
 
     @Test
@@ -47,21 +53,30 @@ class FirestoreDailyPickReaderTest {
         // iOS: parse が nil → fetchDailyPick は nil（その後、前日の文書に回る）
         val fake = FakeFirestoreReader(documents = mapOf("dailyPicks/2026-10-26" to doc("2026-10-26", mapOf("postIds" to "a"))))
 
-        assertEquals(AppResult.Ok(null), FirestoreDailyPickReader(fake).read("2026-10-26"))
+        assertEquals(AppResult.Ok(null), pickReader(fake).read("2026-10-26"))
+    }
+
+    @Test
+    fun `壊れた文書は、道と理由を残す`() = runBlocking {
+        val fake = FakeFirestoreReader(documents = mapOf("dailyPicks/2026-10-26" to doc("2026-10-26", mapOf("postIds" to "a"))))
+
+        pickReader(fake).read("2026-10-26")
+
+        assertEquals(listOf("dailyPicks/2026-10-26" to FirestoreDailyPickReader.REASON_NO_USABLE_POST_IDS), reported)
     }
 
     @Test
     fun `読めなかったときは失敗をそのまま返す`() = runBlocking {
         val fake = FakeFirestoreReader(documents = mapOf("dailyPicks/2026-10-26" to AppResult.Err(AppError.Network)))
 
-        assertEquals(AppResult.Err(AppError.Network), FirestoreDailyPickReader(fake).read("2026-10-26"))
+        assertEquals(AppResult.Err(AppError.Network), pickReader(fake).read("2026-10-26"))
     }
 
     @Test
     fun `文書 ID に使えない鍵は読まずに null`() = runBlocking {
         // iOS: 空と「/」入りは問い合わせる前に弾く（SDK が例外で落ちるため）
         val fake = FakeFirestoreReader()
-        val reader = FirestoreDailyPickReader(fake)
+        val reader = pickReader(fake)
 
         assertEquals(AppResult.Ok(null), reader.read(""))
         assertEquals(AppResult.Ok(null), reader.read("2026/10-26"))

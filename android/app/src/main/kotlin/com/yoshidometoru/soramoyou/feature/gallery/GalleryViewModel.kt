@@ -8,11 +8,13 @@ import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
+import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
 import com.yoshidometoru.soramoyou.data.model.PostView
 import com.yoshidometoru.soramoyou.data.remote.read.RawCursor
 import com.yoshidometoru.soramoyou.data.repository.AuthorProfileCache
 import com.yoshidometoru.soramoyou.data.repository.BlockListRepository
+import com.yoshidometoru.soramoyou.data.repository.FeedPage
 import com.yoshidometoru.soramoyou.data.repository.SessionState
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
 import com.yoshidometoru.soramoyou.platform.EventName
@@ -94,6 +96,7 @@ fun galleryContentOf(state: GalleryUiState): GalleryContent = when {
  * - 読み込みは作ったときの 1 回だけ。iOS は画面が出るたびに読み直す（onAppear）が、タブの行き来・詳細から戻るでは読み直さない。
  * - ブロック中の一覧は、先頭から読むたびに読む（続きでは使い回す）。読めたら、読み直しを始めた後に知らせで足した uid を加えて置き換え、
  *   読めなければ直前の集合をそのまま使う（失敗で空にして、ブロックした人の投稿が戻らないように。FeedViewModel と同じ）。
+ *   ただし、いま見ている人の一覧を一度も読めていなければ、投稿は読まずに取得の失敗として出す（再試行できる。DailyPickViewModel と同じ考え方）。
  *   知らせ（[blockedUsers]）を受けたら、表示中の一覧からもすぐ除く。ランキングの使い回しの中身からは除かないが、出すときに必ず除く。
  * - 表示が 0 件で続きがあるページは、続けて次のページを読む。1 回の読み込みで読むのは合計 [MAX_PAGES_PER_LOAD] ページまで
  *   （iOS の PaginatedPostsViewModel.maxPagesPerLoad と同じ。ホームの先読みは追加 3 回なので 1 ページ多い）。
@@ -101,16 +104,20 @@ fun galleryContentOf(state: GalleryUiState): GalleryContent = when {
  *   （全期間の使い回しを捨てる。表示中の期間の分だけ読み終えるまで残し、取り直しが失敗したらそれも捨てる）。
  *   取得が重なったとき（同じ期間の取得中に引っ張って更新など）は、最後に始めた取得の結果だけを使い回しに書く。
  *   使い回しに書いたときだけ `ranking_loaded` を送る。削除した投稿は使い回しの中からも除く（順位は詰め直さない。iOS の #134 と同じ）。
+ * - 自分が消した投稿は、消す前に始めた取得の結果が後から届いても出さない（どの表示でも、別の期間の遅れた集計でも）。
+ * - 自分が公開で作った投稿の知らせ（[createdPosts]）を受けたら、ランキング以外では今の条件で静かに読み直し、その 1 件だけを差し込む。
+ *   見ている人の並び・読み進めたページ・続きの起点・読み込み中の表示は変えない（[reflectCreated]）。
  * - 絞り込み中・色で探す間に使えない操作（並び替え・シャッフル）は [GallerySelection]・[toggleShuffle] の決まりで何もしない。
  * - 投稿者の名前とアイコンは、ランキングを出すときだけ読む（通常のグリッドは投稿者を出さないので、読み取りを増やさない）。
  * - ログアウトしたら状態を捨て、取得中の結果も書き戻さない。
  * - 投稿のいいねは、ギャラリーの一覧に出さない（ランキングに出す数は、期間中に付いたいいねを数えたもの）ので、いいねの状態は持たない。
  *
  * @param isOnline 接続の有無（NetworkMonitor.isOnline）。失敗した時点の値を [GalleryUiState.failedWhileOffline] に残す。
- * @param session 認証状態。未ログインになったら状態を捨てる。
+ * @param session 認証状態。未ログインになったら状態を捨てる。いま見ている人の uid もここから読む。
  * @param scope この ViewModel の viewModelScope（FeedViewModel と同じ理由で外から渡す）。
  * @param blockedUsers ブロックできたことの知らせ（BlockedUsers.events）。
  * @param deletedPosts 自分が消した投稿の知らせ（DeletedPosts.events）。
+ * @param createdPosts 自分が作った投稿の知らせ（CreatedPosts.events）。
  * @param now 現在時刻（ランキングの集計と使い回しの期限に使う。試験で固定できるよう外から渡す）。
  * @param random シャッフルの乱数（試験で固定できるよう外から渡す）。
  */
@@ -120,10 +127,11 @@ class GalleryViewModel(
     private val authorProfileCache: AuthorProfileCache,
     private val analytics: AnalyticsFacade,
     val isOnline: StateFlow<Boolean>,
-    session: StateFlow<SessionState>,
+    private val session: StateFlow<SessionState>,
     private val scope: CoroutineScope,
     blockedUsers: Flow<Uid> = emptyFlow(),
     deletedPosts: Flow<PostId> = emptyFlow(),
+    createdPosts: Flow<PostView> = emptyFlow(),
     private val now: () -> Instant = { Instant.now() },
     private val random: Random = Random.Default,
 ) : ViewModel(scope) {
@@ -150,6 +158,17 @@ class GalleryViewModel(
     /** 読み直しを始めた後に、知らせで足したブロックの uid。一覧を置き換えるときに足す（FeedViewModel と同じ理由）。 */
     private var blockedSinceRefresh: Set<Uid> = emptySet()
 
+    /** ブロック中の一覧を最後に読めた人。取得に失敗したとき、同じ人なら直前の集合で続けてよい（DailyPickViewModel と同じ）。 */
+    private var blockedLoadedFor: Uid? = null
+
+    /**
+     * 自分が消した投稿の ID（知らせで受けた分）。取得の結果を、使い回しに書く前と一覧に出す前に、これで除く。
+     * [blockedSinceRefresh] と違い、読み直しでは空にせず、ログアウトまで持つ。ランキングは期間ごとに別々に走り、条件を替えた後に
+     * 前の期間の結果が使い回しへ届きうるので、読み直しで空にするとその結果で戻るため。削除には、ブロックの解除にあたるものが無く、
+     * 持ち続けても困らない（増えるのは自分が消した件数だけ）。
+     */
+    private var deletedIds: Set<PostId> = emptySet()
+
     init {
         session
             .filter { it == SessionState.SignedOut }
@@ -159,11 +178,14 @@ class GalleryViewModel(
                 rankingRequestGenerations.clear()
                 blocked = emptySet()
                 blockedSinceRefresh = emptySet()
+                blockedLoadedFor = null
+                deletedIds = emptySet()
                 mutableState.value = GalleryUiState()
             }
             .launchIn(scope)
         deletedPosts.onEach(::removeDeleted).launchIn(scope)
         blockedUsers.onEach(::excludeBlocked).launchIn(scope)
+        createdPosts.onEach(::reflectCreated).launchIn(scope)
         startFetch(clearPosts = false, bypassRankingCache = false)
     }
 
@@ -250,12 +272,13 @@ class GalleryViewModel(
 
     /**
      * 続きを読んで末尾に足す。取得中・続きなし・先頭から読み直している間は何もしない。続きの失敗の再試行もこれ。
-     * 色で探す・ランキングは一括で読むので、続きは無い。
+     * 色で探す・ランキングは一括で読むので、続きは無い。ブロック中の一覧をまだ読めていないときも何もしない（先頭からの再試行＝[refresh] で読む）。
      */
     fun loadMore() {
         val current = mutableState.value
         if (current.selection.isColorMode || current.selection.isRankingMode) return
         if (current.isLoadingMore || current.isRefreshing || current.reachedEnd) return
+        if (!hasBlockedListFor(currentViewer())) return
         val gen = generation
         val selection = current.selection
         mutableState.update { it.copy(isLoadingMore = true, error = null, failedWhileOffline = false) }
@@ -264,12 +287,31 @@ class GalleryViewModel(
 
     // ── 取得 ──
 
+    /** いま見ている人（ログインしていなければ null）。 */
+    private fun currentViewer(): Uid? = (session.value as? SessionState.SignedIn)?.uid
+
+    /** [viewer] のブロック中の一覧を、一度でも読めているか。ログインしていなければ false。 */
+    private fun hasBlockedListFor(viewer: Uid?): Boolean = viewer != null && blockedLoadedFor == viewer
+
+    /** 取得したページから、ブロック中の人の投稿と、自分が消した投稿を除く。続きの有無と起点は変えない。 */
+    private fun visiblePageOf(page: FeedPage): FeedPage {
+        val unblocked = page.excludingAuthors(blocked)
+        return unblocked.copy(posts = unblocked.posts.filterNot { it.postId in deletedIds })
+    }
+
+    /** 条件 [selection] で、サーバーに頼む並び順（絞り込み中は新着）。 */
+    private fun pageSortOf(selection: GallerySelection): GalleryPageSort =
+        if (selection.effectiveSortOrder == GallerySortOrder.POPULAR) GalleryPageSort.POPULAR else GalleryPageSort.NEWEST
+
     /**
      * 先頭から読み直して置き換える。[clearPosts] が true なら、読み始める前に一覧を空にする（条件を替えたとき）。
-     * ブロック中の一覧を読めたら、読み直しを始めた後の知らせの分を足して置き換える。
+     * ブロック中の一覧を読めたら、読み直しを始めた後の知らせの分を足して置き換える。読めなければ、いま見ている人の分を
+     * 一度でも読めていれば直前の集合で続け、読めていなければ投稿を読まずに失敗を表示する。
      */
     private fun startFetch(clearPosts: Boolean, bypassRankingCache: Boolean) {
         val gen = ++generation
+        // 途中で人が替わっても、読んだ一覧を誰の分かと取り違えないよう、始めた時点の人を控える
+        val viewer = currentViewer()
         // 一覧の取得を待つ間に知らせが届くので、空にするのは待つ前（launch の外）で行う
         blockedSinceRefresh = emptySet()
         mutableState.update {
@@ -286,7 +328,17 @@ class GalleryViewModel(
         scope.launch {
             val result = blockListRepository.blockedIds()
             if (gen != generation) return@launch
-            if (result is AppResult.Ok) blocked = result.value + blockedSinceRefresh
+            when (result) {
+                is AppResult.Ok -> {
+                    blocked = result.value + blockedSinceRefresh
+                    blockedLoadedFor = viewer
+                }
+                is AppResult.Err -> if (!hasBlockedListFor(viewer)) {
+                    // 記録は BlockListRepository が済ませているので、ここでは表示だけにする
+                    showFailure(result.error, replacing = true)
+                    return@launch
+                }
+            }
             // 世代が合っているので、条件は取得を始めたときのまま
             val selection = mutableState.value.selection
             val period = selection.rankingPeriod
@@ -306,8 +358,7 @@ class GalleryViewModel(
         var cursor = after
         var pagesRead = 0
         while (true) {
-            val sort = if (selection.effectiveSortOrder == GallerySortOrder.POPULAR) GalleryPageSort.POPULAR else GalleryPageSort.NEWEST
-            val result = repository.loadPage(sort, selection.timeOfDay, selection.skyType, cursor)
+            val result = repository.loadPage(pageSortOf(selection), selection.timeOfDay, selection.skyType, cursor)
             if (gen != generation) return
             when (result) {
                 is AppResult.Err -> {
@@ -316,7 +367,7 @@ class GalleryViewModel(
                 }
                 is AppResult.Ok -> {
                     pagesRead++
-                    val page = result.value.excludingAuthors(blocked)
+                    val page = visiblePageOf(result.value)
                     val replace = cursor == null
                     // シャッフル中なら、新しく読んだ分だけを並べ替える（見た写真が飛び回らないように）。入れた直後の取得にも効くよう、適用時の値を見る
                     val shown = if (mutableState.value.isShuffled) page.posts.shuffled(random) else page.posts
@@ -343,7 +394,7 @@ class GalleryViewModel(
         when (result) {
             is AppResult.Err -> fail(result.error, "GalleryViewModel.fetchPosts", replacing = true)
             is AppResult.Ok -> {
-                val page = result.value.excludingAuthors(blocked)
+                val page = visiblePageOf(result.value)
                 val shown = if (mutableState.value.isShuffled) page.posts.shuffled(random) else page.posts
                 mutableState.update {
                     it.copy(posts = distinctPosts(shown), next = null, reachedEnd = true, isRefreshing = false, isLoadingMore = false)
@@ -376,7 +427,8 @@ class GalleryViewModel(
                     return
                 }
                 is AppResult.Ok -> {
-                    val loaded = result.value
+                    // 集計している間に消した投稿は、使い回しに書く前に除く（順位は詰め直さない。別の期間を見ている間に届いた結果でも同じ）
+                    val loaded = result.value.copy(entries = result.value.entries.filterNot { it.postId in deletedIds })
                     // より新しい同じ期間の取得が始まっていたら、使い回しには書かない（古い結果で順位の元データを上書きしない）。
                     // ログアウトをまたいだ結果も書かない
                     if (epoch == epochAtStart && rankingRequestGenerations[period] == requestGeneration) {
@@ -398,8 +450,8 @@ class GalleryViewModel(
         }
         if (gen != generation) return
 
-        // 使い回しの中身にはブロック中の人の投稿が残りうるので、出すときに必ず除く（順位は詰め直さない）
-        val shown = ranking.entries.map { it.post }.filter { it.userId !in blocked }
+        // 使い回しの中身にはブロック中の人の投稿が残りうるので、出すときに必ず除く（順位は詰め直さない）。消した投稿も、出す前にもう一度除く
+        val shown = ranking.entries.map { it.post }.filter { it.userId !in blocked && it.postId !in deletedIds }
         mutableState.update {
             it.copy(posts = distinctPosts(shown), next = null, reachedEnd = true, isRefreshing = false, isLoadingMore = false)
         }
@@ -415,6 +467,11 @@ class GalleryViewModel(
      */
     private fun fail(error: AppError, context: String, replacing: Boolean) {
         analytics.logError(error, context)
+        showFailure(error, replacing)
+    }
+
+    /** 取得の失敗を状態に反映する（記録はしない。記録が済んでいる失敗はこれだけを呼ぶ）。[replacing] の意味は [fail] と同じ。 */
+    private fun showFailure(error: AppError, replacing: Boolean) {
         val offline = !isOnline.value
         mutableState.update {
             it.copy(
@@ -432,10 +489,54 @@ class GalleryViewModel(
     // ── 知らせの反映 ──
 
     /**
+     * 自分が作った投稿 [post] を、ランキング以外の表示に反映する。公開でない投稿はギャラリーに出ないので何もしない。
+     * ランキングを出している間も何もしない（新着などへ戻るときに先頭から読み直すので、そこで出る）。
+     *
+     * - 投稿を並べているとき：今の一覧を残したまま、先頭のページ（色で探すでは全部）を静かに読み、[post] だけを差し込む（[insertCreated]）。
+     * - 先頭から読んでいる途中：その取得は [post] を作る前に始めたものかもしれないので、同じ条件で始め直す（表示中の一覧は残る）。
+     * - 投稿が 1 件も並んでいないとき（空・失敗の表示）：守る並びが無いので、ふつうに先頭から読み直す。
+     */
+    private fun reflectCreated(post: PostView) {
+        if (post.visibility != Visibility.PUBLIC || currentViewer() == null) return
+        val current = mutableState.value
+        if (current.selection.isRankingMode) return
+        if (current.isRefreshing || current.posts.isEmpty()) {
+            startFetch(clearPosts = false, bypassRankingCache = false)
+            return
+        }
+        // 世代は進めない（進めると、読んでいる途中の続きを捨ててしまう）。条件が替わる・読み直す・ログアウトすると世代が変わり、結果は捨てる
+        val gen = generation
+        val selection = current.selection
+        scope.launch { insertCreated(post.postId, selection, gen) }
+    }
+
+    /**
+     * 条件 [selection] で静かに読み直し、作った投稿 [postId] だけを今の一覧に差し込む（置く所は [insertCreatedPost]）。
+     * 条件に当たらず、読んだ中に無ければ何も変えない。失敗したら記録だけして、一覧も失敗の表示も変えない（次の読み直しで出る）。
+     */
+    private suspend fun insertCreated(postId: PostId, selection: GallerySelection, gen: Long) {
+        val color = selection.color
+        val result = if (color != null) {
+            repository.loadColorPage(color)
+        } else {
+            repository.loadPage(pageSortOf(selection), selection.timeOfDay, selection.skyType, after = null)
+        }
+        if (gen != generation) return
+        when (result) {
+            is AppResult.Err -> analytics.logError(result.error, "GalleryViewModel.fetchPosts")
+            is AppResult.Ok -> {
+                val fresh = visiblePageOf(result.value).posts
+                mutableState.update { it.copy(posts = insertCreatedPost(it.posts, fresh, postId, atHead = it.isShuffled)) }
+            }
+        }
+    }
+
+    /**
      * 自分が消した投稿 [postId] を、表示中の一覧とランキングの使い回しから除く。使い回しは、順位を詰め直さず、
-     * 集計した時刻もそのままにする（消してもキャッシュの寿命を延ばさない）。一覧に無ければ何もしない。
+     * 集計した時刻もそのままにする（消してもキャッシュの寿命を延ばさない）。消した ID は覚えておき、取得中の結果からも除く（[deletedIds]）。
      */
     private fun removeDeleted(postId: PostId) {
+        deletedIds = deletedIds + postId
         mutableState.update { state ->
             state.copy(
                 posts = state.posts.filterNot { it.postId == postId },

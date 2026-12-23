@@ -138,6 +138,25 @@ fun mergeDistinctPosts(existing: List<PostView>, incoming: List<PostView>): List
 fun distinctPosts(posts: List<PostView>): List<PostView> = mergeDistinctPosts(emptyList(), posts)
 
 /**
+ * 表示中の一覧 [existing] に、いま作った投稿 [createdId] の 1 件だけを差し込む。中身は、読み直したページ [fresh] のものを使う。
+ * 既にある投稿は動かさず、消さず、ほかの人の新しい投稿も足さない（見ている人の並びを勝手に変えないため）。
+ *
+ * 置く所は、[fresh] の中で前にある投稿のうち、一覧にもあるいちばん近いものの直後。前に無ければ先頭（新着・色ではふつう先頭になる）。
+ * [atHead] が true なら、必ず先頭（シャッフル中は、読み直したページの順が一覧の順と関係ないため）。
+ * 既に一覧にあるとき・[fresh] に無いとき（条件に当たらない・人気順の後ろの方）は、[existing] をそのまま返す。
+ */
+fun insertCreatedPost(existing: List<PostView>, fresh: List<PostView>, createdId: PostId, atHead: Boolean): List<PostView> {
+    if (existing.any { it.postId == createdId }) return existing
+    val freshIndex = fresh.indexOfFirst { it.postId == createdId }
+    if (freshIndex < 0) return existing
+    val created = fresh[freshIndex]
+    if (atHead) return listOf(created) + existing
+    val positions = existing.withIndex().associate { (index, post) -> post.postId to index }
+    val previous = fresh.subList(0, freshIndex).asReversed().firstNotNullOfOrNull { positions[it.postId] } ?: -1
+    return existing.subList(0, previous + 1) + created + existing.subList(previous + 1, existing.size)
+}
+
+/**
  * 「色で探す」の端末側の絞り込み（iOS: Utils/ColorMatching.swift）。サーバーは色を完全一致で探した後、
  * 投稿の色のどれかが選んだ色から RGB の距離 [threshold] 以内のものだけを残す（ギャラリーは 0.3。GalleryViewModel.swift:101）。
  */

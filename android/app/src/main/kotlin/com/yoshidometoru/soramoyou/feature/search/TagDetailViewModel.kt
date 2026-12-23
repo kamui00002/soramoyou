@@ -44,7 +44,8 @@ import kotlinx.coroutines.launch
  * - 作った投稿の知らせは受けない（iOS のタグ詳細も受けない。次の読み直しで出る）。通報・ブロックの操作も無い（iOS のカードに「…」が無い）。
  * - 先読みの上限は [FeedViewModel] と同じ 3 ページ。iOS の `maxPagesPerLoad`（3）は「1 回の読み込みで読む総ページ数」で、
  *   ここは「0 件のページの後に続けて読む数」なので、最悪の読み込み数が 1 つ多い（FeedViewModel の PR #154 と同じ数え方）。
- * - ブロック中の uid の取得に失敗したら、直前の集合を保つ（iOS は空にする。FeedViewModel と同じ理由）。
+ * - ブロック中の uid の取得に失敗したら、直前の集合を保つ（iOS は空にする。FeedViewModel と同じ理由）。ただし、いま見ている人の一覧を
+ *   一度も読めていなければ、投稿は読まずに取得の失敗として出す（再試行できる。DailyPickViewModel と同じ考え方。FeedViewModel とは違う）。
  * - 失敗の記録の発生箇所は `TagDetailViewModel.refresh`・`TagDetailViewModel.loadMore`（iOS は `.fetchPosts`・`.loadMorePosts`）。
  * - 同じ投稿を二重に並べない（続きの中に既にある投稿は足さない。一覧の鍵が重なると落ちるため）。
  * - タグのフォローは書き込みなので持たない。
@@ -60,7 +61,7 @@ class TagDetailViewModel(
     writeGate: WriteGate,
     private val analytics: AnalyticsFacade,
     val isOnline: StateFlow<Boolean>,
-    session: StateFlow<SessionState>,
+    private val session: StateFlow<SessionState>,
     private val scope: CoroutineScope,
     blockedUsers: BlockedUsers,
     deletedPosts: Flow<PostId> = emptyFlow(),
@@ -91,6 +92,9 @@ class TagDetailViewModel(
     /** いまの読み直しを始めた後に、知らせで足したブロックの uid（FeedViewModel の blockedSinceRefresh と同じ理由）。 */
     private var blockedSinceRefresh: Set<Uid> = emptySet()
 
+    /** ブロック中の一覧を最後に読めた人。取得に失敗したとき、同じ人なら直前の集合で続けてよい（DailyPickViewModel と同じ）。 */
+    private var blockedLoadedFor: Uid? = null
+
     init {
         session
             .filter { it == SessionState.SignedOut }
@@ -98,6 +102,7 @@ class TagDetailViewModel(
                 generation++
                 blocked = emptySet()
                 blockedSinceRefresh = emptySet()
+                blockedLoadedFor = null
                 mutableState.value = FeedUiState()
             }
             .launchIn(scope)
@@ -129,18 +134,50 @@ class TagDetailViewModel(
         // 一覧の取得を待つ間に知らせが届くので、空にするのは待つ前（launch の外）で行う
         blockedSinceRefresh = emptySet()
         mutableState.update { it.copy(isRefreshing = true, isLoadingMore = false, error = null, failedWhileOffline = false) }
+        // 途中で人が替わっても、読んだ一覧を誰の分かと取り違えないよう、始めた時点の人を控える
+        val viewer = currentViewer()
         scope.launch {
             val result = blockListRepository.blockedIds()
             if (gen != generation) return@launch
-            if (result is AppResult.Ok) blocked = result.value + blockedSinceRefresh
+            when (result) {
+                is AppResult.Ok -> {
+                    blocked = result.value + blockedSinceRefresh
+                    blockedLoadedFor = viewer
+                }
+                is AppResult.Err -> if (!hasBlockedListFor(viewer)) {
+                    // 記録は BlockListRepository が済ませているので、ここでは表示だけにする
+                    val offline = !isOnline.value
+                    mutableState.update {
+                        it.copy(
+                            posts = emptyList(),
+                            next = null,
+                            reachedEnd = false,
+                            isRefreshing = false,
+                            error = result.error,
+                            failedWhileOffline = offline,
+                        )
+                    }
+                    return@launch
+                }
+            }
             load(after = null, gen = gen, context = "TagDetailViewModel.refresh")
         }
     }
 
-    /** 続きを読んで末尾に足す。取得中・続きなし・先頭から読み直している間は何もしない。続きの失敗の再試行もこれ。 */
+    /** いま見ている人（ログインしていなければ null）。 */
+    private fun currentViewer(): Uid? = (session.value as? SessionState.SignedIn)?.uid
+
+    /** [viewer] のブロック中の一覧を、一度でも読めているか。ログインしていなければ false。 */
+    private fun hasBlockedListFor(viewer: Uid?): Boolean = viewer != null && blockedLoadedFor == viewer
+
+    /**
+     * 続きを読んで末尾に足す。取得中・続きなし・先頭から読み直している間は何もしない。続きの失敗の再試行もこれ。
+     * ブロック中の一覧をまだ読めていないときも何もしない（先頭からの再試行＝[refresh] で読む）。
+     */
     fun loadMore() {
         val current = mutableState.value
         if (current.isLoadingMore || current.isRefreshing || current.reachedEnd) return
+        if (!hasBlockedListFor(currentViewer())) return
         val gen = generation
         mutableState.update { it.copy(isLoadingMore = true, error = null, failedWhileOffline = false) }
         scope.launch { load(after = current.next, gen = gen, context = "TagDetailViewModel.loadMore") }

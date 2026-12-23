@@ -64,8 +64,12 @@ class DailyPickViewModelTest {
         val sessionLog = DailyPickSessionLog()
         var now: Instant = Instant.parse("2026-10-26T01:00:00Z")
 
+        /** 変換できずに飛ばした候補の（道, 理由）。 */
+        val unreadable = mutableListOf<Pair<String, String>>()
+
         fun viewModel(log: DailyPickSessionLog = sessionLog) = DailyPickViewModel(
             reader, posts, blockList, authors, analytics, session, immediateScope(), blockedUsers, deleted.events, log,
+            { path, reason -> unreadable += path to reason },
         ) { now }
 
         /** 送ったイベントのうち、名前が [name] のものの項目。 */
@@ -855,5 +859,86 @@ class DailyPickViewModelTest {
 
         assertEquals(listOf("2026-10-26", "2026-10-26"), f.reader.requested)
         assertEquals(1, f.params(EventName.DAILY_PICK_SHOWN).size)
+    }
+
+    // 失敗の記録
+
+    @Test
+    fun `今日・前日の文書が読めなければ、失敗の種類を記録する`() {
+        listOf("2026-10-26", "2026-10-25").forEach { failedKey ->
+            val f = Fixture()
+            f.reader.errors[failedKey] = AppError.Network
+
+            f.viewModel().load()
+
+            assertEquals(listOf<Pair<AppError, String>>(AppError.Network to "DailyPickViewModel.load"), f.analytics.errors, failedKey)
+        }
+    }
+
+    @Test
+    fun `候補の取得の一時的な失敗は記録し、出している投稿を残した失敗でも、次の候補を探す途中の失敗でも同じ`() {
+        val f = twoCandidates()
+        val vm = f.viewModel()
+        vm.load()
+        assertEquals(emptyList(), f.analytics.errors, "前提: 出せたときは記録しない")
+
+        f.posts.transientFailures += "p1"
+        vm.load(force = true)
+        assertEquals(PostId("p1"), vm.item.value?.post?.postId, "前提: 一時失敗では出している投稿を残す")
+        assertEquals(listOf<Pair<AppError, String>>(AppError.Network to "DailyPickViewModel.load"), f.analytics.errors)
+
+        f.posts.transientFailures += "p2"
+        f.blockedUsers.notify(Uid("kumo"))
+        assertEquals(2, f.analytics.errors.size)
+    }
+
+    @Test
+    fun `もう出せない候補・文書が無い日・ブロックの一覧の失敗は、ここでは失敗として記録しない`() {
+        // ブロックの一覧の失敗は BlockListRepository が記録済み（二重に数えない）
+        val gone = Fixture()
+        gone.reader.put("2026-10-26", "deleted", "np")
+        gone.posts.noPermission += "np"
+        gone.viewModel().load()
+        assertEquals(emptyList(), gone.analytics.errors)
+
+        val none = Fixture()
+        none.viewModel().load()
+        assertEquals(emptyList(), none.analytics.errors)
+
+        val blockList = twoCandidates()
+        blockList.blockList.result = AppResult.Err(AppError.Network)
+        blockList.viewModel().load()
+        assertEquals(emptyList(), blockList.analytics.errors)
+    }
+
+    @Test
+    fun `捨てた古い読み込みの失敗は記録しない`() {
+        val f = twoCandidates()
+        f.posts.transientFailures += "p1"
+        f.posts.hold("p1")
+        val vm = f.viewModel()
+        vm.load()
+
+        f.session.value = SessionState.SignedOut
+        f.posts.release("p1")
+
+        assertEquals(emptyList(), f.analytics.errors)
+    }
+
+    @Test
+    fun `変換できない候補だけ、道と理由を残して次へ回し、計測には送らない`() {
+        val f = Fixture()
+        f.reader.put("2026-10-26", "np", "bad", "p3")
+        f.posts.posts["p3"] = testPost("p3", "sora")
+        f.posts.noPermission += "np"
+        f.posts.unreadable += "bad"
+
+        val vm = f.viewModel()
+        vm.load()
+
+        assertEquals(PostId("p3"), vm.item.value?.post?.postId)
+        assertEquals(listOf("posts/bad" to "test"), f.unreadable)
+        assertEquals(emptyList(), f.analytics.errors)
+        assertEquals(listOf(EventName.DAILY_PICK_SHOWN), f.analytics.events.map { it.first })
     }
 }

@@ -66,7 +66,9 @@ fun shouldCloseOpenedDay(content: CalendarContent, openedDayPostCount: Int): Boo
  * - 画面を開いたことの記録は [onScreenShown]（呼ぶのは、戻る履歴の 1 枚ごとに 1 回）
  * - ログアウトしたら状態を捨て、読んでいる途中の結果も書き戻さない
  * - 「今日」は [today] に持つ。画面が時計を直に読むと、開いたまま日付が変わっても今日の輪と「次の月」が前の日のままになる。
- *   [onResumed]（画面がまた前に出たとき）で、日ごとのまとめと同じ時間帯 [zone] から取り直す
+ *   [onResumed]（画面がまた前に出たとき）で取り直す
+ * - 「今日」と日ごとのまとめは、いつも同じ時間帯（[currentZone]）で数える。端末の時間帯が変わっていたら、[onResumed] で両方を一緒に替える
+ *   （片方だけ替えると、今日の輪と写真の並ぶ日が食い違う）
  *
  * @param isOnline 失敗した時点で接続が無かったかを残すのに使う（画面の OfflineContent の出し分け）。
  */
@@ -86,9 +88,12 @@ class SkyCalendarViewModel(
 
     val state: StateFlow<SkyCalendarUiState> = mutableState.asStateFlow()
 
+    /** 「今日」と日ごとのまとめに使っている時間帯。替えるのは [onResumed] だけ。 */
+    private var currentZone: ZoneId = zone()
+
     private val mutableToday = MutableStateFlow(currentDate())
 
-    /** 今日の暦日（[zone] の時間帯で）。今日の輪・読み上げの「今日」・次の月へ進めるかの基準。 */
+    /** 今日の暦日（[currentZone] の時間帯で）。今日の輪・読み上げの「今日」・次の月へ進めるかの基準。 */
     val today: StateFlow<LocalDate> = mutableToday.asStateFlow()
 
     private val book = OwnPostsBook()
@@ -128,9 +133,13 @@ class SkyCalendarViewModel(
         analytics.logScreen(ScreenName.SKY_CALENDAR)
     }
 
-    /** 画面がまた前に出た（アプリに戻った・詳細から戻った）。日付が変わっていれば [today] を進める。読み直しはしない。 */
+    /** 画面がまた前に出た（アプリに戻った・詳細から戻った）。日付が変わっていれば [today] を進め、時間帯が変わっていれば日ごとのまとめもやり直す。読み直しはしない。 */
     fun onResumed() {
+        val latestZone = zone()
+        val zoneChanged = latestZone != currentZone
+        currentZone = latestZone
         mutableToday.value = currentDate()
+        if (zoneChanged) publish()
     }
 
     /** 失敗の表示の「再試行」。もう一度読む。 */
@@ -167,12 +176,12 @@ class SkyCalendarViewModel(
         }
     }
 
-    private fun currentDate(): LocalDate = now().atZone(zone()).toLocalDate()
+    private fun currentDate(): LocalDate = now().atZone(currentZone).toLocalDate()
 
     /** いまの一覧を暦日ごとにまとめ直す。読めていないあいだは出さない。 */
     private fun publish() {
         if (!loaded) return
-        val grouped = CalendarDiaryService.groupByDay(book.posts, zone())
+        val grouped = CalendarDiaryService.groupByDay(book.posts, currentZone)
         mutableState.update { it.copy(postsByDay = grouped) }
     }
 

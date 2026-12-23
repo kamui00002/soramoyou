@@ -215,6 +215,67 @@ class TagDetailViewModelTest {
     }
 
     @Test
+    fun `ブロック中の一覧を一度も読めていなければ、投稿を読まずに失敗の表示にし、再試行で読める`() {
+        blockList.result = AppResult.Err(AppError.Network)
+        val vm = viewModel()
+
+        assertTrue(repository.calls.isEmpty())
+        assertFalse(vm.state.value.isRefreshing)
+        assertEquals(FeedContent.ERROR, feedContentOf(vm.state.value))
+        // 記録は BlockListRepository が済ませているので、重ねて記録しない
+        assertTrue(analytics.errors.isEmpty())
+        // 続きの取得からも、投稿を読み始めない
+        vm.loadMore()
+        assertTrue(repository.calls.isEmpty())
+
+        blockList.result = AppResult.Ok(setOf(Uid("blocked")))
+        repository.queued += page(by("blocked", "x", 1) + by("other", "y", 1), reachedEnd = true)
+        vm.refresh()
+
+        assertNull(vm.state.value.error)
+        assertEquals(listOf("y-0"), ids(vm))
+    }
+
+    @Test
+    fun `ブロック中の一覧を一度も読めていないときの失敗も、オフラインならオフラインの表示になる`() {
+        blockList.result = AppResult.Err(AppError.Network)
+        online.value = false
+
+        val vm = viewModel()
+
+        assertEquals(FeedContent.OFFLINE, feedContentOf(vm.state.value))
+    }
+
+    @Test
+    fun `ログアウトの後は、前に読めたブロック中の一覧の印を使わない`() {
+        repository.queued += page(posts("a", 2), reachedEnd = true)
+        val vm = viewModel()
+        val signedIn = session.value
+        session.value = SessionState.SignedOut
+        session.value = signedIn
+        blockList.result = AppResult.Err(AppError.Network)
+
+        vm.refresh()
+
+        assertEquals(1, repository.calls.size)
+        assertEquals(FeedContent.ERROR, feedContentOf(vm.state.value))
+    }
+
+    @Test
+    fun `別のアカウントに替わったら、前の人の分を読めていても、投稿を出さずに失敗の表示にする`() {
+        repository.queued += page(posts("a", 2), reachedEnd = true)
+        val vm = viewModel()
+        session.value = SessionState.SignedIn(Uid("other"), "other@example.com", isAnonymous = false)
+        blockList.result = AppResult.Err(AppError.Network)
+
+        vm.refresh()
+
+        assertEquals(1, repository.calls.size)
+        assertTrue(vm.state.value.posts.isEmpty())
+        assertEquals(FeedContent.ERROR, feedContentOf(vm.state.value))
+    }
+
+    @Test
     fun `ブロックの知らせを受けたら、表示中の一覧からすぐ除き、続きのページからも除く`() {
         val vm = viewModel()
         repository.completeLast(page(by("x", "a", 1) + by("y", "b", 1)))

@@ -44,6 +44,7 @@ fun NavGraphBuilder.galleryGraph(container: AppContainer, navController: NavHost
                         scope = mainScope(),
                         blockedUsers = container.blockedUsers.events,
                         deletedPosts = container.deletedPosts.events,
+                        createdPosts = container.createdPosts.events,
                     )
                 }
             },

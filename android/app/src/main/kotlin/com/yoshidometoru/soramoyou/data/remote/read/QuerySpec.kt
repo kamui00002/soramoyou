@@ -150,7 +150,7 @@ sealed interface QuerySpec {
      * iOS の同じ形は PostQueryBuilder.swift:42-86（buildSearchQuery）で、件数は SearchViewModel.swift:68。
      *
      * ⚠️ iOS は「ハッシュタグ＋時間帯」「ハッシュタグ＋空の種類」も 1 つの問い合わせにするが、その組み合わせのインデックスは
-     * firestore.indexes.json に無い。使えるか分からないので、形を作っていない（組1 の報告で利用者に確かめる）。
+     * firestore.indexes.json に無いので、形を作っていない。タグで読んで端末側で絞る（searchPlanOf。利用者の決定 2026-12-23）。
      */
     data class SearchPosts(val condition: SearchCondition) : QuerySpec {
         companion object {

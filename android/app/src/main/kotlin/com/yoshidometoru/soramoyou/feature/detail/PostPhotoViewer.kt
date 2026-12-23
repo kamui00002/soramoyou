@@ -34,10 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -53,7 +51,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -66,6 +63,7 @@ import coil3.size.Size
 import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.data.model.PostImageView
 import com.yoshidometoru.soramoyou.ui.component.IconOnlyButton
+import com.yoshidometoru.soramoyou.ui.component.pathIcon
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
 import kotlinx.coroutines.CoroutineScope
@@ -389,11 +387,6 @@ private fun clampedPan(offset: Offset, scale: Float, geo: ViewerGeometry): Offse
     return Offset(clamped.x, clamped.y)
 }
 
-/** 閉じるの × のアイコン。Material Icons の Close と同じ形（24×24 の座標）。LikeButton のハートと同じく、依存を足さずに形だけを書く。 */
+/** 閉じるの × のアイコン。Material Icons の Close と同じ形（24×24 の座標）。依存を足さずに形だけを書く（作り方は [pathIcon]）。 */
 private val CloseIcon: ImageVector =
-    ImageVector.Builder(name = "Close", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
-        .addPath(
-            pathData = addPathNodes("M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"),
-            fill = SolidColor(Color.Black),
-        )
-        .build()
+    pathIcon("Close", "M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z")

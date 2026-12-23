@@ -36,7 +36,7 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
  * - 中央の投稿は丸い＋。iOS は 10pt 上へはみ出させるが、Android ではすぐ上の広告に重なるので、はみ出させない
  * - TalkBack は 5 つともタブとして読み、選んでいるかを伝える（selectable の役割 Tab。アイコンは名前と同じ意味なので読ませない）
  *
- * ⚠️ 見た目・文字 200%・TalkBack は、端末で未確認。
+ * エミュレータで確かめたこと：タブの往復・横向き。⚠️ 未検証：実機・TalkBack・文字 200%。
  *
  * @param selected 選んでいるタブ。
  * @param showsPost 投稿のボタンを出すか（投稿の書き込みが無効なビルドでは出さない）。

@@ -28,8 +28,11 @@ import kotlinx.coroutines.runBlocking
  */
 class TagFeedRepositoryTest {
 
+    /** 読めずに飛ばした投稿の（道, 理由）。 */
+    private val reported = mutableListOf<Pair<String, String>>()
+
     private fun repository(reader: FakeFirestoreReader) =
-        DefaultTagFeedRepository(reader, DefaultPostDocumentReader(RemoteImageUrlPolicy.PRODUCTION))
+        DefaultTagFeedRepository(reader, DefaultPostDocumentReader(RemoteImageUrlPolicy.PRODUCTION)) { path, reason -> reported += path to reason }
 
     private fun fullPage() = (1..QuerySpec.TagPosts.PAGE_SIZE).map { postDocument("P$it") }
 
@@ -95,6 +98,16 @@ class TagFeedRepositoryTest {
         assertEquals(20, page.skippedCount)
         assertFalse(page.reachedEnd)
         assertSame(raw.cursor, page.next)
+    }
+
+    @Test
+    fun `飛ばした投稿だけ、道と理由を残す`() = runBlocking {
+        val docs = listOf(postDocument("A"), brokenPostDocument("BROKEN"), postDocument("B"))
+        val reader = FakeFirestoreReader(pages = listOf(AppResult.Ok(rawPage(docs))))
+
+        repository(reader).loadPage("空", null)
+
+        assertEquals(listOf("posts/BROKEN" to DefaultPostDocumentReader.REASON_MISSING_REQUIRED_FIELDS), reported)
     }
 
     @Test

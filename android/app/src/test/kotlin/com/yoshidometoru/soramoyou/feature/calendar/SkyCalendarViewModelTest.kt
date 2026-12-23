@@ -212,6 +212,64 @@ class SkyCalendarViewModelTest {
     }
 
     @Test
+    fun `時間帯が変わっていたら、画面がまた前に出たときに、読み直さずに今日と日ごとのまとめを一緒に替える`() {
+        val utc = java.time.ZoneId.of("UTC")
+        var zone = TOKYO
+        // UTC の 6/1 16 時＝日本の 6/2 1 時（時間帯で暦日が変わる時刻）
+        val instant = at(2026, 6, 1, 16, zone = utc)
+        val vm = SkyCalendarViewModel(
+            source = source,
+            analytics = analytics,
+            isOnline = online,
+            session = session,
+            scope = immediateScope(),
+            createdPosts = created.events,
+            zone = { zone },
+            now = { instant },
+        )
+        source.completeLast(post("1", createdAt = instant, capturedAt = instant))
+        assertEquals(setOf(day(2026, 6, 2)), vm.state.value.postsByDay.keys)
+        assertEquals(day(2026, 6, 2), vm.today.value)
+
+        // 画面がまた前に出るまでは、今日もまとめも前の時間帯のまま（片方だけが先に替わらない）
+        zone = utc
+        created.notify(post("2", createdAt = instant, capturedAt = instant))
+        assertEquals(setOf(day(2026, 6, 2)), vm.state.value.postsByDay.keys)
+        assertEquals(day(2026, 6, 2), vm.today.value)
+
+        vm.onResumed()
+
+        assertEquals(setOf(day(2026, 6, 1)), vm.state.value.postsByDay.keys)
+        assertEquals(setOf("1", "2"), vm.idsOn(day(2026, 6, 1))?.toSet())
+        assertEquals(day(2026, 6, 1), vm.today.value)
+        assertEquals(1, source.calls.size, "まとめをやり直すだけで、読み直さない")
+    }
+
+    @Test
+    fun `読み込みの途中で時間帯が変わったら、読み終えたときに新しい時間帯でまとめる`() {
+        val utc = java.time.ZoneId.of("UTC")
+        var zone = TOKYO
+        val instant = at(2026, 6, 1, 16, zone = utc)
+        val vm = SkyCalendarViewModel(
+            source = source,
+            analytics = analytics,
+            isOnline = online,
+            session = session,
+            scope = immediateScope(),
+            zone = { zone },
+            now = { instant },
+        )
+
+        zone = utc
+        vm.onResumed()
+        assertTrue(vm.state.value.postsByDay.isEmpty(), "読み終えるまでは出さない")
+        source.completeLast(post("1", createdAt = instant, capturedAt = instant))
+
+        assertEquals(setOf(day(2026, 6, 1)), vm.state.value.postsByDay.keys)
+        assertEquals(day(2026, 6, 1), vm.today.value)
+    }
+
+    @Test
     fun `開いた日の一覧は、読み込みが済んでその日の投稿が無くなったときだけ閉じる`() {
         // 陽性対照 ⑳ で赤（shouldCloseOpenedDay を常に false にすると、全部消した後に同じ日へ投稿したとき、押していないのに一覧が開く）
         assertTrue(shouldCloseOpenedDay(CalendarContent.MONTH, 0))

@@ -61,7 +61,8 @@ data class SearchUiState(
  *   クリアの後に結果が現れうるが、ここではクリアも世代を進めて、結果が現れないようにする（読み込み中の表示も止める）。
  * - ブロック中のユーザーの投稿は結果に出さない（iOS の検索は除かない。Android はどの一覧にも出さない決まり）。検索のたびに
  *   [BlockListRepository.blockedIds] を読み、読めたら、読み始めた後の知らせの分を足して置き換える。読めなければ直前の集合を保つ
- *   （空にすると、この画面でブロックした人の投稿が戻るため。FeedViewModel と同じ）。知らせ（[blockedUsers]）を受けたら、表示中の結果からもすぐ除く。
+ *   （空にすると、この画面でブロックした人の投稿が戻るため。FeedViewModel と同じ）。ただし、いま見ている人の一覧を一度も読めていなければ、
+ *   検索せずに失敗の表示にする（再試行できる。DailyPickViewModel と同じ考え方）。知らせ（[blockedUsers]）を受けたら、表示中の結果からもすぐ除く。
  * - 結果の投稿者の名前（[AuthorProfileCache.ensure]）といいね済み（[LikeStateStore.refresh]）を読む。iOS の検索のカードは
  *   どちらも出さないが、Android のカードはいいねのボタンを必ず出すので、他の画面と同じく状態をそろえる。
  * - 失敗は iOS の警告のダイアログでなく、結果の欄の表示（[searchContentOf]）で出す。記録は iOS と同じ発生箇所 `SearchViewModel.performSearch`。
@@ -71,7 +72,7 @@ data class SearchUiState(
  * 画面名「検索」は ViewModel でなく、行き先の組み立て（SearchNavGraph）が戻る履歴の 1 枚ごとに 1 回送る。
  *
  * @param isOnline 接続の有無。失敗した時点の値を [SearchUiState.failedWhileOffline] に残す。
- * @param session 認証状態。未ログインになったら状態を捨てる。
+ * @param session 認証状態。未ログインになったら状態を捨てる。いま見ている人の uid もここから読む。
  * @param scope この ViewModel の viewModelScope（FeedViewModel と同じ理由で外から渡す）。
  */
 class SearchViewModel(
@@ -82,7 +83,7 @@ class SearchViewModel(
     writeGate: WriteGate,
     private val analytics: AnalyticsFacade,
     val isOnline: StateFlow<Boolean>,
-    session: StateFlow<SessionState>,
+    private val session: StateFlow<SessionState>,
     private val scope: CoroutineScope,
     blockedUsers: BlockedUsers,
     deletedPosts: Flow<PostId> = emptyFlow(),
@@ -122,6 +123,9 @@ class SearchViewModel(
     /** いまの検索を始めた後に、知らせで足したブロックの uid。一覧を読めたときに足す（FeedViewModel の blockedSinceRefresh と同じ理由）。 */
     private var blockedSinceSearch: Set<Uid> = emptySet()
 
+    /** ブロック中の一覧を最後に読めた人。取得に失敗したとき、同じ人なら直前の集合で続けてよい（DailyPickViewModel と同じ）。 */
+    private var blockedLoadedFor: Uid? = null
+
     init {
         session
             .filter { it == SessionState.SignedOut }
@@ -129,6 +133,7 @@ class SearchViewModel(
                 generation++
                 blocked = emptySet()
                 blockedSinceSearch = emptySet()
+                blockedLoadedFor = null
                 mutableState.value = SearchUiState()
             }
             .launchIn(scope)
@@ -195,10 +200,23 @@ class SearchViewModel(
         mutableState.update { it.copy(results = emptyList(), isLoading = true, error = null, failedWhileOffline = false) }
         // 状態を替えた後に知らせる（受けた画面が読み込み中の表示へ送れるように）
         mutableSearchStarted.tryEmit(Unit)
+        // 途中で人が替わっても、読んだ一覧を誰の分かと取り違えないよう、始めた時点の人を控える
+        val viewer = (session.value as? SessionState.SignedIn)?.uid
         scope.launch {
             val blockedResult = blockListRepository.blockedIds()
             if (gen != generation) return@launch
-            if (blockedResult is AppResult.Ok) blocked = blockedResult.value + blockedSinceSearch
+            when (blockedResult) {
+                is AppResult.Ok -> {
+                    blocked = blockedResult.value + blockedSinceSearch
+                    blockedLoadedFor = viewer
+                }
+                is AppResult.Err -> if (viewer == null || blockedLoadedFor != viewer) {
+                    // 記録は BlockListRepository が済ませているので、ここでは表示だけにする
+                    val offline = !isOnline.value
+                    mutableState.update { it.copy(isLoading = false, error = blockedResult.error, failedWhileOffline = offline) }
+                    return@launch
+                }
+            }
             when (val result = searchRepository.search(plan)) {
                 is AppResult.Err -> {
                     if (gen != generation) return@launch

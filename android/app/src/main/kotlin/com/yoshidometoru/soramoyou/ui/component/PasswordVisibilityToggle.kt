@@ -3,14 +3,10 @@ package com.yoshidometoru.soramoyou.ui.component
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.dp
 import com.yoshidometoru.soramoyou.R
 
 /**
@@ -56,16 +52,16 @@ fun passwordVisualTransformation(visible: Boolean): VisualTransformation =
 /**
  * 目のアイコン 2 つ。Material Icons の Visibility・VisibilityOff と同じ形（24×24 の座標）。
  * アイコンの部品（material-icons-core）は依存に含まれないので、依存を足さずに形だけを書く
- * （[LikeButton] のハートと同じ作り方）。色は [androidx.compose.material3.Icon] が今の色で塗り替える。
+ * （作り方は [pathIcon]）。色は [androidx.compose.material3.Icon] が今の色で塗り替える。
  */
-private val Eye: ImageVector = eye(
+private val Eye: ImageVector = pathIcon(
     "Visibility",
     "M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5z" +
         "M12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5z" +
         "M12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z",
 )
 
-private val EyeSlash: ImageVector = eye(
+private val EyeSlash: ImageVector = pathIcon(
     "VisibilityOff",
     "M12,7c2.76,0 5,2.24 5,5 0,0.65 -0.13,1.26 -0.36,1.83l2.92,2.92c1.51,-1.26 2.7,-2.89 3.43,-4.75" +
         "c-1.73,-4.39 -6,-7.5 -11,-7.5c-1.4,0 -2.74,0.25 -3.98,0.7l2.16,2.16C10.74,7.13 11.35,7 12,7z" +
@@ -75,8 +71,3 @@ private val EyeSlash: ImageVector = eye(
         "l1.55,1.55c-0.67,0.33 -1.41,0.53 -2.2,0.53 -2.76,0 -5,-2.24 -5,-5 0,-0.79 0.2,-1.53 0.53,-2.2z" +
         "M11.84,9.02l3.15,3.15 0.02,-0.16c0,-1.66 -1.34,-3 -3,-3l-0.17,0.01z",
 )
-
-private fun eye(name: String, pathData: String): ImageVector =
-    ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
-        .addPath(pathData = addPathNodes(pathData), fill = SolidColor(Color.Black))
-        .build()

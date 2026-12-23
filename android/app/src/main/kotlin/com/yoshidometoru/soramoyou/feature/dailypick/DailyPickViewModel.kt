@@ -8,6 +8,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
 import com.yoshidometoru.soramoyou.data.model.DailyPickView
 import com.yoshidometoru.soramoyou.data.model.PostView
+import com.yoshidometoru.soramoyou.data.remote.write.DocRef
 import com.yoshidometoru.soramoyou.data.repository.AuthorProfileCache
 import com.yoshidometoru.soramoyou.data.repository.BlockListRepository
 import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
@@ -66,6 +67,10 @@ internal data class DailyPickItem(
  * - 自分が消した投稿の知らせ（[deletedPosts]）で、出している投稿が消えたら、ブロックと同じく次の候補へ替える（iOS に対応物は無い）。
  * - 投稿者の名前とアイコンは、名前の取得（[AuthorProfileCache.ensure]）を待ってから出す（iOS も待つ）。失敗しても代替の名前で出す。
  *
+ * 失敗の記録：文書の読み取りと、候補の取得の一時的な失敗は [AnalyticsFacade.logError] に送る（`daily_pick_unavailable` は、
+ * カードが出ていないときに 1 日 1 回だけで、失敗の種類が分からないため）。捨てた古い読み込みの失敗は送らない。
+ * ブロック中の一覧の失敗は [BlockListRepository] が記録済みなので、ここでは記録し直さない。
+ *
  * 読み込みの世代（[generation]）は、読み込みを始めるたび（と状態を捨てるたび）に進め、await から戻ったときに一致しなければ
  * 結果を捨てる（FeedViewModel と同じ考え方）。状態は全て主スレッドでだけ触る。
  *
@@ -79,6 +84,7 @@ internal data class DailyPickItem(
  * @param blockedUsers ブロックできたことの知らせ。
  * @param deletedPosts 自分が消した投稿の知らせ。
  * @param sessionLog `shown`・`unavailable` を同じ日の鍵で 1 回に抑える記録係。
+ * @param reportUnreadable 変換できずに飛ばした候補の道と理由の定数を残す（本番は Logcat の警告：AppContainer）。計測には送らない。
  * @param now 「今」。日付の鍵に使う（試験で固定する）。
  */
 internal class DailyPickViewModel(
@@ -92,6 +98,7 @@ internal class DailyPickViewModel(
     blockedUsers: BlockedUsers,
     deletedPosts: Flow<PostId> = emptyFlow(),
     private val sessionLog: DailyPickSessionLog = DailyPickSessionLog.shared,
+    private val reportUnreadable: (path: String, reason: String) -> Unit,
     private val now: () -> Instant = { Instant.now() },
 ) : ViewModel(scope) {
 
@@ -341,7 +348,10 @@ internal class DailyPickViewModel(
         val result = pickReader.read(dateKey)
         if (loadGeneration != generation) return PickRead.Superseded
         return when (result) {
-            is AppResult.Err -> PickRead.Failed
+            is AppResult.Err -> {
+                analytics.logError(result.error, CONTEXT)
+                PickRead.Failed
+            }
             is AppResult.Ok -> result.value?.let { PickRead.Found(it) } ?: PickRead.Missing
         }
     }
@@ -356,9 +366,15 @@ internal class DailyPickViewModel(
         for (index in startIndex until candidates.size) {
             val lookup = postReadRepository.fetch(candidates[index])
             if (loadGeneration != generation) return CandidateResult.Superseded
+            // 変換できない投稿は次へ回すだけで画面に何も出ないので、どの文書かを残す
+            ((lookup as? AppResult.Ok)?.value as? PostLookup.Unreadable)?.let { reportUnreadable(DocRef.post(candidates[index]).path, it.reason) }
             when (DailyPickResolver.classify(lookup, blockedUserIds, removedPostIds)) {
                 DailyPickOutcome.SKIP -> continue
-                DailyPickOutcome.STOP -> return CandidateResult.Stopped
+                DailyPickOutcome.STOP -> {
+                    // 止めるのは取得の一時的な失敗だけ（もう出せない投稿は次へ回り、失敗として記録しない）
+                    if (lookup is AppResult.Err) analytics.logError(lookup.error, CONTEXT)
+                    return CandidateResult.Stopped
+                }
                 DailyPickOutcome.SHOW -> Unit
             }
             // SHOW になるのは取得できた投稿だけ（分類は Found 以外を SHOW にしない）。念のため、取れなければ次へ
@@ -509,6 +525,9 @@ internal class DailyPickViewModel(
 
         /** 一時的な失敗（通信の断など）で止めた（iOS: reasonLoadFailed）。 */
         const val REASON_LOAD_FAILED = "load_failed"
+
+        /** 失敗の記録の発生箇所。 */
+        private const val CONTEXT = "DailyPickViewModel.load"
 
         private const val PARAM_DATE_KEY = "date_key"
         private const val PARAM_IS_GUEST = "is_guest"

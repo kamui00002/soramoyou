@@ -98,6 +98,27 @@ class QuerySpecIndexTest {
         is QuerySpec.OwnPostsForCalendar -> "OwnPostsForCalendar"
     }
 
+    /**
+     * 閉じた集合 [sealedType] の中に書いてある実装クラス。上の一覧（[specs]）から作らないので、形だけを足して一覧に足し忘れると食い違う。
+     * 見えるのは、型の中に入れ子で書いた実装だけ（今は QuerySpec も SearchCondition も全部が入れ子。外に書いた実装は拾えない）。
+     */
+    private fun implementationsOf(sealedType: Class<*>): Set<Class<*>> =
+        sealedType.declaredClasses.filter { it != sealedType && sealedType.isAssignableFrom(it) }.toSet()
+
+    @Test
+    fun `一覧には、QuerySpecとSearchConditionの実装クラスが1つ残らず入っている`() {
+        val forms = implementationsOf(QuerySpec::class.java)
+        val conditions = implementationsOf(SearchCondition::class.java)
+        assertTrue(forms.isNotEmpty() && conditions.isNotEmpty(), "実装クラスを 1 つも見つけられていない（空と比べて通っていないか）")
+
+        assertEquals(forms, specs.map { it.javaClass }.toSet<Class<*>>(), "一覧に足していない問い合わせの形がある")
+        assertEquals(
+            conditions,
+            specs.filterIsInstance<QuerySpec.SearchPosts>().map { it.condition.javaClass }.toSet<Class<*>>(),
+            "一覧に足していない検索の条件がある",
+        )
+    }
+
     @Test
     fun `インデックスのファイルを、1つも読み落とさずに読めている`() {
         val written = Regex("collectionGroup").findAll(indexFile().readText()).count()

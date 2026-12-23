@@ -414,6 +414,70 @@ class SearchViewModelTest {
     }
 
     @Test
+    fun `ブロック中の一覧を一度も読めていなければ、検索せずに失敗の表示にし、再試行で読める`() {
+        blockList.result = AppResult.Err(AppError.Network)
+        val vm = viewModel()
+
+        vm.onColorTapped(blue)
+
+        assertTrue(repository.plans.isEmpty())
+        assertTrue(vm.state.value.results.isEmpty())
+        assertFalse(vm.state.value.isLoading)
+        assertEquals(SearchContent.ERROR, searchContentOf(vm.state.value))
+        // 記録は BlockListRepository が済ませているので、重ねて記録しない
+        assertTrue(analytics.errors.isEmpty())
+
+        blockList.result = AppResult.Ok(setOf(Uid("blocked")))
+        repository.queued += AppResult.Ok(listOf(post("a", "blocked"), post("b", "other")))
+        vm.search()
+
+        assertNull(vm.state.value.error)
+        assertEquals(listOf("b"), ids(vm))
+    }
+
+    @Test
+    fun `ブロック中の一覧を一度も読めていないときの失敗も、オフラインならオフラインの表示になる`() {
+        blockList.result = AppResult.Err(AppError.Network)
+        online.value = false
+        val vm = viewModel()
+
+        vm.onColorTapped(blue)
+
+        assertEquals(SearchContent.OFFLINE, searchContentOf(vm.state.value))
+    }
+
+    @Test
+    fun `ログアウトの後は、前に読めたブロック中の一覧の印を使わない`() {
+        val vm = viewModel()
+        repository.queued += AppResult.Ok(listOf(post("a")))
+        vm.onColorTapped(blue)
+        val signedIn = session.value
+        session.value = SessionState.SignedOut
+        session.value = signedIn
+        blockList.result = AppResult.Err(AppError.Network)
+
+        vm.onColorTapped(blue)
+
+        assertEquals(1, repository.plans.size)
+        assertEquals(SearchContent.ERROR, searchContentOf(vm.state.value))
+    }
+
+    @Test
+    fun `別のアカウントに替わったら、前の人の分を読めていても、検索せずに失敗の表示にする`() {
+        val vm = viewModel()
+        repository.queued += AppResult.Ok(listOf(post("a")))
+        vm.onColorTapped(blue)
+        session.value = SessionState.SignedIn(Uid("other"), "other@example.com", isAnonymous = false)
+        blockList.result = AppResult.Err(AppError.Network)
+
+        vm.search()
+
+        assertEquals(1, repository.plans.size)
+        assertTrue(vm.state.value.results.isEmpty())
+        assertEquals(SearchContent.ERROR, searchContentOf(vm.state.value))
+    }
+
+    @Test
     fun `ブロックの知らせを受けたら、表示中の結果からすぐ除く`() {
         val vm = viewModel()
         repository.queued += AppResult.Ok(listOf(post("a", "x"), post("b", "y")))

@@ -24,8 +24,13 @@ internal fun interface DailyPickReader {
  *
  * 取得元は既定のまま（サーバー優先・オフラインならキャッシュ）にする。ホームの上に出す軽い枠なので、電波が悪いときに
  * 前回の文書が見えるほうが何も出ないより良い。キャッシュを強制すると古い日付のまま固まる（iOS の fetchDailyPick の注記と同じ）。
+ *
+ * @param reportUnreadable 壊れた文書を「無し」として扱ったときに、その道と理由を残す（本番は Logcat の警告：AppContainer）。
  */
-internal class FirestoreDailyPickReader(private val reader: FirestoreReader) : DailyPickReader {
+internal class FirestoreDailyPickReader(
+    private val reader: FirestoreReader,
+    private val reportUnreadable: (path: String, reason: String) -> Unit,
+) : DailyPickReader {
 
     override suspend fun read(dateKey: String): AppResult<DailyPickView?> {
         // 文書 ID に使えない鍵（空・/ を含む）は、読まずに「おすすめなし」とする（iOS も問い合わせる前に弾く）。鍵は DailyPickKey が作るので通常は来ない
@@ -36,8 +41,19 @@ internal class FirestoreDailyPickReader(private val reader: FirestoreReader) : D
         }
         return when (val result = reader.get(ref)) {
             is AppResult.Err -> result
-            // 文書が無い（まだ選ばれていない日）のは正常。壊れた文書（形が違う・使える postIds が 0 件）も「無し」として扱う（iOS も nil）
-            is AppResult.Ok -> AppResult.Ok(result.value?.let { DailyPickView.from(it) })
+            // 文書が無い（まだ選ばれていない日）のは正常。壊れた文書（形が違う・使える postIds が 0 件）も「無し」として扱う（iOS も nil）が、
+            // 画面からは「まだ選ばれていない日」と区別できないので、どの文書かをここで残す
+            is AppResult.Ok -> {
+                val raw = result.value ?: return AppResult.Ok(null)
+                val pick = DailyPickView.from(raw)
+                if (pick == null) reportUnreadable(ref.path, REASON_NO_USABLE_POST_IDS)
+                AppResult.Ok(pick)
+            }
         }
+    }
+
+    internal companion object {
+        /** `postIds` が配列でないか、使える ID が 1 件も無い（[DailyPickView.from]）。 */
+        const val REASON_NO_USABLE_POST_IDS = "noUsablePostIds"
     }
 }

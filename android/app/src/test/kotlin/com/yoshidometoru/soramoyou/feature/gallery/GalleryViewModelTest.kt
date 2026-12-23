@@ -8,7 +8,9 @@ import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
+import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
+import com.yoshidometoru.soramoyou.data.repository.CreatedPosts
 import com.yoshidometoru.soramoyou.data.repository.DeletedPosts
 import com.yoshidometoru.soramoyou.data.repository.SessionState
 import com.yoshidometoru.soramoyou.feature.RecordingFeatureAnalytics
@@ -42,6 +44,7 @@ class GalleryViewModelTest {
     private val session = MutableStateFlow<SessionState>(SessionState.SignedIn(Uid("me"), "me@example.com", isAnonymous = false))
     private val blockedUsers = BlockedUsers()
     private val deleted = DeletedPosts()
+    private val created = CreatedPosts()
     private var nowValue: Instant = GALLERY_NOW
 
     private fun viewModel() = GalleryViewModel(
@@ -54,6 +57,7 @@ class GalleryViewModelTest {
         scope = immediateScope(),
         blockedUsers = blockedUsers.events,
         deletedPosts = deleted.events,
+        createdPosts = created.events,
         now = { nowValue },
         random = Random(1),
     )
@@ -487,6 +491,294 @@ class GalleryViewModelTest {
         repo.pages.completeLast(galleryPage(listOf(galleryPost("x", "bad"), galleryPost("y", "ok")), reachedEnd = true))
 
         assertEquals(listOf("y"), ids(vm))
+    }
+
+    // ── ブロック中の一覧をまだ読めていないとき（DailyPickViewModel の blockedLoadedFor と同じ決まり）──
+
+    @Test
+    fun `ブロック中の一覧を一度も読めていなければ、投稿を読まずに失敗の表示にし、再試行で読める`() {
+        blockList.result = AppResult.Err(AppError.Network)
+        val vm = viewModel()
+
+        assertTrue(repo.pageCalls.isEmpty())
+        assertEquals(AppError.Network, vm.state.value.error)
+        assertFalse(vm.state.value.isRefreshing)
+        assertEquals(GalleryContent.ERROR, galleryContentOf(vm.state.value))
+        // 記録は BlockListRepository が済ませているので、重ねて記録しない
+        assertTrue(analytics.errors.isEmpty())
+        // 続きの取得からも、投稿を読み始めない
+        vm.loadMore()
+        assertTrue(repo.pageCalls.isEmpty())
+
+        blockList.result = AppResult.Ok(setOf(Uid("bad")))
+        vm.refresh()
+        repo.pages.completeLast(galleryPage(listOf(galleryPost("x", "bad"), galleryPost("y", "ok")), reachedEnd = true))
+
+        assertNull(vm.state.value.error)
+        assertEquals(listOf("y"), ids(vm))
+    }
+
+    @Test
+    fun `ブロック中の一覧を一度も読めていなければ、色で探す・ランキングも読まない。オフラインならオフラインの表示にする`() {
+        blockList.result = AppResult.Err(AppError.Network)
+        online.value = false
+        val vm = viewModel()
+
+        vm.selectColor("#0000FF")
+        assertTrue(repo.colorCalls.isEmpty())
+        assertEquals(GalleryContent.OFFLINE, galleryContentOf(vm.state.value))
+        vm.setSortOrder(GallerySortOrder.WEEKLY_RANKING)
+        assertTrue(repo.rankingCalls.isEmpty())
+        assertEquals(GalleryContent.OFFLINE, galleryContentOf(vm.state.value))
+    }
+
+    @Test
+    fun `ログアウトの後は、前に読めたブロック中の一覧の印を使わない`() {
+        val vm = loaded(galleryPosts("a", 2))
+        val signedIn = session.value
+        session.value = SessionState.SignedOut
+        session.value = signedIn
+        blockList.result = AppResult.Err(AppError.Network)
+        val calls = repo.pageCalls.size
+
+        vm.refresh()
+
+        assertEquals(calls, repo.pageCalls.size)
+        assertEquals(GalleryContent.ERROR, galleryContentOf(vm.state.value))
+    }
+
+    @Test
+    fun `別のアカウントに替わったら、前の人の分を読めていても、投稿を出さずに失敗の表示にする`() {
+        val vm = loaded(galleryPosts("a", 2))
+        session.value = SessionState.SignedIn(Uid("other"), "other@example.com", isAnonymous = false)
+        blockList.result = AppResult.Err(AppError.Network)
+        val calls = repo.pageCalls.size
+
+        vm.refresh()
+
+        assertEquals(calls, repo.pageCalls.size)
+        assertTrue(vm.state.value.posts.isEmpty())
+        assertEquals(GalleryContent.ERROR, galleryContentOf(vm.state.value))
+    }
+
+    // ── 作った投稿（ランキング以外では、今の並びを変えずにその 1 件だけを差し込む）──
+
+    @Test
+    fun `公開で作った投稿は、一覧を残したまま静かに読み直して先頭に入る。並び・読み進めたページ・続きの起点は変わらない`() {
+        val secondCursor = galleryCursor("second")
+        val vm = loaded(galleryPosts("a", 30), reachedEnd = false)
+        vm.loadMore()
+        repo.pages.completeLast(galleryPage(galleryPosts("b", 30), next = secondCursor))
+        val before = ids(vm)
+
+        created.notify(galleryPost("new", "me"))
+
+        // 読んでいる間も、一覧も表示の状態も変わらない
+        assertEquals(before, ids(vm))
+        assertFalse(vm.state.value.isRefreshing)
+        assertEquals(FakeGalleryRepository.PageCall(GalleryPageSort.NEWEST, null, null, null), repo.pageCalls.last())
+        repo.pages.completeLast(galleryPage(listOf(galleryPost("other"), galleryPost("new", "me")) + galleryPosts("a", 28)))
+
+        // ほかの人の新しい投稿は足さない（引っ張って更新で出る）
+        assertEquals(listOf("new") + before, ids(vm))
+        assertFalse(vm.state.value.reachedEnd)
+        vm.loadMore()
+        assertSame(secondCursor, repo.pageCalls.last().after)
+    }
+
+    @Test
+    fun `シャッフル中に作った投稿は先頭に入り、見ている並びは動かない`() {
+        val vm = loaded(galleryPosts("a", 20))
+        vm.toggleShuffle()
+        val shuffled = ids(vm)
+
+        created.notify(galleryPost("new", "me"))
+        repo.pages.completeLast(galleryPage(galleryPosts("a", 10) + galleryPost("new", "me") + galleryPosts("a", 20).drop(10), reachedEnd = true))
+
+        assertEquals(listOf("new") + shuffled, ids(vm))
+    }
+
+    @Test
+    fun `作った投稿の読み直しは、今の絞り込みで行い、条件に当たらなければ一覧を変えない`() {
+        val vm = loaded()
+        vm.selectTimeOfDay(TimeOfDay.MORNING)
+        repo.pages.completeLast(galleryPage(galleryPosts("m", 2), reachedEnd = true))
+
+        created.notify(galleryPost("new", "me"))
+        assertEquals(FakeGalleryRepository.PageCall(GalleryPageSort.NEWEST, TimeOfDay.MORNING, null, null), repo.pageCalls.last())
+        assertEquals(3, repo.pageCalls.size)
+        repo.pages.completeLast(galleryPage(galleryPosts("m", 2), reachedEnd = true))
+
+        assertEquals(listOf("m-0", "m-1"), ids(vm))
+    }
+
+    @Test
+    fun `色で探している間に作った投稿は、色の形で読み直して差し込む`() {
+        val vm = loaded()
+        vm.selectColor("#0000FF")
+        repo.colors.completeLast(galleryPage(galleryPosts("c", 2), reachedEnd = true))
+
+        created.notify(galleryPost("new", "me"))
+        assertEquals(listOf("#0000FF", "#0000FF"), repo.colorCalls)
+        repo.colors.completeLast(galleryPage(listOf(galleryPost("new", "me")) + galleryPosts("c", 2), reachedEnd = true))
+
+        assertEquals(listOf("new", "c-0", "c-1"), ids(vm))
+    }
+
+    @Test
+    fun `公開でない投稿の知らせと、ランキングを出している間の知らせでは、読み直さない`() {
+        val vm = loaded()
+        created.notify(galleryPost("friends", "me", visibility = Visibility.FOLLOWERS))
+        created.notify(galleryPost("secret", "me", visibility = Visibility.PRIVATE))
+        created.notify(galleryPost("unknown", "me", visibility = null))
+        assertEquals(1, repo.pageCalls.size)
+
+        vm.setSortOrder(GallerySortOrder.WEEKLY_RANKING)
+        repo.rankings.completeLast(rankingResult(RankingPeriod.WEEKLY, listOf(rankedEntry(1, "A", 5))))
+        created.notify(galleryPost("new", "me"))
+
+        assertEquals(1, repo.pageCalls.size)
+        assertEquals(1, repo.rankingCalls.size)
+        assertEquals(listOf("A"), ids(vm))
+    }
+
+    @Test
+    fun `作った投稿の読み直しが失敗しても、一覧を残し、失敗の表示にせず、記録だけする`() {
+        val vm = loaded(galleryPosts("a", 3))
+
+        created.notify(galleryPost("new", "me"))
+        repo.pages.completeLast(AppResult.Err(AppError.Network))
+
+        assertEquals(listOf("a-0", "a-1", "a-2"), ids(vm))
+        assertNull(vm.state.value.error)
+        assertEquals(listOf<Pair<AppError, String>>(AppError.Network to "GalleryViewModel.fetchPosts"), analytics.errors)
+    }
+
+    @Test
+    fun `続きを読んでいる途中に作った投稿が届いても、続きの結果を捨てない`() {
+        val vm = loaded(galleryPosts("a", 3), reachedEnd = false)
+        vm.loadMore()
+
+        created.notify(galleryPost("new", "me"))
+        repo.pages.completeLast(galleryPage(listOf(galleryPost("new", "me")) + galleryPosts("a", 3)))
+        assertTrue(vm.state.value.isLoadingMore)
+        // 待ちの並び：0＝最初の取得・1＝続き・2＝静かな読み直し
+        repo.pages.pending[1].complete(galleryPage(galleryPosts("b", 2), reachedEnd = true))
+
+        assertEquals(listOf("new", "a-0", "a-1", "a-2", "b-0", "b-1"), ids(vm))
+        assertFalse(vm.state.value.isLoadingMore)
+    }
+
+    @Test
+    fun `静かに読み直している途中に条件を替えたら、その結果は差し込まない`() {
+        val vm = loaded(galleryPosts("a", 3))
+        created.notify(galleryPost("new", "me"))
+        val silent = repo.pages.pending.last()
+
+        vm.selectTimeOfDay(TimeOfDay.MORNING)
+        repo.pages.completeLast(galleryPage(galleryPosts("m", 2), reachedEnd = true))
+        silent.complete(galleryPage(listOf(galleryPost("new", "me")) + galleryPosts("a", 3), reachedEnd = true))
+
+        assertEquals(listOf("m-0", "m-1"), ids(vm))
+    }
+
+    @Test
+    fun `先頭から読んでいる途中に作った投稿が届いたら、読み直しを始め直し、前の結果は使わない`() {
+        val vm = viewModel()
+
+        created.notify(galleryPost("new", "me"))
+        assertEquals(2, repo.pageCalls.size)
+        repo.pages.completeFirst(galleryPage(galleryPosts("a", 2), reachedEnd = true))
+        assertTrue(vm.state.value.isRefreshing)
+        repo.pages.completeLast(galleryPage(listOf(galleryPost("new", "me")) + galleryPosts("a", 2), reachedEnd = true))
+
+        assertEquals(listOf("new", "a-0", "a-1"), ids(vm))
+        assertFalse(vm.state.value.isRefreshing)
+    }
+
+    @Test
+    fun `空の表示のときに作った投稿は、先頭からの読み直しで出る`() {
+        val vm = loaded(emptyList())
+
+        created.notify(galleryPost("new", "me"))
+        repo.pages.completeLast(galleryPage(listOf(galleryPost("new", "me")), reachedEnd = true))
+
+        assertEquals(listOf("new"), ids(vm))
+    }
+
+    @Test
+    fun `静かに読み直している途中に、その投稿を消したら、差し込まない`() {
+        val vm = loaded(galleryPosts("a", 2))
+        created.notify(galleryPost("new", "me"))
+
+        deleted.notify(PostId("new"))
+        repo.pages.completeLast(galleryPage(listOf(galleryPost("new", "me")) + galleryPosts("a", 2), reachedEnd = true))
+
+        assertEquals(listOf("a-0", "a-1"), ids(vm))
+    }
+
+    // ── 取得の途中に消した投稿 ──
+
+    @Test
+    fun `先頭からの取得と続きの取得の途中に消した投稿は、後から届いた結果に入っていても出さない`() {
+        val vm = loaded(galleryPosts("a", 3), reachedEnd = false)
+
+        vm.refresh()
+        deleted.notify(PostId("a-1"))
+        repo.pages.completeLast(galleryPage(galleryPosts("a", 3)))
+        assertEquals(listOf("a-0", "a-2"), ids(vm))
+
+        vm.loadMore()
+        deleted.notify(PostId("b-0"))
+        repo.pages.completeLast(galleryPage(galleryPosts("b", 2), reachedEnd = true))
+        assertEquals(listOf("a-0", "a-2", "b-1"), ids(vm))
+    }
+
+    @Test
+    fun `読んだページが消した投稿だけなら、続けて次のページを読む`() {
+        val vm = viewModel()
+        deleted.notify(PostId("gone"))
+
+        repo.pages.completeLast(galleryPage(listOf(galleryPost("gone", "me"))))
+        assertEquals(2, repo.pageCalls.size)
+        repo.pages.completeLast(galleryPage(listOf(galleryPost("kept")), reachedEnd = true))
+
+        assertEquals(listOf("kept"), ids(vm))
+    }
+
+    @Test
+    fun `色で探す取得の途中に消した投稿は、後から届いた結果に入っていても出さない`() {
+        val vm = loaded()
+        vm.selectColor("#0000FF")
+
+        deleted.notify(PostId("c-0"))
+        repo.colors.completeLast(galleryPage(galleryPosts("c", 2), reachedEnd = true))
+
+        assertEquals(listOf("c-1"), ids(vm))
+    }
+
+    @Test
+    fun `週間の集計中に消して月間へ替えても、遅れて届いた週間の使い回しにも月間にも、消した投稿は戻らない`() {
+        val vm = loaded(emptyList())
+        vm.setSortOrder(GallerySortOrder.WEEKLY_RANKING)
+        deleted.notify(PostId("B"))
+        // 消した後に、別の期間の取得を始める（ここで消した ID を忘れると、遅れた週間で戻る）
+        vm.setSortOrder(GallerySortOrder.MONTHLY_RANKING)
+
+        repo.rankings.completeFirst(
+            rankingResult(RankingPeriod.WEEKLY, listOf(rankedEntry(1, "A", 5), rankedEntry(2, "B", 4), rankedEntry(3, "C", 3))),
+        )
+        val weekly = vm.state.value.rankings.getValue(RankingPeriod.WEEKLY)
+        assertEquals(listOf("A", "C"), weekly.entries.map { it.postId.value })
+        // 順位は詰め直さない
+        assertEquals(listOf(1, 3), weekly.entries.map { it.rank })
+
+        repo.rankings.completeLast(rankingResult(RankingPeriod.MONTHLY, listOf(rankedEntry(1, "B", 9), rankedEntry(2, "C", 7))))
+        assertEquals(listOf("C"), ids(vm))
+
+        vm.setSortOrder(GallerySortOrder.WEEKLY_RANKING)
+        assertEquals(listOf("A", "C"), ids(vm))
+        assertEquals(2, repo.rankingCalls.size)
     }
 
     // ── 削除（GalleryRankingTests.swift:214-262）──

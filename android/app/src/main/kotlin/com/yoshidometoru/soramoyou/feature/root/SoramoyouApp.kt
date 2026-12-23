@@ -509,6 +509,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.blockedUsers,
                                 container.musicTrackRepository,
                                 container.musicPlayer,
+                                container.deletedPosts.events,
                             )
                         }
                     },

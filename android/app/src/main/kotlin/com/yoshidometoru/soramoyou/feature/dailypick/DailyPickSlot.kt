@@ -41,7 +41,7 @@ internal fun dailyPickHomeCard(
         factory = viewModelFactory {
             initializer {
                 DailyPickViewModel(
-                    FirestoreDailyPickReader(container.firestoreReader),
+                    FirestoreDailyPickReader(container.firestoreReader, container.reportUnreadableDocument),
                     container.postReadRepository,
                     container.blockListRepository,
                     container.authorProfileCache,
@@ -50,6 +50,7 @@ internal fun dailyPickHomeCard(
                     mainScope(),
                     container.blockedUsers,
                     container.deletedPosts.events,
+                    reportUnreadable = container.reportUnreadableDocument,
                 )
             }
         },

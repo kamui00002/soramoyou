@@ -22,14 +22,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import com.yoshidometoru.soramoyou.ui.component.pathIcon
 import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
 import kotlinx.coroutines.delay
 
@@ -179,17 +178,8 @@ private val DOUBLE_TAP_HEART_SIZE = 80.dp
 private val DOUBLE_TAP_HEART_SHADOW_SIZE = 86.dp
 
 /** 塗りつぶしのハート。形は LikeButton の HeartFilled（Material Icons の Favorite）と同じ。あちらは非公開なので書き写している。 */
-private val DoubleTapHeartIcon: ImageVector =
-    ImageVector.Builder(
-        name = "DoubleTapHeart",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).addPath(
-        pathData = addPathNodes(
-            "M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09" +
-                "C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z",
-        ),
-        fill = SolidColor(Color.Black),
-    ).build()
+private val DoubleTapHeartIcon: ImageVector = pathIcon(
+    "DoubleTapHeart",
+    "M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09" +
+        "C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z",
+)
