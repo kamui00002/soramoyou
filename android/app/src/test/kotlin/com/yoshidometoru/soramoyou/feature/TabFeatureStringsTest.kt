@@ -1,4 +1,4 @@
-// ⭐️ 下のタブと、組2 の画面（ギャラリー・検索・今日のおすすめ・空カレンダー）の文言を iOS 版と 1 文字も違えないことの単体テスト（組1）
+// ⭐️ 下のタブと、組2 の画面（ギャラリー・検索・今日のおすすめ・空カレンダー）と空図鑑の文言を iOS 版と 1 文字も違えないことの単体テスト（組1）
 package com.yoshidometoru.soramoyou.feature
 
 import androidx.compose.ui.graphics.Color
@@ -81,7 +81,10 @@ class TabFeatureStringsTest {
             Form("daily_pick_action", """Text("%s")"""),
             Form("daily_pick_hint", """.accessibilityHint("%s")"""),
         ),
-        "Views/ProfileView.swift" to listOf(Form("calendar_open", """Text("%s")""")),
+        "Views/ProfileView.swift" to listOf(
+            Form("calendar_open", """Text("%s")"""),
+            Form("zukan_open", """Text("%s")"""),
+        ),
         "Views/SkyCalendarDiaryView.swift" to listOf(
             Form("calendar_title", """guard isOtherUser else { return "%s" }"""),
             Form("calendar_intro_title", """Text("%s")"""),
@@ -103,6 +106,31 @@ class TabFeatureStringsTest {
         "Views/Components/SkyStreakChipView.swift" to listOf(
             Form("streak_days", """Text("%s")""", "streak.currentStreak"),
             Form("streak_not_yet_today", """Text("%s")"""),
+            Form("streak_description", """.accessibilityLabel("%s")""", "streak.currentStreak"),
+        ),
+        "Views/SkyZukanView.swift" to listOf(
+            Form("zukan_title", """.navigationTitle("%s")"""),
+            Form("zukan_intro_title", """Text("%s")"""),
+            Form("zukan_empty_title", """Text("%s")"""),
+            Form("zukan_total", """Text("%s")""", "viewModel.state.totalPosts"),
+            Form("zukan_progress", """Text("%s")""", "current", "total"),
+            Form("zukan_stat_sky_types", """summaryStat(title: "%s", current:"""),
+            Form("zukan_stat_times", """summaryStat(title: "%s", current:"""),
+            Form("zukan_stat_seasons", """summaryStat(title: "%s", current:"""),
+            Form("zukan_streak_none_title", """return "%s""""),
+            Form("zukan_streak_none_message", """return "%s""""),
+            Form("zukan_streak_posted_today", """? "%s""""),
+            Form("zukan_streak_not_yet_today", """: "%s""""),
+            Form("zukan_streak_longest", """Text("%s")"""),
+            Form("zukan_matrix_title", """Text("%s")"""),
+            Form("zukan_matrix_legend", """Text("%s")"""),
+            Form("zukan_badges_title", """Text("%s")"""),
+            Form("zukan_badges_message", """Text("%s")"""),
+        ),
+        "Views/SkyStreakCalendarView.swift" to listOf(
+            Form("calendar_cell_day", """.accessibilityLabel("%s\(""", "day"),
+            Form("calendar_cell_today", """today ? "%s" : """),
+            Form("zukan_day_posted", """posted ? "%s" : """),
         ),
         "Views/OnThisDayCardView.swift" to listOf(
             Form("on_this_day_title", """Label("%s", systemImage:""", "memory.yearsAgo"),
@@ -148,12 +176,29 @@ class TabFeatureStringsTest {
     }
 
     @Test
-    fun `連続日数の読み上げは、開く先の名前だけがiOSと違う`() {
-        val android = assertNotNull(strings["streak_description"], "strings.xml に streak_description が無い")
-        assertEquals(1, android.split("空カレンダー").size - 1, "替える所がちょうど 1 か所ではない")
+    fun `空図鑑の案内と0件の説明は、地域を外した所だけがiOSと違う`() {
+        val ios = UiTextSources.iosSource("Views/SkyZukanView.swift")
+        listOf("zukan_intro_message", "zukan_empty_message").forEach { name ->
+            val android = assertNotNull(strings[name], "strings.xml に $name が無い")
+            assertEquals(1, android.split("季節ごと").size - 1, "$name の替える所がちょうど 1 か所ではない")
+            val expected = android.replace("季節ごと", "季節・地域ごと")
+            assertTrue("Text(\"$expected\")" in ios, expected)
+        }
+    }
 
-        val ios = android.replace("空カレンダー", "空図鑑").replace("%1\$d", "\\(streak.currentStreak)")
-        assertTrue(".accessibilityLabel(\"$ios\")" in UiTextSources.iosSource("Views/Components/SkyStreakChipView.swift"), ios)
+    @Test
+    fun `空図鑑のマスとバッジの読み上げは、iOSと同じ`() {
+        // iOS は 1 つの文字列の中で分かれるので、分かれた先の両方を組み立てて比べる
+        val collected = assertNotNull(strings["zukan_cell_collected"]).removePrefix("%1\$s・%2\$s ")
+        val missing = assertNotNull(strings["zukan_cell_missing"]).removePrefix("%1\$s・%2\$s ")
+        val cell = ".accessibilityLabel(\"\\(sky.displayName)・\\(time.displayName) \\(collected ? \"$collected\" : \"$missing\")\")"
+        assertTrue(cell in UiTextSources.iosSource("Views/SkyZukanView.swift"), cell)
+
+        val unlocked = assertNotNull(strings["zukan_badge_unlocked"]).removePrefix("%1\$s。")
+        val locked = assertNotNull(strings["zukan_badge_locked"]).removePrefix("%1\$s。")
+            .replace("%2\$d", "\\(progress.current)").replace("%3\$d", "\\(progress.total)")
+        val badge = ".accessibilityLabel(\"\\(badge.title)。\\(unlocked ? \"$unlocked\" : \"$locked\")\")"
+        assertTrue(badge in UiTextSources.iosSource("Views/Components/SkyBadgeView.swift"), badge)
     }
 
     @Test

@@ -54,7 +54,6 @@ import com.yoshidometoru.soramoyou.data.model.PostView
 import com.yoshidometoru.soramoyou.feature.feed.feedErrorMessageRes
 import com.yoshidometoru.soramoyou.ui.component.ChevronRightIcon
 import com.yoshidometoru.soramoyou.ui.component.ErrorContent
-import com.yoshidometoru.soramoyou.ui.component.IconOnlyButton
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
 import com.yoshidometoru.soramoyou.ui.component.OfflineContent
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
@@ -276,72 +275,19 @@ private fun MonthCard(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = DesignTokens.Spacing.xs, vertical = DesignTokens.Spacing.sm)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconOnlyButton(
-                    imageVector = ChevronLeftIcon,
-                    contentDescription = stringResource(R.string.calendar_previous_month),
-                    onClick = onPreviousMonth,
-                )
-                Text(
-                    text = stringResource(R.string.calendar_month_title, displayed.year, displayed.monthValue),
-                    style = MaterialTheme.typography.titleSmall,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { heading() },
-                )
-                // 今の月より先へは進めない（押せないときは IconButton が薄く表示し、TalkBack にも使えないと伝える）
-                IconOnlyButton(
-                    imageVector = ChevronRightIcon,
-                    contentDescription = stringResource(R.string.calendar_next_month),
-                    onClick = onNextMonth,
-                    enabled = MonthGrid.canMoveToNext(displayed, today),
-                )
-            }
-            WeekdayHeader()
-            MonthGrid.cells(displayed).chunked(MonthGrid.COLUMNS).forEach { week ->
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    week.forEach { day ->
-                        if (day == null) {
-                            Box(modifier = Modifier.weight(1f))
-                        } else {
-                            val date = displayed.atDay(day)
-                            DayCell(
-                                day = day,
-                                posts = postsByDay[date].orEmpty(),
-                                isToday = date == today,
-                                onClick = { onOpenDay(date) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 曜日の見出し（日曜始まりの固定。iOS: MonthCalendarGridView.swift:40）。 */
-@Composable
-private fun WeekdayHeader() {
-    val labels = listOf(
-        R.string.calendar_weekday_sunday,
-        R.string.calendar_weekday_monday,
-        R.string.calendar_weekday_tuesday,
-        R.string.calendar_weekday_wednesday,
-        R.string.calendar_weekday_thursday,
-        R.string.calendar_weekday_friday,
-        R.string.calendar_weekday_saturday,
-    )
-    Row(modifier = Modifier.fillMaxWidth()) {
-        labels.forEach { label ->
-            Text(
-                text = stringResource(label),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f),
+        MonthTable(
+            displayed = displayed,
+            today = today,
+            onPreviousMonth = onPreviousMonth,
+            onNextMonth = onNextMonth,
+            modifier = Modifier.padding(horizontal = DesignTokens.Spacing.xs, vertical = DesignTokens.Spacing.sm),
+        ) { date, cellModifier ->
+            DayCell(
+                day = date.dayOfMonth,
+                posts = postsByDay[date].orEmpty(),
+                isToday = date == today,
+                onClick = { onOpenDay(date) },
+                modifier = cellModifier,
             )
         }
     }

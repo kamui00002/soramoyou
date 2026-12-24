@@ -87,6 +87,9 @@ import com.yoshidometoru.soramoyou.feature.settings.BlockListScreen
 import com.yoshidometoru.soramoyou.feature.settings.BlockListViewModel
 import com.yoshidometoru.soramoyou.feature.settings.SettingsScreen
 import com.yoshidometoru.soramoyou.feature.settings.SettingsViewModel
+import com.yoshidometoru.soramoyou.feature.zukan.SkyZukanRoute
+import com.yoshidometoru.soramoyou.feature.zukan.skyZukanProfileEntry
+import com.yoshidometoru.soramoyou.feature.zukan.zukanGraph
 import com.yoshidometoru.soramoyou.ui.component.BackdropKind
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
 import com.yoshidometoru.soramoyou.ui.component.SkyBackdrop
@@ -344,7 +347,7 @@ private fun LoginRoute(viewModel: AuthViewModel, modifier: Modifier) {
  * 自動の閉じる（LaunchedEffect の中の 3 か所）も守りを通す。処理の途中で下のタブを替えられるので、終わったときに、この画面が一番上とは
  * 限らないため。一番上でなければ閉じずに残し、そのタブへ戻って画面がまた描かれたときに、同じ LaunchedEffect が閉じる。
  *
- * 機能ごとの行き先（ギャラリー・検索とタグ詳細・空カレンダー）は、feature/<機能>/XxxNavGraph.kt が組み立てる。ここでは 1 行ずつ呼ぶだけ。
+ * 機能ごとの行き先（ギャラリー・検索とタグ詳細・空カレンダー・空図鑑）は、feature/<機能>/XxxNavGraph.kt が組み立てる。ここでは 1 行ずつ呼ぶだけ。
  * 下のタブの切り替えは [pressTab]（MainTabNavigation.kt）が行う。
  */
 @Composable
@@ -392,12 +395,12 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     }
                 }
                 val openPost: (PostId) -> Unit = { postId -> navController.navigateFrom(entry, PostDetailRoute(postId.value)) }
-                val openCalendar: () -> Unit = { navController.navigateFrom(entry, SkyCalendarRoute) }
+                val openZukan: () -> Unit = { navController.navigateFrom(entry, SkyZukanRoute) }
                 // 引っ張って更新した回数。一覧の上のカードも、これが増えたら読み直す
                 var refreshCount by rememberSaveable { mutableIntStateOf(0) }
                 // 一覧の上のカード（iOS の並び：連続日数 → 今日のおすすめ → 過去の今日。HomeView.swift:438-462）。出すものが無ければ null
                 val topCards = listOfNotNull(
-                    streakHomeCard(container, refreshCount, openCalendar)?.let { HomeTopCard("streak", it) },
+                    streakHomeCard(container, refreshCount, openZukan)?.let { HomeTopCard("streak", it) },
                     dailyPickHomeCard(container, refreshCount, openPost)?.let { HomeTopCard("dailyPick", it) },
                     onThisDayHomeCard(container, refreshCount, openPost)?.let { HomeTopCard("onThisDay", it) },
                 )
@@ -626,6 +629,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     } else {
                         { navController.navigateFrom(entry, SettingsRoute) }
                     },
+                    zukanEntry = skyZukanProfileEntry { navController.navigateFrom(entry, SkyZukanRoute) },
                     calendarEntry = skyCalendarProfileEntry { navController.navigateFrom(entry, SkyCalendarRoute) },
                     // 編集の書き込みが有効なビルドだけ、編集の導線を出す（要件 10.6・M1 では出さない）
                     onEdit = if (viewModel.canEdit) {
@@ -812,6 +816,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
             galleryGraph(container, navController)
             searchGraph(container, navController)
             calendarGraph(container, navController)
+            zukanGraph(container, navController)
         }
     }
 }

@@ -69,7 +69,8 @@ import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
  * @param likeCountOf リスト表示に出すいいね数。自分のプロフィールは、詳細などで押した結果の数を渡す（既定は読み込んだ数。0 未満は 0：要件 9.1）。
  * @param onBack 前の画面へ戻る。null なら「戻る」を出さない（下のタブの一番上の画面：戻る先が無い）。
  * @param onOpenSettings 設定を開く。null なら設定の入口を出さない（下のタブの一番上のプロフィールだけで出す）。
- * @param calendarEntry 見出しのカードの下に置く「空カレンダーを見る」。受け取る Modifier はカードの面（ガラス）で、根に付ける。null なら場所も作らない。
+ * @param zukanEntry 見出しのカードの下に置く「空図鑑を見る」。受け取る Modifier はカードの面（ガラス）で、根に付ける。null なら場所も作らない。
+ * @param calendarEntry その下に置く「空カレンダーを見る」。作りは [zukanEntry] と同じ。
  * @param onEdit プロフィール編集を開く。null なら編集の導線を出さない（他人のプロフィールと、編集の書き込みが無効なビルド：タスク 16.3）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,6 +88,7 @@ fun ProfileScreen(
     modifier: Modifier = Modifier,
     onEdit: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
+    zukanEntry: (@Composable (Modifier) -> Unit)? = null,
     calendarEntry: (@Composable (Modifier) -> Unit)? = null,
     showDisplayModeToggle: Boolean = title != null,
     likeCountOf: (PostView) -> Long = { it.likesCount.coerceAtLeast(0L) },
@@ -137,7 +139,7 @@ fun ProfileScreen(
             val top: @Composable () -> Unit = {
                 Column {
                     ProfileHeader(header, isOnline, onRetryHeader)
-                    ProfileEntries(listOfNotNull(calendarEntry))
+                    ProfileEntries(listOfNotNull(zukanEntry, calendarEntry))
                 }
             }
             // 状態の表示の再試行は、ガラスのボタンで出す（android-ui-ios-parity 要件 2.1。文言と読み上げは同じ）
@@ -172,7 +174,7 @@ fun ProfileScreen(
     }
 }
 
-/** 見出しのカードの下に置く入口のカード（空カレンダー）。上の間は見出しのカードの外の余白が持つので、左右と下だけに付ける。 */
+/** 見出しのカードの下に置く入口のカード（空図鑑・空カレンダー）。上の間は見出しのカード（2 つ目は 1 つ目）の外の余白が持つので、左右と下だけに付ける。 */
 @Composable
 private fun ProfileEntries(entries: List<@Composable (Modifier) -> Unit>) {
     entries.forEach { entry ->

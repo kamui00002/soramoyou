@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
 class AnalyticsNamesTest {
 
     @Test
-    fun `イベント名はiOS版の18の文字列と一致する`() {
+    fun `イベント名はiOS版の19の文字列と一致する`() {
         assertEquals("post_completed", EventName.POST_COMPLETED.value)
         assertEquals("error_occurred", EventName.ERROR_OCCURRED.value)
         assertEquals("retry_operation", EventName.RETRY_OPERATION.value)
@@ -42,21 +42,22 @@ class AnalyticsNamesTest {
         assertEquals("daily_pick_unavailable", EventName.DAILY_PICK_UNAVAILABLE.value)
         assertEquals("sky_calendar_viewed", EventName.SKY_CALENDAR_VIEWED.value)
         assertEquals("streak_chip_tapped", EventName.STREAK_CHIP_TAPPED.value)
+        assertEquals("sky_zukan_viewed", EventName.SKY_ZUKAN_VIEWED.value)
     }
 
     @Test
-    fun `イベント名は18だけで重複しない`() {
+    fun `イベント名は19だけで重複しない`() {
         // 増やすときは、iOS 版と同時に名前を決める（設計書の分析イベント一覧の注記）。増減したらここで気づく
         assertEquals(
             setOf(
                 "post_completed", "error_occurred", "retry_operation", "post_decode_failed", "music_played", "music_play_failed",
                 "gallery_filter_selected", "gallery_sort_changed", "gallery_color_searched", "gallery_shuffle_toggled", "gallery_layout_toggled",
                 "ranking_loaded", "tag_detail_opened", "daily_pick_shown", "daily_pick_tapped", "daily_pick_unavailable",
-                "sky_calendar_viewed", "streak_chip_tapped",
+                "sky_calendar_viewed", "streak_chip_tapped", "sky_zukan_viewed",
             ),
             EventName.entries.map { it.value }.toSet(),
         )
-        assertEquals(18, EventName.entries.size)
+        assertEquals(19, EventName.entries.size)
     }
 
     @Test
@@ -69,7 +70,7 @@ class AnalyticsNamesTest {
     }
 
     @Test
-    fun `画面名はiOS版の8つの文字列と一致する`() {
+    fun `画面名はiOS版の9つの文字列と一致する`() {
         assertEquals("ホーム", ScreenName.HOME.value)
         assertEquals("投稿", ScreenName.POST.value)
         assertEquals("編集", ScreenName.EDIT.value)
@@ -78,11 +79,15 @@ class AnalyticsNamesTest {
         assertEquals("検索", ScreenName.SEARCH.value)
         assertEquals("タグ詳細", ScreenName.TAG_DETAIL.value)
         assertEquals("空カレンダー", ScreenName.SKY_CALENDAR.value)
+        assertEquals("空図鑑", ScreenName.SKY_ZUKAN.value)
     }
 
     @Test
-    fun `画面名は8つだけで重複しない`() {
-        assertEquals(setOf("ホーム", "投稿", "編集", "プロフィール", "ギャラリー", "検索", "タグ詳細", "空カレンダー"), ScreenName.entries.map { it.value }.toSet())
-        assertEquals(8, ScreenName.entries.size)
+    fun `画面名は9つだけで重複しない`() {
+        assertEquals(
+            setOf("ホーム", "投稿", "編集", "プロフィール", "ギャラリー", "検索", "タグ詳細", "空カレンダー", "空図鑑"),
+            ScreenName.entries.map { it.value }.toSet(),
+        )
+        assertEquals(9, ScreenName.entries.size)
     }
 }
