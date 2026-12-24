@@ -306,6 +306,23 @@ final class SkyGazeScreenUITests: XCTestCase {
         attachScreenshot(name: "新しい順番")
     }
 
+    // MARK: - VoiceOver の入れ物（6.6・要件 13.1）
+
+    /// 本物の画面（SkyGazeView）でも、今のページに VoiceOver の「次の空」「前の空」の入れ物が付いている（取り付けの見張り）
+    ///
+    /// 読む順を固定し（置いた順＝ID の昇順の先頭から読む）、種の 1 枚目の投稿のページで、入れ物 "SkyGazeVoiceOver.page.<その ID>" を探す。
+    /// 種と入口は今ある試験と同じ（新しい種は足さない）。操作の中身は単体の試験（SkyGazeVoiceOverPagingTests）が見る。
+    func testCurrentPageHasTheVoiceOverContainer() throws {
+        try seedAndLaunch([[.landscape], [.portrait], [.square]], fixedOrder: true)
+        let firstSeeded = try XCTUnwrap(seeded.posts.first, "種が置けていない")
+        let current = try waitForCurrentPost()
+        XCTAssertEqual(current.id, firstSeeded.id, "読む順の固定が効いていない（今: \(current.id)・種の 1 枚目: \(firstSeeded.id)）")
+        XCTAssertTrue(
+            element("SkyGazeVoiceOver.page.\(firstSeeded.id)").waitForExistence(timeout: 10),
+            "本物の画面の今のページに、VoiceOver の入れ物（SkyGazeVoiceOver.page.\(firstSeeded.id)）が無い"
+        )
+    }
+
     // MARK: - 起動
 
     /// Emulator を空にして投稿を置き、持ち手を起動する。持ち手の計測が出るまで待つ

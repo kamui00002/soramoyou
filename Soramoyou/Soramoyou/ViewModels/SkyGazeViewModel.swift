@@ -201,6 +201,14 @@ final class SkyGazeViewModel: ObservableObject {
         return authorsByUserId[post.userId]
     }
 
+    /// 見ている人の uid（ゲスト・まだ `loadIfNeeded` を呼んでいないときは nil）。読むだけの口（sky-gaze 6.1）
+    ///
+    /// 画面が、撮った人の欄を出すか（ゲストには出さない。要件 10.5）と、プロフィールを開くときに渡す自分の uid に使う。
+    /// 値そのものは `loadIfNeeded` で覚えた `viewerId` のまま（ここでは変えない）。
+    var viewerUserId: String? {
+        viewerId
+    }
+
     // MARK: - 画面から呼ぶ口
 
     /// 画面を開いたときに呼ぶ。初めてのときだけ読む
@@ -346,6 +354,29 @@ final class SkyGazeViewModel: ObservableObject {
         if let load = removePostPages(withIDs: [id]) {
             await load.value
         }
+    }
+
+    // MARK: - コメントの件数（sky-gaze 6.3）
+
+    /// コメントを送れた・消せたときに、並べた投稿の写しのコメント数を増減する（要件 8.3）
+    ///
+    /// 知らせの元は、コメントのシートの `CommentViewModel.onCountChanged`（送れたら +1・消せたら −1。失敗では来ない）。
+    /// 重ね表示のボタンは `post.commentsCount` を出すので、写しを変えれば件数が変わる（写しは @Published なので画面へ届く）。
+    /// - 0 未満にはしない（決まりは `SkyGazeCommentCount` の 1 か所）
+    /// - 並べていない ID（並びから抜けた・新しい順番に替わった）なら何もしない
+    /// - 並びを読み直したら（新しい順番・詳細画面の後の読み直し）、サーバーの値に戻る
+    ///
+    /// 今のページではなく、投稿の ID で引く（シートを閉じた後に届いた知らせも、元の投稿へ入れるため）。
+    /// - Parameters:
+    ///   - postID: コメントを送った・消した投稿の ID
+    ///   - delta: 増減（+1 か −1）
+    func applyCommentCountChange(postID: String, delta: Int) {
+        guard var post = postsByID[postID] else { return }
+        let newCount = SkyGazeCommentCount.applying(delta, to: post.commentsCount)
+        // 変わらないとき（0 のまま −1 など）は書かない（画面を無駄に描き直さないため）
+        guard newCount != post.commentsCount else { return }
+        post.commentsCount = newCount
+        postsByID[postID] = post
     }
 
     // MARK: - 読み込みの中身（private）
