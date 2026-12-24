@@ -72,7 +72,8 @@ enum SkyFixture {
         membership: SkyAlbumMembership = .none,
         reviewChoice: SkyReviewChoice = .undecided,
         needsRejudge: Bool = false,
-        updatedAt: Date = date()
+        updatedAt: Date = date(),
+        deletionNoticedAt: Date? = nil
     ) -> SkyPhotoRecord {
         SkyPhotoRecord(
             id: photo(number),
@@ -80,7 +81,8 @@ enum SkyFixture {
             membership: membership,
             reviewChoice: reviewChoice,
             needsRejudge: needsRejudge,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            deletionNoticedAt: deletionNoticedAt
         )
     }
 

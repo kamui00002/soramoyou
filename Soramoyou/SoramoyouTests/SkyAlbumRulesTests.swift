@@ -621,6 +621,14 @@ enum SkyRestoreTable {
             record: SkyFixture.record(1, .pending(.iCloudOnly), membership: .excluded),
             expected: SkyFixture.record(1, .pending(.iCloudOnly), updatedAt: restoredAt)
         ),
+        // 消えたと分かった時刻は除外だけの物なので、除外でなくなったら外す（R12）
+        row(
+            "除外・消えたと分かった時刻あり",
+            record: SkyFixture.record(
+                1, SkyFixture.judged(.sky), membership: .excluded, deletionNoticedAt: SkyFixture.date(10)
+            ),
+            expected: SkyFixture.record(1, SkyFixture.judged(.sky), updatedAt: restoredAt)
+        ),
         // 除外でない記録は、時刻も含めて何も変わらない
         row(
             "関係なし・外した",
@@ -1572,15 +1580,26 @@ enum SkyAutoAddGateTable {
 struct SkyDiffPlanInput {
     let changes: SkyLibraryChanges
     let library: [SkyPhotoID]
+    let existing: Set<SkyPhotoID>
     let records: SkyRecordIndex
     let version: SkyClassifierVersion
     let date: Date
 }
 
-/// 差分の表の見本の値
+/// 差分の表の見本の値（消えたと分かった時刻の値は、全件の突き合わせの表でも使う）
 enum SkyDiffPlanFixture {
-    /// 印を立てた記録に書く時刻（記録の見本の時刻 SkyFixture.date() と違えておく）
+    /// 書き換えた記録に書く時刻（記録の見本の時刻 SkyFixture.date() と違えておく）
     static let markedAt = SkyFixture.date(60)
+
+    // 消えたと分かった時刻。30 日は 2,592,000 秒（規則の定数は使わず、markedAt から手で引いた値）
+    /// markedAt のちょうど 30 日前
+    static let noticedExactly30DaysAgo = SkyFixture.date(-2_591_940)
+    /// markedAt の 30 日前より 1 秒あと（まだ 30 日たっていない）
+    static let noticedJustUnder30DaysAgo = SkyFixture.date(-2_591_939)
+    /// markedAt の 40 日と 1 分前
+    static let noticedLongAgo = SkyFixture.date(-3_456_000)
+    /// markedAt の 50 秒前
+    static let noticedRecently = SkyFixture.date(10)
 
     /// Vision の版だけが今の版と違う版（版は等しいかだけを見ることの確かめ）
     static let otherRevisionVersion = SkyClassifierVersion(method: .combined, visionRevision: 1, rulesVersion: 2)
@@ -1611,11 +1630,28 @@ enum SkyDiffPlanFixture {
         return marked
     }
 
+    /// 消えたと分かった時刻を付けた記録（ほかに変えるのは、書き換えた時刻だけ）
+    static func noticed(_ record: SkyPhotoRecord) -> SkyPhotoRecord {
+        var noticed = record
+        noticed.deletionNoticedAt = markedAt
+        noticed.updatedAt = markedAt
+        return noticed
+    }
+
+    /// 消えたと分かった時刻を外した記録（除外のまま。ほかに変えるのは、書き換えた時刻だけ）
+    static func returned(_ record: SkyPhotoRecord) -> SkyPhotoRecord {
+        var returned = record
+        returned.deletionNoticedAt = nil
+        returned.updatedAt = markedAt
+        return returned
+    }
+
     /// 本物の規則
     static func rule(_ input: SkyDiffPlanInput) -> SkyDiffPlan {
         SkyAlbumRules.diffPlan(
             input.changes,
             library: input.library,
+            existing: input.existing,
             records: input.records,
             version: input.version,
             at: input.date
@@ -1627,16 +1663,17 @@ enum SkyDiffPlanFixture {
 ///
 /// - どの行にも、返るはずの写真（判定する写真など）を混ぜる（空の計画を返す作りでも、どの行も赤になるように）
 /// - ライブラリの並びは、識別子の順と違えておく（並べ替える作りを赤にするため）
-/// - 取り除く写真の行（消えた写真・消して戻した写真・足されて消えた写真・範囲の外に出た写真の更新）は、
-///   D16 と未決事項の 22（タスク 18.2）の結果で変わりうる（今は 9.9 のとおり・2026-12-24 の利用者の決定）
+/// - 取れなくなった除外の写真の行は R12（9.15・9.16・2026-12-25 の利用者の決定・タスク 18.2）。除外でない写真は 9.9 のまま
+/// - 今ある写真（existing）は、書かなければ「ライブラリの並びにある、記録の写真」になる
 enum SkyDiffPlanTable {
     typealias Row = SkyRuleRow<SkyDiffPlanInput, SkyDiffPlan>
 
-    /// 表の 1 行。ライブラリ・判定する写真・取り除く写真は番号で書き、印を立てた記録は記録で書く
+    /// 表の 1 行。ライブラリ・今ある写真・判定する写真・取り除く写真は番号で書き、書き換えた記録は記録で書く
     private static func row(
         _ label: String,
         changes: SkyLibraryChanges = SkyDiffPlanFixture.changes(),
         library: [Int],
+        existing: [Int]? = nil,
         records: [SkyPhotoRecord],
         judge: [Int],
         mark: [SkyPhotoRecord] = [],
@@ -1648,6 +1685,8 @@ enum SkyDiffPlanTable {
             input: SkyDiffPlanInput(
                 changes: changes,
                 library: library.map { SkyFixture.photo($0) },
+                existing: existing.map { Set($0.map { SkyFixture.photo($0) }) }
+                    ?? Set(library.map { SkyFixture.photo($0) }).intersection(records.map(\.id)),
                 records: SkyFixture.index(records),
                 version: SkyFixture.currentVersion,
                 date: SkyDiffPlanFixture.markedAt
@@ -1669,6 +1708,28 @@ enum SkyDiffPlanTable {
     private static let updatedNonSky = SkyFixture.record(3, SkyFixture.judged(.nonSky))
     private static let outsideHold = SkyFixture.record(2, SkyFixture.judged(.hold))
     private static let mixedSky = SkyFixture.record(1, SkyFixture.judged(.sky))
+
+    /// 除外の空の記録（消えたと分かった時刻は、渡したときだけ付く）
+    private static func excluded(
+        _ number: Int,
+        version: SkyClassifierVersion = SkyFixture.currentVersion,
+        noticed: Date? = nil
+    ) -> SkyPhotoRecord {
+        SkyFixture.record(
+            number, SkyFixture.judged(.sky, version: version), membership: .excluded, deletionNoticedAt: noticed
+        )
+    }
+
+    // 時刻を外すのと判定し直しの印が重なる行の記録（期待にも使う）。どれも除外で、消えたと分かった時刻がある
+    private static let backSky = excluded(1, noticed: SkyDiffPlanFixture.noticedRecently)
+    private static let backOlder = excluded(4, version: SkyFixture.olderVersion, noticed: SkyDiffPlanFixture.noticedRecently)
+    private static let backPending = SkyFixture.record(
+        5, .pending(.loadFailed), membership: .excluded, deletionNoticedAt: SkyDiffPlanFixture.noticedRecently
+    )
+    private static let backMarked = SkyFixture.record(
+        6, SkyFixture.judged(.hold), membership: .excluded, needsRejudge: true,
+        deletionNoticedAt: SkyDiffPlanFixture.noticedRecently
+    )
 
     /// 表。行の名前は陽性対照の期待の破れにそのまま出る
     static let rows: [Row] = [
@@ -1739,16 +1800,17 @@ enum SkyDiffPlanTable {
             ],
             judge: [3]
         ),
-        // 消えた写真は、記録があれば、除外・追加済み・未処理のどれでも取り除く（10.12・9.9）
+        // 消えた写真は、記録があれば、追加済みも未処理も取り除く（10.12・9.9）。
+        // 除外だけは取り除かず、消えたと分かった時刻を付ける（9.15・9.16・R12）
         row(
             "消えた写真（記録あり）",
             changes: SkyDiffPlanFixture.changes(deleted: [1, 2, 3]),
             library: [4], records: [
-                SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded),
+                excluded(1),
                 SkyFixture.record(2, SkyFixture.judged(.sky), membership: .added(automatically: true)),
                 SkyFixture.record(3, .pending(.iCloudOnly)),
             ],
-            judge: [4], remove: [1, 2, 3]
+            judge: [4], mark: [SkyDiffPlanFixture.noticed(excluded(1))], remove: [2, 3]
         ),
         // 記録の無い消えた写真は、取り除く写真に入れない
         row(
@@ -1767,6 +1829,14 @@ enum SkyDiffPlanTable {
             ],
             judge: [2]
         ),
+        // 除外でない写真も、消して戻して今も範囲にあれば取り除かない
+        row(
+            "消して戻した写真（除外でない）",
+            changes: SkyDiffPlanFixture.changes(inserted: [1], deleted: [1]),
+            library: [2, 1],
+            records: [SkyFixture.record(1, SkyFixture.judged(.sky), membership: .added(automatically: true))],
+            judge: [2]
+        ),
         // 足されて消えた写真（今は無い）は、記録があれば取り除き、判定しない
         row(
             "足されて消えた写真（今は無い）",
@@ -1781,13 +1851,84 @@ enum SkyDiffPlanTable {
             library: [2], records: [SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded)],
             judge: [2]
         ),
+        // 取れないまま 30 日たった除外は取り除く（ちょうど 30 日の 1・ずっと前の 3・また消えたと出た 5）。
+        // 1 秒足りない 2 は残す。もう時刻のある 4 は、また消えたと出ても、前の時刻のまま書き換えない
+        row(
+            "消えた除外の期限（30 日）",
+            changes: SkyDiffPlanFixture.changes(deleted: [4, 5]),
+            library: [], records: [
+                excluded(1, noticed: SkyDiffPlanFixture.noticedExactly30DaysAgo),
+                excluded(2, noticed: SkyDiffPlanFixture.noticedJustUnder30DaysAgo),
+                excluded(3, noticed: SkyDiffPlanFixture.noticedLongAgo),
+                excluded(4, noticed: SkyDiffPlanFixture.noticedRecently),
+                excluded(5, noticed: SkyDiffPlanFixture.noticedLongAgo),
+            ],
+            judge: [], remove: [1, 3, 5]
+        ),
+        // 30 日を過ぎていても、今範囲にあれば取り除かず、時刻を外して除外のまま残す。今ある写真に渡し忘れても同じ
+        row(
+            "また取れた除外（範囲にある）",
+            library: [1], existing: [],
+            records: [excluded(1, version: SkyFixture.olderVersion, noticed: SkyDiffPlanFixture.noticedLongAgo)],
+            judge: [],
+            mark: [SkyDiffPlanFixture.returned(excluded(1, version: SkyFixture.olderVersion))]
+        ),
+        // 範囲の外でも、今ある写真なら取れる：1 は時刻を外し、消して戻した 3 には時刻を付けない
+        row(
+            "また取れた除外（範囲の外・今もある）",
+            changes: SkyDiffPlanFixture.changes(deleted: [3]),
+            library: [], existing: [1, 3],
+            records: [excluded(1, noticed: SkyDiffPlanFixture.noticedLongAgo), excluded(3)],
+            judge: [], mark: [SkyDiffPlanFixture.returned(excluded(1))]
+        ),
+        // 足された・消えたの両方に出て、今は取れない除外は、どちらが後か分からないので残し続ける
+        // （時刻を付けず、あれば外す。2026-12-25 の利用者の決定）
+        row(
+            "足されたと消えたの両方に出て、取れない除外",
+            changes: SkyDiffPlanFixture.changes(inserted: [1, 3], deleted: [1, 3]),
+            library: [],
+            records: [excluded(1, noticed: SkyDiffPlanFixture.noticedLongAgo), excluded(3)],
+            judge: [], mark: [SkyDiffPlanFixture.returned(excluded(1))]
+        ),
+        // 時刻を外すのと判定し直しの印が同じ写真（1）に重なっても、書き換えは 1 件。
+        // 判定しない写真（ほかの版の 4）も、印の残る写真（6）も、未処理（5）も、取れたら時刻を外す
+        row(
+            "時刻を外すのと判定し直しの印の重なり",
+            changes: SkyDiffPlanFixture.changes(updated: [1, 4]),
+            library: [3, 6, 1, 5, 4], records: [backSky, backOlder, backPending, backMarked],
+            judge: [3, 6, 1, 5],
+            mark: [
+                SkyDiffPlanFixture.returned(backMarked),
+                SkyDiffPlanFixture.returned(SkyDiffPlanFixture.marked(backSky)),
+                SkyDiffPlanFixture.returned(backPending),
+                SkyDiffPlanFixture.returned(backOlder),
+            ]
+        ),
+        // 書き換えた記録の並びは、範囲の写真が先（ライブラリの並び）、範囲の外の写真は後ろに識別子の順
+        row(
+            "範囲の外の書き換えの並び",
+            changes: SkyDiffPlanFixture.changes(deleted: [8, 2]),
+            library: [9], existing: [9, 5], records: [
+                excluded(8), excluded(2),
+                excluded(5, noticed: SkyDiffPlanFixture.noticedRecently),
+                excluded(9, version: SkyFixture.olderVersion, noticed: SkyDiffPlanFixture.noticedRecently),
+            ],
+            judge: [],
+            mark: [
+                SkyDiffPlanFixture.returned(excluded(9, version: SkyFixture.olderVersion)),
+                SkyDiffPlanFixture.noticed(excluded(2)),
+                SkyDiffPlanFixture.returned(excluded(5)),
+                SkyDiffPlanFixture.noticed(excluded(8)),
+            ]
+        ),
         // アルバムの変更が 1 つでもあれば、中身を比べる
         row(
             "アルバムの変更",
             changes: SkyDiffPlanFixture.changes(albums: [1, 2]),
             library: [1], records: [], judge: [1], reconcile: true
         ),
-        // 全部の種類を混ぜても、ライブラリの並びのまま判定し、印は窓の外で更新された今の版の写真だけに立てる
+        // 全部の種類を混ぜても、ライブラリの並びのまま判定し、印は窓の外で更新された今の版の写真だけに立てる。
+        // 消えた除外（5）は取り除かずに時刻を付け、更新だけ出た取れない除外（11・非表示など）は何も変えない
         row(
             "混ぜた並び",
             changes: SkyDiffPlanFixture.changes(
@@ -1803,7 +1944,9 @@ enum SkyDiffPlanTable {
                 SkyFixture.record(9, SkyFixture.judged(.hold), needsRejudge: true),
                 SkyFixture.record(11, SkyFixture.judged(.sky), membership: .excluded),
             ],
-            judge: [9, 2, 1, 3], mark: [SkyDiffPlanFixture.marked(mixedSky)], remove: [5], reconcile: true
+            judge: [9, 2, 1, 3],
+            mark: [SkyDiffPlanFixture.marked(mixedSky), SkyDiffPlanFixture.noticed(excluded(5))],
+            reconcile: true
         ),
     ]
 }
@@ -1816,16 +1959,18 @@ struct SkyFullResyncPlanInput {
     let existing: Set<SkyPhotoID>
     let records: SkyRecordIndex
     let version: SkyClassifierVersion
+    let date: Date
 }
 
 /// 全件の突き合わせの規則の表（タスク 19.3）。版は SkyFixture.currentVersion を今の版として渡す
 ///
-/// - 期待はどの行も「印を立てる記録は無い（toMark は空）・アルバムの中身は比べる（shouldReconcile は true）」
+/// - 期待はどの行も「判定し直しの印を立てる記録は無い・アルバムの中身は比べる（shouldReconcile は true）」。
+///   書き換える記録（toMark）は、また取れた除外の、消えたと分かった時刻を外したものだけ（R12）
 /// - どの行にも、判定する写真か取り除く写真を混ぜる（空の計画を返す作りが、比べるかでなく中身で赤になるように）
 /// - ライブラリの並びは、識別子の順と違えておく（並べ替える作りを赤にするため）
 /// - existing は「記録の写真のうち今もある写真」なので、ふつうは library にある記録の写真も入れておく
-///   （入れ忘れた行は、わざと「範囲にあって、今ある写真に渡し忘れた写真」の 1 行だけ）
-/// - 取り除く写真の行は、D16 と未決事項の 22（タスク 18.2）の結果で変わりうる（今は 9.9 のとおり）
+///   （わざと入れ忘れたのは「範囲にあって、今ある写真に渡し忘れた写真」の行と、「また取れた除外」の行の写真 6）
+/// - 取れなくなった除外の写真は取り除かない（9.15・R12・2026-12-25 の利用者の決定・タスク 18.2）
 enum SkyFullResyncPlanTable {
     typealias Row = SkyRuleRow<SkyFullResyncPlanInput, SkyDiffPlan>
 
@@ -1835,17 +1980,30 @@ enum SkyFullResyncPlanTable {
             library: input.library,
             existing: input.existing,
             records: input.records,
-            version: input.version
+            version: input.version,
+            at: input.date
         )
     }
 
-    /// 表の 1 行。ライブラリ・今ある写真・判定する写真・取り除く写真は番号で書く
+    /// 除外の空の記録（消えたと分かった時刻は、渡したときだけ付く）
+    private static func excluded(
+        _ number: Int,
+        version: SkyClassifierVersion = SkyFixture.currentVersion,
+        noticed: Date? = nil
+    ) -> SkyPhotoRecord {
+        SkyFixture.record(
+            number, SkyFixture.judged(.sky, version: version), membership: .excluded, deletionNoticedAt: noticed
+        )
+    }
+
+    /// 表の 1 行。ライブラリ・今ある写真・判定する写真・取り除く写真は番号で書き、書き換えた記録は記録で書く
     private static func row(
         _ label: String,
         library: [Int],
         existing: [Int],
         records: [SkyPhotoRecord],
         judge: [Int],
+        mark: [SkyPhotoRecord] = [],
         remove: [Int] = []
     ) -> Row {
         Row(
@@ -1854,11 +2012,12 @@ enum SkyFullResyncPlanTable {
                 library: library.map { SkyFixture.photo($0) },
                 existing: Set(existing.map { SkyFixture.photo($0) }),
                 records: SkyFixture.index(records),
-                version: SkyFixture.currentVersion
+                version: SkyFixture.currentVersion,
+                date: SkyDiffPlanFixture.markedAt
             ),
             expected: SkyDiffPlan(
                 toJudge: judge.map { SkyFixture.photo($0) },
-                toMark: [],
+                toMark: mark,
                 toRemove: Set(remove.map { SkyFixture.photo($0) }),
                 shouldReconcile: true
             )
@@ -1911,12 +2070,27 @@ enum SkyFullResyncPlanTable {
             SkyFixture.record(1, SkyFixture.judged(.sky), membership: .added(automatically: false)),
             SkyFixture.record(2, SkyFixture.judged(.sky), membership: .added(automatically: true)),
         ], judge: [3], remove: [1, 2]),
-        // 消えた除外も取り除く（9.9）
+        // 取れない除外は取り除かず、時刻も付けない（履歴が無いので、消えたのか非表示なのかを見分けられない・9.15・R12）
         row(
             "消えた除外",
-            library: [3], existing: [],
-            records: [SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded)],
-            judge: [3], remove: [1]
+            library: [3], existing: [], records: [excluded(1)],
+            judge: [3]
+        ),
+        // また取れた除外は、消えたと分かった時刻を外して残す。今ある写真に渡し忘れても、範囲にあれば取れる（6）。
+        // 範囲の外の写真（5・3）は後ろに識別子の順。取れないままの 4 は、30 日を過ぎていてもここでは取り除かない
+        row(
+            "また取れた除外",
+            library: [2, 6, 1], existing: [1, 3, 5], records: [
+                excluded(1, noticed: SkyDiffPlanFixture.noticedLongAgo),
+                excluded(3, noticed: SkyDiffPlanFixture.noticedRecently),
+                excluded(4, noticed: SkyDiffPlanFixture.noticedLongAgo),
+                excluded(5, noticed: SkyDiffPlanFixture.noticedRecently),
+                excluded(6, version: SkyFixture.olderVersion, noticed: SkyDiffPlanFixture.noticedRecently),
+            ],
+            judge: [2],
+            mark: [
+                excluded(6, version: SkyFixture.olderVersion), excluded(1), excluded(3), excluded(5),
+            ].map(SkyDiffPlanFixture.returned)
         ),
         // 消えた写真は、未処理・ほかの版・印ありでも、判定せずに取り除く
         row("消えた未処理・ほかの版・印あり", library: [3], existing: [], records: [
@@ -1945,7 +2119,7 @@ enum SkyFullResyncPlanTable {
             library: [2], existing: [1, 3], records: [SkyFixture.record(3, SkyFixture.judged(.sky))],
             judge: [2]
         ),
-        // 全部の種類を混ぜても、ライブラリの並びのまま判定し、消えた写真だけを取り除く
+        // 全部の種類を混ぜても、ライブラリの並びのまま判定し、消えた写真（除外の 5 のほか）だけを取り除く
         row("混ぜた並び", library: [9, 2, 6, 4, 1, 7, 3], existing: [1, 3, 4, 6, 7, 8, 9], records: [
             SkyFixture.record(1, SkyFixture.judged(.sky)),
             SkyFixture.record(3, .pending(.iCloudOnly)),
@@ -1956,13 +2130,13 @@ enum SkyFullResyncPlanTable {
             SkyFixture.record(8, .pending(.interrupted)),
             SkyFixture.record(9, SkyFixture.judged(.sky), membership: .excluded, needsRejudge: true),
             SkyFixture.record(10, SkyFixture.judged(.sky), membership: .added(automatically: true)),
-        ], judge: [9, 2, 4, 3], remove: [5, 10]),
-        // 範囲も今ある写真も空なら、記録を全部取り除く（読めなかったときに空を渡さないのは呼ぶ側・タスク 20.1）
+        ], judge: [9, 2, 4, 3], remove: [10]),
+        // 範囲も今ある写真も空なら、除外のほかの記録を全部取り除く（読めなかったときに空を渡さないのは呼ぶ側・タスク 20.1）
         row("全部消えた（範囲も今ある写真も空）", library: [], existing: [], records: [
             SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded),
             SkyFixture.record(2, .pending(.interrupted)),
             SkyFixture.record(3, SkyFixture.judged(.sky), membership: .added(automatically: true)),
-        ], judge: [], remove: [1, 2, 3]),
+        ], judge: [], remove: [2, 3]),
         // 記録が空なら、範囲の写真を全部、ライブラリの並びのまま判定する
         row("記録が空", library: [3, 1, 2], existing: [], records: [], judge: [3, 1, 2]),
     ]

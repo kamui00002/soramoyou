@@ -111,7 +111,7 @@ final class SkyDiffFlowPositiveControlTests: XCTestCase {
     func testDiffFlowPositiveControlInsideUpdatesCountedFails() {
         var rules = SkyDiffFlowRules.real
         let real = rules.diffPlan
-        rules.diffPlan = { changes, library, records, version, date in
+        rules.diffPlan = { changes, library, existing, records, version, date in
             let counted = SkyLibraryChanges(
                 inserted: changes.inserted,
                 updated: changes.updated.union(changes.updatedInsideSelfWrites),
@@ -120,7 +120,7 @@ final class SkyDiffFlowPositiveControlTests: XCTestCase {
                 updatedInsideSelfWrites: changes.updatedInsideSelfWrites,
                 latestToken: changes.latestToken
             )
-            return real(counted, library, records, version, date)
+            return real(counted, library, existing, records, version, date)
         }
         let found = Self.problems(rules)
         SkyRuleTable.assertFlawCaught(

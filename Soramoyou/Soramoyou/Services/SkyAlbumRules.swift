@@ -60,9 +60,11 @@ struct SkyReconcileResult: Equatable, Sendable {
 struct SkyDiffPlan: Equatable, Sendable {
     /// 判定する写真（library の並びのまま）
     let toJudge: [SkyPhotoID]
-    /// 判定し直しの印を立てた記録（library の並びのまま）。呼ぶ側は、変更履歴の印を進める保存で一緒に書く
+    /// 書き換えた記録：判定し直しの印を立てた記録と、除外の写真の、消えたと分かった時刻を付けた・外した記録（R12）。
+    /// 範囲の写真が先（library の並び）、範囲の外の写真は後ろに識別子の順。両方の書き換えが同じ写真に重なっても、1 件にまとめる。
+    /// 呼ぶ側は、変更履歴の印を進める保存で一緒に書く
     let toMark: [SkyPhotoRecord]
-    /// 記録から取り除く写真（10.12・9.9）。⚠️ D16 と未決事項の 22（タスク 18.2）の結果で変わりうる
+    /// 記録から取り除く写真（10.12・9.9）。除外の写真は、消えたと分かってから 30 日たったときだけ入る（9.16・R12）
     let toRemove: Set<SkyPhotoID>
     /// 専用アルバムの中身を比べるか（diffPlan はアルバムの変更が履歴に出たとき。fullResyncPlan はいつも）
     let shouldReconcile: Bool
@@ -381,20 +383,30 @@ enum SkyAlbumRules {
     ///   （範囲の外の写真・動画・スクリーンショット・今は無い写真）は、足されても更新されても判定しない
     /// - 印を立てる（toMark）：判定する写真のうち、今の版で判定済みで、印が無く、窓の外で更新された写真だけ。
     ///   変えるのは判定し直しの印と、書き換えた時刻（date）だけ（アルバムとの関係・確認の選択・判定は変えない・10.10）
-    /// - 取り除く（toRemove）：履歴で消えた（deleted）写真のうち、記録があり、今 library に無い写真（10.12・9.9）。
-    ///   消して戻した写真は library にあるので取り除かない。⚠️ ここは D16（すぐ消すか 30 日伏せるか）と
-    ///   未決事項の 22（非表示にした写真）の結果で変わりうる（今は 9.9 のとおりすぐ消す。2026-12-24 の利用者の決定）
+    /// - 取り除く（toRemove）：除外でない写真は、履歴で消えた（deleted）写真のうち、記録があり、今 library に無い写真
+    ///   （10.12・9.9）。消して戻した写真は library にあるので取り除かない。範囲の外にだけ戻った写真は見分けない（existing は見ない）
+    /// - 除外の写真は、消えてもすぐには取り除かず、記録を残す（9.15・9.16・R12。2026-12-25 の利用者の決定）
+    ///   - 取れる（library か existing にある）か、足されたと出た（inserted）：残す。消えたと分かった時刻があれば外す（toMark）。
+    ///     足された・消えたの両方に出て今は取れない写真も、どちらが後か分からないので、残し続ける側に入れる（同じ決定）
+    ///   - 取れず、時刻から 30 日以上たった：取り除く（toRemove。その回の deleted に出ていなくても）
+    ///   - 取れず、時刻が無く、消えたと出た（deleted）：時刻（date）を付ける（toMark）。もう時刻があれば、前の時刻のまま
+    ///   - 取れないだけ（非表示など。履歴に消えたと出ない）：何も変えない（期限なし）
+    /// - 時刻を付け外しした記録は、書き換えた時刻（updatedAt）も date にする。アルバムとの関係・選択・判定は変えない
     /// - 比べる（shouldReconcile）：アルバムの変更（changedAlbums）が 1 つでもあれば true
     /// - Parameters:
     ///   - changes: 保存した印から後の差分（SkyPhotoChangeHistoryReading.changes の結果）
     ///   - library: 今スキャンの範囲にある写真（新しい順。範囲と今あるかを、この並びで見る。2026-12-24 の利用者の決定）
+    ///   - existing: 記録の写真のうち、今もライブラリにある写真（SkyPhotoLibraryReading.existingIDs(among:) に
+    ///     記録の写真を全部入れて読んだもの。範囲は掛けない）。読めなかったときは、空の集合を渡さず、この規則を呼ばない
+    ///     （範囲の外にまた取れた除外を「取れない」と読み、30 日で取り除いてしまうため。守るのは呼ぶ側・タスク 20.1）
     ///   - records: 端末の記録
     ///   - version: いま組んでいる判定の版
-    ///   - date: 印を立てた記録に書く時刻
-    /// - Returns: 判定する写真・印を立てた記録・取り除く写真・アルバムの中身を比べるか
+    ///   - date: 書き換えた記録に書く時刻（30 日たったかも、この時刻で見る）
+    /// - Returns: 判定する写真・書き換えた記録・取り除く写真・アルバムの中身を比べるか
     static func diffPlan(
         _ changes: SkyLibraryChanges,
         library: [SkyPhotoID],
+        existing: Set<SkyPhotoID>,
         records: SkyRecordIndex,
         version: SkyClassifierVersion,
         at date: Date
@@ -411,33 +423,64 @@ enum SkyAlbumRules {
                 toJudge.append(id)
                 continue
             }
+            // 範囲にある除外は取れるので、消えたと分かった時刻があれば外す（R12）。判定するかとは関係なく外す
+            // （判定しないほかの版の写真も外すので、下の switch より先に決める）。書き換えが無ければ nil
+            var rewritten = clearingDeletionNotice(record, at: date)
             switch record.outcome {
             case .pending:
                 // 未処理の写真は、変更が無くても判定する（4 つの理由のどれでも）
                 toJudge.append(id)
-            case let .judged(_, recordVersion):
-                // ほかの版で判定した写真は、更新されても印があっても判定せず、印も立てない（再スキャンまで待つ・10.6）。
-                // 版は等しいかだけで比べる（方式・Vision の版・規則の版のどれか 1 つでも違えばほかの版・R5）
-                guard recordVersion == version else { continue }
+            case let .judged(_, recordVersion) where recordVersion == version:
+                // 版は等しいかだけで比べる（方式・Vision の版・規則の版のどれか 1 つでも違えばほかの版・R5）。
+                // 下のどちらでもない写真（印も窓の外の更新も無い）は判定しない（10.2）
                 if record.needsRejudge {
                     // 前に判定し直せなかった写真は、変更が無くても判定する。印は立っているので立て直さない
                     toJudge.append(id)
                 } else if reasons.contains(id) {
                     // 窓の外で更新された写真は、判定し直しの印を立ててから判定する（10.9）。
-                    // 変えるのは印と時刻だけで、アルバムとの関係・確認の選択・判定は変えない（10.10）
-                    var marked = record
+                    // 変えるのは印と時刻だけで、アルバムとの関係・確認の選択・判定は変えない（10.10）。
+                    // 上で時刻を外した写真なら、その写しに印を重ねる（同じ写真の書き換えを 1 件にするため）
+                    var marked = rewritten ?? record
                     marked.needsRejudge = true
                     marked.updatedAt = date
-                    toMark.append(marked)
+                    rewritten = marked
                     toJudge.append(id)
                 }
-                // 印も窓の外の更新も無い、今の版の判定済みの写真は判定しない（10.2）
+            case .judged:
+                // ほかの版で判定した写真は、更新されても印があっても判定せず、印も立てない（再スキャンまで待つ・10.6）
+                break
+            }
+            if let rewritten {
+                toMark.append(rewritten)
             }
         }
-        // 取り除くのは、消えた写真のうち、記録があり、今 library に無い写真（10.12・9.9）。
+        // 除外でない写真：消えた写真のうち、記録があり、今 library に無い写真を取り除く（10.12・9.9）。
         // 消して戻した写真は library にあるので残す。記録の無い写真は、取り除く物が無いので入れない
         let inLibrary = Set(library)
-        let toRemove = changes.deleted.filter { records[$0] != nil && !inLibrary.contains($0) }
+        var toRemove = changes.deleted.filter { id in
+            guard let record = records[id] else { return false }
+            return record.membership != .excluded && !inLibrary.contains(id)
+        }
+        // 範囲の外の除外：残す・時刻を付け外しする・30 日たったら取り除く（R12）。並びを決めるため、識別子の順に見る
+        for record in excludedOutside(inLibrary, records: records) {
+            if existing.contains(record.id) || changes.inserted.contains(record.id) {
+                // 取れるか、足されたと出た写真は残す。30 日を過ぎていても、期限より先にここで残す
+                if let cleared = clearingDeletionNotice(record, at: date) {
+                    toMark.append(cleared)
+                }
+            } else if let noticedAt = record.deletionNoticedAt {
+                // もう時刻のある写真は、また消えたと出ても時刻を付け直さない（付け直すと、期限が延び続けるため）
+                if date.timeIntervalSince(noticedAt) >= excludedRecordRetention {
+                    toRemove.insert(record.id)
+                }
+            } else if changes.deleted.contains(record.id) {
+                var noticed = record
+                noticed.deletionNoticedAt = date
+                noticed.updatedAt = date
+                toMark.append(noticed)
+            }
+            // 取れないだけで、消えたと出ていない写真（非表示など）は、何も変えずに残す
+        }
         return SkyDiffPlan(
             toJudge: toJudge,
             toMark: toMark,
@@ -447,6 +490,30 @@ enum SkyAlbumRules {
         )
     }
 
+    /// 除外の写真が消えたと分かってから、記録を残しておく長さ（30 日・秒・9.16・R12）
+    private static let excludedRecordRetention: TimeInterval = 30 * 24 * 60 * 60
+
+    /// 範囲の外の、除外の記録（識別子の順。書き換えた記録の並びを、毎回同じにするため）
+    private static func excludedOutside(_ inLibrary: Set<SkyPhotoID>, records: SkyRecordIndex) -> [SkyPhotoRecord] {
+        records.values
+            .filter { $0.membership == .excluded && !inLibrary.contains($0.id) }
+            .sorted { $0.id.rawValue < $1.id.rawValue }
+    }
+
+    /// 取れるようになった除外の、消えたと分かった時刻を外した記録（R12）
+    ///
+    /// - 変えるのは、その時刻と、書き換えた時刻（date）だけ。除外のまま残す
+    /// - Returns: 書き換えた記録。除外でないか、時刻が無ければ nil（書き換える物が無い）
+    private static func clearingDeletionNotice(_ record: SkyPhotoRecord, at date: Date) -> SkyPhotoRecord? {
+        guard record.membership == .excluded, record.deletionNoticedAt != nil else {
+            return nil
+        }
+        var cleared = record
+        cleared.deletionNoticedAt = nil
+        cleared.updatedAt = date
+        return cleared
+    }
+
     /// 変更履歴が使えないとき（印の期限切れ・詳細なし・印を戻せないなど）に、全件の突き合わせですることを決める
     /// （タスク 19.3・6.5・10.12。形は 2026-12-24 に利用者が承認した）
     ///
@@ -454,16 +521,19 @@ enum SkyAlbumRules {
     ///   未処理の写真（6.5）・今の版で判定済みで判定し直しの印がある写真。並びは library のまま、重なりは外さない
     /// - 判定しない：今の版で判定済みで、印の無い写真（履歴が無いので、期限切れの間に編集された写真は分からない＝既知の制約）。
     ///   ほかの版で判定した写真は、印があっても再スキャンまで待つ（10.6）
-    /// - 印を立てる（toMark）：いつも空（履歴が無いので、どの写真が編集されたかが分からない）
-    /// - 取り除く（toRemove）：記録のある写真のうち、existing にも library にも無い写真（10.12・9.9）。
-    ///   アルバムとの関係・判定・版・印は問わず、消えた写真を除外にはしない。library はスキャンの範囲の中だけなので、
-    ///   範囲の外にあるだけの写真（スクリーンショット・バーストの代表でない写真など）は existing で残す
-    ///   （記録 − library で決めると、範囲の外の写真の除外まで消え、9.8 に反するため）。
-    ///   library にある写真は、existing に無くても取り除かない。
-    ///   ⚠️ diffPlan と同じく、D16 と未決事項の 22（非表示にした写真・タスク 18.2）の結果で変わりうる
+    /// - 書き換える（toMark）：判定し直しの印は立てない（履歴が無いので、どの写真が編集されたかが分からない）。
+    ///   入るのは、また取れた除外（library か existing にある）の、消えたと分かった時刻を外した記録だけ（R12。
+    ///   範囲の写真が先〔library の並び〕、範囲の外の写真は後ろに識別子の順）
+    /// - 取り除く（toRemove）：記録のある除外でない写真のうち、existing にも library にも無い写真（10.12・9.9）。
+    ///   判定・版・印は問わず、消えた写真を除外にはしない。library はスキャンの範囲の中だけなので、
+    ///   範囲の外にあるだけの写真（スクリーンショット・バーストの代表でない写真など）は existing で残す。
+    ///   library にある写真は、existing に無くても取り除かない
+    /// - 除外の写真は取り除かない（9.15・R12。2026-12-25 の利用者の決定）。履歴が無いので、消えたのか、非表示などで
+    ///   取れないだけなのかを見分けられない。だから時刻も付けず、もう時刻のある写真が 30 日を過ぎていても、
+    ///   ここでは取り除かない（取り除くのは diffPlan）
     /// - 比べる（shouldReconcile）：いつも true（履歴が無いので、アルバムの変更があったかも分からない・9.6）
     /// - existing にあって記録の無い写真は見ない
-    /// - library と existing が両方空なら、記録を全部取り除く。読めなかったときに空の集合を渡さないのは呼ぶ側
+    /// - library と existing が両方空なら、除外のほかの記録を全部取り除く。読めなかったときに空の集合を渡さないのは呼ぶ側
     ///   （タスク 20.1。開いたときの比べ方と同じく、読めなければ比べず、書かない）
     /// - Parameters:
     ///   - library: 今スキャンの範囲にある写真（新しい順。SkyPhotoLibraryReading.scanTargets の結果）
@@ -471,24 +541,31 @@ enum SkyAlbumRules {
     ///     記録の写真を全部入れて読んだもの。範囲は掛けない）
     ///   - records: 端末の記録
     ///   - version: いま組んでいる判定の版
-    /// - Returns: 判定する写真・印を立てた記録（いつも空）・取り除く写真・アルバムの中身を比べるか（いつも true）
+    ///   - date: 書き換えた記録に書く時刻
+    /// - Returns: 判定する写真・時刻を外した除外の記録・取り除く写真・アルバムの中身を比べるか（いつも true）
     static func fullResyncPlan(
         library: [SkyPhotoID],
         existing: Set<SkyPhotoID>,
         records: SkyRecordIndex,
-        version: SkyClassifierVersion
+        version: SkyClassifierVersion,
+        at date: Date
     ) -> SkyDiffPlan {
         // 判定する写真は scanTargets と同じ決め方（記録なし・未処理・今の版で印あり。並びは library のまま・重なりは外さない）。
         // 履歴が無いので、今の版で印の無い判定済みは判定しない（期限切れの間の編集は分からない＝既知の制約）
         let toJudge = scanTargets(library: library, records: records, version: version)
-        // 取り除くのは、記録のある写真のうち、今ある写真（existing）にも範囲（library）にも無い写真（10.12・9.9）。
-        // 範囲の外にあるだけの写真は existing で残し（9.8）、範囲にある写真は existing に無くても残す。
-        // existing にあって記録の無い写真は、記録の鍵から始めるので、ここには出てこない
+        // 取り除くのは、記録のある除外でない写真のうち、今ある写真（existing）にも範囲（library）にも無い写真（10.12・9.9）。
+        // 範囲の外にあるだけの写真は existing で残し、範囲にある写真は existing に無くても残す。
+        // existing にあって記録の無い写真は、記録の鍵から始めるので、ここには出てこない。
+        // 除外は、消えたのか取れないだけなのかを見分けられないので、いつも残す（9.15・R12）
         let toRemove = Set(records.keys).subtracting(existing).subtracting(library)
+            .filter { records[$0]?.membership != .excluded }
+        // また取れた除外だけ、消えたと分かった時刻を外す（範囲の写真はライブラリの並び、範囲の外の写真は後ろに識別子の順）。
+        // 履歴が無いので、どの写真が編集されたかは分からない＝判定し直しの印を立てる写真は無い
+        let returnedInside = library.compactMap { records[$0] }
+        let returnedOutside = excludedOutside(Set(library), records: records).filter { existing.contains($0.id) }
         return SkyDiffPlan(
             toJudge: toJudge,
-            // 履歴が無いので、どの写真が編集されたかが分からない＝印を立てる写真は無い
-            toMark: [],
+            toMark: (returnedInside + returnedOutside).compactMap { clearingDeletionNotice($0, at: date) },
             toRemove: toRemove,
             // 履歴が無いので、アルバムの変更があったかも分からない＝いつも比べる（9.6）
             shouldReconcile: true
@@ -562,7 +639,8 @@ enum SkyAlbumRules {
     ///
     /// - 除外の記録：アルバムと関係なしにし、確認の選択を未決に戻し（選び直してもらう。2026-11-28 の利用者の決定）、
     ///   書き換えた時刻を date にする。判定が非該当なら保留にする（returnedOutcome。非該当のままだと確認の一覧に出ず、
-    ///   候補に戻らない・9.12。2026-12-08 の 15.5 の問2 で利用者が決めた）。ほかの判定の結果・版・判定し直しの印は変えない
+    ///   候補に戻らない・9.12。2026-12-08 の 15.5 の問2 で利用者が決めた）。ほかの判定の結果・版・判定し直しの印は変えない。
+    ///   消えたと分かった時刻は外す（除外だけの物・R12）
     /// - 未処理の除外は、未処理のまま関係なしに戻る（確認の一覧には、次に判定できてから出る）
     /// - 除外でない記録（関係なし・追加済み）：何も変えずにそのまま返す（時刻も判定も変えない）
     /// - Parameters:
@@ -579,6 +657,8 @@ enum SkyAlbumRules {
         // 選択を残すと、外した空は次の確定でまた除外になる（取り消しが黙って戻る）ので、未決にする
         restored.reviewChoice = .undecided
         restored.outcome = returnedOutcome(record.outcome)
+        // 消えたと分かった時刻は除外だけの物なので、除外でなくなったら外す（R12）
+        restored.deletionNoticedAt = nil
         restored.updatedAt = date
         return restored
     }

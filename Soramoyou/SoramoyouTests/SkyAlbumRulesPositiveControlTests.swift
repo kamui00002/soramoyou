@@ -893,11 +893,23 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
     }
 
-    /// 本物が除外を戻す行（表の 1〜6 行目）。戻した記録の関係や時刻を変える作りは、どれもここで赤になる
+    /// 本物が除外を戻す行（表の 1〜7 行目）。戻した記録の関係や時刻を変える作りは、どれもここで赤になる
     private static let restoredRows = broken(
         "除外の空・外した", "除外の保留・採った", "除外の古い版・印あり", "除外の非該当",
-        "除外の非該当・高信頼度・古い版・印あり", "除外の未処理"
+        "除外の非該当・高信頼度・古い版・印あり", "除外の未処理", "除外・消えたと分かった時刻あり"
     )
+
+    /// 陽性対照（R12）：取り消しても、消えたと分かった時刻を残す作りでは赤になる
+    func testRestorePositiveControlDeletionNoticeKeptFails() {
+        let problems = restoreChangedProblems { record, input in
+            record.deletionNoticedAt = input.record.deletionNoticedAt
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("除外・消えたと分かった時刻あり"),
+            "消えたと分かった時刻を残す作りでは確かめが失敗するはず"
+        )
+    }
 
     /// 陽性対照（タスクの指定・R10）：取り消しても除外のまま残す作りでは赤になる
     func testRestorePositiveControlExclusionKeptFails() {
@@ -2625,8 +2637,10 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
     private static let diffRowsWithoutAlbumChange = [
         "足された写真（記録なし）", "範囲の外の足された写真", "未処理（4 つの理由）", "窓の外の更新（同じ版）",
         "窓の中の更新だけ", "窓の中の更新でも、ほかの理由があれば判定", "更新の無い同じ版", "印の残る同じ版", "ほかの版",
-        "消えた写真（記録あり）", "消えた写真（記録なし）", "消して戻した写真（今も範囲にある）", "足されて消えた写真（今は無い）",
-        "範囲の外に出た写真の更新（非表示など）",
+        "消えた写真（記録あり）", "消えた写真（記録なし）", "消して戻した写真（今も範囲にある）", "消して戻した写真（除外でない）",
+        "足されて消えた写真（今は無い）", "範囲の外に出た写真の更新（非表示など）", "消えた除外の期限（30 日）",
+        "また取れた除外（範囲にある）", "また取れた除外（範囲の外・今もある）", "足されたと消えたの両方に出て、取れない除外",
+        "時刻を外すのと判定し直しの印の重なり", "範囲の外の書き換えの並び",
     ]
 
     /// 陽性対照（タスクの指定）：窓の中の更新も、判定し直す理由に数える作りでは赤になる
@@ -2662,7 +2676,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             problems,
             expected: Self.broken(
                 "未処理（4 つの理由）", "窓の中の更新でも、ほかの理由があれば判定", "更新の無い同じ版",
-                "消えた写真（記録なし）", "消して戻した写真（今も範囲にある）", "混ぜた並び"
+                "消えた写真（記録なし）", "消して戻した写真（今も範囲にある）", "時刻を外すのと判定し直しの印の重なり", "混ぜた並び"
             ),
             "未処理の写真を判定しない作りでは確かめが失敗するはず"
         )
@@ -2677,8 +2691,8 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             problems,
             expected: Self.broken(
                 "足された写真（記録なし）", "範囲の外の足された写真", "窓の中の更新でも、ほかの理由があれば判定", "ほかの版",
-                "消えた写真（記録あり）", "足されて消えた写真（今は無い）", "範囲の外に出た写真の更新（非表示など）",
-                "アルバムの変更", "混ぜた並び"
+                "消えた写真（記録あり）", "消して戻した写真（除外でない）", "足されて消えた写真（今は無い）",
+                "範囲の外に出た写真の更新（非表示など）", "時刻を外すのと判定し直しの印の重なり", "アルバムの変更", "混ぜた並び"
             ),
             "記録に無い写真を判定しない作りでは確かめが失敗するはず"
         )
@@ -2691,7 +2705,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("範囲の外の足された写真", "足されて消えた写真（今は無い）", "混ぜた並び"),
+            expected: Self.broken(
+                "範囲の外の足された写真", "足されて消えた写真（今は無い）", "足されたと消えたの両方に出て、取れない除外", "混ぜた並び"
+            ),
             "範囲を見ない作りでは確かめが失敗するはず"
         )
     }
@@ -2703,7 +2719,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("窓の外の更新（同じ版）", "窓の中の更新だけ", "混ぜた並び"),
+            expected: Self.broken(
+                "窓の外の更新（同じ版）", "窓の中の更新だけ", "時刻を外すのと判定し直しの印の重なり", "混ぜた並び"
+            ),
             "窓の外の更新を見ない作りでは確かめが失敗するはず"
         )
     }
@@ -2716,7 +2734,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("窓の外の更新（同じ版）", "窓の中の更新だけ", "混ぜた並び"),
+            expected: Self.broken(
+                "窓の外の更新（同じ版）", "窓の中の更新だけ", "時刻を外すのと判定し直しの印の重なり", "混ぜた並び"
+            ),
             "印を立てない作りでは確かめが失敗するはず"
         )
     }
@@ -2728,7 +2748,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("窓の中の更新でも、ほかの理由があれば判定", "印の残る同じ版", "混ぜた並び"),
+            expected: Self.broken(
+                "窓の中の更新でも、ほかの理由があれば判定", "印の残る同じ版", "時刻を外すのと判定し直しの印の重なり", "混ぜた並び"
+            ),
             "判定し直しの印を見ない作りでは確かめが失敗するはず"
         )
     }
@@ -2740,7 +2762,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("ほかの版", "混ぜた並び"),
+            expected: Self.broken("ほかの版", "時刻を外すのと判定し直しの印の重なり", "混ぜた並び"),
             "判定の版を見ない作りでは確かめが失敗するはず"
         )
     }
@@ -2764,7 +2786,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("窓の中の更新だけ", "更新の無い同じ版", "消して戻した写真（今も範囲にある）", "混ぜた並び"),
+            expected: Self.broken(
+                "窓の中の更新だけ", "更新の無い同じ版", "消して戻した写真（今も範囲にある）", "消して戻した写真（除外でない）", "混ぜた並び"
+            ),
             "更新の無い同じ版も判定する作りでは確かめが失敗するはず"
         )
     }
@@ -2776,31 +2800,31 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("消して戻した写真（今も範囲にある）"),
+            expected: Self.broken("消して戻した写真（今も範囲にある）", "消して戻した写真（除外でない）"),
             "足された写真を理由に数える作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照：消えた写真を取り除かない作りでは赤になる（10.12）
+    /// 陽性対照：消えた写真（除外のほか）を取り除かない作りでは赤になる（10.12）
     func testDiffPlanPositiveControlDeletedKeptFails() {
         let problems = diffPlanProblems { replica in
             replica.removesDeleted = false
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("消えた写真（記録あり）", "足されて消えた写真（今は無い）", "混ぜた並び"),
+            expected: Self.broken("消えた写真（記録あり）", "足されて消えた写真（今は無い）"),
             "消えた写真を取り除かない作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照：今ライブラリにあるかを見ずに、消えた写真を取り除く作りでは赤になる（消して戻した写真の除外を失う）
+    /// 陽性対照：今ライブラリにあるかを見ずに、消えた写真（除外のほか）を取り除く作りでは赤になる（消して戻した写真の記録を失う）
     func testDiffPlanPositiveControlLibraryIgnoredForRemovalFails() {
         let problems = diffPlanProblems { replica in
             replica.checksLibraryForRemoval = false
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("消して戻した写真（今も範囲にある）"),
+            expected: Self.broken("消して戻した写真（除外でない）"),
             "今あるかを見ずに取り除く作りでは確かめが失敗するはず"
         )
     }
@@ -2838,7 +2862,8 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             problems,
             expected: Self.broken(
                 "足された写真（記録なし）", "範囲の外の足された写真", "未処理（4 つの理由）", "窓の外の更新（同じ版）",
-                "窓の中の更新でも、ほかの理由があれば判定", "印の残る同じ版", "混ぜた並び"
+                "窓の中の更新でも、ほかの理由があれば判定", "印の残る同じ版", "時刻を外すのと判定し直しの印の重なり",
+                "範囲の外の書き換えの並び", "混ぜた並び"
             ),
             "識別子の順に並べ替える作りでは確かめが失敗するはず"
         )
@@ -2887,8 +2912,228 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("窓の外の更新（同じ版）"),
+            expected: Self.broken("窓の外の更新（同じ版）", "時刻を外すのと判定し直しの印の重なり"),
             "印を立てるとき関係を戻す作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 取れなくなった除外の写真（タスク 18.2・R12・9.15・9.16）
+
+    /// 陽性対照（9.15 の決定の裏）：消えた除外も、ほかの写真と同じくすぐ取り除く作り（18.2 の前の形）では赤になる
+    func testDiffPlanPositiveControlExclusionRemovedAtOnceFails() {
+        let problems = diffPlanProblems { replica in
+            replica.keepsExclusions = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "消えた写真（記録あり）", "消えた除外の期限（30 日）", "また取れた除外（範囲にある）",
+                "また取れた除外（範囲の外・今もある）", "足されたと消えたの両方に出て、取れない除外",
+                "時刻を外すのと判定し直しの印の重なり", "範囲の外の書き換えの並び", "混ぜた並び"
+            ),
+            "消えた除外をすぐ取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：除外でない写真も、時刻を付けて残す作りでは赤になる（9.9・10.12）
+    func testDiffPlanPositiveControlAllKeptLikeExclusionsFails() {
+        let problems = diffPlanProblems { replica in
+            replica.treatsAllAsExclusions = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた写真（記録あり）", "足されて消えた写真（今は無い）"),
+            "除外でない写真も残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：消えた除外に時刻を付けない作り（いつまでも取り除けない）では赤になる
+    func testDiffPlanPositiveControlDeletionNotNoticedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.noticesDeletion = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた写真（記録あり）", "範囲の外の書き換えの並び", "混ぜた並び"),
+            "消えた除外に時刻を付けない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：また消えたと出たら時刻を付け直す作り（期限が延び続ける）では赤になる
+    func testDiffPlanPositiveControlDeletionNoticeRenewedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.renewsNotice = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた除外の期限（30 日）"),
+            "時刻を付け直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：30 日を過ぎても取り除かない作りでは赤になる（9.16）
+    func testDiffPlanPositiveControlExclusionNeverExpiresFails() {
+        let problems = diffPlanProblems { replica in
+            replica.isExpired = { _ in false }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた除外の期限（30 日）"),
+            "30 日を過ぎても取り除かない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：ちょうど 30 日では取り除かない作りでは赤になる（「30 日たっても」はちょうどを含む）
+    func testDiffPlanPositiveControlExactly30DaysKeptFails() {
+        let problems = diffPlanProblems { replica in
+            replica.isExpired = { $0 > 2_592_000 }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた除外の期限（30 日）"),
+            "ちょうど 30 日を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：1 秒早く取り除く作りでは赤になる
+    func testDiffPlanPositiveControlExpiredOneSecondEarlyFails() {
+        let problems = diffPlanProblems { replica in
+            replica.isExpired = { $0 >= 2_591_999 }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた除外の期限（30 日）"),
+            "1 秒早く取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：期限を、その回に消えたと出た写真だけで見る作りでは赤になる（消えたと出るのは 1 回だけなので、取り除けない）
+    func testDiffPlanPositiveControlExpiryOnlyForDeletedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.expiresOnlyDeleted = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた除外の期限（30 日）"),
+            "消えたと出た写真だけで期限を見る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取れるようになったかを見ずに、30 日を過ぎた除外を取り除く作りでは赤になる（戻した写真が候補にまた出る）
+    func testDiffPlanPositiveControlReturnIgnoredForExpiryFails() {
+        let problems = diffPlanProblems { replica in
+            replica.checksReturnBeforeExpiry = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "また取れた除外（範囲にある）", "また取れた除外（範囲の外・今もある）", "足されたと消えたの両方に出て、取れない除外"
+            ),
+            "取れるかを見ずに取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：また取れても時刻を外さない作りでは赤になる（次に非表示にすると、前の時刻で取り除かれる）
+    func testDiffPlanPositiveControlNoticeKeptAfterReturnFails() {
+        let problems = diffPlanProblems { replica in
+            replica.clearsOnReturn = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.diffRowsWithReturned.map { "\($0)：期待と違う" },
+            "また取れても時刻を外さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：時刻を外すときに、除外も外す作りでは赤になる（9.15）
+    func testDiffPlanPositiveControlExclusionLostOnReturnFails() {
+        let problems = diffPlanProblems { replica in
+            replica.resetsMembershipOnReturn = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.diffRowsWithReturned.map { "\($0)：期待と違う" },
+            "時刻を外すときに除外も外す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 差分の表の、時刻を外す写真がある行
+    private static let diffRowsWithReturned = [
+        "また取れた除外（範囲にある）", "また取れた除外（範囲の外・今もある）", "足されたと消えたの両方に出て、取れない除外",
+        "時刻を外すのと判定し直しの印の重なり", "範囲の外の書き換えの並び",
+    ]
+
+    /// 陽性対照：取れるかを範囲だけで見る作りでは赤になる（範囲の外に今もある除外を、取れないと読む）
+    func testDiffPlanPositiveControlReturnByLibraryOnlyFails() {
+        let problems = diffPlanProblems { replica in
+            replica.checksExistingForReturn = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("また取れた除外（範囲の外・今もある）", "範囲の外の書き換えの並び"),
+            "取れるかを範囲だけで見る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取れるかを今ある写真だけで見る作りでは赤になる（渡し忘れた、範囲にある除外を取り除く）
+    func testDiffPlanPositiveControlReturnByExistingOnlyFails() {
+        let problems = diffPlanProblems { replica in
+            replica.checksLibraryForReturn = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("また取れた除外（範囲にある）"),
+            "取れるかを今ある写真だけで見る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（2026-12-25 の利用者の決定の裏）：両方に出た除外を、消えたほうに読む作りでは赤になる
+    func testDiffPlanPositiveControlInsertedIgnoredForExclusionFails() {
+        let problems = diffPlanProblems { replica in
+            replica.readsInsertedForExclusion = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("足されたと消えたの両方に出て、取れない除外"),
+            "両方に出た除外を消えたと読む作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：同じ写真の書き換え（印と時刻）を 2 件に分ける作りでは赤になる（後の 1 件が、前の 1 件を消す）
+    func testDiffPlanPositiveControlRewriteSplitFails() {
+        let problems = diffPlanProblems { replica in
+            replica.splitsRewrites = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("時刻を外すのと判定し直しの印の重なり"),
+            "書き換えを 2 件に分ける作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：消えたと分かった時刻を書き換えても、記録を書き換えた時刻を変えない作りでは赤になる
+    func testDiffPlanPositiveControlNoticeUpdatedAtKeptFails() {
+        let problems = diffPlanProblems { replica in
+            replica.touchesUpdatedAtOnNotice = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた写真（記録あり）")
+                + Self.diffRowsWithReturned.map { "\($0)：期待と違う" }
+                + Self.broken("混ぜた並び"),
+            "書き換えた時刻を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：範囲の外の写真の書き換えを、先に並べる作りでは赤になる
+    func testDiffPlanPositiveControlOutsideRewritesFirstFails() {
+        let problems = diffPlanProblems { replica in
+            replica.outsideRewritesFirst = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("範囲の外の書き換えの並び", "混ぜた並び"),
+            "範囲の外の書き換えを先に並べる作りでは確かめが失敗するはず"
         )
     }
 
@@ -2901,15 +3146,111 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         return SkyRuleTable.problems(SkyFullResyncPlanTable.rows, replica.run)
     }
 
-    /// 全件の突き合わせの表の、消えた写真（記録あり）がある行
+    /// 全件の突き合わせの表の、消えた写真（除外でない・記録あり）がある行
     private static let fullResyncRowsWithVanished = [
-        "消えた写真（関係なし）", "消えた追加済み（除外にしない）", "消えた除外", "消えた未処理・ほかの版・印あり", "混ぜた並び",
+        "消えた写真（関係なし）", "消えた追加済み（除外にしない）", "消えた未処理・ほかの版・印あり", "混ぜた並び",
         "全部消えた（範囲も今ある写真も空）",
     ]
 
+    /// 陽性対照（9.15 の決定の裏）：取れない除外も取り除く作り（18.2 の前の形）では赤になる
+    func testFullResyncPlanPositiveControlExclusionRemovedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.removesExclusions = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた除外", "また取れた除外", "混ぜた並び", "全部消えた（範囲も今ある写真も空）"),
+            "取れない除外も取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取れない除外に、消えたと分かった時刻を付ける作りでは赤になる（非表示の写真まで 30 日で消える・R12）
+    func testFullResyncPlanPositiveControlMissingExclusionNoticedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.noticesMissingExclusions = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた除外", "混ぜた並び", "全部消えた（範囲も今ある写真も空）"),
+            "取れない除外に時刻を付ける作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：30 日を過ぎた除外を、全件の突き合わせで取り除く作りでは赤になる（期限は差分だけで見る・R12）
+    func testFullResyncPlanPositiveControlExclusionExpiredFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.expiresExclusions = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("また取れた除外"),
+            "30 日を過ぎた除外を取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：また取れた除外の時刻を外さない作りでは赤になる
+    func testFullResyncPlanPositiveControlNoticeKeptAfterReturnFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.returned = { _, _ in false }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("また取れた除外"),
+            "また取れても時刻を外さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取れるかを見ずに、除外の時刻を全部外す作りでは赤になる（消えた写真の期限が無くなる）
+    func testFullResyncPlanPositiveControlNoticeAlwaysClearedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.returned = { _, _ in true }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("また取れた除外"),
+            "取れるかを見ずに時刻を外す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取れるかを範囲だけで見る作りでは赤になる
+    func testFullResyncPlanPositiveControlReturnByLibraryOnlyFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.returned = { inLibrary, _ in inLibrary }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("また取れた除外"),
+            "取れるかを範囲だけで見る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：取れるかを今ある写真だけで見る作りでは赤になる
+    func testFullResyncPlanPositiveControlReturnByExistingOnlyFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.returned = { _, exists in exists }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("また取れた除外"),
+            "取れるかを今ある写真だけで見る作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：時刻を外しても、記録を書き換えた時刻を変えない作りでは赤になる
+    func testFullResyncPlanPositiveControlNoticeUpdatedAtKeptFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.touchesUpdatedAt = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("また取れた除外"),
+            "書き換えた時刻を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
     /// 陽性対照（タスクの指定）：消えた写真を取り除かず、除外にした記録を返す作りでは赤になる（10.12）
     /// - 除外にした記録は toMark に返す（全件の突き合わせの計画で、記録を書き換えて返す欄はそこだけのため）。
-    ///   表のどの行も toMark は空を期待するので、消えた写真のある行が赤になる
+    ///   消えた写真のある行は、どれも toMark は空を期待するので赤になる
     func testFullResyncPlanPositiveControlVanishedExcludedFails() {
         let problems = fullResyncPlanProblems { replica in
             replica.excludesVanished = true
@@ -2981,7 +3322,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             problems,
             expected: Self.broken(
                 "足された写真（記録なし）", "今の版で印なし（期限切れの間の編集は拾わない）", "ほかの版",
-                "消えた写真（関係なし）", "消えた追加済み（除外にしない）", "消えた除外", "消えた未処理・ほかの版・印あり",
+                "消えた写真（関係なし）", "消えた追加済み（除外にしない）", "消えた除外", "また取れた除外", "消えた未処理・ほかの版・印あり",
                 "範囲の外にあるだけの写真（スクリーンショットなど）", "今ある写真にあって、記録の無い写真", "混ぜた並び", "記録が空"
             ),
             "記録に無い写真を判定しない作りでは確かめが失敗するはず"
@@ -3008,7 +3349,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         SkyRuleTable.assertFlawCaught(
             problems,
             expected: Self.broken(
-                "足された写真（記録なし）", "今の版で印なし（期限切れの間の編集は拾わない）",
+                "足された写真（記録なし）", "今の版で印なし（期限切れの間の編集は拾わない）", "また取れた除外",
                 "範囲にあって、今ある写真に渡し忘れた写真", "混ぜた並び"
             ),
             "今の版の判定済みを全部判定する作りでは確かめが失敗するはず"
@@ -3022,7 +3363,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("ほかの版", "混ぜた並び"),
+            expected: Self.broken("ほかの版", "また取れた除外", "混ぜた並び"),
             "ほかの版も判定する作りでは確かめが失敗するはず"
         )
     }
@@ -3197,7 +3538,7 @@ private struct SkyDiffPlanReplica {
     var judgesAllSameVersion = false
     /// 足された写真も、判定し直す理由に数えるか
     var insertedIsReason = false
-    /// 消えた写真を取り除くか
+    /// 消えた写真（除外のほか）を取り除くか
     var removesDeleted = true
     /// 取り除く前に、今ライブラリにあるかを見るか
     var checksLibraryForRemoval = true
@@ -3213,6 +3554,82 @@ private struct SkyDiffPlanReplica {
     var touchesUpdatedAt = true
     /// 印を立てるとき、アルバムとの関係を無しに戻すか
     var resetsMembershipOnMark = false
+
+    // 取れなくなった除外の写真（R12）
+    /// 除外を、ほかの写真と分けて残すか（分けなければ、消えたらすぐ取り除き、時刻も見ない）
+    var keepsExclusions = true
+    /// 除外でない写真も、除外と同じく残すか
+    var treatsAllAsExclusions = false
+    /// 消えたと出た除外に時刻を付けるか
+    var noticesDeletion = true
+    /// もう時刻のある除外にも、付け直すか
+    var renewsNotice = false
+    /// 消えたと分かってからの秒数で、期限を過ぎたか
+    var isExpired: (TimeInterval) -> Bool = { $0 >= 2_592_000 }
+    /// 期限を、その回に消えたと出た写真だけで見るか
+    var expiresOnlyDeleted = false
+    /// 期限より先に、取れるようになったかを見るか
+    var checksReturnBeforeExpiry = true
+    /// また取れたら時刻を外すか
+    var clearsOnReturn = true
+    /// 時刻を外すとき、アルバムとの関係を無しに戻すか
+    var resetsMembershipOnReturn = false
+    /// 取れるかを、今ある写真（existing）で見るか
+    var checksExistingForReturn = true
+    /// 取れるかを、範囲（library）で見るか
+    var checksLibraryForReturn = true
+    /// 足されたと出た除外を、取れたのと同じに扱うか
+    var readsInsertedForExclusion = true
+    /// 同じ写真の、印を立てる書き換えと時刻の書き換えを、2 件に分けるか
+    var splitsRewrites = false
+    /// 時刻を付け外しした記録の、書き換えた時刻を変えるか
+    var touchesUpdatedAtOnNotice = true
+    /// 範囲の外の写真の書き換えを、範囲の写真より先に並べるか
+    var outsideRewritesFirst = false
+
+    /// 除外の写真にすること
+    private enum ExclusionStep {
+        case keep, notice, clear, remove
+    }
+
+    /// 除外として残す記録か
+    private func isKeptAsExclusion(_ record: SkyPhotoRecord) -> Bool {
+        keepsExclusions && (treatsAllAsExclusions || record.membership == .excluded)
+    }
+
+    /// 1 枚の除外にすることを決める（除外として残さない記録は keep）
+    private func exclusionStep(
+        _ record: SkyPhotoRecord,
+        input: SkyDiffPlanInput,
+        inLibrary: Set<SkyPhotoID>
+    ) -> ExclusionStep {
+        guard isKeptAsExclusion(record) else { return .keep }
+        let isDeleted = input.changes.deleted.contains(record.id)
+        let expired = record.deletionNoticedAt.map { isExpired(input.date.timeIntervalSince($0)) } ?? false
+        if !checksReturnBeforeExpiry, expired { return .remove }
+        let isBack = (checksExistingForReturn && input.existing.contains(record.id))
+            || (checksLibraryForReturn && inLibrary.contains(record.id))
+            || (readsInsertedForExclusion && input.changes.inserted.contains(record.id))
+        if isBack {
+            return clearsOnReturn && record.deletionNoticedAt != nil ? .clear : .keep
+        }
+        if expired, !expiresOnlyDeleted || isDeleted { return .remove }
+        let canNotice = record.deletionNoticedAt == nil || renewsNotice
+        return noticesDeletion && isDeleted && canNotice ? .notice : .keep
+    }
+
+    /// 時刻を付けた、または外した記録（ほかの書き換えの後の記録に重ねる）
+    private func rewritten(_ record: SkyPhotoRecord, step: ExclusionStep, input: SkyDiffPlanInput) -> SkyPhotoRecord {
+        var rewritten = record
+        rewritten.deletionNoticedAt = step == .notice ? input.date : nil
+        if touchesUpdatedAtOnNotice {
+            rewritten.updatedAt = input.date
+        }
+        if step == .clear, resetsMembershipOnReturn {
+            rewritten.membership = .none
+        }
+        return rewritten
+    }
 
     /// 理由のある、今の版で印の無い判定済みの記録か
     private func markable(_ record: SkyPhotoRecord, input: SkyDiffPlanInput, reasons: Set<SkyPhotoID>) -> Bool {
@@ -3245,8 +3662,10 @@ private struct SkyDiffPlanReplica {
         if insertedIsReason {
             reasons.formUnion(changes.inserted)
         }
+        let inLibrary = Set(input.library)
         var judge: [SkyPhotoID] = []
         var mark: [SkyPhotoRecord] = []
+        var expired: Set<SkyPhotoID> = []
         for id in input.library {
             guard let record = input.records[id] else {
                 if judgesUnrecorded {
@@ -3254,26 +3673,59 @@ private struct SkyDiffPlanReplica {
                 }
                 continue
             }
+            // 印を立てた記録（立てないなら nil）
+            var markedRecord: SkyPhotoRecord?
             switch record.outcome {
             case .pending:
                 if judgesPending {
                     judge.append(id)
                 }
-            case let .judged(_, version):
-                guard versionAccepted(version, input.version) else { continue }
+            case let .judged(_, version) where versionAccepted(version, input.version):
                 if readsMark, record.needsRejudge {
                     judge.append(id)
                 } else if reasons.contains(id) {
                     if marksUpdated {
-                        mark.append(marked(record, input: input))
+                        markedRecord = marked(record, input: input)
                     }
                     judge.append(id)
                 } else if judgesAllSameVersion {
                     judge.append(id)
                 }
+            case .judged:
+                break
+            }
+            let step = exclusionStep(record, input: input, inLibrary: inLibrary)
+            switch step {
+            case .keep, .remove:
+                if let markedRecord {
+                    mark.append(markedRecord)
+                }
+                if step == .remove {
+                    expired.insert(id)
+                }
+            case .notice, .clear:
+                if splitsRewrites, let markedRecord {
+                    mark.append(markedRecord)
+                    mark.append(rewritten(record, step: step, input: input))
+                } else {
+                    mark.append(rewritten(markedRecord ?? record, step: step, input: input))
+                }
             }
         }
-        let inLibrary = Set(input.library)
+        // 範囲の外の除外（識別子の順）
+        var outside: [SkyPhotoRecord] = []
+        for record in input.records.values.sorted(by: { $0.id.rawValue < $1.id.rawValue }) where !inLibrary.contains(record.id) {
+            let step = exclusionStep(record, input: input, inLibrary: inLibrary)
+            switch step {
+            case .keep:
+                break
+            case .remove:
+                expired.insert(record.id)
+            case .notice, .clear:
+                outside.append(rewritten(record, step: step, input: input))
+            }
+        }
+        mark = outsideRewritesFirst ? outside + mark : mark + outside
         if judgesInsertedOutsideLibrary {
             judge += changes.inserted.subtracting(inLibrary).sorted { $0.rawValue < $1.rawValue }
         }
@@ -3287,13 +3739,18 @@ private struct SkyDiffPlanReplica {
         if dropsInsideSelfWrites {
             judge.removeAll { changes.updatedInsideSelfWrites.contains($0) }
         }
-        let remove: Set<SkyPhotoID> = if removesDeleted {
+        // 除外のほかの消えた写真（除外は、上で決めた期限切れだけを取り除く）
+        let removedAtOnce: Set<SkyPhotoID> = if removesDeleted {
             changes.deleted.filter { id in
-                (removesUnrecorded || input.records[id] != nil) && !(checksLibraryForRemoval && inLibrary.contains(id))
+                let record = input.records[id]
+                return (removesUnrecorded || record != nil)
+                    && !(record.map(isKeptAsExclusion) ?? false)
+                    && !(checksLibraryForRemoval && inLibrary.contains(id))
             }
         } else {
             []
         }
+        let remove = removedAtOnce.union(expired)
         if sortsByID {
             judge.sort { $0.rawValue < $1.rawValue }
             mark.sort { $0.id.rawValue < $1.id.rawValue }
@@ -3339,6 +3796,18 @@ private struct SkyFullResyncPlanReplica {
     /// アルバムの中身を比べるか
     var reconciles = true
 
+    // 取れなくなった除外の写真（R12）
+    /// 取れない除外も、消えた写真として取り除くか
+    var removesExclusions = false
+    /// 取れない、時刻の無い除外に、消えたと分かった時刻を付けるか
+    var noticesMissingExclusions = false
+    /// 取れないまま 30 日を過ぎた除外を取り除くか
+    var expiresExclusions = false
+    /// 除外がまた取れたか（範囲にあるか・今ある写真にあるか）
+    var returned: (Bool, Bool) -> Bool = { $0 || $1 }
+    /// 時刻を外した記録の、書き換えた時刻を変えるか
+    var touchesUpdatedAt = true
+
     /// 写しの決め方で、全件の突き合わせの計画を返す
     func run(_ input: SkyFullResyncPlanInput) -> SkyDiffPlan {
         let inLibrary = Set(input.library)
@@ -3377,11 +3846,34 @@ private struct SkyFullResyncPlanReplica {
                 }
             }
         }
-        // 消えた写真：記録があり、今ある写真にも範囲にも無い写真
-        let vanished = Set(input.records.keys).filter { id in
-            !(checksExisting && input.existing.contains(id)) && !(checksLibrary && inLibrary.contains(id))
+        // 除外の写真：範囲の写真（ライブラリの並び）、範囲の外の写真（識別子の順）の順に見る
+        var expired: Set<SkyPhotoID> = []
+        let outsideIDs = Set(input.records.keys).subtracting(inLibrary).sorted { $0.rawValue < $1.rawValue }
+        for id in input.library + outsideIDs {
+            guard var record = input.records[id], record.membership == .excluded else { continue }
+            if returned(inLibrary.contains(id), input.existing.contains(id)) {
+                guard record.deletionNoticedAt != nil else { continue }
+                record.deletionNoticedAt = nil
+                if touchesUpdatedAt {
+                    record.updatedAt = input.date
+                }
+                mark.append(record)
+            } else if let noticed = record.deletionNoticedAt {
+                if expiresExclusions, input.date.timeIntervalSince(noticed) >= 2_592_000 {
+                    expired.insert(id)
+                }
+            } else if noticesMissingExclusions {
+                record.deletionNoticedAt = input.date
+                record.updatedAt = input.date
+                mark.append(record)
+            }
         }
-        var remove: Set<SkyPhotoID> = []
+        // 消えた写真：記録があり（除外のほか）、今ある写真にも範囲にも無い写真
+        let vanished = Set(input.records.keys).filter { id in
+            (removesExclusions || input.records[id]?.membership != .excluded)
+                && !(checksExisting && input.existing.contains(id)) && !(checksLibrary && inLibrary.contains(id))
+        }
+        var remove = expired
         if excludesVanished {
             mark += vanished.sorted { $0.rawValue < $1.rawValue }.compactMap { input.records[$0] }.map { record in
                 var excluded = record
@@ -3389,7 +3881,7 @@ private struct SkyFullResyncPlanReplica {
                 return excluded
             }
         } else if removesVanished {
-            remove = vanished
+            remove.formUnion(vanished)
         }
         if sortsByID {
             judge.sort { $0.rawValue < $1.rawValue }

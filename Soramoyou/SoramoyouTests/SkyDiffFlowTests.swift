@@ -39,10 +39,12 @@ final class SkyDiffFlowTests: XCTestCase {
 struct SkyDiffFlowRules {
     /// 変更の列を差分に畳む（列・読み始めた印・書き込みの窓）
     var changes: ([SkyChangeHistoryEntry], SkyChangeToken, [SkySelfWriteWindow]) throws -> SkyLibraryChanges
-    /// 差分から計画を決める（差分・範囲の写真・記録・版・印を立てる時刻）
-    var diffPlan: (SkyLibraryChanges, [SkyPhotoID], SkyRecordIndex, SkyClassifierVersion, Date) -> SkyDiffPlan
-    /// 履歴が使えないときの計画を決める（範囲の写真・今ある写真・記録・版）
-    var fullResyncPlan: ([SkyPhotoID], Set<SkyPhotoID>, SkyRecordIndex, SkyClassifierVersion) -> SkyDiffPlan
+    /// 差分から計画を決める（差分・範囲の写真・今ある写真・記録・版・記録を書き換える時刻）
+    var diffPlan: (
+        SkyLibraryChanges, [SkyPhotoID], Set<SkyPhotoID>, SkyRecordIndex, SkyClassifierVersion, Date
+    ) -> SkyDiffPlan
+    /// 履歴が使えないときの計画を決める（範囲の写真・今ある写真・記録・版・記録を書き換える時刻）
+    var fullResyncPlan: ([SkyPhotoID], Set<SkyPhotoID>, SkyRecordIndex, SkyClassifierVersion, Date) -> SkyDiffPlan
     /// 1 枚の判定の結果を記録に合わせる（結果・写真・記録・時刻）
     var mergeJudgement: (SkyJudgeOutcome, SkyPhotoID, SkyRecordIndex, Date) -> SkyPhotoRecord
 
@@ -52,11 +54,15 @@ struct SkyDiffFlowRules {
             changes: { entries, since, windows in
                 try SkyChangeHistoryMerge.changes(entries, since: since, selfWrites: windows)
             },
-            diffPlan: { changes, library, records, version, date in
-                SkyAlbumRules.diffPlan(changes, library: library, records: records, version: version, at: date)
+            diffPlan: { changes, library, existing, records, version, date in
+                SkyAlbumRules.diffPlan(
+                    changes, library: library, existing: existing, records: records, version: version, at: date
+                )
             },
-            fullResyncPlan: { library, existing, records, version in
-                SkyAlbumRules.fullResyncPlan(library: library, existing: existing, records: records, version: version)
+            fullResyncPlan: { library, existing, records, version, date in
+                SkyAlbumRules.fullResyncPlan(
+                    library: library, existing: existing, records: records, version: version, at: date
+                )
             },
             mergeJudgement: { outcome, id, records, date in
                 SkyAlbumRules.mergeJudgement(outcome, for: id, in: records, at: date)
@@ -85,7 +91,7 @@ struct SkyDiffFlowScene {
     let label: String
     /// 今スキャンの範囲にある写真（新しい順。識別子の順と違えてある）
     let library: [SkyPhotoID]
-    /// 今もライブラリにある写真（全件の突き合わせの existing は、記録の写真のうち、ここにあるもの）
+    /// 今もライブラリにある写真（差分と全件の突き合わせの existing は、記録の写真のうち、ここにあるもの）
     let present: Set<SkyPhotoID>
     /// 始めの記録
     let records: [SkyPhotoRecord]
@@ -168,15 +174,20 @@ enum SkyDiffFlowTable {
             let resynced: Bool
             // 次に保存する印（全件の突き合わせの回は nil＝進めない）
             let latest: SkyChangeToken?
+            // 記録の写真のうち、今もライブラリにある写真（差分でも全件の突き合わせでも、同じ読み方で渡す）
+            let existing = Set(records.keys).intersection(scene.present)
             do {
                 let changes = try rules.changes(unread, saved, scene.windows)
-                plan = rules.diffPlan(changes, scene.library, records, SkyFixture.currentVersion, markDate(number))
+                plan = rules.diffPlan(
+                    changes, scene.library, existing, records, SkyFixture.currentVersion, markDate(number)
+                )
                 resynced = false
                 latest = changes.latestToken
             } catch SkyAlbumError.historyUnavailable {
-                // 履歴が使えない＝全件の突き合わせ（6.5）。existing は、記録の写真のうち今もライブラリにある写真
-                let existing = Set(records.keys).intersection(scene.present)
-                plan = rules.fullResyncPlan(scene.library, existing, records, SkyFixture.currentVersion)
+                // 履歴が使えない＝全件の突き合わせ（6.5）
+                plan = rules.fullResyncPlan(
+                    scene.library, existing, records, SkyFixture.currentVersion, markDate(number)
+                )
                 resynced = true
                 latest = nil
             } catch {
