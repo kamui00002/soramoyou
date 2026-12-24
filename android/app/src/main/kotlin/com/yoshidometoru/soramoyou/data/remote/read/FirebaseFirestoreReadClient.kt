@@ -1,6 +1,7 @@
 // ☁️ 読み取りの継ぎ目の本番の実装：Firestore の SDK を呼ぶ（タスク 7.1・15.1・23.1・31.1）
 package com.yoshidometoru.soramoyou.data.remote.read
 
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
@@ -34,6 +35,12 @@ internal class FirebaseFirestoreReadClient(private val firestore: () -> Firebase
     override suspend fun query(plan: QueryPlan, source: ReadSource): List<RawSnapshot> = sdk { db ->
         var query: Query = db.collection(plan.collection)
         plan.equalTo.forEach { (field, value) -> query = query.whereEqualTo(field, value) }
+        plan.arrayContains?.let { (field, value) -> query = query.whereArrayContains(field, value) }
+        plan.range?.let { range ->
+            query = query
+                .whereGreaterThanOrEqualTo(range.field, Timestamp(range.from.epochSecond, range.from.nano))
+                .whereLessThanOrEqualTo(range.field, Timestamp(range.to.epochSecond, range.to.nano))
+        }
         plan.orderByDescending.forEach { field -> query = query.orderBy(field, Query.Direction.DESCENDING) }
         // 上限なし（退会の全件取得）は limit を付けない。付けると「全件」にならない
         plan.limit?.let { query = query.limit(it.toLong()) }

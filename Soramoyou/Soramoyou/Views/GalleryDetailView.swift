@@ -18,7 +18,8 @@ struct GalleryDetailView: View {
     @EnvironmentObject private var favoriteManager: FavoriteManager
     /// 投稿者情報の取得にはPostDetailViewModelを使用（GalleryDetailViewModelとの二重定義を解消）
     @StateObject private var viewModel = PostDetailViewModel()
-    @StateObject private var commentViewModel = CommentViewModel()
+    /// 投稿詳細の計測（読み込みの失敗・再読み込み）を送る ⭐️（空を仰ぐのシートは送らない）
+    @StateObject private var commentViewModel = CommentViewModel(reportsPostDetailAnalytics: true)
     @State private var commentText = ""
     @State private var showingOriginalImage = false
     @State private var showingReportSheet = false

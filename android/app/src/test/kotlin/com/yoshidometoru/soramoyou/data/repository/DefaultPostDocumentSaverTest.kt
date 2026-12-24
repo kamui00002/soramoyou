@@ -8,8 +8,10 @@ import com.yoshidometoru.soramoyou.contract.StoragePath
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.contract.document.DocumentBuilders
+import com.yoshidometoru.soramoyou.contract.document.FsValue
 import com.yoshidometoru.soramoyou.contract.document.NewPost
 import com.yoshidometoru.soramoyou.contract.document.UploadedImage
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.data.image.CapturedAtSource
@@ -163,6 +165,38 @@ class DefaultPostDocumentSaverTest {
             setOf("postId", "userId", "images", "visibility", "likesCount", "commentsCount", "createdAt", "updatedAt"),
             written.keys,
         )
+    }
+
+    // ── 空の種類・主な色・色温度（Kiro android-sky-analysis タスク 5・要件 4.1〜4.3）──
+    // 陽性対照（壊す場所は PostDocumentSaver.kt の newPostOf）：3 項目のどれか 1 つを渡さない → 下の 2 件が赤
+
+    @Test
+    fun `空の種類・主な色・色温度を文書に書き、知らせる投稿にも入れ、post_completedは変えない`() = runBlocking {
+        val colors = listOf("#5A96EB", "#F0A0C8")
+        val post = prepared().copy(skyType = SkyType.SUNSET, skyColors = colors, colorTemperature = 4321)
+
+        assertEquals(AppResult.Ok(Unit), saver().save(post, images))
+
+        val written = client.calls.single().data!!
+        assertEquals(FsValue.Str("sunset"), written["skyType"])
+        assertEquals(FsValue.StrList(colors), written["skyColors"])
+        assertEquals(FsValue.Int64(4321), written["colorTemperature"])
+        assertEquals(listOf<Pair<SkyType?, List<String>?>>(SkyType.SUNSET to colors), received.map { it.first.skyType to it.first.skyColors })
+        // 3 項目を足しても、送る計測は 3 項目の無い投稿と同じ
+        assertEquals(postCompletedParams(prepared(), 2), analytics.events.single().params)
+    }
+
+    @Test
+    fun `求められなかった項目だけを、キーごと書かない`() = runBlocking {
+        val full = prepared().copy(skyType = SkyType.CLEAR, skyColors = listOf("#5A96EB"), colorTemperature = 9000)
+        val all = setOf("skyType", "skyColors", "colorTemperature")
+
+        val saved = listOf(full.copy(skyType = null), full.copy(skyColors = null), full.copy(colorTemperature = null)).map { post ->
+            assertEquals(AppResult.Ok(Unit), saver().save(post, images))
+            client.calls.last().data!!.keys intersect all
+        }
+
+        assertEquals(listOf(all - "skyType", all - "skyColors", all - "colorTemperature"), saved)
     }
 
     // ── post_completed（要件 15.3・設計書 :985）──

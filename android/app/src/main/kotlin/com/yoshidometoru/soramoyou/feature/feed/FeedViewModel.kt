@@ -110,7 +110,6 @@ fun feedContentOf(state: FeedUiState): FeedContent = when {
  *
  * @param likeStateStore いいねの表示状態（アプリ全体で 1 つ。ログアウトでは自分で捨てるので、この ViewModel は捨てない）。
  * @param writeGate 書き込みの可否。いいねの書き込みが無効なビルドでは、いいねのボタンを押せなくする（[canLike]）。
- *   投稿の書き込みが無効なビルドでは、投稿の導線を出さない（[canPost]）。
  * @param isOnline 接続の有無（NetworkMonitor.isOnline）。失敗した時点の値を [FeedUiState.failedWhileOffline] に残し、画面の OfflineContent にも渡す。
  * @param session 認証状態。未ログインになったら状態を捨てる。
  * @param scope この ViewModel の viewModelScope（RootViewModel と同じ理由で外から渡す）。
@@ -150,9 +149,6 @@ class FeedViewModel(
 
     /** いいねのボタンを押せるか（このビルドでいいねの書き込みが有効か。要件 9.1 の表示は可否によらず出す）。 */
     val canLike: Boolean = writeGate.isEnabled(WriteCapability.LIKE)
-
-    /** 投稿の導線を出すか（このビルドで投稿の書き込みが有効か。M4 から：タスク 21.1・要件 6.1）。 */
-    val canPost: Boolean = writeGate.isEnabled(WriteCapability.POST_CREATE)
 
     /**
      * 通報・ブロックの操作（要件 11.1〜11.4・11.6・11.7）。画面は [PostModeration.actionsFor] で投稿ごとに出す操作を決め、

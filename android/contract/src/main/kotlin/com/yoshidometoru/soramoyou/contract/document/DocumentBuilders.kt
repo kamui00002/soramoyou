@@ -6,6 +6,7 @@ import com.yoshidometoru.soramoyou.contract.StoragePath
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.FeedbackCategory
 import com.yoshidometoru.soramoyou.contract.model.ReportReason
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import java.time.Instant
@@ -87,6 +88,9 @@ data class UploadedImage(
  * @property capturedAt 撮影日時。読めなければ `null`。
  * @property timeOfDay 撮影日時から決めた時間帯。[capturedAt] が `null` のときは `null` にする（要件 7.14。呼び出し側の責任）。
  * @property createdAt 端末の時刻（QC）。`updatedAt` にも同じ値を入れる。
+ * @property skyType 空の種類（手で選んだ値か、自動判定の値）。得られなければ `null`（キーを書かない）。
+ * @property skyColors 主な色（`#RRGGBB`・1〜5 個）。得られなければ `null`。空の一覧は直さずに出し、契約が止める。
+ * @property colorTemperature 色温度（K）。得られなければ `null`。
  */
 data class NewPost(
     val postId: PostId,
@@ -98,6 +102,9 @@ data class NewPost(
     val capturedAt: Instant?,
     val timeOfDay: TimeOfDay?,
     val createdAt: Instant,
+    val skyType: SkyType? = null,
+    val skyColors: List<String>? = null,
+    val colorTemperature: Int? = null,
 )
 
 /**
@@ -225,7 +232,8 @@ object DocumentBuilders {
      * `posts/{postId}` の作成（契約 [ShapeContracts.POST_CREATE]、画像は [ShapeContracts.POST_IMAGE]）。
      *
      * - 常に書く：`postId`・`userId`・`images`・`visibility`・`likesCount`＝0・`commentsCount`＝0・`createdAt`・`updatedAt`（`createdAt` と同値）
-     * - 値があるときだけ書く：`caption`（`null` なら省略）・`hashtags`（空なら省略）・`capturedAt`・`timeOfDay`（`null` なら省略）
+     * - 値があるときだけ書く：`caption`（`null` なら省略）・`hashtags`（空なら省略）・`capturedAt`・`timeOfDay`・
+     *   `skyType`・`skyColors`・`colorTemperature`（`null` なら省略）
      *
      * 空文字のキャプション・31 個以上のハッシュタグ・範囲外の幅などは、直さずにそのまま出す。契約が止める
      * （取り違えを黙って直さない。userCreate の email・likeCounter と同じ方針）。
@@ -245,6 +253,9 @@ object DocumentBuilders {
         if (input.hashtags.isNotEmpty()) put("hashtags", FsValue.StrList(input.hashtags))
         input.capturedAt?.let { put("capturedAt", FsValue.Time(it)) }
         input.timeOfDay?.let { put("timeOfDay", FsValue.Str(it.raw)) }
+        input.skyType?.let { put("skyType", FsValue.Str(it.raw)) }
+        input.skyColors?.let { put("skyColors", FsValue.StrList(it)) }
+        input.colorTemperature?.let { put("colorTemperature", FsValue.Int64(it.toLong())) }
     }
 
     /**

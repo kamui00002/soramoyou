@@ -16,6 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -24,10 +28,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.ui.component.AccentGradientButton
 import com.yoshidometoru.soramoyou.ui.component.GlassTextField
+import com.yoshidometoru.soramoyou.ui.component.PasswordVisibilityToggle
+import com.yoshidometoru.soramoyou.ui.component.passwordVisualTransformation
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 
 /**
@@ -57,6 +62,8 @@ fun LoginScreen(
     onShowSignUp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // パスワードを見せているか。remember で持つので、画面を作り直す（回転など）と隠すに戻る（保存も記録もしない）
+    var passwordVisible by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -80,9 +87,13 @@ fun LoginScreen(
             onValueChange = onPasswordChange,
             label = { Text(stringResource(R.string.login_password_placeholder)) },
             singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+            // 見せている間も、キーボードの種類は Password のまま（予測変換に覚えさせない）。変えるのは表示だけ
+            visualTransformation = passwordVisualTransformation(passwordVisible),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onSignIn() }),
+            trailingIcon = {
+                PasswordVisibilityToggle(visible = passwordVisible, onToggle = { passwordVisible = !passwordVisible })
+            },
             modifier = Modifier.fillMaxWidth(),
         )
 

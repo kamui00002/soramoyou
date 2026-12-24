@@ -4,6 +4,7 @@ package com.yoshidometoru.soramoyou.contract.document
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.StoragePath
 import com.yoshidometoru.soramoyou.contract.Uid
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import java.time.Instant
@@ -51,7 +52,10 @@ class PostContractsTest {
         hashtags: List<String> = listOf("夕焼け", "空"),
         capturedAt: Instant? = this.capturedAt,
         timeOfDay: TimeOfDay? = TimeOfDay.EVENING,
-    ) = NewPost(postId, uid, images, visibility, caption, hashtags, capturedAt, timeOfDay, now)
+        skyType: SkyType? = null,
+        skyColors: List<String>? = null,
+        colorTemperature: Int? = null,
+    ) = NewPost(postId, uid, images, visibility, caption, hashtags, capturedAt, timeOfDay, now, skyType, skyColors, colorTemperature)
 
     private fun validate(doc: FsDocument, writeTarget: WriteTarget = target): List<Violation> =
         AllowListShapeValidator.validate(ShapeContracts.POST_CREATE, doc, writeTarget)
@@ -201,7 +205,7 @@ class PostContractsTest {
         val forbidden = listOf(
             "editSettings", "editRecipeV1", "originalImages",
             "mood", "frameId", "frameCaption", "frameTextColorHex", "frameFontStyle", "postKind", "collageLayout", "panelLabels",
-            "location", "skyType", "skyColors", "colorTemperature",
+            "location",
             // 投稿に付ける曲は iOS だけが書く（Android は聴くだけ。曲 PR 8・設計書 docs/design-music.md §4）
             "musicTrackId",
         )
@@ -212,6 +216,68 @@ class PostContractsTest {
             listOf("UnexpectedKey" to "images[0].externalEditInfo"),
             shapeOf(validate(validDocWithFirstImage("externalEditInfo", FsValue.Str("x")))),
         )
+    }
+
+    // ============================================================
+    // 空の自動判定の 3 項目（Kiro android-sky-analysis タスク 3.1・要件 4.1〜4.4）
+    // 陽性対照：契約の skyColors の制約を外す → 「決めた形だけ」が赤
+    // ============================================================
+
+    @Test
+    fun `空の種類・主な色・色温度があれば書き、契約に合格する`() {
+        for (type in SkyType.entries) {
+            val doc = DocumentBuilders.postCreate(newPost(skyType = type, skyColors = listOf("#5A96EB", "#FFFFFF"), colorTemperature = 6504))
+            assertEquals(FsValue.Str(type.raw), doc["skyType"])
+            assertEquals(FsValue.StrList(listOf("#5A96EB", "#FFFFFF")), doc["skyColors"])
+            assertEquals(FsValue.Int64(6504L), doc["colorTemperature"])
+            assertEquals(emptyList(), validate(doc), type.raw)
+        }
+    }
+
+    @Test
+    fun `空の3項目は、得られなかった項目だけをキーごと省く`() {
+        val keys = setOf("skyType", "skyColors", "colorTemperature")
+        assertEquals(emptySet(), DocumentBuilders.postCreate(newPost()).keys intersect keys)
+        val onlyType = DocumentBuilders.postCreate(newPost(skyType = SkyType.STORM))
+        val onlyColors = DocumentBuilders.postCreate(newPost(skyColors = listOf("#000000")))
+        val onlyTemperature = DocumentBuilders.postCreate(newPost(colorTemperature = 2000))
+        assertEquals(setOf("skyType"), onlyType.keys intersect keys)
+        assertEquals(setOf("skyColors"), onlyColors.keys intersect keys)
+        assertEquals(setOf("colorTemperature"), onlyTemperature.keys intersect keys)
+        for (doc in listOf(onlyType, onlyColors, onlyTemperature)) assertEquals(emptyList(), validate(doc))
+    }
+
+    @Test
+    fun `空の3項目は決めた形だけ`() {
+        val good = listOf(
+            "skyColors" to FsValue.StrList(List(5) { "#0A1B2C" }),
+            "colorTemperature" to FsValue.Int64(2000L),
+            "colorTemperature" to FsValue.Int64(10000L),
+        )
+        for ((key, value) in good) assertEquals(emptyList(), validate(validDocWith(key, value)), "$key=$value")
+
+        val outOfRange = listOf(
+            "skyType" to FsValue.Str("Clear"),
+            "skyType" to FsValue.Str("晴れ"),
+            "skyType" to FsValue.Str(""),
+            "skyColors" to FsValue.StrList(emptyList()),
+            "skyColors" to FsValue.StrList(List(6) { "#0A1B2C" }),
+            "skyColors" to FsValue.StrList(listOf("#0A1B2C", "#0a1b2c")), // 小文字
+            "skyColors" to FsValue.StrList(listOf("0A1B2C")),
+            "skyColors" to FsValue.StrList(listOf("#0A1B2")),
+            "skyColors" to FsValue.StrList(listOf("#0A1B2CFF")),
+            "skyColors" to FsValue.StrList(listOf("#0A1B2C\n")),
+            "colorTemperature" to FsValue.Int64(1999L),
+            "colorTemperature" to FsValue.Int64(10001L),
+        )
+        for ((key, value) in outOfRange) assertEquals(listOf("OutOfRange" to key), shapeOf(validate(validDocWith(key, value))), "$key=$value")
+
+        val wrongKind = listOf(
+            "skyType" to FsValue.Int64(1L),
+            "skyColors" to FsValue.Str("#0A1B2C"),
+            "colorTemperature" to FsValue.Str("6504"),
+        )
+        for ((key, value) in wrongKind) assertEquals(listOf("WrongKind" to key), shapeOf(validate(validDocWith(key, value))), "$key=$value")
     }
 
     // ============================================================

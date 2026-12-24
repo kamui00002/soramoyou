@@ -124,3 +124,6 @@ PostHog の `$screen` イベントと、ほかの全イベントの `$screen_nam
 |---|---|---|
 | `post_detail_load_failed` | `target`（`author` / `comments`）、`error_type`（`network` / `timeout` / `not_found` / `unknown`） | 投稿詳細で投稿者・コメントの読み込みに失敗した時。エラー文そのものは送らない |
 | `post_detail_reload_tapped` | `target`（`author` / `comments`） | 投稿詳細の「再読み込み」を押した時 |
+
+> 「空を仰ぐ」のコメントのシートも同じコメントの部品（`CommentViewModel`）を使い、再読み込みのボタンも出るが、
+> そこでの失敗・再読み込みは上の 2 つのイベントでは**送らない**（投稿詳細の数字に混ぜないため）。

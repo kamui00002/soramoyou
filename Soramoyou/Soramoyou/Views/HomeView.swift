@@ -1181,7 +1181,8 @@ struct PostDetailView: View {
     @EnvironmentObject private var likeManager: LikeManager
     @EnvironmentObject private var favoriteManager: FavoriteManager
     @StateObject private var viewModel = PostDetailViewModel()
-    @StateObject private var commentViewModel = CommentViewModel()
+    /// 投稿詳細の計測（読み込みの失敗・再読み込み）を送る ⭐️（空を仰ぐのシートは送らない）
+    @StateObject private var commentViewModel = CommentViewModel(reportsPostDetailAnalytics: true)
     @State private var showingReportSheet = false
     @State private var showingBlockConfirmation = false
     @State private var showingReportConfirmation = false

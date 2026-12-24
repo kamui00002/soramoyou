@@ -209,6 +209,20 @@ class AppContainer(context: Context) {
     private val remoteImageUrls: com.yoshidometoru.soramoyou.data.remote.read.RemoteImageUrlPolicy =
         com.yoshidometoru.soramoyou.data.remote.read.RemoteImageUrlPolicy.forBuild(BuildConfig.USE_FIREBASE_EMULATOR)
 
+    /**
+     * 投稿の文書を 1 件ずつ表示用に変換する部品（組1）。機能ごとの行き先の組み立て（ギャラリー・検索・カレンダー）が、[firestoreReader] と
+     * 組にして自分の読み取りを作るのに使う（機能を足すたびにこの容れ物を書き換えなくて済むように）。状態を持たない。
+     */
+    val postDocumentReader: com.yoshidometoru.soramoyou.data.remote.read.PostDocumentReader =
+        com.yoshidometoru.soramoyou.data.remote.read.DefaultPostDocumentReader(remoteImageUrls)
+
+    /**
+     * 読めずに飛ばした文書の道（コレクション名と文書の ID）と理由の定数を、Logcat の警告に出す口。飛ばしたことを分析に送らない読み取り
+     * （タグ詳細・今日のおすすめ）に渡す。文書の中身・人の名前・タグの文字は渡さない。
+     */
+    val reportUnreadableDocument: (path: String, reason: String) -> Unit =
+        { path, reason -> Log.w(LOG_TAG, "文書を読めないので飛ばした: $path reason=$reason") }
+
     /** 投稿者の名前とアイコン（タスク 9.2）。作った時点で sessionManager へ登録し、ログアウトで捨てる。 */
     val authorProfileCache: com.yoshidometoru.soramoyou.data.repository.AuthorProfileCache =
         com.yoshidometoru.soramoyou.data.repository.DefaultAuthorProfileCache(firestoreReader, sessionManager, remoteImageUrls)
@@ -554,13 +568,18 @@ class AppContainer(context: Context) {
         )
 
     /** 編集のプレビューを描く。写真は ContentResolver で読む（投稿の変換と同じ窓口）。 */
-    val editPreviewRenderer: com.yoshidometoru.soramoyou.data.image.EditPreviewRenderer =
+    private val defaultEditPreviewRenderer =
         com.yoshidometoru.soramoyou.data.image.DefaultEditPreviewRenderer(
             com.yoshidometoru.soramoyou.data.image.AndroidImageCodec(appContext.contentResolver),
             analytics,
             kotlinx.coroutines.Dispatchers.IO,
             kotlinx.coroutines.Dispatchers.Default,
         )
+    val editPreviewRenderer: com.yoshidometoru.soramoyou.data.image.EditPreviewRenderer = defaultEditPreviewRenderer
+
+    /** 空の種類・主な色・色温度の自動判定。写真は編集のプレビューと同じ部品で読む（編集を掛けた後の絵で判定する）。 */
+    val skyAnalyzer: com.yoshidometoru.soramoyou.data.image.SkyAnalyzer =
+        com.yoshidometoru.soramoyou.data.image.DefaultSkyAnalyzer(defaultEditPreviewRenderer, analytics)
 
     // ── 投稿の曲（曲 PR 8）。ここでも完全修飾名で書く ──
 

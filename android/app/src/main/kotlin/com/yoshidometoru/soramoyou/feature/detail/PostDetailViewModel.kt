@@ -33,9 +33,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -48,7 +52,7 @@ sealed interface PostDetailUiState {
     /** 表示できる投稿。 */
     data class Loaded(val post: PostView) : PostDetailUiState
 
-    /** 削除済み・閲覧の権限が無い・変換できない投稿（要件 5.5）。文言は 1 つで、再試行は出さない。 */
+    /** 削除済み・閲覧の権限が無い・変換できない投稿と、開いた後にほかの画面で消した・投稿者をブロックした投稿（要件 5.5）。文言は 1 つで、再試行は出さない。 */
     data object Unavailable : PostDetailUiState
 
     /**
@@ -148,6 +152,9 @@ fun detailDateText(instant: Instant, zone: ZoneId): String = DETAIL_DATE_FORMAT.
  * - 曲の付いた投稿を表示できたら、その曲を引いて、公開中なら曲のボタンを出す（[music]。曲 PR 8）。押したときだけ鳴らし、もう一度押すと止める。
  *   画面を離れた・アプリが裏に回った（画面が [stopMusic] を呼ぶ）・この ViewModel が捨てられた、で止める。電話などは再生の部品が止める。
  *   止めるのは、この画面が鳴らしている曲だけ（再生の部品はアプリで 1 つ。別の画面の曲は止めない）。
+ * - ほかの画面で、表示している投稿を消した・投稿者をブロックした、の知らせを受けたら、表示できない旨に替える（[hideIfGone]）。
+ *   詳細が別のタブに残っている間も受け取れるよう、画面でなくこの ViewModel の [scope] で集める（下のタブを切り替えても残る）。
+ *   この画面で行った削除・ブロックでは替えない（今までどおり、終わったら画面が詳細を閉じる）。
  *
  * @param likeStateStore いいねの表示状態（アプリ全体で 1 つ）。
  * @param postDeleter 自分の投稿の削除（アプリ全体で 1 つ）。
@@ -157,9 +164,10 @@ fun detailDateText(instant: Instant, zone: ZoneId): String = DETAIL_DATE_FORMAT.
  * @param currentUid いまログインしているユーザーの uid（いなければ null）。投稿を読めたときに、自分の投稿かを決めるのに読む。
  * @param scope この ViewModel の viewModelScope（RootViewModel と同じ理由で外から渡す）。
  * @param moderationRepository 通報・ブロックの書き込み（[moderation] が使う。失敗の記録も行う）。
- * @param blockedUsers ブロックできたことの知らせ（アプリ全体で 1 つ）。
+ * @param blockedUsers ブロックできたことの知らせ（アプリ全体で 1 つ）。この画面のブロックを流し、ほかの画面のブロックを受ける。
  * @param musicTrackRepository 投稿に付いた曲の読み取りと、音声の端末への保存。
  * @param musicPlayer 曲を鳴らす部品（アプリ全体で 1 つ）。
+ * @param deletedPosts 自分が消した投稿の知らせ（DeletedPosts.events）。
  */
 class PostDetailViewModel(
     private val postId: PostId,
@@ -176,6 +184,7 @@ class PostDetailViewModel(
     blockedUsers: BlockedUsers,
     private val musicTrackRepository: MusicTrackRepository,
     private val musicPlayer: MusicPlayer,
+    deletedPosts: Flow<PostId> = emptyFlow(),
 ) : ViewModel(scope) {
 
     private val mutableState = MutableStateFlow<PostDetailUiState>(PostDetailUiState.Loading)
@@ -233,8 +242,67 @@ class PostDetailViewModel(
      */
     private var musicOperation = 0
 
+    /** この投稿を消した知らせを受けたか。消した投稿は戻らないので、true になったら戻さない。 */
+    private var postDeleted = false
+
+    /** この画面を開いた後に、知らせで受けたブロックの uid。読み込み中は投稿者が分からないので、読めたときに照らし合わせるために残す。 */
+    private var blockedAuthors: Set<Uid> = emptySet()
+
     init {
+        // 読み込みより先に集め始める（読み込み中の知らせを落とさない）
+        deletedPosts.onEach { deleted ->
+            if (deleted == postId) {
+                postDeleted = true
+                hideIfGone()
+            }
+        }.launchIn(scope)
+        blockedUsers.events.onEach { author ->
+            blockedAuthors = blockedAuthors + author
+            hideIfGone()
+        }.launchIn(scope)
+        // この画面のブロックを送っている間は知らせを見送るので、送り終えて（失敗して）詳細を閉じないと決まったら見直す
+        moderation.state.onEach { hideIfGone() }.launchIn(scope)
         load()
+    }
+
+    /** 知らせで受けた削除・ブロックに [post] が当たるか。 */
+    private fun isGone(post: PostView): Boolean = postDeleted || post.userId in blockedAuthors
+
+    /**
+     * この画面で行った削除・ブロックの途中か、終わったところか。終わったら画面が詳細を閉じるので、知らせで表示を替えない
+     * （閉じる間に「表示できません」が見えるのを防ぐ）。知らせは、終わった印が付く前にも後にも届きうるので、両方を見る。
+     */
+    private fun isClosingBySelf(): Boolean {
+        val delete = mutableDeleteState.value
+        val block = moderation.state.value
+        return delete.deleting || delete.deleted || block.sendingAction == ModerationAction.BLOCK || block.blockedAuthor != null
+    }
+
+    /**
+     * 知らせで受けた削除・ブロックに当たっていれば、表示できない旨に替える。曲を止めて片付け、削除・通報・ブロックの操作と、
+     * 出していた確認も下げる。読み込み中・失敗の表示では投稿者が分からないので、消した投稿だけを替える（ブロックは読めたときに [load] が見る）。
+     */
+    private fun hideIfGone() {
+        val gone = when (val current = mutableState.value) {
+            is PostDetailUiState.Loaded -> isGone(current.post)
+            PostDetailUiState.Loading, is PostDetailUiState.Failed -> postDeleted
+            PostDetailUiState.Unavailable -> false
+        }
+        if (!gone || isClosingBySelf()) return
+        mutableState.value = PostDetailUiState.Unavailable
+        clearMusic()
+        isOwnPost = false
+        mutableDeleteState.value = PostDeleteUiState()
+        mutableModerationActions.value = emptySet()
+        moderation.cancelReport()
+        moderation.cancelBlock()
+    }
+
+    /** 曲のボタンを片付ける（鳴っていれば止める）。 */
+    private fun clearMusic() {
+        stopMusic()
+        musicTrack = null
+        mutableMusic.value = MusicUiState.None
     }
 
     /**
@@ -308,11 +376,14 @@ class PostDetailViewModel(
     }
 
     /**
-     * 表示できた投稿の曲を引く。公開中なら曲のボタンを出す。引けなかったら出さない（iOS と同じく、通信の失敗でもエラーは出さない）。
+     * 表示できた投稿 [post] の曲 [trackId] を引く。公開中なら曲のボタンを出す。引けなかったら出さない（iOS と同じく、通信の失敗でもエラーは出さない）。
      * 引けなかった原因は、リポジトリが Logcat に残す（MusicTrackRepository の reportUnreadable）。
      */
-    private suspend fun loadMusic(trackId: String) {
-        when (val result = musicTrackRepository.track(trackId)) {
+    private suspend fun loadMusic(post: PostView, trackId: String) {
+        val result = musicTrackRepository.track(trackId)
+        // 引いている間に、ほかの画面で消した・投稿者をブロックしたなら、ボタンを出さない
+        if (isGone(post)) return
+        when (result) {
             is AppResult.Err -> Unit
             is AppResult.Ok -> result.value?.let { track ->
                 musicTrack = track
@@ -365,6 +436,8 @@ class PostDetailViewModel(
                     is AppResult.Err -> state.copy(deleting = false, error = result.error)
                 }
             }
+            // 削除の間に見送った知らせ（ほかの画面で先に消した）があれば、失敗を出さずに表示できない旨にする
+            hideIfGone()
         }
     }
 
@@ -377,22 +450,28 @@ class PostDetailViewModel(
         if (loading) return
         loading = true
         // 読み直すときは、前に出していた曲のボタンを片付ける（鳴っていれば止める）。読めたら曲を引き直す
-        stopMusic()
-        musicTrack = null
-        mutableMusic.value = MusicUiState.None
+        clearMusic()
         mutableState.value = PostDetailUiState.Loading
         scope.launch {
             val next = when (val result = repository.fetch(postId)) {
                 is AppResult.Err -> {
                     analytics.logError(result.error, CONTEXT)
-                    PostDetailUiState.Failed(result.error, failedWhileOffline = !isOnline.value)
+                    // 読んでいる間に消した投稿は、読み直しても出ないので再試行を出さない
+                    if (postDeleted) {
+                        PostDetailUiState.Unavailable
+                    } else {
+                        PostDetailUiState.Failed(result.error, failedWhileOffline = !isOnline.value)
+                    }
                 }
                 is AppResult.Ok -> when (val lookup = result.value) {
-                    is PostLookup.Found -> {
+                    // 読んでいる間に、ほかの画面で消した・投稿者をブロックした投稿は、読めても出さない（名前・いいね・曲も取りに行かない）
+                    is PostLookup.Found -> if (isGone(lookup.post)) {
+                        PostDetailUiState.Unavailable
+                    } else {
                         scope.launch { authorProfileCache.ensure(setOf(lookup.post.userId)) }
                         scope.launch { likeStateStore.refresh(listOf(lookup.post.postId)) }
                         // 曲の付いた投稿だけ、曲を引く（取得を待たずに投稿を表示する。ボタンは引けてから出る）
-                        lookup.post.musicTrackId?.let { trackId -> scope.launch { loadMusic(trackId) } }
+                        lookup.post.musicTrackId?.let { trackId -> scope.launch { loadMusic(lookup.post, trackId) } }
                         PostDetailUiState.Loaded(lookup.post)
                     }
                     PostLookup.Deleted, PostLookup.NoPermission -> PostDetailUiState.Unavailable

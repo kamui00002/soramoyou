@@ -223,6 +223,15 @@ enum UITestEmulatorSeeder {
         try exists("\(firestoreDocumentsBase)/\(path)")
     }
 
+    /// Firestore の投稿の文書を 1 件だけ消す（管理者の口で。sky-gaze 6.4 の「詳細画面を開いている間に投稿が消えた」を作るため）
+    ///
+    /// 消すのは文書（`posts/<id>`）だけで、Storage の写真は残す（画面が読み直すのは文書なので）。
+    /// 宛先は、ほかの口と同じく `perform` の中の門（127.0.0.1・demo- のプロジェクトだけ）を通る。
+    /// - Parameter id: 投稿の ID
+    static func deletePostDocument(id: String) throws {
+        try send("DELETE", "\(firestoreDocumentsBase)/posts/\(id)", asOwner: true)
+    }
+
     /// 管理者の口で GET して、あるか無いかを返す
     private static func exists(_ urlString: String) throws -> Bool {
         let response = try perform("GET", urlString, headers: ["Authorization": "Bearer owner"])
@@ -287,6 +296,264 @@ enum UITestEmulatorSeeder {
     /// 置き場所を URL の 1 区切りに入れる形にする（`/` も `%2F` にする）
     private static func percentEncoded(_ path: String) -> String {
         path.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? path
+    }
+
+    // MARK: - 空を仰ぐ（sky-gaze 5.4）の通し用
+
+    /// 空を仰ぐの投稿に置く写真の形（描く絵のピクセルの大きさ）
+    ///
+    /// 大きさは写真の見本（SkyGazePhotoSampleView）の 4 つの形と同じ。正方形のほかは iPhone の画面より大きいので、
+    /// アプリは表示のときに縮めて読む（長辺を「画面の長辺 × 倍率」に合わせる。横長は表示の幅より大きいまま残る）。
+    enum SkyGazePhotoShape: String, CaseIterable {
+        /// 横長（3000×2000）
+        case landscape
+        /// 縦長（2000×3000）
+        case portrait
+        /// 正方形（2000×2000）
+        case square
+        /// パノラマ（6000×1200）
+        case panorama
+
+        /// 描く絵の大きさ（ピクセル）
+        var pixelSize: CGSize {
+            switch self {
+            case .landscape:
+                CGSize(width: 3000, height: 2000)
+            case .portrait:
+                CGSize(width: 2000, height: 3000)
+            case .square:
+                CGSize(width: 2000, height: 2000)
+            case .panorama:
+                CGSize(width: 6000, height: 1200)
+            }
+        }
+
+        /// 絵の地の色（形ごとに変え、試験の添付の画像で見分けられるようにする）
+        var fillColor: UIColor {
+            switch self {
+            case .landscape:
+                UIColor(red: 0.56, green: 0.77, blue: 1.0, alpha: 1)
+            case .portrait:
+                UIColor(red: 0.65, green: 0.84, blue: 0.65, alpha: 1)
+            case .square:
+                UIColor(red: 1.0, green: 0.88, blue: 0.51, alpha: 1)
+            case .panorama:
+                UIColor(red: 0.81, green: 0.58, blue: 0.85, alpha: 1)
+            }
+        }
+
+        /// 絵に描く名前
+        var title: String {
+            switch self {
+            case .landscape:
+                "横長"
+            case .portrait:
+                "縦長"
+            case .square:
+                "正方形"
+            case .panorama:
+                "パノラマ"
+            }
+        }
+    }
+
+    /// 置いた空を仰ぐの投稿 1 件
+    struct SkyGazeSeededPost {
+        /// 投稿の ID（文書の ID と同じ。アプリの計測の「今」「次」に出る値）
+        let id: String
+        /// 写真の形（枚目の順）
+        let shapes: [SkyGazePhotoShape]
+        /// 写真の URL（Firestore に書いた文字。枚目の順。アプリが先読みする URL と同じ文字になる）
+        let photoURLs: [String]
+
+        /// 写真の数
+        var photoCount: Int {
+            shapes.count
+        }
+    }
+
+    /// 置いた空を仰ぐの投稿（置いた順。アプリが見せる順とは関係ない＝アプリは ID の並びのランダムな位置から読む）
+    struct SkyGazeSeeded {
+        /// 置いた投稿（置いた順）
+        let posts: [SkyGazeSeededPost]
+
+        /// ID で引く（置いていない ID なら nil）
+        func post(id: String) -> SkyGazeSeededPost? {
+            posts.first { $0.id == id }
+        }
+    }
+
+    /// 100 回続けて払う通しで置く投稿の数（100 回払うには 101 件以上要る。余裕を見て 120）
+    static let skyGazeStandardPostCount = 120
+
+    /// 100 回続けて払う通しで置く投稿の並べ方（120 件。投稿ごとの写真の形を、枚目の順に）
+    ///
+    /// - 写真の数: 10 枚が 3 件（番号の余りが 40 で 17）・3 枚が 6 件（20 で 7）・2 枚が 6 件（20 で 13）・ほかの 105 件は 1 枚。
+    ///   写真は合わせて 165 枚（`landscapeOnlyAround` で横長 1 枚に替えた分は、その数だけ減る）
+    /// - 形: 10 個の並び（横長 6・縦長 2・正方形 1・パノラマ 1）を番号で回す（横長を多めに。縮めても表示の幅より大きいまま残るため）。
+    ///   複数枚の投稿は、枚目ごとに並びを 1 つずつずらす（1 つの投稿に違う形が混ざる）
+    /// - `landscapeOnlyAround` の番号と、その前後 `radius` 件ずつは、横長 1 枚の投稿にそろえる（上の 2 つより先に当てる）。
+    ///   メモリを測る位置の前後で、画面の木に載る写真を毎回同じにするため（sky-gaze 5.4 の ④・指揮の決定 (A)）。
+    ///   番号が並びの位置と一致するのは、アプリが読む順を固定したとき（持ち手の起動の引数 `-SkyGazeScreenFixedOrder`。
+    ///   ID の昇順＝置いた順に読む）だけ。固定しないときは、アプリはランダムな位置から読むので、置いた順には頼らない
+    /// - Parameters:
+    ///   - positions: 横長 1 枚にそろえる中心の番号（0 始まり）
+    ///   - radius: 中心の前後に、そろえる件数
+    static func skyGazeStandardLayouts(landscapeOnlyAround positions: [Int] = [], radius: Int = 0) -> [[SkyGazePhotoShape]] {
+        let shapeCycle: [SkyGazePhotoShape] = [
+            .landscape, .landscape, .portrait, .landscape, .square,
+            .landscape, .panorama, .landscape, .portrait, .landscape,
+        ]
+        return (0 ..< skyGazeStandardPostCount).map { index in
+            // 測る位置の前後は、横長 1 枚にそろえる
+            if positions.contains(where: { abs($0 - index) <= radius }) {
+                return [.landscape]
+            }
+            let photoCount = if index % 40 == 17 {
+                10
+            } else if index % 20 == 7 {
+                3
+            } else if index % 20 == 13 {
+                2
+            } else {
+                1
+            }
+            return (0 ..< photoCount).map { photoIndex in
+                shapeCycle[(index + photoIndex) % shapeCycle.count]
+            }
+        }
+    }
+
+    /// Emulator（Storage・Firestore・Auth）を空にして、空を仰ぐ用の公開の投稿を写真つきで置く
+    ///
+    /// `resetAndSeed()` とは別の入口（あちらの投稿は写真の中身を置かないので、空を仰ぐの写真の確かめにならない）。
+    /// - 投稿者は posterA の 1 人。写真は本人のログインの印を付けて、rules を通して置く（`seedDeletionTargets` と同じ置き方。
+    ///   管理者の口での POST は Storage の Emulator を落とすことがあるので使わない）
+    /// - 写真は 1 枚ごとに別の置き場（＝別の URL）にする。同じ URL だと、アプリのキャッシュに当たって読み込みもメモリも確かめにならない。
+    ///   中身の絵は形ごとに 1 回だけ描いて使い回す（165 枚ぶん描くと、下ごしらえが重くなるため）
+    /// - 置き場は `posts/{uid}/public/{投稿の ID}-{何枚目か}.jpg`、URL は Emulator の形（StorageImageURL の決まり）。
+    ///   公開の置き場なので、アプリは URL で読む（＝先読みが働く）
+    /// - 投稿の ID は先頭 2 文字を 16 進で 00〜FF に散らす（`skyGazePostID`）
+    /// - 走るたびにアカウントを作り直すので uid が変わり、URL も変わる。前の走りのディスクのキャッシュには当たらない
+    /// - Parameter layouts: 投稿ごとの写真の形（枚目の順。1 枚以上）。並べた順に ID を振る
+    /// - Returns: 置いた投稿（ID・形・URL）
+    /// - Throws: Emulator に届かない・断られたとき（`SeederError`）。写真の無い投稿を頼まれたとき
+    static func resetAndSeedSkyGaze(layouts: [[SkyGazePhotoShape]]) throws -> SkyGazeSeeded {
+        try reset()
+
+        let uid = try createAccount(posterA)
+        try putUser(uid: uid, account: posterA)
+        let token = try signIn(posterA)
+
+        // 絵は形ごとに 1 回だけ描く
+        var jpegByShape: [SkyGazePhotoShape: Data] = [:]
+        for shape in SkyGazePhotoShape.allCases {
+            jpegByShape[shape] = skyGazeJPEG(shape)
+        }
+
+        let now = Date()
+        var posts: [SkyGazeSeededPost] = []
+        for (index, shapes) in layouts.enumerated() {
+            guard !shapes.isEmpty else {
+                throw SeederError.unexpected("写真の無い投稿は置けない（\(index + 1) 件目）")
+            }
+            let id = skyGazePostID(index: index, count: layouts.count)
+            var images: [[String: Any]] = []
+            var urls: [String] = []
+            for (photoIndex, shape) in shapes.enumerated() {
+                guard let jpeg = jpegByShape[shape] else {
+                    throw SeederError.unexpected("絵が描けていない: \(shape.rawValue)")
+                }
+                let path = "posts/\(uid)/public/\(id)-\(photoIndex + 1).jpg"
+                try uploadImage(jpeg, to: path, idToken: token)
+                let url = downloadURL(path)
+                urls.append(url)
+                // 置き場所（storagePath）と URL の両方を書く（今のアプリが投稿するときと同じ形）
+                images.append([
+                    "mapValue": [
+                        "fields": [
+                            "url": string(url),
+                            "storagePath": string(path),
+                            "width": integer(Int(shape.pixelSize.width)),
+                            "height": integer(Int(shape.pixelSize.height)),
+                            "order": integer(photoIndex),
+                        ],
+                    ],
+                ])
+            }
+            // 作った時刻は 1 分ずつ古くする（空を仰ぐは時刻で並べないので、ほかの画面の見え方のためだけ）
+            let stamp = timestamp(now.addingTimeInterval(-60 * Double(index + 1)))
+            try putDocument("posts/\(id)", fields: [
+                "postId": string(id),
+                "userId": string(uid),
+                "images": ["arrayValue": ["values": images]],
+                "caption": string("UIテストの空を仰ぐ \(index + 1)"),
+                "visibility": string("public"),
+                "likesCount": integer(0),
+                "commentsCount": integer(0),
+                "createdAt": stamp,
+                "updatedAt": stamp,
+            ])
+            posts.append(SkyGazeSeededPost(id: id, shapes: shapes, photoURLs: urls))
+        }
+        return SkyGazeSeeded(posts: posts)
+    }
+
+    /// 空を仰ぐの投稿の ID（例: `0A-skygaze-005`。投稿の文書の ID と、投稿の中の postId に同じ値を使う）
+    ///
+    /// 先頭 2 文字を 16 進で 00〜FF に散らす。アプリは「ランダムな UUID の位置から ID の順に、前半（位置以上）→ 後半（位置未満）」で読むので、
+    /// 散らしておくと、置いた投稿が前半と後半に分かれ、両方の読み方を通る。
+    /// 小文字で始めると、大文字の UUID の位置より必ず後ろに並び、いつも前半だけで読み終わってしまう。
+    /// - Parameters:
+    ///   - index: 置く順の番号（0 始まり）
+    ///   - count: 置く投稿の数
+    private static func skyGazePostID(index: Int, count: Int) -> String {
+        let spread = index * 256 / max(count, 1)
+        return String(format: "%02X-skygaze-%03d", spread, index)
+    }
+
+    /// 空を仰ぐの写真の絵を JPEG にする（地の色・外周の白い枠・真ん中の丸・形の名前と大きさ）
+    ///
+    /// 1 ピクセル＝1 点で描き、絵のピクセルの大きさを形の大きさにそろえる。平らな絵なので、JPEG は小さく（rules の 5MB 未満）収まる見込み。
+    private static func skyGazeJPEG(_ shape: SkyGazePhotoShape) -> Data {
+        let size = shape.pixelSize
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.jpegData(withCompressionQuality: 0.8) { context in
+            let cgContext = context.cgContext
+            let bounds = CGRect(origin: .zero, size: size)
+            let shortSide = min(size.width, size.height)
+
+            // 地の色
+            shape.fillColor.setFill()
+            cgContext.fill(bounds)
+
+            // 外周の白い枠（端が切れると、枠が途切れて見える）
+            let borderWidth = shortSide * 0.03
+            UIColor.white.setStroke()
+            cgContext.setLineWidth(borderWidth)
+            cgContext.stroke(bounds.insetBy(dx: borderWidth / 2, dy: borderWidth / 2))
+
+            // 真ん中の丸
+            let radius = shortSide * 0.12
+            UIColor.black.setStroke()
+            cgContext.setLineWidth(shortSide * 0.015)
+            cgContext.strokeEllipse(in: CGRect(x: bounds.midX - radius, y: bounds.midY - radius, width: radius * 2, height: radius * 2))
+
+            // 形の名前と大きさ（真ん中の丸の上）
+            let text = "\(shape.title) \(Int(size.width))×\(Int(size.height))" as NSString
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: shortSide * 0.07),
+                .foregroundColor: UIColor.black,
+            ]
+            let textSize = text.size(withAttributes: attributes)
+            text.draw(
+                at: CGPoint(x: bounds.midX - textSize.width / 2, y: bounds.midY - radius * 1.6 - textSize.height),
+                withAttributes: attributes
+            )
+        }
     }
 
     // MARK: - 下ごしらえの部品

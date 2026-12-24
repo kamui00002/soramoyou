@@ -2,21 +2,15 @@
 package com.yoshidometoru.soramoyou.feature.profile
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,10 +19,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,14 +48,8 @@ import com.yoshidometoru.soramoyou.ui.component.glassSurface
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
 
-/** 一覧の列の数（iOS のプロフィールの投稿の格子と同じ 3 列）。 */
-private const val GRID_COLUMNS = 3
-
-/** 末尾からこの件数以内の投稿が見えたら、続きを読む（フィードの 3 件に、1 行の列の数を掛けた数）。 */
-private const val LOAD_MORE_THRESHOLD = 3 * GRID_COLUMNS
-
 /**
- * プロフィールの画面（自分・他人の両方）。上に戻るボタン（と [title]）、その下に見出し、その下に投稿の一覧を出す。
+ * プロフィールの画面（自分・他人の両方）。上に戻るボタン（と [title]。下のタブの一番上の画面では戻るを出さない）、その下に見出し、その下に投稿の一覧を出す。
  * 見出しと一覧は別々に読み込むので、片方の失敗でもう片方を隠さない。一覧の表示はフィードと同じ [feedContentOf] で決める。
  *
  * ⚠️ この画面そのもの（Compose の描画・スクロールでの続きの取得・引っ張って更新の手触り）は、実機・エミュレータで未検証。
@@ -70,6 +58,12 @@ private const val LOAD_MORE_THRESHOLD = 3 * GRID_COLUMNS
  * @param isOnline 接続の有無。オフラインで失敗した後の表示（OfflineContent）が、接続の回復で再試行を押せるようにするのに使う。
  * @param onRefresh 引っ張って更新・一覧の全面の再試行。
  * @param onRetryHeader 見出しの失敗の再試行。
+ * @param showDisplayModeToggle 投稿の「リスト表示／グリッド表示」の切り替えを出すか。iOS は自分のプロフィール（ProfileView）にだけ切り替えがあり、
+ *   他人のプロフィール（UserProfileView）は格子だけなので、既定は自分の画面だけで渡される [title] の有無で決める（他人は title が null）。
+ * @param likeCountOf リスト表示に出すいいね数。自分のプロフィールは、詳細などで押した結果の数を渡す（既定は読み込んだ数。0 未満は 0：要件 9.1）。
+ * @param onBack 前の画面へ戻る。null なら「戻る」を出さない（下のタブの一番上の画面：戻る先が無い）。
+ * @param onOpenSettings 設定を開く。null なら設定の入口を出さない（下のタブの一番上のプロフィールだけで出す）。
+ * @param calendarEntry 見出しのカードの下に置く「空カレンダーを見る」。受け取る Modifier はカードの面（ガラス）で、根に付ける。null なら場所も作らない。
  * @param onEdit プロフィール編集を開く。null なら編集の導線を出さない（他人のプロフィールと、編集の書き込みが無効なビルド：タスク 16.3）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,12 +77,18 @@ fun ProfileScreen(
     onLoadMore: () -> Unit,
     onRetryHeader: () -> Unit,
     onOpenPost: (PostId) -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onEdit: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
+    calendarEntry: (@Composable (Modifier) -> Unit)? = null,
+    showDisplayModeToggle: Boolean = title != null,
+    likeCountOf: (PostView) -> Long = { it.likesCount.coerceAtLeast(0L) },
 ) {
+    // 投稿の並べ方。最初はグリッド。詳細から戻ってきても保つ（rememberSaveable）。切り替えは見せ方だけで、読み直さない
+    var displayMode by rememberSaveable { mutableStateOf(ProfileDisplayMode.GRID) }
     Column(modifier = modifier.fillMaxSize()) {
-        // 上の帯。文字を大きくして 1 行に収まらないときは、順序（戻る → 題 → プロフィール編集）を保ったまま次の行へ折り返す
+        // 上の帯。文字を大きくして 1 行に収まらないときは、順序（戻る → 題 → プロフィール編集 → 設定 → 並べ方の切り替え）を保ったまま次の行へ折り返す
         // （android-ui-ios-parity 13.1。1 行の Row だと、文字 200% で両側のボタンが幅を取り、題の「プロフィール」が 1 文字ずつ縦に並んだ）。
         // フィードの見出しの行と同じ形：外の FlowRow の子は「戻ると題」と「プロフィール編集」の 2 つにする。
         // 1 行に収まるときは、両端に寄せる並べ方で、戻ると題が左・プロフィール編集が右になり、今の見た目と同じになる
@@ -101,12 +101,39 @@ fun ProfileScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 戻るは文字のボタン（アイコンの部品は依存に無い：投稿詳細と同じ）。端末の戻る操作でも戻れる
-                TextButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
-                title?.let { Text(it, style = MaterialTheme.typography.titleLarge) }
+                onBack?.let { TextButton(onClick = it) { Text(stringResource(R.string.action_back)) } }
+                // 戻るが無いときは、題の左端を下の見出しのカードにそろえる（帯の余白 sm と合わせて md）
+                val titleStart = if (onBack == null) DesignTokens.Spacing.sm else 0.dp
+                title?.let { Text(it, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = titleStart)) }
             }
-            onEdit?.let { TextButton(onClick = it) { Text(stringResource(R.string.action_edit_profile)) } }
+            // 右側の 3 つ（編集・設定・並べ方の切り替え）。どれも無ければ出さない。ここも FlowRow にして、文字 200% でも折り返す
+            // （外の子は 2 つのまま。並びは iOS のメニューと同じ：ProfileView.swift:109-139）
+            if (onEdit != null || onOpenSettings != null || showDisplayModeToggle) {
+                FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
+                    onEdit?.let { TextButton(onClick = it) { Text(stringResource(R.string.action_edit_profile)) } }
+                    onOpenSettings?.let { TextButton(onClick = it) { Text(stringResource(R.string.settings_title)) } }
+                    // 文言は押すと起こること（今と逆の並べ方）
+                    if (showDisplayModeToggle) {
+                        TextButton(onClick = { displayMode = displayMode.toggled() }) {
+                            Text(stringResource(displayMode.switchLabelRes))
+                        }
+                    }
+                }
+            }
         }
         ProfileHeader(header, isOnline, onRetryHeader)
+        calendarEntry?.let { entry ->
+            // 上の間は見出しのカードの外の余白が持つので、左右と下だけに付ける
+            Box(
+                modifier = Modifier.padding(
+                    start = DesignTokens.Spacing.md,
+                    end = DesignTokens.Spacing.md,
+                    bottom = DesignTokens.Spacing.md,
+                ),
+            ) {
+                entry(Modifier.fillMaxWidth().glassSurface(LocalSkyPalette.current.glass.card))
+            }
+        }
         // 引っ張って更新の表示は、投稿があるときの読み直しだけに出す（投稿が無いときは LoadingContent が出る）
         PullToRefreshBox(
             isRefreshing = posts.isRefreshing && posts.posts.isNotEmpty(),
@@ -123,7 +150,17 @@ fun ProfileScreen(
                 )
                 FeedContent.OFFLINE -> OfflineContent(isOnline = isOnline, onRetry = onRefresh, buttonLook = ButtonLook.GLASS)
                 FeedContent.EMPTY -> EmptyContent(message = stringResource(R.string.feed_empty_title))
-                FeedContent.LIST -> PostGrid(posts, onLoadMore, onOpenPost)
+                FeedContent.LIST -> when (displayMode) {
+                    ProfileDisplayMode.GRID -> ProfilePostGrid(posts, onLoadMore, onOpenPost) { PostsFooter(posts, onLoadMore) }
+                    ProfileDisplayMode.LIST -> ProfilePostList(
+                        state = posts,
+                        onLoadMore = onLoadMore,
+                        onOpenPost = onOpenPost,
+                        likeCountOf = likeCountOf,
+                        // カードの面は、フィードの投稿のカードと同じガラス（ガラスを使えるのはこのファイルだけ）
+                        cardModifier = Modifier.glassSurface(LocalSkyPalette.current.glass.postCard),
+                    ) { PostsFooter(posts, onLoadMore) }
+                }
             }
         }
     }
@@ -190,46 +227,9 @@ private fun ProfileHeader(header: ProfileHeaderState, isOnline: Boolean, onRetry
     }
 }
 
-/** 投稿の格子。末尾付近が見えたら [onLoadMore] を呼ぶ。末尾には、続きの読み込み中・失敗と再試行を出す。 */
+/** 格子・リストの末尾（FeedScreen の ListFooter と同じ出し分け。再試行も同じくガラスのボタン：android-ui-ios-parity 要件 2.1）。 */
 @Composable
-private fun PostGrid(state: FeedUiState, onLoadMore: () -> Unit, onOpenPost: (PostId) -> Unit) {
-    val gridState = rememberLazyGridState()
-    val nearEnd by remember {
-        derivedStateOf {
-            val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            last >= gridState.layoutInfo.totalItemsCount - 1 - LOAD_MORE_THRESHOLD
-        }
-    }
-    // 件数が増えた・読み込みが終わったときにも判定し直す（FeedScreen と同じ。失敗の後は再試行のボタンを押したときだけ読む）
-    LaunchedEffect(nearEnd, state.posts.size, state.isLoadingMore, state.isRefreshing) {
-        if (nearEnd && state.error == null) onLoadMore()
-    }
-    LazyVerticalGrid(columns = GridCells.Fixed(GRID_COLUMNS), state = gridState, modifier = Modifier.fillMaxSize()) {
-        items(state.posts, key = { it.postId.value }) { post -> PostTile(post, onClick = { onOpenPost(post.postId) }) }
-        item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { GridFooter(state, onLoadMore) }
-    }
-}
-
-/** 投稿 1 件の正方形のサムネイル。押すと投稿詳細を開く。 */
-@Composable
-private fun PostTile(post: PostView, onClick: () -> Unit) {
-    val description = stringResource(R.string.profile_open_post)
-    AsyncImage(
-        model = post.coverImage.listUrl,
-        // 画像だけのボタンなので、TalkBack には「投稿を開く」と読ませる
-        contentDescription = description,
-        contentScale = ContentScale.Crop,
-        modifier = Modifier
-            .padding(1.dp)
-            .aspectRatio(1f)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClick = onClick),
-    )
-}
-
-/** 格子の末尾（FeedScreen の ListFooter と同じ出し分け。再試行も同じくガラスのボタン：android-ui-ios-parity 要件 2.1）。 */
-@Composable
-private fun GridFooter(state: FeedUiState, onRetry: () -> Unit) {
+private fun PostsFooter(state: FeedUiState, onRetry: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()

@@ -131,8 +131,8 @@ fun ModerationSendingNotice(state: ModerationUiState, modifier: Modifier = Modif
 /**
  * 通報の理由の選択・ブロックの確認・「通報しました」・失敗のダイアログ。[state] が出すと決めたものだけを出す（同時には 1 つ）。
  * 文言は iOS と同じ（HomeView.swift:794-815。GalleryDetailView.swift も同じ。ModerationStringsTest が突き合わせる）。
- * ただしブロックの確認文は、iOS の文の画面の並び（ホーム・ギャラリー・そらとも）を Android にある「ホーム」だけにした
- * （ブロックした人の投稿を除くのはフィードだけ。2026-11-06 の利用者の決定。strings.xml の block_confirm_message の上の説明）。
+ * ただしブロックの確認文は、iOS の文の画面の並び（ホーム・ギャラリー・そらとも）を「ホーム・ギャラリー・検索」にした
+ * （Android でブロックした人の投稿を除く画面。2026-12-24 の利用者の決定。strings.xml の block_confirm_message の上の説明）。
  * 失敗の見出しは Android だけの文言で、理由の文言はフィードの取得の失敗と同じ対応（通信・権限・その他）。
  */
 @Composable

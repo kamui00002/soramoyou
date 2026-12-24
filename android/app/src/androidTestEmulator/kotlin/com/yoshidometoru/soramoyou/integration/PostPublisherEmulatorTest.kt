@@ -18,11 +18,18 @@ import com.yoshidometoru.soramoyou.contract.document.IosPostReadResult
 import com.yoshidometoru.soramoyou.contract.document.IosPostReaderContract
 import com.yoshidometoru.soramoyou.contract.document.UploadedImage
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
 import com.yoshidometoru.soramoyou.data.image.ImagePipeline
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
 import com.yoshidometoru.soramoyou.data.image.PreparedPostImage
+import com.yoshidometoru.soramoyou.data.image.SkyAnalysis
+import com.yoshidometoru.soramoyou.data.image.SkyAnalysisState
+import com.yoshidometoru.soramoyou.data.remote.RawDocument
+import com.yoshidometoru.soramoyou.data.remote.read.QuerySpec
 import com.yoshidometoru.soramoyou.data.remote.read.ReadSource
+import com.yoshidometoru.soramoyou.data.remote.read.SearchCondition
 import com.yoshidometoru.soramoyou.data.remote.write.DocRef
 import com.yoshidometoru.soramoyou.data.repository.DefaultPostPublisher
 import com.yoshidometoru.soramoyou.data.repository.PostDocumentSaver
@@ -32,6 +39,7 @@ import com.yoshidometoru.soramoyou.data.repository.PublishState
 import com.yoshidometoru.soramoyou.di.AppContainer
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -177,7 +185,50 @@ class PostPublisherEmulatorTest {
         assertEquals(PublishState.Succeeded(postId), container.postPublisher.state.value)
     }
 
+    /** Kiro android-sky-analysis タスク 9.2（要件 4.1・4.2・4.5・4.6）。ルールはリポジトリのまま。 */
+    @Test
+    fun 空の3項目つきの投稿がルールを通り_空の種類の検索に出て_前からある投稿は変わらない() = runBlocking {
+        val uid = createAccount()
+        assertEquals(AppResult.Ok(Unit), container.accountBootstrapper.bootstrap(uid, EMAIL))
+        // 前からある投稿の代わり：判定の無い投稿（3 項目ともキーごと無い）。検索に出ない側の対照も兼ねる
+        val before = publishWithApp(draft(listOf(jpeg("old", 300, 200, 0)), "前の投稿"))
+        for (key in SKY_KEYS) assertTrue("判定の無い投稿には書かない: $key", key !in before.data)
+
+        val colors = listOf("#E08040", "#203060")
+        val analysis = SkyAnalysis(SkyClassification(SkyType.CLEAR, 0.8), colors, 4321)
+        val created = publishWithApp(
+            // 自動判定は晴れ・手の選択は夕焼け → 手の選択が書かれる
+            draft(listOf(jpeg("new", 300, 200, 0)), "空の投稿")
+                .copy(manualSkyType = SkyType.SUNSET, skyAnalysis = MutableStateFlow(SkyAnalysisState.Done(analysis))),
+        )
+
+        assertEquals(listOf("sunset", colors, 4321L), SKY_KEYS.map { created.data[it] })
+        assertEquals(IosPostReadResult.Readable(emptyList()), IosPostReaderContract.judge(created.data))
+        assertEquals("夕焼けの検索には新しい投稿だけが出る", listOf(created.id), searchIds(SkyType.SUNSET))
+        assertEquals("自動判定の種類（晴れ）では出ない", emptyList<String>(), searchIds(SkyType.CLEAR))
+        assertEquals("前からある投稿は変わらない", before, readPost(PostId(before.id)))
+    }
+
     // ── 下ごしらえ ──
+
+    /** アプリの配線どおりに投稿し、サーバーから読んだ文書を返す。上げた画像は後で消すために控える。 */
+    private suspend fun publishWithApp(draft: PostDraft): RawDocument {
+        val result = container.postPublisher.publish(draft)
+        val document = readPost((result as? AppResult.Ok)?.value ?: error("公開できない: $result"))
+        @Suppress("UNCHECKED_CAST")
+        for (image in document.data["images"] as List<Map<String, Any?>>) {
+            touched += listOf(StoragePath(image["storagePath"] as String), StoragePath(image["thumbnailStoragePath"] as String))
+        }
+        return document
+    }
+
+    private suspend fun readPost(id: PostId): RawDocument =
+        requireNotNull((container.firestoreReader.get(DocRef.post(id), ReadSource.SERVER) as AppResult.Ok).value)
+
+    private suspend fun searchIds(type: SkyType): List<String> {
+        val result = container.firestoreReader.query(QuerySpec.SearchPosts(SearchCondition.BySkyType(type)), ReadSource.SERVER)
+        return ((result as? AppResult.Ok)?.value ?: error("検索できない: $result")).documents.map { it.id }
+    }
 
     /**
      * アプリの部品で組んだ公開の部品。画像の ID は E2E-1（投稿）, E2E-2, … の順。上げうるパスは後で消すために控える。
@@ -231,5 +282,6 @@ class PostPublisherEmulatorTest {
 
     private companion object {
         const val EMAIL = "sora@example.com"
+        val SKY_KEYS = listOf("skyType", "skyColors", "colorTemperature")
     }
 }
