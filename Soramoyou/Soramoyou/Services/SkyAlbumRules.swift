@@ -11,7 +11,8 @@
 //    確認の一覧・除外の取り消し（タスク 10.4・R1・R10）と、追加する写真の決め方・追加の結果の写し方（タスク 10.5・10.6・R7）と、
 //    アルバムを読めないとき・見つからないときの照合（タスク 10.7・R2）と、アルバムを読めたときの比べ方（タスク 10.8・R3・R4）と、
 //    作り直した後に確認待ちへ戻す写真の決め方（タスク 10.9・R11）と、自動で加える写真の規則（タスク 21.1・21.2・R9）と、
-//    差分で判定する写真の規則（タスク 19.2・R8）。呼ぶ所（差分スキャン）はまだ無い（タスク 20.1）
+//    差分で判定する写真の規則（タスク 19.2・R8）と、変更履歴が使えないときの全件の突き合わせ（タスク 19.3・6.5）。
+//    呼ぶ所（差分スキャン）はまだ無い（タスク 20.1）
 //  - 自動で加える写真の規則は、18 の門より先に書いた（2026-12-23 の利用者の決定。呼ぶ所はまだ無い＝タスク 21.3）
 //  - タスク15.5 で、ほかの版で判定した写真があるか（hasOtherVersion・10.7）を足し、確認待ちに戻すとき（R10・R11）に
 //    非該当を保留に書き換えるようにした（2026-12-08 の 15.5 の問2 で利用者が決めた）
@@ -51,7 +52,8 @@ struct SkyReconcileResult: Equatable, Sendable {
     let vanished: Set<SkyPhotoID>
 }
 
-/// 差分スキャンで、することの計画（SkyAlbumRules.diffPlan の結果・R8・タスク 19.2）
+/// 差分スキャンで、することの計画（SkyAlbumRules.diffPlan の結果・R8・タスク 19.2。
+/// 変更履歴が使えないときの全件の突き合わせ SkyAlbumRules.fullResyncPlan も同じ形で返す・タスク 19.3）
 ///
 /// - 設計の 1 行書き（toJudge・toRemove・shouldReconcile）に、toMark を足した（2026-12-24 の利用者の決定）。
 ///   印を立てずに変更履歴の印だけを進めると、取り出せなかった編集済みの写真が二度と判定されないため（10.9）
@@ -62,7 +64,7 @@ struct SkyDiffPlan: Equatable, Sendable {
     let toMark: [SkyPhotoRecord]
     /// 記録から取り除く写真（10.12・9.9）。⚠️ D16 と未決事項の 22（タスク 18.2）の結果で変わりうる
     let toRemove: Set<SkyPhotoID>
-    /// 専用アルバムの中身を比べるか（アルバムの変更が履歴に出たとき）
+    /// 専用アルバムの中身を比べるか（diffPlan はアルバムの変更が履歴に出たとき。fullResyncPlan はいつも）
     let shouldReconcile: Bool
 }
 
@@ -442,6 +444,54 @@ enum SkyAlbumRules {
             toRemove: toRemove,
             // アルバムの変更が 1 つでも履歴に出たら、専用アルバムの中身を比べる
             shouldReconcile: !changes.changedAlbums.isEmpty
+        )
+    }
+
+    /// 変更履歴が使えないとき（印の期限切れ・詳細なし・印を戻せないなど）に、全件の突き合わせですることを決める
+    /// （タスク 19.3・6.5・10.12。形は 2026-12-24 に利用者が承認した）
+    ///
+    /// - 判定する（toJudge）：scanTargets と同じ。library にある、記録に無い写真（足された写真もここで入る）・
+    ///   未処理の写真（6.5）・今の版で判定済みで判定し直しの印がある写真。並びは library のまま、重なりは外さない
+    /// - 判定しない：今の版で判定済みで、印の無い写真（履歴が無いので、期限切れの間に編集された写真は分からない＝既知の制約）。
+    ///   ほかの版で判定した写真は、印があっても再スキャンまで待つ（10.6）
+    /// - 印を立てる（toMark）：いつも空（履歴が無いので、どの写真が編集されたかが分からない）
+    /// - 取り除く（toRemove）：記録のある写真のうち、existing にも library にも無い写真（10.12・9.9）。
+    ///   アルバムとの関係・判定・版・印は問わず、消えた写真を除外にはしない。library はスキャンの範囲の中だけなので、
+    ///   範囲の外にあるだけの写真（スクリーンショット・バーストの代表でない写真など）は existing で残す
+    ///   （記録 − library で決めると、範囲の外の写真の除外まで消え、9.8 に反するため）。
+    ///   library にある写真は、existing に無くても取り除かない。
+    ///   ⚠️ diffPlan と同じく、D16 と未決事項の 22（非表示にした写真・タスク 18.2）の結果で変わりうる
+    /// - 比べる（shouldReconcile）：いつも true（履歴が無いので、アルバムの変更があったかも分からない・9.6）
+    /// - existing にあって記録の無い写真は見ない
+    /// - library と existing が両方空なら、記録を全部取り除く。読めなかったときに空の集合を渡さないのは呼ぶ側
+    ///   （タスク 20.1。開いたときの比べ方と同じく、読めなければ比べず、書かない）
+    /// - Parameters:
+    ///   - library: 今スキャンの範囲にある写真（新しい順。SkyPhotoLibraryReading.scanTargets の結果）
+    ///   - existing: 記録の写真のうち、今もライブラリにある写真（SkyPhotoLibraryReading.existingIDs(among:) に
+    ///     記録の写真を全部入れて読んだもの。範囲は掛けない）
+    ///   - records: 端末の記録
+    ///   - version: いま組んでいる判定の版
+    /// - Returns: 判定する写真・印を立てた記録（いつも空）・取り除く写真・アルバムの中身を比べるか（いつも true）
+    static func fullResyncPlan(
+        library: [SkyPhotoID],
+        existing: Set<SkyPhotoID>,
+        records: SkyRecordIndex,
+        version: SkyClassifierVersion
+    ) -> SkyDiffPlan {
+        // 判定する写真は scanTargets と同じ決め方（記録なし・未処理・今の版で印あり。並びは library のまま・重なりは外さない）。
+        // 履歴が無いので、今の版で印の無い判定済みは判定しない（期限切れの間の編集は分からない＝既知の制約）
+        let toJudge = scanTargets(library: library, records: records, version: version)
+        // 取り除くのは、記録のある写真のうち、今ある写真（existing）にも範囲（library）にも無い写真（10.12・9.9）。
+        // 範囲の外にあるだけの写真は existing で残し（9.8）、範囲にある写真は existing に無くても残す。
+        // existing にあって記録の無い写真は、記録の鍵から始めるので、ここには出てこない
+        let toRemove = Set(records.keys).subtracting(existing).subtracting(library)
+        return SkyDiffPlan(
+            toJudge: toJudge,
+            // 履歴が無いので、どの写真が編集されたかが分からない＝印を立てる写真は無い
+            toMark: [],
+            toRemove: toRemove,
+            // 履歴が無いので、アルバムの変更があったかも分からない＝いつも比べる（9.6）
+            shouldReconcile: true
         )
     }
 

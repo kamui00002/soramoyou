@@ -1808,6 +1808,166 @@ enum SkyDiffPlanTable {
     ]
 }
 
+// MARK: - 履歴が使えないときの全件の突き合わせ（タスク 19.3・6.5・10.12）
+
+/// 全件の突き合わせの規則の入力（fullResyncPlan の引数をまとめたもの）
+struct SkyFullResyncPlanInput {
+    let library: [SkyPhotoID]
+    let existing: Set<SkyPhotoID>
+    let records: SkyRecordIndex
+    let version: SkyClassifierVersion
+}
+
+/// 全件の突き合わせの規則の表（タスク 19.3）。版は SkyFixture.currentVersion を今の版として渡す
+///
+/// - 期待はどの行も「印を立てる記録は無い（toMark は空）・アルバムの中身は比べる（shouldReconcile は true）」
+/// - どの行にも、判定する写真か取り除く写真を混ぜる（空の計画を返す作りが、比べるかでなく中身で赤になるように）
+/// - ライブラリの並びは、識別子の順と違えておく（並べ替える作りを赤にするため）
+/// - existing は「記録の写真のうち今もある写真」なので、ふつうは library にある記録の写真も入れておく
+///   （入れ忘れた行は、わざと「範囲にあって、今ある写真に渡し忘れた写真」の 1 行だけ）
+/// - 取り除く写真の行は、D16 と未決事項の 22（タスク 18.2）の結果で変わりうる（今は 9.9 のとおり）
+enum SkyFullResyncPlanTable {
+    typealias Row = SkyRuleRow<SkyFullResyncPlanInput, SkyDiffPlan>
+
+    /// 本物の規則
+    static func rule(_ input: SkyFullResyncPlanInput) -> SkyDiffPlan {
+        SkyAlbumRules.fullResyncPlan(
+            library: input.library,
+            existing: input.existing,
+            records: input.records,
+            version: input.version
+        )
+    }
+
+    /// 表の 1 行。ライブラリ・今ある写真・判定する写真・取り除く写真は番号で書く
+    private static func row(
+        _ label: String,
+        library: [Int],
+        existing: [Int],
+        records: [SkyPhotoRecord],
+        judge: [Int],
+        remove: [Int] = []
+    ) -> Row {
+        Row(
+            label: label,
+            input: SkyFullResyncPlanInput(
+                library: library.map { SkyFixture.photo($0) },
+                existing: Set(existing.map { SkyFixture.photo($0) }),
+                records: SkyFixture.index(records),
+                version: SkyFixture.currentVersion
+            ),
+            expected: SkyDiffPlan(
+                toJudge: judge.map { SkyFixture.photo($0) },
+                toMark: [],
+                toRemove: Set(remove.map { SkyFixture.photo($0) }),
+                shouldReconcile: true
+            )
+        )
+    }
+
+    /// 表。行の名前は陽性対照の期待の破れにそのまま出る
+    static let rows: [Row] = [
+        // 足された写真は、記録が無いので、ライブラリの並びのまま判定する（今の版の判定済みは判定しない）
+        row(
+            "足された写真（記録なし）",
+            library: [3, 1, 2], existing: [2], records: [SkyFixture.record(2, SkyFixture.judged(.sky))],
+            judge: [3, 1]
+        ),
+        // 未処理は、4 つの理由のどれでも、もう一度判定する（6.5）
+        row("未処理（4 つの理由）", library: [4, 2, 3, 1], existing: [1, 2, 3, 4], records: [
+            SkyFixture.record(1, .pending(.iCloudOnly)),
+            SkyFixture.record(2, .pending(.loadFailed)),
+            SkyFixture.record(3, .pending(.permissionChanged)),
+            SkyFixture.record(4, .pending(.interrupted)),
+        ], judge: [4, 2, 3, 1]),
+        // 今の版で印の残る写真は判定する。印の記録は toMark に入れ直さない
+        row("今の版で印あり（印は立て直さない）", library: [2, 1], existing: [1, 2], records: [
+            SkyFixture.record(1, SkyFixture.judged(.hold), needsRejudge: true),
+            SkyFixture.record(2, SkyFixture.judged(.sky), membership: .excluded, needsRejudge: true),
+        ], judge: [2, 1]),
+        // 今の版で印の無い判定済みは判定しない（期限切れの間に編集されていても分からない＝既知の制約）
+        row("今の版で印なし（期限切れの間の編集は拾わない）", library: [2, 1, 3], existing: [1, 3], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky)),
+            SkyFixture.record(3, SkyFixture.judged(.sky), membership: .added(automatically: true)),
+        ], judge: [2]),
+        // ほかの版の写真は、印があっても無くても判定しない（再スキャンまで待つ・10.6）。
+        // 規則の版だけ違う（1・4）・Vision の版だけ違う（2・5）のどちらにも、印のある記録と無い記録を置く
+        row("ほかの版", library: [2, 4, 1, 3, 5], existing: [1, 2, 4, 5], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky, version: SkyFixture.olderVersion)),
+            SkyFixture.record(
+                2, SkyFixture.judged(.hold, version: SkyDiffPlanFixture.otherRevisionVersion), needsRejudge: true
+            ),
+            SkyFixture.record(4, SkyFixture.judged(.sky, version: SkyFixture.olderVersion), needsRejudge: true),
+            SkyFixture.record(5, SkyFixture.judged(.nonSky, version: SkyDiffPlanFixture.otherRevisionVersion)),
+        ], judge: [3]),
+        // 消えた写真（範囲にも今ある写真にも無い・記録あり）は取り除く（10.12）
+        row(
+            "消えた写真（関係なし）",
+            library: [3], existing: [], records: [SkyFixture.record(1, SkyFixture.judged(.sky))],
+            judge: [3], remove: [1]
+        ),
+        // 消えた追加済みは、手で加えたものも自動のものも、除外にせず取り除く（タスクの指定）
+        row("消えた追加済み（除外にしない）", library: [3], existing: [], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky), membership: .added(automatically: false)),
+            SkyFixture.record(2, SkyFixture.judged(.sky), membership: .added(automatically: true)),
+        ], judge: [3], remove: [1, 2]),
+        // 消えた除外も取り除く（9.9）
+        row(
+            "消えた除外",
+            library: [3], existing: [],
+            records: [SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded)],
+            judge: [3], remove: [1]
+        ),
+        // 消えた写真は、未処理・ほかの版・印ありでも、判定せずに取り除く
+        row("消えた未処理・ほかの版・印あり", library: [3], existing: [], records: [
+            SkyFixture.record(1, .pending(.iCloudOnly)),
+            SkyFixture.record(2, SkyFixture.judged(.sky, version: SkyFixture.olderVersion)),
+            SkyFixture.record(4, SkyFixture.judged(.hold), needsRejudge: true),
+        ], judge: [3], remove: [1, 2, 4]),
+        // 範囲の外にあるだけの写真（今もある）は、取り除かず、未処理でも判定しない（除外が残る・9.8）
+        row(
+            "範囲の外にあるだけの写真（スクリーンショットなど）",
+            library: [2], existing: [1, 3, 4], records: [
+                SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded),
+                SkyFixture.record(3, .pending(.loadFailed)),
+                SkyFixture.record(4, SkyFixture.judged(.sky), membership: .added(automatically: true)),
+            ],
+            judge: [2]
+        ),
+        // 範囲にある写真は、今ある写真に入れ忘れても取り除かない（判定は規則どおり）
+        row("範囲にあって、今ある写真に渡し忘れた写真", library: [2, 1], existing: [], records: [
+            SkyFixture.record(1, .pending(.loadFailed)),
+            SkyFixture.record(2, SkyFixture.judged(.sky)),
+        ], judge: [1]),
+        // 今ある写真にあって記録の無い写真（範囲の外）は、判定も取り除きもしない
+        row(
+            "今ある写真にあって、記録の無い写真",
+            library: [2], existing: [1, 3], records: [SkyFixture.record(3, SkyFixture.judged(.sky))],
+            judge: [2]
+        ),
+        // 全部の種類を混ぜても、ライブラリの並びのまま判定し、消えた写真だけを取り除く
+        row("混ぜた並び", library: [9, 2, 6, 4, 1, 7, 3], existing: [1, 3, 4, 6, 7, 8, 9], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky)),
+            SkyFixture.record(3, .pending(.iCloudOnly)),
+            SkyFixture.record(4, SkyFixture.judged(.hold), needsRejudge: true),
+            SkyFixture.record(5, SkyFixture.judged(.sky), membership: .excluded),
+            SkyFixture.record(6, SkyFixture.judged(.nonSky)),
+            SkyFixture.record(7, SkyFixture.judged(.sky, version: SkyFixture.olderVersion)),
+            SkyFixture.record(8, .pending(.interrupted)),
+            SkyFixture.record(9, SkyFixture.judged(.sky), membership: .excluded, needsRejudge: true),
+            SkyFixture.record(10, SkyFixture.judged(.sky), membership: .added(automatically: true)),
+        ], judge: [9, 2, 4, 3], remove: [5, 10]),
+        // 範囲も今ある写真も空なら、記録を全部取り除く（読めなかったときに空を渡さないのは呼ぶ側・タスク 20.1）
+        row("全部消えた（範囲も今ある写真も空）", library: [], existing: [], records: [
+            SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded),
+            SkyFixture.record(2, .pending(.interrupted)),
+            SkyFixture.record(3, SkyFixture.judged(.sky), membership: .added(automatically: true)),
+        ], judge: [], remove: [1, 2, 3]),
+        // 記録が空なら、範囲の写真を全部、ライブラリの並びのまま判定する
+        row("記録が空", library: [3, 1, 2], existing: [], records: [], judge: [3, 1, 2]),
+    ]
+}
+
 final class SkyAlbumRulesTests: XCTestCase {
     // MARK: - スキャンの対象（タスク 10.2・R5 の前半）
 
@@ -1906,5 +2066,14 @@ final class SkyAlbumRulesTests: XCTestCase {
     /// アルバムの変更があるときだけ中身を比べる（窓の中の更新・ほかの版・範囲の外の写真は判定しない）
     func testDiffPlanHolds() {
         SkyRuleTable.assertHolds(SkyDiffPlanTable.rows, SkyDiffPlanFixture.rule)
+    }
+
+    // MARK: - 履歴が使えないときの全件の突き合わせ（タスク 19.3・6.5・10.12）
+
+    /// ライブラリにある、記録なし・未処理・今の版で印ありの写真だけが並びのまま判定に入り（scanTargets と同じ）、
+    /// 印を立てる記録は無く、記録のうち今ある写真にも範囲にも無い写真だけが（除外にされずに）取り除かれ、
+    /// アルバムの中身はいつも比べる（今の版で印なし・ほかの版・範囲の外にあるだけの写真は判定も取り除きもしない）
+    func testFullResyncPlanHolds() {
+        SkyRuleTable.assertHolds(SkyFullResyncPlanTable.rows, SkyFullResyncPlanTable.rule)
     }
 }

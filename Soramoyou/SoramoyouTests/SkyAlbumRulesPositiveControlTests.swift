@@ -2891,6 +2891,206 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "印を立てるとき関係を戻す作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 履歴が使えないときの全件の突き合わせ（タスク 19.3・6.5・10.12）
+
+    /// 全件の突き合わせの表を、1 か所だけ壊した写しに流した破れ
+    private func fullResyncPlanProblems(_ change: (inout SkyFullResyncPlanReplica) -> Void) -> [String] {
+        var replica = SkyFullResyncPlanReplica()
+        change(&replica)
+        return SkyRuleTable.problems(SkyFullResyncPlanTable.rows, replica.run)
+    }
+
+    /// 全件の突き合わせの表の、消えた写真（記録あり）がある行
+    private static let fullResyncRowsWithVanished = [
+        "消えた写真（関係なし）", "消えた追加済み（除外にしない）", "消えた除外", "消えた未処理・ほかの版・印あり", "混ぜた並び",
+        "全部消えた（範囲も今ある写真も空）",
+    ]
+
+    /// 陽性対照（タスクの指定）：消えた写真を取り除かず、除外にした記録を返す作りでは赤になる（10.12）
+    /// - 除外にした記録は toMark に返す（全件の突き合わせの計画で、記録を書き換えて返す欄はそこだけのため）。
+    ///   表のどの行も toMark は空を期待するので、消えた写真のある行が赤になる
+    func testFullResyncPlanPositiveControlVanishedExcludedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.excludesVanished = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.fullResyncRowsWithVanished.map { "\($0)：期待と違う" },
+            "消えた写真を除外にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：消えた写真を記録に残す（取り除かない）作りでは赤になる
+    func testFullResyncPlanPositiveControlVanishedKeptFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.removesVanished = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.fullResyncRowsWithVanished.map { "\($0)：期待と違う" },
+            "消えた写真を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：今ある写真（existing）を見ず、記録のうち範囲に無い写真を全部取り除く作りでは赤になる
+    /// （範囲の外にあるだけの写真の除外まで消える・9.8）
+    func testFullResyncPlanPositiveControlExistingIgnoredFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.checksExisting = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "範囲の外にあるだけの写真（スクリーンショットなど）", "今ある写真にあって、記録の無い写真", "混ぜた並び"
+            ),
+            "今ある写真を見ずに取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：範囲（library）を見ず、記録のうち今ある写真に無い写真を全部取り除く作りでは赤になる
+    func testFullResyncPlanPositiveControlLibraryIgnoredForRemovalFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.checksLibrary = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("範囲にあって、今ある写真に渡し忘れた写真"),
+            "範囲を見ずに取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：未処理の写真を判定しない作りでは赤になる（6.5）
+    func testFullResyncPlanPositiveControlPendingDroppedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.judgesPending = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("未処理（4 つの理由）", "範囲にあって、今ある写真に渡し忘れた写真", "混ぜた並び"),
+            "未処理の写真を判定しない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：記録に無い写真（足された写真）を判定しない作りでは赤になる
+    func testFullResyncPlanPositiveControlUnrecordedDroppedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.judgesUnrecorded = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "足された写真（記録なし）", "今の版で印なし（期限切れの間の編集は拾わない）", "ほかの版",
+                "消えた写真（関係なし）", "消えた追加済み（除外にしない）", "消えた除外", "消えた未処理・ほかの版・印あり",
+                "範囲の外にあるだけの写真（スクリーンショットなど）", "今ある写真にあって、記録の無い写真", "混ぜた並び", "記録が空"
+            ),
+            "記録に無い写真を判定しない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：今の版で印のある写真を判定しない作り（タスクの文を字のとおりに読み、足された写真と未処理だけを判定する）では赤になる
+    func testFullResyncPlanPositiveControlRejudgeMarkIgnoredFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.readsMark = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("今の版で印あり（印は立て直さない）", "混ぜた並び"),
+            "今の版で印のある写真を判定しない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：今の版で判定済みの写真を、印が無くても全部判定する作りでは赤になる（既知の制約を越えて判定し直す）
+    func testFullResyncPlanPositiveControlUnmarkedJudgedIncludedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.judgesAllSameVersion = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "足された写真（記録なし）", "今の版で印なし（期限切れの間の編集は拾わない）",
+                "範囲にあって、今ある写真に渡し忘れた写真", "混ぜた並び"
+            ),
+            "今の版の判定済みを全部判定する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：ほかの版で判定した写真も判定する作り（再スキャンの対象の決め方）では赤になる（10.6）
+    func testFullResyncPlanPositiveControlOtherVersionJudgedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.judgesOtherVersions = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ほかの版", "混ぜた並び"),
+            "ほかの版も判定する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：版を規則の版だけで比べる作りでは赤になる（Vision の版だけ違う、印のある記録を判定する）
+    func testFullResyncPlanPositiveControlRulesVersionOnlyComparedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.versionAccepted = { version, current in version.rulesVersion == current.rulesVersion }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ほかの版"),
+            "版を規則の版だけで比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：範囲の外の、今ある写真（existing にあって library に無い写真）も判定する作りでは赤になる
+    func testFullResyncPlanPositiveControlExistingOutsideLibraryJudgedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.judgesExistingOutsideLibrary = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "範囲の外にあるだけの写真（スクリーンショットなど）", "今ある写真にあって、記録の無い写真", "混ぜた並び"
+            ),
+            "範囲の外の今ある写真も判定する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定する写真を、識別子の順に並べ替える作りでは赤になる
+    func testFullResyncPlanPositiveControlSortedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.sortsByID = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "足された写真（記録なし）", "未処理（4 つの理由）", "今の版で印あり（印は立て直さない）", "混ぜた並び", "記録が空"
+            ),
+            "識別子の順に並べ替える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：印のある記録を、toMark に入れ直す作りでは赤になる
+    func testFullResyncPlanPositiveControlRejudgeRemarkedFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.remarksRejudge = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("今の版で印あり（印は立て直さない）", "混ぜた並び"),
+            "印のある記録を入れ直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：アルバムの中身を比べない作りでは赤になる（9.6）
+    /// - 表のどの行も比べるのを期待するので、全部の行が赤になる。この対照は、行の中身の確かめには数えない
+    func testFullResyncPlanPositiveControlNoReconcileFails() {
+        let problems = fullResyncPlanProblems { replica in
+            replica.reconciles = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: SkyFullResyncPlanTable.rows.map { "\($0.label)：期待と違う" },
+            "アルバムの中身を比べない作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 自動で加える写真の、壊せる写し（タスク 21.1・21.2）
@@ -3099,5 +3299,101 @@ private struct SkyDiffPlanReplica {
             mark.sort { $0.id.rawValue < $1.id.rawValue }
         }
         return SkyDiffPlan(toJudge: judge, toMark: mark, toRemove: remove, shouldReconcile: reconciles(changes))
+    }
+}
+
+// MARK: - 全件の突き合わせの、壊せる写し（タスク 19.3）
+
+/// fullResyncPlan と同じ決め方を、1 か所ずつ差し替えられる形で組んだ写し（何も変えなければ本物と同じ決め方）
+///
+/// - 本物は判定する写真を scanTargets で決めるが、写しは scanTargets を呼ばずに自分で絞る（呼ぶと判定の側を壊せないため）
+/// - 写しが本物と同じかは、本物を同じ表に流す testFullResyncPlanHolds と、陽性対照の「壊した所の行だけが赤」で見る
+///   （写しが本物とずれていれば、壊していない行も赤になる）
+private struct SkyFullResyncPlanReplica {
+    /// 記録に無い写真を判定するか
+    var judgesUnrecorded = true
+    /// 未処理の写真を判定するか
+    var judgesPending = true
+    /// 判定し直しの印を読むか（読まなければ、今の版で印のある写真を判定しない）
+    var readsMark = true
+    /// 今の版の判定済みを、印が無くても判定するか
+    var judgesAllSameVersion = false
+    /// ほかの版で判定した写真も判定するか（印によらない）
+    var judgesOtherVersions = false
+    /// 今の版とみなす版（記録の版・今の版）
+    var versionAccepted: (SkyClassifierVersion, SkyClassifierVersion) -> Bool = { $0 == $1 }
+    /// 範囲の外の今ある写真（existing にあって library に無い写真）も、同じ決め方で判定するか（識別子の順で後ろに足す）
+    var judgesExistingOutsideLibrary = false
+    /// 判定する写真を、識別子の順に並べ替えるか
+    var sortsByID = false
+    /// 今の版で印のある記録を、toMark に入れ直すか
+    var remarksRejudge = false
+    /// 消えた写真を取り除くか
+    var removesVanished = true
+    /// 消えた写真を決めるとき、今ある写真（existing）を見るか
+    var checksExisting = true
+    /// 消えた写真を決めるとき、範囲（library）を見るか
+    var checksLibrary = true
+    /// 消えた写真を取り除かず、除外にした記録を toMark に返すか（識別子の順）
+    var excludesVanished = false
+    /// アルバムの中身を比べるか
+    var reconciles = true
+
+    /// 写しの決め方で、全件の突き合わせの計画を返す
+    func run(_ input: SkyFullResyncPlanInput) -> SkyDiffPlan {
+        let inLibrary = Set(input.library)
+        var scanned = input.library
+        if judgesExistingOutsideLibrary {
+            scanned += input.existing.subtracting(inLibrary).sorted { $0.rawValue < $1.rawValue }
+        }
+        var judge: [SkyPhotoID] = []
+        var mark: [SkyPhotoRecord] = []
+        for id in scanned {
+            guard let record = input.records[id] else {
+                if judgesUnrecorded {
+                    judge.append(id)
+                }
+                continue
+            }
+            switch record.outcome {
+            case .pending:
+                if judgesPending {
+                    judge.append(id)
+                }
+            case let .judged(_, version):
+                guard versionAccepted(version, input.version) else {
+                    if judgesOtherVersions {
+                        judge.append(id)
+                    }
+                    continue
+                }
+                if readsMark, record.needsRejudge {
+                    if remarksRejudge {
+                        mark.append(record)
+                    }
+                    judge.append(id)
+                } else if judgesAllSameVersion {
+                    judge.append(id)
+                }
+            }
+        }
+        // 消えた写真：記録があり、今ある写真にも範囲にも無い写真
+        let vanished = Set(input.records.keys).filter { id in
+            !(checksExisting && input.existing.contains(id)) && !(checksLibrary && inLibrary.contains(id))
+        }
+        var remove: Set<SkyPhotoID> = []
+        if excludesVanished {
+            mark += vanished.sorted { $0.rawValue < $1.rawValue }.compactMap { input.records[$0] }.map { record in
+                var excluded = record
+                excluded.membership = .excluded
+                return excluded
+            }
+        } else if removesVanished {
+            remove = vanished
+        }
+        if sortsByID {
+            judge.sort { $0.rawValue < $1.rawValue }
+        }
+        return SkyDiffPlan(toJudge: judge, toMark: mark, toRemove: remove, shouldReconcile: reconciles)
     }
 }
