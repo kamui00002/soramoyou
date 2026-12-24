@@ -483,7 +483,7 @@ actor SkyPhotoScanner {
 enum SkyAlbumObservation: Equatable, Sendable { case unreadable, missing, present(SkyAlbumSnapshot) }   // 9.13・9.14・8.8
 struct SkyReconcileResult: Equatable, Sendable { let newlyExcluded: Set<SkyPhotoID>; let vanished: Set<SkyPhotoID> }
 struct SkyApplyPlan: Equatable, Sendable { let toAdd: [SkyPhotoID]; let toExclude: Set<SkyPhotoID> }
-struct SkyDiffPlan: Equatable, Sendable { let toJudge: [SkyPhotoID]; let toRemove: Set<SkyPhotoID>; let shouldReconcile: Bool }
+struct SkyDiffPlan: Equatable, Sendable { let toJudge: [SkyPhotoID]; let toMark: [SkyPhotoRecord]; let toRemove: Set<SkyPhotoID>; let shouldReconcile: Bool }   // toMark は 2026-12-24 に足した（タスク19.2）
 typealias SkyRecordIndex = [SkyPhotoID: SkyPhotoRecord]
 enum SkyAlbumRules {
     static func scanTargets(library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion) -> [SkyPhotoID]
@@ -495,7 +495,7 @@ enum SkyAlbumRules {
     static func applyPlan(_ records: [SkyPhotoRecord]) -> SkyApplyPlan
     static func applyResult(_ plan: SkyApplyPlan, delivered: Set<SkyPhotoID>, records: SkyRecordIndex, at date: Date) -> [SkyPhotoRecord]
     static func reconcile(added: Set<SkyPhotoID>, album: SkyAlbumObservation, existing: Set<SkyPhotoID>) -> SkyReconcileResult
-    static func diffPlan(_ changes: SkyLibraryChanges, records: SkyRecordIndex, version: SkyClassifierVersion) -> SkyDiffPlan
+    static func diffPlan(_ changes: SkyLibraryChanges, library: [SkyPhotoID], records: SkyRecordIndex, version: SkyClassifierVersion, at date: Date) -> SkyDiffPlan   // library と date は 2026-12-24 に足した（タスク19.2）
     static func fullResyncPlan(library: Set<SkyPhotoID>, records: SkyRecordIndex, version: SkyClassifierVersion) -> SkyDiffPlan
     static func autoAddPlan(_ judged: [SkyPhotoRecord], kind: SkyScanKind, settings: SkyAlbumSettings,
                             configuration: SkyAlbumConfiguration, builtVersion: SkyClassifierVersion?,
@@ -515,7 +515,7 @@ enum SkyAlbumRules {
 - R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。古い版の写真は、`needsRejudge`でも`scanTargets`に出ない（2026-11-28の利用者の決定・タスク10.2）。版は等しいかだけで比べ、方式・Visionの版・規則の版のどれか1つでも違えばほかの版にする。`rescanTargets`が外すのは、今の版の判定済みのうち`needsRejudge`の無い写真だけ。記録に無い写真・未処理の写真・今の版で`needsRejudge`の写真も返す（止めた後の再開も同じ規則で続きになる。2026-11-28の利用者の決定・タスク10.3）。`hasOtherVersion`は、`library`にあって判定済みの写真のうち、今と違う版で判定したものが1枚以上あるかだけを見る。記録に無い写真・未処理・`needsRejudge`は見ず、`rescanTargets`が空かどうかでは決めない（新しい写真や未処理だけでも知らせが出てしまうため）。記録にあって`library`に無い写真は数えない（消した・非表示にした写真の古い記録で、再スキャンの後も知らせが消えなくなるため。タスク15.5）。
 - R6: `mergeJudgement`は`membership`を変えない（10.8・10.10）。`reviewChoice`も変えず、判定済みの記録に未処理が来たら記録をそのまま返す（前の判定を残す。この2つは2026-11-28の利用者の決定・タスク10.3）。判定できたら`needsRejudge`を下ろす（タスク10.3）。
 - R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。`applyPlan`が見るのは`membership`が無しの写真だけで、除外と追加済みの写真は`toAdd`にも`toExclude`にも入れない。空は外していなければ`toAdd`に、外していれば`toExclude`に入れる（7.9。除外の写真は`applyPlan`で決め、`applyResult`は記録へ写すだけ。2026-11-28の利用者の決定・タスク10.5）。採っていない保留は、外した選択が残っていても`toExclude`に入れない（7の補足）。判定の版と`needsRejudge`では絞らず、`toAdd`は渡された並びのまま返す（タスク10.5）。`applyResult`は、`toAdd`のうち`delivered`にある写真だけを手の追加済みにし、届かなかった写真は書かない（記録がそのまま残るので、もう一度確定すればやり直せる・8.18）。`toExclude`は`delivered`によらず除外にする（1枚も加わらなかった回でも残す。2026-11-28の利用者の決定）。書き換えるのは`membership`と`updatedAt`だけで、`reviewChoice`・判定・版・`needsRejudge`は残す（`reviewChoice`を残すのは2026-11-28の利用者の決定）。加えた写真はいつも手の追加済みにする（自動で加えた写真の記録の仕方はタスク21.3。2026-11-28の利用者の決定）。`delivered`は、アルバムに入っていると分かった写真と読む（`SkyDeliveryResult`の`delivered`と`alreadyPresent`を合わせて渡す。2026-11-28の利用者の決定）。計画に無い写真と、記録の無い写真は書かない。返すのは書き換えた記録だけで、並びは約束にしない（タスク10.6）。
-- R8: `diffPlan`は`updatedInsideSelfWrites`を、判定し直しの理由に数えない（10.11）。
+- R8: `diffPlan`は`updatedInsideSelfWrites`を、判定し直しの理由に数えない（10.11）。数えないだけで外しはせず、記録なし・未処理・`needsRejudge`のどれかがあれば判定する。判定するのは、`library`（今スキャンの範囲にある写真・新しい順）にある写真のうち、記録の無い写真・未処理の写真・今の版で判定済みで`needsRejudge`か窓の外の更新（`updated`）がある写真で、並びは`library`のまま返す（変更履歴は範囲で絞らず、動画・スクリーンショットも出るので、`library`を渡すと2026-12-24に利用者が決めた）。ほかの版で判定した写真は、更新されても`needsRejudge`でも判定せず、印も立てない（再スキャンまで待つ・10.6。2026-12-24の利用者の決定）。`toMark`は、判定する写真のうち、今の版で`needsRejudge`が無く窓の外で更新された写真の記録に、`needsRejudge`を立て、`updatedAt`を渡した時刻にしたもの（呼ぶ側は、変更履歴の印を進める保存で一緒に書く。印を立てずに変更履歴の印だけを進めると、取り出せなかった編集済みの写真が二度と判定されないため。足すと2026-12-24に利用者が決めた）。`toRemove`は、`deleted`のうち記録があり、今`library`に無い写真（消して戻した写真は取り除かない・10.12・9.9）。D16と未決事項の22（タスク18.2）の結果で変わりうる（今は9.9のとおりすぐ取り除く。2026-12-24の利用者の決定）。`shouldReconcile`は、`changedAlbums`が1つでもあればtrueにする。次の5つは2026-12-24にClaudeが決めた（案の後、design.mdの旧→新で利用者に示した）：`inserted`は読まない（足された写真は記録なしで入る）。`toMark`は`library`の並びで返し、変えるのは印と時刻だけ（アルバムとの関係・確認の選択・判定は変えない・10.10）。印の残る記録は立て直さない。`toRemove`に記録の無い写真は入れない。`library`の重なりは外さない（`scanTargets`と同じ）。
 - R9: `autoAddPlan`は、`kind`が`diff`のときの高信頼度の空だけを返す。アルバムが`present`でないか、設定で自動追加が使えなければ空を返す（11.3〜11.7・11.11）。設定で使えるかは、この端末で組んだ判定の版（`builtVersion`）を渡して`offersAutoAdd(builtVersion:)`で見る（引数を足すと2026-12-23に利用者が決めた・タスク21.1）。本機能か自動追加のトグルがOFFでも空を返す（3.6・11.10。本機能のOFFを見るのは2026-12-23にClaudeが決めた）。高信頼度の空でも、関係なしでないもの（除外・追加済み）は返さない。確認の画面で外したまま確定していないものと、今回の判定でないもの（判定し直しの印が残る・`builtVersion`と違う版で判定した）も返さない（この2つは2026-12-23の利用者の決定）。アルバムの今の中身は見ず（もう入っている写真は加える所の規則が外す・8.23）、中身が空でも読めたなら返す。並びは渡されたままで、重なりは最初の1つにする（この2つと中身を見ないことは2026-12-23にClaudeが決めた）。規則は18の門より先に書いた（タスク18の決定）。D16と非表示の写真の除外の扱いは、どの記録を渡すか（タスク19・20）で決まり、この規則の中身は変わらない。
 - R10: `restore`は、除外を確認待ちの候補に戻す（9.12）。除外の記録は`membership`を無しに、`reviewChoice`を未決にし（選び直してもらう。2026-11-28の利用者の決定・タスク10.4）、`updatedAt`を渡した時刻にする。版・`needsRejudge`は変えない。判定は、判定済みの非該当だけを保留（高信頼度なし）にし、ほかは変えない（非該当のままだと確認の一覧に出ない・R1。空にはせず、利用者が採ったときだけ入る保留にする。2026-12-08の利用者の決定・タスク15.5）。除外でない記録は、時刻も含めてそのまま返す（タスク10.4）。
 - R11: `afterRecreate`は、前の追加済みでライブラリに残る写真だけを確認待ちの候補に戻す。除外は除外のまま残す（8.11・8.22）。追加済み（手で加えたか自動かと、判定は問わない）のうち`existing`にある写真だけを、`membership`を無しに、`reviewChoice`を未決にし（選び直してもらう。除外の取り消しと同じ。2026-11-30の利用者の決定・タスク10.9）、`updatedAt`を渡した時刻にする。版・`needsRejudge`は変えない。判定はR10と同じく、判定済みの非該当だけを保留にする（2026-12-08の利用者の決定・タスク15.5）。非該当・未処理と判定し直された追加済みも戻す（非該当は保留として戻る。追加済みのまま残すと、新しいアルバムと比べたとき除外になる・9.7）。除外・`membership`が無しの写真・`existing`に無い追加済み（追加済みのまま残り、新しいアルバムと比べると`vanished`へ入る・R4）・記録の無い写真は書かない。作り直したアルバムには入れない（入れるのは確認の画面で確定したときだけ・8.11）。返すのは書き換えた記録だけで、並びは約束にしない。`existing`は、追加済みを全部入れて読んだものを渡す（タスク10.9・タスク12.3）。
@@ -800,7 +800,7 @@ enum SkyAlbumCopy {
 - **陽性対照（16.11）**: 規則を1つずつ破った作りをテストの中に置き、同じ表を流す。`XCTExpectFailure`の中で、毎回失敗することを確かめる。破る作りは次のとおり。
   - `reconcile`が`missing`でも除外にする（R2・タスク10.7で足した。同じタスクで足したほかの作りは、tasks.mdの10.7の結果の行）・自分で入れた写真も除外にする（R3）・消えた写真を除外にする（R4）。R3とR4はタスク10.8で足した（同じタスクで足したほかの作りは、tasks.mdの10.8の結果の行）
   - 除外を`reviewList`に残す（R1）・`mergeJudgement`が`membership`を戻す（R6）
-  - `applyResult`が失敗した写真を追加済みにする（R7・タスク10.6で足した。同じタスクで足したほかの作りは、tasks.mdの10.6の結果の行）・`diffPlan`が窓の中の更新も数える（R8）・`autoAddPlan`が保留を返す（R9）
+  - `applyResult`が失敗した写真を追加済みにする（R7・タスク10.6で足した。同じタスクで足したほかの作りは、tasks.mdの10.6の結果の行）・`diffPlan`が窓の中の更新も数える（R8・タスク19.2で足した。同じタスクで足したほかの20の作りは、tasks.mdの19.2の結果の行）・`autoAddPlan`が保留を返す（R9）
   - `afterRecreate`が除外も確認待ちに戻す（R11・タスク10.9で足した。同じタスクで足したほかの作りは、tasks.mdの10.9の結果の行）
   - `scanTargets`が同じ版の判定済みも対象に入れる（R5・タスク10.2で足した。同じタスクで足したほかの8つの作りは、tasks.mdの10.2の結果の行）
   - `rescanTargets`が古い版を対象から外す（R5・タスク10.3で足した。同じタスクで足したほかの作りは、tasks.mdの10.3の結果の行）

@@ -2611,6 +2611,286 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             "設定の値を見ず、組んだ版が無いときは版を比べない作りでは確かめが失敗するはず"
         )
     }
+
+    // MARK: - 差分で判定する写真（タスク 19.2・R8）
+
+    /// 差分の表を、1 か所だけ壊した写しに流した破れ
+    private func diffPlanProblems(_ change: (inout SkyDiffPlanReplica) -> Void) -> [String] {
+        var replica = SkyDiffPlanReplica()
+        change(&replica)
+        return SkyRuleTable.problems(SkyDiffPlanTable.rows, replica.run)
+    }
+
+    /// 差分の表の、アルバムの変更が無い行の全部（いつも比べる作りの期待の破れ）
+    private static let diffRowsWithoutAlbumChange = [
+        "足された写真（記録なし）", "範囲の外の足された写真", "未処理（4 つの理由）", "窓の外の更新（同じ版）",
+        "窓の中の更新だけ", "窓の中の更新でも、ほかの理由があれば判定", "更新の無い同じ版", "印の残る同じ版", "ほかの版",
+        "消えた写真（記録あり）", "消えた写真（記録なし）", "消して戻した写真（今も範囲にある）", "足されて消えた写真（今は無い）",
+        "範囲の外に出た写真の更新（非表示など）",
+    ]
+
+    /// 陽性対照（タスクの指定）：窓の中の更新も、判定し直す理由に数える作りでは赤になる
+    func testDiffPlanPositiveControlInsideSelfWritesCountedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.countsInsideSelfWrites = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("窓の中の更新だけ", "混ぜた並び"),
+            "窓の中の更新も数える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：窓の中の更新に出た写真を、ほかの理由があっても判定から外す作りでは赤になる
+    func testDiffPlanPositiveControlInsideSelfWritesDroppedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.dropsInsideSelfWrites = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("窓の中の更新でも、ほかの理由があれば判定"),
+            "窓の中の更新に出た写真を外す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：未処理の写真を判定しない作りでは赤になる
+    func testDiffPlanPositiveControlPendingDroppedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.judgesPending = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "未処理（4 つの理由）", "窓の中の更新でも、ほかの理由があれば判定", "更新の無い同じ版",
+                "消えた写真（記録なし）", "消して戻した写真（今も範囲にある）", "混ぜた並び"
+            ),
+            "未処理の写真を判定しない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：記録に無い写真（足された写真）を判定しない作りでは赤になる
+    func testDiffPlanPositiveControlUnrecordedDroppedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.judgesUnrecorded = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "足された写真（記録なし）", "範囲の外の足された写真", "窓の中の更新でも、ほかの理由があれば判定", "ほかの版",
+                "消えた写真（記録あり）", "足されて消えた写真（今は無い）", "範囲の外に出た写真の更新（非表示など）",
+                "アルバムの変更", "混ぜた並び"
+            ),
+            "記録に無い写真を判定しない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：範囲を見ない（足された写真は、ライブラリに無くても判定する）作りでは赤になる
+    func testDiffPlanPositiveControlLibraryIgnoredForInsertedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.judgesInsertedOutsideLibrary = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("範囲の外の足された写真", "足されて消えた写真（今は無い）", "混ぜた並び"),
+            "範囲を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：窓の外の更新を見ない作りでは赤になる
+    func testDiffPlanPositiveControlUpdatedIgnoredFails() {
+        let problems = diffPlanProblems { replica in
+            replica.readsUpdated = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("窓の外の更新（同じ版）", "窓の中の更新だけ", "混ぜた並び"),
+            "窓の外の更新を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：更新された写真を判定に入れても、印を立てない作りでは赤になる
+    /// （印が無いと、取り出せなかった編集済みの写真が二度と判定されない・2026-12-24 の利用者の決定）
+    func testDiffPlanPositiveControlMarkNotSetFails() {
+        let problems = diffPlanProblems { replica in
+            replica.marksUpdated = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("窓の外の更新（同じ版）", "窓の中の更新だけ", "混ぜた並び"),
+            "印を立てない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定し直しの印を見ない作りでは赤になる
+    func testDiffPlanPositiveControlRejudgeMarkIgnoredFails() {
+        let problems = diffPlanProblems { replica in
+            replica.readsMark = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("窓の中の更新でも、ほかの理由があれば判定", "印の残る同じ版", "混ぜた並び"),
+            "判定し直しの印を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定の版を見ない作りでは赤になる（ほかの版も判定し直し、印を立てる）
+    func testDiffPlanPositiveControlVersionIgnoredFails() {
+        let problems = diffPlanProblems { replica in
+            replica.versionAccepted = { _, _ in true }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ほかの版", "混ぜた並び"),
+            "判定の版を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：版を規則の版だけで比べる作りでは赤になる（Vision の版だけ違う記録を判定し直す）
+    func testDiffPlanPositiveControlRulesVersionOnlyComparedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.versionAccepted = { version, current in version.rulesVersion == current.rulesVersion }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("ほかの版"),
+            "版を規則の版だけで比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：今の版で判定済みの写真を、更新も印も無くても判定する作りでは赤になる（10.2）
+    func testDiffPlanPositiveControlUnchangedJudgedIncludedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.judgesAllSameVersion = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("窓の中の更新だけ", "更新の無い同じ版", "消して戻した写真（今も範囲にある）", "混ぜた並び"),
+            "更新の無い同じ版も判定する作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：足された写真を、今の版の記録があっても判定し直す理由に数える作りでは赤になる
+    func testDiffPlanPositiveControlInsertedCountedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.insertedIsReason = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消して戻した写真（今も範囲にある）"),
+            "足された写真を理由に数える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：消えた写真を取り除かない作りでは赤になる（10.12）
+    func testDiffPlanPositiveControlDeletedKeptFails() {
+        let problems = diffPlanProblems { replica in
+            replica.removesDeleted = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた写真（記録あり）", "足されて消えた写真（今は無い）", "混ぜた並び"),
+            "消えた写真を取り除かない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：今ライブラリにあるかを見ずに、消えた写真を取り除く作りでは赤になる（消して戻した写真の除外を失う）
+    func testDiffPlanPositiveControlLibraryIgnoredForRemovalFails() {
+        let problems = diffPlanProblems { replica in
+            replica.checksLibraryForRemoval = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消して戻した写真（今も範囲にある）"),
+            "今あるかを見ずに取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：記録の無い消えた写真も、取り除く写真に入れる作りでは赤になる
+    func testDiffPlanPositiveControlUnrecordedRemovedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.removesUnrecorded = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消えた写真（記録なし）", "混ぜた並び"),
+            "記録の無い消えた写真も取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：ライブラリに無い写真の更新にも、印を立てる作りでは赤になる
+    func testDiffPlanPositiveControlOutsideLibraryMarkedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.marksOutsideLibrary = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("範囲の外に出た写真の更新（非表示など）", "混ぜた並び"),
+            "ライブラリに無い写真にも印を立てる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：判定する写真と印の記録を、識別子の順に並べ替える作りでは赤になる
+    func testDiffPlanPositiveControlSortedFails() {
+        let problems = diffPlanProblems { replica in
+            replica.sortsByID = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken(
+                "足された写真（記録なし）", "範囲の外の足された写真", "未処理（4 つの理由）", "窓の外の更新（同じ版）",
+                "窓の中の更新でも、ほかの理由があれば判定", "印の残る同じ版", "混ぜた並び"
+            ),
+            "識別子の順に並べ替える作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：アルバムの変更を見ない（比べない）作りでは赤になる
+    func testDiffPlanPositiveControlAlbumChangeIgnoredFails() {
+        let problems = diffPlanProblems { replica in
+            replica.reconciles = { _ in false }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("アルバムの変更", "混ぜた並び"),
+            "アルバムの変更を見ない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：アルバムの変更が無くても、いつも比べる作りでは赤になる
+    func testDiffPlanPositiveControlAlwaysReconcileFails() {
+        let problems = diffPlanProblems { replica in
+            replica.reconciles = { _ in true }
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.diffRowsWithoutAlbumChange.map { "\($0)：期待と違う" },
+            "いつも比べる作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：印を立てた記録の時刻を変えない作りでは赤になる
+    func testDiffPlanPositiveControlMarkUpdatedAtKeptFails() {
+        let problems = diffPlanProblems { replica in
+            replica.touchesUpdatedAt = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("窓の外の更新（同じ版）", "窓の中の更新だけ", "混ぜた並び"),
+            "印の記録の時刻を変えない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照：印を立てるとき、アルバムとの関係を無しに戻す作りでは赤になる（10.10）
+    func testDiffPlanPositiveControlMarkResetsMembershipFails() {
+        let problems = diffPlanProblems { replica in
+            replica.resetsMembershipOnMark = true
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("窓の外の更新（同じ版）"),
+            "印を立てるとき関係を戻す作りでは確かめが失敗するはず"
+        )
+    }
 }
 
 // MARK: - 自動で加える写真の、壊せる写し（タスク 21.1・21.2）
@@ -2685,5 +2965,139 @@ private struct SkyAutoAddReplica {
             }
         }
         return sortsByID ? picked.sorted { $0.rawValue < $1.rawValue } : picked
+    }
+}
+
+// MARK: - 差分で判定する写真の、壊せる写し（タスク 19.2）
+
+/// diffPlan と同じ決め方を、1 か所ずつ差し替えられる形で組んだ写し（何も変えなければ本物と同じ決め方）
+///
+/// - 写しが本物と同じかは、本物を同じ表に流す testDiffPlanHolds と、陽性対照の「壊した所の行だけが赤」で見る
+///   （写しが本物とずれていれば、壊していない行も赤になる）
+private struct SkyDiffPlanReplica {
+    /// 窓の中の更新も、判定し直す理由に数えるか
+    var countsInsideSelfWrites = false
+    /// 窓の中の更新に出た写真を、判定する写真から外すか
+    var dropsInsideSelfWrites = false
+    /// 未処理の写真を判定するか
+    var judgesPending = true
+    /// 記録に無い写真を判定するか
+    var judgesUnrecorded = true
+    /// 足された写真を、ライブラリに無くても判定するか（識別子の順で後ろに足す）
+    var judgesInsertedOutsideLibrary = false
+    /// 窓の外の更新を読むか
+    var readsUpdated = true
+    /// 理由のある写真に印を立てるか（判定にはどちらでも入れる）
+    var marksUpdated = true
+    /// 判定し直しの印を読むか
+    var readsMark = true
+    /// 判定し直してよい版（記録の版・今の版）
+    var versionAccepted: (SkyClassifierVersion, SkyClassifierVersion) -> Bool = { $0 == $1 }
+    /// 今の版の判定済みを、理由が無くても判定するか
+    var judgesAllSameVersion = false
+    /// 足された写真も、判定し直す理由に数えるか
+    var insertedIsReason = false
+    /// 消えた写真を取り除くか
+    var removesDeleted = true
+    /// 取り除く前に、今ライブラリにあるかを見るか
+    var checksLibraryForRemoval = true
+    /// 記録の無い消えた写真も取り除くか
+    var removesUnrecorded = false
+    /// ライブラリに無い写真の更新にも、印を立てるか（識別子の順で後ろに足す）
+    var marksOutsideLibrary = false
+    /// 判定する写真と印の記録を、識別子の順に並べ替えるか
+    var sortsByID = false
+    /// アルバムの中身を比べるか
+    var reconciles: (SkyLibraryChanges) -> Bool = { !$0.changedAlbums.isEmpty }
+    /// 印を立てた記録の時刻を変えるか
+    var touchesUpdatedAt = true
+    /// 印を立てるとき、アルバムとの関係を無しに戻すか
+    var resetsMembershipOnMark = false
+
+    /// 理由のある、今の版で印の無い判定済みの記録か
+    private func markable(_ record: SkyPhotoRecord, input: SkyDiffPlanInput, reasons: Set<SkyPhotoID>) -> Bool {
+        guard case let .judged(_, version) = record.outcome, versionAccepted(version, input.version) else {
+            return false
+        }
+        return !(readsMark && record.needsRejudge) && reasons.contains(record.id)
+    }
+
+    /// 印を立てた記録
+    private func marked(_ record: SkyPhotoRecord, input: SkyDiffPlanInput) -> SkyPhotoRecord {
+        var marked = record
+        marked.needsRejudge = true
+        if touchesUpdatedAt {
+            marked.updatedAt = input.date
+        }
+        if resetsMembershipOnMark {
+            marked.membership = .none
+        }
+        return marked
+    }
+
+    /// 写しの決め方で、差分の計画を返す
+    func run(_ input: SkyDiffPlanInput) -> SkyDiffPlan {
+        let changes = input.changes
+        var reasons: Set<SkyPhotoID> = readsUpdated ? changes.updated : []
+        if countsInsideSelfWrites {
+            reasons.formUnion(changes.updatedInsideSelfWrites)
+        }
+        if insertedIsReason {
+            reasons.formUnion(changes.inserted)
+        }
+        var judge: [SkyPhotoID] = []
+        var mark: [SkyPhotoRecord] = []
+        for id in input.library {
+            guard let record = input.records[id] else {
+                if judgesUnrecorded {
+                    judge.append(id)
+                }
+                continue
+            }
+            switch record.outcome {
+            case .pending:
+                if judgesPending {
+                    judge.append(id)
+                }
+            case let .judged(_, version):
+                guard versionAccepted(version, input.version) else { continue }
+                if readsMark, record.needsRejudge {
+                    judge.append(id)
+                } else if reasons.contains(id) {
+                    if marksUpdated {
+                        mark.append(marked(record, input: input))
+                    }
+                    judge.append(id)
+                } else if judgesAllSameVersion {
+                    judge.append(id)
+                }
+            }
+        }
+        let inLibrary = Set(input.library)
+        if judgesInsertedOutsideLibrary {
+            judge += changes.inserted.subtracting(inLibrary).sorted { $0.rawValue < $1.rawValue }
+        }
+        if marksOutsideLibrary {
+            mark += reasons.subtracting(inLibrary)
+                .compactMap { input.records[$0] }
+                .filter { markable($0, input: input, reasons: reasons) }
+                .sorted { $0.id.rawValue < $1.id.rawValue }
+                .map { marked($0, input: input) }
+        }
+        if dropsInsideSelfWrites {
+            judge.removeAll { changes.updatedInsideSelfWrites.contains($0) }
+        }
+        let remove: Set<SkyPhotoID> = if removesDeleted {
+            changes.deleted.filter { id in
+                (removesUnrecorded || input.records[id] != nil) && !(checksLibraryForRemoval && inLibrary.contains(id))
+            }
+        } else {
+            []
+        }
+        if sortsByID {
+            judge.sort { $0.rawValue < $1.rawValue }
+            mark.sort { $0.id.rawValue < $1.id.rawValue }
+        }
+        return SkyDiffPlan(toJudge: judge, toMark: mark, toRemove: remove, shouldReconcile: reconciles(changes))
     }
 }
