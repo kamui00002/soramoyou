@@ -196,6 +196,7 @@ enum SkyAlbumRecordModel {
         static let reviewChoice = "reviewChoice"
         static let needsRejudge = "needsRejudge"
         static let updatedAt = "updatedAt"
+        static let deletionNoticedAt = "deletionNoticedAt"
     }
 
     /// 状態の 1 行の属性の名前
@@ -238,6 +239,9 @@ enum SkyAlbumRecordModel {
             attribute(PhotoKey.needsRejudge, .booleanAttributeType, optional: false),
             // 記録を書き換えた時刻（撮影日時ではない）
             attribute(PhotoKey.updatedAt, .dateAttributeType, optional: false),
+            // 除外の写真が消えたと分かった時刻（9.16・R12・タスク18.2）。分かっていなければ無い。
+            // 省ける属性を足すだけなので、前のモデルの置き場は自動で移せる（前の記録は「時刻なし」で読む）
+            attribute(PhotoKey.deletionNoticedAt, .dateAttributeType, optional: true),
         ]
         // 写真の識別子は一意（同じ写真の行を 2 つにしない）。衝突は混ぜずに保存の失敗にする（文脈の既定の決め方のまま）
         photo.uniquenessConstraints = [[PhotoKey.photoID]]
@@ -707,6 +711,8 @@ enum SkyAlbumRecordCoding {
         row.setValue(record.reviewChoice.rawValue, forKey: Key.reviewChoice)
         row.setValue(record.needsRejudge, forKey: Key.needsRejudge)
         row.setValue(record.updatedAt, forKey: Key.updatedAt)
+        // nil も書く（また取れた写真の時刻を外すため）
+        row.setValue(record.deletionNoticedAt, forKey: Key.deletionNoticedAt)
     }
 
     static func record(from row: NSManagedObject) throws -> SkyPhotoRecord {
@@ -750,7 +756,9 @@ enum SkyAlbumRecordCoding {
             membership: membershipValue.membership,
             reviewChoice: reviewChoice,
             needsRejudge: needsRejudge,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            // 無ければ「時刻なし」（属性が無い頃の記録も、移した後はここが nil になる）
+            deletionNoticedAt: row.value(forKey: Key.deletionNoticedAt) as? Date
         )
     }
 

@@ -142,6 +142,8 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         let expectedPhoto: Set<String> = [
             "photoID", "verdict", "isHighConfidence", "versionMethod", "versionRevision", "versionRules",
             "pendingReason", "membership", "reviewChoice", "needsRejudge", "updatedAt",
+            // 除外の写真が消えたと分かった時刻（9.16・R12。2026-12-25 に利用者が承認して足した。14.2 の「日時」に入る）
+            "deletionNoticedAt",
         ]
         if photoProperties != expectedPhoto { problems.append("写真の記録: 項目の一覧がちがう") }
         let stateProperties = Set(state.map { Array($0.propertiesByName.keys) } ?? [])
@@ -678,6 +680,46 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         }
     }
 
+    // MARK: - 確かめ 21：消えたと分かった時刻が無い頃の置き場（9.16・R12・タスク18.2）
+
+    /// 時刻の属性が無い前のモデルで記録と状態を書き、今のモデルで開く。記録が時刻なしで全部読めて、
+    /// その後に時刻を書いて開き直しても残るかを見る
+    private func previousModelViolations(_ open: @escaping Opener) async -> [String] {
+        await Self.withScratch { scratch in
+            await Self.previousModelProblems(scratch.tracking(open), in: scratch.directory())
+        }
+    }
+
+    private static func previousModelProblems(_ open: Opener, in directory: URL) async -> [String] {
+        do {
+            var problems: [String] = []
+            try await writePreviousModelStore(in: directory)
+            let store = try open(directory)
+            do {
+                let records = try await store.records(.all)
+                let state = try await store.loadState()
+                // 前のモデルには時刻が無いので、見本から時刻を外したものと比べる
+                let expected = sampleRecords.map { sample in
+                    var old = sample
+                    old.deletionNoticedAt = nil
+                    return old
+                }
+                let differences = recordDifferences(records, expected: expected) + stateDifferences(state, expected: sampleState)
+                if !differences.isEmpty { problems.append("前のモデルの記録が残らない") }
+            } catch {
+                await store.close()
+                return ["前のモデルの置き場を開けない"]
+            }
+            try await store.commit(SkyRecordBatch(upserts: sampleRecords))
+            await store.close()
+            let reopened = try await open(directory).records(.all)
+            if !recordDifferences(reopened, expected: sampleRecords).isEmpty { problems.append("移した後に書いた時刻が残らない") }
+            return problems
+        } catch {
+            return ["途中で失敗した: \(error)"]
+        }
+    }
+
     // MARK: - 確かめ 19：本物の置き場の形（10.13）
 
     /// 置き場が Library/Application Support/SkyAlbum/ のフォルダか（作らずに、道の形だけを見る）
@@ -796,6 +838,48 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
     }
 
     // MARK: - 陽性対照（開き直し）
+
+    func testPreviousModelStoreOpensWithoutDeletionTime() async {
+        let problems = await previousModelViolations(Self.openReal)
+        XCTAssertEqual(problems, [])
+    }
+
+    // MARK: - 陽性対照（消えたと分かった時刻が無い頃の置き場）
+
+    /// 陽性対照 G1：自動で移さない作り（前のモデルの置き場を開けない）
+    func testPreviousModelPositiveControlG1NoMigration() async {
+        let open = Self.brokenFactory(migrates: false)(SkyAlbumRecordModel.shared, [:])
+        let problems = await previousModelViolations(open)
+        expectViolations(problems, ["前のモデルの置き場を開けない"])
+    }
+
+    /// 陽性対照 G2：自動で移さず、開けなければ消して作り直す作り（更新した日に前の記録が消える）
+    func testPreviousModelPositiveControlG2RecreatesWithoutMigration() async {
+        let open = Self.brokenFactory(migrates: false) { $0.openFailure = .recreate }(SkyAlbumRecordModel.shared, [:])
+        let problems = await previousModelViolations(open)
+        expectViolations(problems, ["前のモデルの記録が残らない"])
+    }
+
+    /// 陽性対照 G3：時刻を書かない写し方（移した後に書いた時刻が残らない）
+    func testPreviousModelPositiveControlG3DropsDeletionTimeOnWrite() async {
+        let open = Self.brokenOpener { $0.corruptBeforeSave = Self.dropsDeletionTime }
+        let problems = await previousModelViolations(open)
+        expectViolations(problems, ["移した後に書いた時刻が残らない"])
+    }
+
+    // MARK: - 陽性対照（開き直し）
+
+    /// 陽性対照 R8：消えたと分かった時刻を書かない写し方（9.16）
+    func testReopenPositiveControlR8DropsDeletionTimeOnWrite() async {
+        let problems = await reopenViolations(Self.brokenOpener { $0.corruptBeforeSave = Self.dropsDeletionTime })
+        expectViolations(problems, ["rec-cloud: 消えたと分かった時刻がちがう"])
+    }
+
+    /// 陽性対照 R9：消えたと分かった時刻を読まない写し方（9.16）
+    func testReopenPositiveControlR9IgnoresDeletionTimeOnRead() async {
+        let problems = await reopenViolations(Self.brokenOpener { $0.ignoresDeletionTime = true })
+        expectViolations(problems, ["rec-cloud: 消えたと分かった時刻がちがう"])
+    }
 
     /// 陽性対照 R1：自動で加えた印を落とす写し方
     func testReopenPositiveControlR1DropsAutomaticFlag() async {
@@ -1351,6 +1435,42 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         }
     }
 
+    /// 消えたと分かった時刻の属性が無い、前のモデル（2026-12-25 に属性を足す前の形）
+    private static func previousModel() -> NSManagedObjectModel {
+        brokenModel { model in
+            model.entitiesByName[SkyAlbumRecordModel.photoEntityName]?.properties.removeAll { $0.name == PhotoKey.deletionNoticedAt }
+        }
+    }
+
+    /// 前のモデルで、見本の記録と状態を書いて置き場を外す
+    ///
+    /// 今の写し方は前のモデルに無い属性へ書くと落ちるので、今のモデルの（どこにも入れない）行に写してから、
+    /// 前のモデルにある属性だけを移す
+    private static func writePreviousModelStore(in directory: URL) async throws {
+        let model = previousModel()
+        for record in sampleRecords {
+            try await writeRawRow(in: directory, entity: SkyAlbumRecordModel.photoEntityName, model: model) { row in
+                try copyCommonAttributes(to: row) { SkyAlbumRecordCoding.write(record, to: $0) }
+            }
+        }
+        try await writeRawRow(in: directory, entity: SkyAlbumRecordModel.stateEntityName, model: model) { row in
+            try copyCommonAttributes(to: row) { try SkyAlbumRecordCoding.write(sampleState, to: $0) }
+        }
+    }
+
+    /// 今のモデルの行に fill で写し、row のモデルにある属性だけを row へ移す
+    private static func copyCommonAttributes(to row: NSManagedObject, _ fill: (NSManagedObject) throws -> Void) throws {
+        let entity = try XCTUnwrap(SkyAlbumRecordModel.shared.entitiesByName[XCTUnwrap(row.entity.name)])
+        let current = NSManagedObject(entity: entity, insertInto: nil)
+        try fill(current)
+        for name in row.entity.attributesByName.keys {
+            row.setValue(current.value(forKey: name), forKey: name)
+        }
+    }
+
+    /// 保存の前に、消えたと分かった時刻を消す（写し方の陽性対照 R8・G3）
+    private static let dropsDeletionTime = corruptPhotoRows { $0.setValue(nil, forKey: PhotoKey.deletionNoticedAt) }
+
     private static func optionalAttribute(_ name: String, _ type: NSAttributeType) -> NSAttributeDescription {
         let attribute = NSAttributeDescription()
         attribute.name = name
@@ -1390,9 +1510,10 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
 
     /// 当て方を通さず、置き場に行を 1 つ直に書く（戻せない行を作るため）。書いたら置き場を外す
     private static func writeRawRow(
-        in directory: URL, entity: String, _ fill: @escaping @Sendable (NSManagedObject) throws -> Void
+        in directory: URL, entity: String, model: NSManagedObjectModel = SkyAlbumRecordModel.shared,
+        _ fill: @escaping @Sendable (NSManagedObject) throws -> Void
     ) async throws {
-        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: SkyAlbumRecordModel.shared)
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
         defer {
             for store in coordinator.persistentStores {
                 try? coordinator.remove(store)
@@ -1523,6 +1644,7 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
             if found.reviewChoice != sample.reviewChoice { problems.append("\(label): 確認中の選択がちがう") }
             if found.needsRejudge != sample.needsRejudge { problems.append("\(label): 判定し直しの印がちがう") }
             if found.updatedAt != sample.updatedAt { problems.append("\(label): 更新の時刻がちがう") }
+            if found.deletionNoticedAt != sample.deletionNoticedAt { problems.append("\(label): 消えたと分かった時刻がちがう") }
         }
         return problems
     }
@@ -1547,7 +1669,8 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         _ membership: SkyAlbumMembership = .none,
         choice: SkyReviewChoice = .undecided,
         rejudge: Bool = false,
-        at seconds: TimeInterval
+        at seconds: TimeInterval,
+        deletionNoticedAt noticed: TimeInterval? = nil
     ) -> SkyPhotoRecord {
         SkyPhotoRecord(
             id: SkyPhotoID(rawValue: rawID),
@@ -1555,7 +1678,8 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
             membership: membership,
             reviewChoice: choice,
             needsRejudge: rejudge,
-            updatedAt: Date(timeIntervalSinceReferenceDate: seconds)
+            updatedAt: Date(timeIntervalSinceReferenceDate: seconds),
+            deletionNoticedAt: noticed.map(Date.init(timeIntervalSinceReferenceDate:))
         )
     }
 
@@ -1576,7 +1700,8 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
                choice: .adopted, rejudge: true, at: 2000),
         record("rec-nonsky", judged(.nonSky, .visionLabels, revision: 1, rules: 1), choice: .dropped, at: 3000),
         record("rec-auto", judged(.sky, high: true, .coreML, revision: 2, rules: 2), .added(automatically: true), at: 4000.125),
-        record("rec-cloud", .pending(.iCloudOnly), .excluded, at: 5000),
+        // 消えたと分かった時刻は、更新の時刻とちがう値にする（取り違えた写し方を見つけるため）
+        record("rec-cloud", .pending(.iCloudOnly), .excluded, at: 5000, deletionNoticedAt: 4500.5),
         record("rec-load", .pending(.loadFailed), at: 6000),
         record("rec-perm", .pending(.permissionChanged), at: 7000),
         record("rec-stop", .pending(.interrupted), at: 8000),
@@ -1682,6 +1807,8 @@ private final class BrokenRecordStore: TestRecordStore, @unchecked Sendable {
     var unknownAuthorizationAsNil = false
     var ignoresFilter = false
     var reversesOrder = false
+    /// 消えたと分かった時刻を読まない（陽性対照 R9）
+    var ignoresDeletionTime = false
 
     /// 本物と同じく、置き場を開かずに作る（usesMainContext はメインスレッドの文脈を使う＝陽性対照 T1）
     init(
@@ -1734,7 +1861,13 @@ private final class BrokenRecordStore: TestRecordStore, @unchecked Sendable {
             try openIfNeeded()
             defer { context.reset() }
             guard skipsUnreadableRows || ignoresFilter || reversesOrder else {
-                return try SkyAlbumRecordQuery.records(filter, in: context)
+                let records = try SkyAlbumRecordQuery.records(filter, in: context)
+                guard ignoresDeletionTime else { return records }
+                return records.map { record in
+                    var changed = record
+                    changed.deletionNoticedAt = nil
+                    return changed
+                }
             }
             let request = NSFetchRequest<NSManagedObject>(entityName: SkyAlbumRecordModel.photoEntityName)
             if !ignoresFilter, case let .ids(ids) = filter {

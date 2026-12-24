@@ -129,6 +129,9 @@ struct SkyPhotoRecord: Equatable, Sendable {
     var needsRejudge: Bool
     /// 記録を書き換えた時刻（撮影日時ではない）
     var updatedAt: Date
+    /// 除外の写真が消えたと、変更履歴で分かった時刻（9.16・R12。撮影日時ではない）。
+    /// nil は、消えたと分かっていない（取れる写真・非表示などで取れないだけの写真・この項目が無い頃の記録）
+    var deletionNoticedAt: Date?
 }
 
 // MARK: - スキャンの種類・専用アルバムの扱い
