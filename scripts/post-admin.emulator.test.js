@@ -1745,3 +1745,230 @@ describe("5.4 E4 の前半 takedown（cmdTakedown）", () => {
     assert.deepEqual(misuse, []);
   });
 });
+
+// MARK: - 6.2 E4 の後半 restore（道具の cmdRestore で）
+//
+// 本物の Firestore と Storage で、takedown → もう一度 → restore を通し、文書が隠す前と全部同じ（createdAt・updatedAt を含む）・
+// 控えと運営だけの場所が 0 になることを見る（作業 6.2・E4）。途中（公開範囲のトランザクション・後始末の消す口）で失敗させてから、
+// 同じ 1 行で続きから動くことも見る。visibility の欄が無い古い投稿（古い形の写真）は、hide → restore で欄の無いまま戻る。
+// Auth は偽物。restore は Auth に 1 回も触れない（呼べば失敗する偽物で通る）。
+// ⚠️ 更新時刻では「書かない」を測れない（エミュレーターは、同じ値を書き直しても更新時刻が変わらない）ので、包みで見る。
+
+const { cmdRestore } = require("./post-admin");
+
+describe("6.2 E4 の後半 restore（cmdRestore）", () => {
+  const OWNER_R = `e4r-owner-${RUN}`;
+  /** takedown → restore する投稿（今の形の写真 2 枚＝本体とサムネイル・公開・createdAt と updatedAt つき） */
+  const TAKE_R = `e4r-take-${RUN}`;
+  /** visibility の欄が無い古い投稿（古い形の写真 1 枚）。hide → restore で欄の無いまま戻る */
+  const OLD_R = `e4r-old-${RUN}`;
+  /** 同じ持ち主の、もう 1 件の公開の投稿（隠さない） */
+  const OTHER_R = `e4r-other-${RUN}`;
+  const PATHS = [`posts/${OWNER_R}/public/${TAKE_R}.jpg`, `thumbnails/${OWNER_R}/public/${TAKE_R}.jpg`];
+  /** 古い形（公開範囲の段が無い 3 段） */
+  const OLD_PATH = `posts/${OWNER_R}/${OLD_R}.jpg`;
+  /** 元の場所 → 運営だけの場所（uid の段を抜いて moderation/{uid}/{postId}/ の下へ） */
+  const heldOf = (postId, path) => `moderation/${OWNER_R}/${postId}/${path.replace(`/${OWNER_R}/`, "/")}`;
+  /** 差し込む失敗（この試験の中で作った物だけ） */
+  const INJECTED = Object.assign(new Error("6.2: 差し込んだ失敗"), { code: "e4r-injected" });
+  const gateway = createPostPhotoGateway({ bucket });
+
+  /** 偽の Auth（takedown の止める手だけが使う）と、口の呼ばれた記録 */
+  const account = { disabled: false };
+  const authCalls = [];
+  const fakeAuth = {
+    async getUser(uid) {
+      authCalls.push(`getUser ${uid}`);
+      return { uid, disabled: account.disabled };
+    },
+    async updateUser(uid, props) {
+      authCalls.push(`updateUser ${uid} ${JSON.stringify(props)}`);
+      account.disabled = props.disabled;
+      return { uid };
+    },
+  };
+  /** 呼んだら記録して失敗する Auth（restore は Auth に触れない） */
+  const noAuth = {
+    async getUser(uid) {
+      authCalls.push(`restore が getUser ${uid}`);
+      throw INJECTED;
+    },
+    async updateUser(uid) {
+      authCalls.push(`restore が updateUser ${uid}`);
+      throw INJECTED;
+    },
+  };
+  /** トランザクションの書く口を呼んだら失敗させる db（読む口と、トランザクションの外の口は本物のまま） */
+  const txFailDb = (failOps) => ({
+    collection: (name) => db.collection(name),
+    runTransaction: (fn) =>
+      db.runTransaction((tx) => {
+        const pass = (op) => (...args) => {
+          if (failOps.includes(op)) throw INJECTED;
+          return tx[op](...args);
+        };
+        return fn({ get: (ref) => tx.get(ref), create: pass("create"), set: pass("set"), update: pass("update"), delete: pass("delete") });
+      }),
+  });
+  /** 写す・消す口を呼んだら失敗させるゲートウェイ（読む口と一覧は本物のまま） */
+  const gatewayFailing = (failOps) => ({
+    stat: (path) => gateway.stat(path),
+    list: (prefix) => gateway.list(prefix),
+    copy: (...args) => (failOps.includes("copy") ? Promise.reject(INJECTED) : gateway.copy(...args)),
+    remove: (...args) => (failOps.includes("remove") ? Promise.reject(INJECTED) : gateway.remove(...args)),
+  });
+  const deps = ({ database = db, photos = gateway, auth = noAuth } = {}) => ({
+    db: database,
+    auth,
+    photos,
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => Date.UTC(2026, 11, 25, 3, 0, 0),
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+    deleteField: () => FieldValue.delete(),
+  });
+  /** 運営だけの場所の、その投稿の分の件数 */
+  const heldCount = async (postId) => (await bucket.getFiles({ prefix: `moderation/${OWNER_R}/${postId}/` }))[0].length;
+  /** 写真が元の場所にあり、前の鍵（生の鍵・前の値）で同じ中身が読めることを確かめる */
+  const assertReadableAgain = async (path) => {
+    const [meta] = await bucket.file(path).getMetadata();
+    assert.equal(meta.metadata?.firebaseStorageDownloadTokens, TOKEN, path);
+    assert.equal(meta.metadata?.heldDownloadTokens, undefined, path);
+    const opened = await openUrl(path, TOKEN);
+    assert.equal(opened.status, 200, path);
+    assert.deepEqual(opened.body, JPEG, path);
+  };
+  /** 種を置いた後の投稿の中身 */
+  let seededPost;
+  let seededOld;
+
+  before(async () => {
+    // 写真は、アプリが置いた写真に見立てる（鍵つき）
+    for (const path of [...PATHS, OLD_PATH]) {
+      await bucket.file(path).save(JPEG, {
+        resumable: false,
+        contentType: "image/jpeg",
+        metadata: { metadata: { firebaseStorageDownloadTokens: TOKEN } },
+      });
+    }
+    // 文書と通報は firebase-admin で直に置く（ルールを通らない）
+    const batch = db.batch();
+    batch.set(db.doc(`posts/${TAKE_R}`), {
+      userId: OWNER_R,
+      visibility: "public",
+      caption: "6.2 の種",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 14, 0, 0)),
+      updatedAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 15, 30, 0)),
+      likesCount: 3,
+      images: [{ storagePath: PATHS[0], thumbnailStoragePath: PATHS[1] }],
+    });
+    batch.set(db.doc(`posts/${OLD_R}`), {
+      userId: OWNER_R,
+      caption: "6.2 の古い種",
+      createdAt: Timestamp.fromMillis(Date.UTC(2025, 11, 1, 3, 0, 0)),
+      images: [{ storagePath: OLD_PATH }],
+    });
+    batch.set(db.doc(`posts/${OTHER_R}`), { userId: OWNER_R, visibility: "public", caption: "6.2 の隠さない種" });
+    batch.set(db.doc(`users/${OWNER_R}`), { postsCount: 40, bio: "6.2 の種" });
+    batch.set(db.doc(`publicProfiles/${OWNER_R}`), { postsCount: 41, displayName: "6.2 の種" });
+    batch.set(db.doc(`reports/e4r-report-${RUN}`), { postId: TAKE_R, reportedUserId: OWNER_R, reason: "spam" });
+    await batch.commit();
+    seededPost = (await db.doc(`posts/${TAKE_R}`).get()).data();
+    seededOld = (await db.doc(`posts/${OLD_R}`).get()).data();
+  });
+
+  test("6.2 E4（隠す）: takedown → もう一度 で、写真 2 枚が運営だけの場所へ移り、投稿は private・アカウントは止まる（restore の前提）", async () => {
+    const first = await cmdTakedown(deps({ auth: fakeAuth }), { postId: TAKE_R });
+    assert.equal(first.exitCode, 0, first.lines.join("\n"));
+    const again = await cmdTakedown(deps({ auth: fakeAuth }), { postId: TAKE_R });
+    assert.equal(again.exitCode, 0, again.lines.join("\n"));
+    assert.deepEqual((await db.doc(`posts/${TAKE_R}`).get()).data(), { ...seededPost, visibility: "private" });
+    assert.equal(await heldCount(TAKE_R), 2);
+    for (const path of PATHS) assert.equal((await bucket.file(path).exists())[0], false, path);
+    assert.equal(account.disabled, true);
+  });
+
+  test("6.2 E4（公開範囲のトランザクションの失敗）: 写真は元の場所へ戻すが、公開範囲は変えずに「まだ」で 1。先と控えは残る", async () => {
+    const callsBefore = authCalls.length;
+    const { lines, exitCode } = await cmdRestore(deps({ database: txFailDb(["update"]) }), { postId: TAKE_R, accept: null });
+    assert.equal(exitCode, 1, lines.join("\n"));
+    assert.ok(lines.includes("  - 公開範囲: 戻せなかった（e4r-injected。写真は元の場所にそろっている）"), lines.join("\n"));
+    assert.ok(lines.includes(`  続きから（同じ 1 行をもう一度）: node scripts/post-admin.js restore ${TAKE_R}`));
+    // 投稿は隠したまま・控えに restoredAt は無い・写真は元の場所にも先にもある
+    assert.deepEqual((await db.doc(`posts/${TAKE_R}`).get()).data(), { ...seededPost, visibility: "private" });
+    assert.equal((await db.doc(`moderationRecords/${TAKE_R}`).get()).get("restoredAt"), undefined);
+    for (const path of PATHS) await assertReadableAgain(path);
+    assert.equal(await heldCount(TAKE_R), 2);
+    assert.deepEqual(authCalls.slice(callsBefore), []);
+  });
+
+  test("6.2 E4（後始末の消す口の失敗）: 公開範囲と restoredAt は書けたが、先を消せずに控えを残して 1。投稿は隠す前と全部同じ", async () => {
+    const callsBefore = authCalls.length;
+    const { lines, exitCode } = await cmdRestore(deps({ photos: gatewayFailing(["copy", "remove"]) }), {
+      postId: TAKE_R,
+      accept: null,
+    });
+    assert.equal(exitCode, 1, lines.join("\n"));
+    assert.ok(lines.includes("  - 公開範囲: public に戻した"), lines.join("\n"));
+    assert.ok(
+      lines.includes(
+        "読み直した結果（運営だけの場所と控えを、もう一度読んだ）: 運営だけの場所に残っている 2 件・控え: ある（「まだ」が済むまで消さない）"
+      ),
+      lines.join("\n")
+    );
+    // 写真は前の回で元の場所にそろっていた（写す口を失敗させても通った＝写していない）
+    assert.deepEqual((await db.doc(`posts/${TAKE_R}`).get()).data(), seededPost);
+    const record = (await db.doc(`moderationRecords/${TAKE_R}`).get()).data();
+    assert.ok(record.restoredAt instanceof Timestamp);
+    assert.equal(await heldCount(TAKE_R), 2);
+    // 投稿数は戻した後の公開範囲で数え直した（全部 3・公開だけ 2。古い投稿は欄が無いので公開に数えない）
+    assert.deepEqual((await db.doc(`users/${OWNER_R}`).get()).data(), { postsCount: 3, bio: "6.2 の種" });
+    assert.deepEqual((await db.doc(`publicProfiles/${OWNER_R}`).get()).data(), { postsCount: 2, displayName: "6.2 の種" });
+    assert.deepEqual(authCalls.slice(callsBefore), []);
+  });
+
+  test("6.2 E4（同じ 1 行をもう一度＝後始末だけ）: 投稿にも公開範囲にも書かず、先と控えを消して 0。文書は隠す前と全部同じ・控えと運営だけの場所は 0", async () => {
+    const callsBefore = authCalls.length;
+    const { lines, exitCode } = await cmdRestore(deps({ database: txFailDb(["create", "set", "update"]), photos: gatewayFailing(["copy"]) }), {
+      postId: TAKE_R,
+      accept: null,
+    });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("  - 公開範囲: もう戻してあった（戻した後の後始末の続き）"));
+    assert.ok(lines.includes("  - 控え: 消した"));
+    assert.deepEqual((await db.doc(`posts/${TAKE_R}`).get()).data(), seededPost);
+    assert.equal((await db.doc(`moderationRecords/${TAKE_R}`).get()).exists, false);
+    assert.equal(await heldCount(TAKE_R), 0);
+    for (const path of PATHS) await assertReadableAgain(path);
+    // アカウントは止めたまま（restore と unstop は別・要件 3.8）
+    assert.equal(account.disabled, true);
+    assert.deepEqual(authCalls.slice(callsBefore), []);
+  });
+
+  test("6.2 E4（済んだ後にもう一度）: 控えが無いので、何も書かず・写さず・消さずに「戻すものは無い」で 0", async () => {
+    const { lines, exitCode } = await cmdRestore(
+      deps({ database: txFailDb(["create", "set", "update", "delete"]), photos: gatewayFailing(["copy", "remove"]) }),
+      { postId: TAKE_R, accept: null }
+    );
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.some((line) => line.startsWith("控えが無いので、戻すものは無い")), lines.join("\n"));
+    assert.deepEqual((await db.doc(`posts/${TAKE_R}`).get()).data(), seededPost);
+  });
+
+  test("6.2 E4（欄の無い古い投稿・作業 5.2 の決定）: hide → restore で、visibility の欄が無いまま隠す前と全部同じに戻る。古い形の写真も元の場所で読める", async () => {
+    const hidden = await cmdHide(deps(), { postId: OLD_R });
+    assert.equal(hidden.exitCode, 0, hidden.lines.join("\n"));
+    assert.equal((await db.doc(`moderationRecords/${OLD_R}`).get()).get("originalVisibility"), ORIGINAL_VISIBILITY_ABSENT);
+    assert.equal((await db.doc(`posts/${OLD_R}`).get()).get("visibility"), "private");
+    assert.equal((await bucket.file(heldOf(OLD_R, OLD_PATH)).exists())[0], true);
+    const { lines, exitCode } = await cmdRestore(deps(), { postId: OLD_R, accept: null });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("  - 公開範囲: 欄を消した（隠す前は欄が無かった。アプリは public と読む）"));
+    const data = (await db.doc(`posts/${OLD_R}`).get()).data();
+    assert.equal(Object.hasOwn(data, "visibility"), false);
+    assert.deepEqual(data, seededOld);
+    assert.equal((await db.doc(`moderationRecords/${OLD_R}`).get()).exists, false);
+    assert.equal(await heldCount(OLD_R), 0);
+    await assertReadableAgain(OLD_PATH);
+  });
+});
