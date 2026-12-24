@@ -36,6 +36,12 @@
 //    コメントの読み書きは通信しない偽物（`SkyGazeSampleCommentService`・`SkyGazeSampleAuthService`）。どの投稿にも見本のコメントが 3 件ある
 //    （ボタンの件数の見本の値 3 と合わせる）。送ったコメントは見ている人の物なので「…」から消せる。
 //    計測に「コメント読み」（コメントを読んだ回数）を足す。シートの付け方・書きかけ・開くかの決まりは本番と同じ部品を通る
+//  - 重ね表示の見本の右上の「…」（sky-gaze 6.4）は、引数なしでいつも出て、押した後も本番と同じ部品（`SkyGazePostMenuPresenter`）で動く。
+//    通報・ブロックを送るのは本物の `PostDetailViewModel` に、通信しない偽の Firestore（`SkyGazeSampleSafetyService`）と偽の認証を差した物。
+//    「詳しく見る」は本物の詳細画面の代わりに、通信しない板（`SkyGazeSampleDetailBoard`）を出す。閉じたら「読み直しの口」を数える。
+//    ブロックできても、見本では投稿を抜かない（見本には VM が無い）。知らせ（.userBlocked）を受けた数と中の uid を計測に出す。
+//  - `-SkyGazePhotoSampleViewer guest|own`: 見る人を変える（guest＝ゲスト・own＝撮った人と同じ人。知らない値・無いときは今までの「他の人」）
+//  - `-SkyGazePhotoSampleMenuFail report|block`: 偽の保存を失敗させる（通報か、ブロックか。知らない値・無いときは失敗させない）
 //
 //  左上の小さい文字が計測。UI テスト（SkyGazePhotoUITests）は、ここを識別子（SkyGazePhotoSample.*）で読む。
 //  - current: 今のページ（`onSettle` で変わる）
@@ -66,6 +72,12 @@
         /// コメントの書きかけ（コメントの見本だけ・6.3。本番の SkyGazeView と同じく画面が持ち、body では文字を読まない）
         @State private var commentDraft = SkyGazeCommentDraft.empty
 
+        /// 「…」のメニューを押した後の状態（6.4。本番の SkyGazeView と同じく画面の @State で持つ）
+        ///
+        /// モデルの @Published に持たせると、ダイアログを閉じるときに SwiftUI が画面の更新の中で書き込み、
+        /// 「Publishing changes from within view updates」の警告が出た（12/24 の 6-4-03 で 4 件）。本番と同じ持ち方にそろえる。
+        @State private var postMenuState = SkyGazePostMenuState()
+
         // MARK: - Body
 
         var body: some View {
@@ -91,6 +103,14 @@
                                     model.applyCommentCountChange(postID: postID, delta: delta)
                                 }
                             ))
+                            // 「…」のメニューの後のダイアログと詳細画面（6.4）: 本番の SkyGazeView と同じ部品で付ける。
+                            // 送り手は本物の PostDetailViewModel に偽の Firestore と認証を差した物、詳細画面は通信しない板
+                            .modifier(SkyGazePostMenuPresenter(
+                                state: $postMenuState,
+                                makeViewModel: { [model] in model.makePostDetailViewModel() },
+                                makeDetail: { post in SkyGazeSampleDetailBoard(post: post) },
+                                onDetailClosed: { [model] postID in model.recordDetailClosed(postID: postID) }
+                            ))
                     } else {
                         // 引数が無いときは今までと同じ
                         pager
@@ -112,7 +132,10 @@
                 currentPage: model.currentPage,
                 onSettle: { model.currentPage = $0 }
             ) { page in
-                model.slide(for: page)
+                model.slide(for: page, onMenuItem: { item, post in
+                    // 「…」の項目を押したら、その場で画面の @State に書く（本番の SkyGazeView と同じ。見る人はモデルの見本の値）
+                    postMenuState = postMenuState.selecting(item, post: post, viewerUserId: model.viewerID)
+                })
             }
             .ignoresSafeArea()
         }
@@ -367,6 +390,12 @@
         static let sampleCommentCount = 3
         /// 重ね表示の見本で、コメントのボタンからコメントのシートを開く起動の引数（sky-gaze 6.3）
         static let commentsArgument = "-SkyGazePhotoSampleComments"
+        /// 重ね表示の見本で、見る人を変える起動の引数（後ろに guest か own。sky-gaze 6.4）
+        static let viewerArgument = "-SkyGazePhotoSampleViewer"
+        /// 重ね表示の見本で、偽の通報・ブロックの保存を失敗させる起動の引数（後ろに report か block。sky-gaze 6.4）
+        static let menuFailArgument = "-SkyGazePhotoSampleMenuFail"
+        /// 偽の保存を失敗させたときの理由の文（「エラー」の本文に出る）
+        static let sampleFailureMessage = "見本の失敗です"
 
         // MARK: - Properties
 
@@ -395,6 +424,23 @@
 
         /// コメントの読み書きの偽物（コメントの見本で最初にシートを開いたときに作る。通信しない）
         private var commentService: SkyGazeSampleCommentService?
+
+        /// 重ね表示の見本で、見ている人の uid（ゲストは nil。起動の引数 `-SkyGazePhotoSampleViewer`。既定は `sampleViewerID`。6.4）
+        let viewerID: String?
+        /// 偽の保存を失敗させるもの（起動の引数 `-SkyGazePhotoSampleMenuFail`。nil なら失敗させない。6.4）
+        let menuFailure: SkyGazeSampleMenuFailure?
+        /// 偽の通報が呼ばれた回数（成功も失敗も数える。計測の「通報」）
+        @Published private(set) var reportAttempts = 0
+        /// 偽のブロックが呼ばれた回数（成功も失敗も数える。計測の「ブロック」）
+        @Published private(set) var blockAttempts = 0
+        /// 受けた `.userBlocked` の知らせの中の uid（受けた順。計測の「知らせ」）
+        @Published private(set) var blockedNotices: [String] = []
+        /// 詳細画面を閉じた後の「読み直しの口」が呼ばれた投稿の ID（呼ばれた順。計測の「読み直し」）
+        @Published private(set) var detailRefreshes: [String] = []
+        /// 通報・ブロックの偽物（最初に送り手を作るときに作る。通信しない）
+        private var safetyService: SkyGazeSampleSafetyService?
+        /// `.userBlocked` の購読
+        private var userBlockedObserver: NSObjectProtocol?
 
         /// 遅いページの待つ秒数
         private let slowSeconds: Double
@@ -440,19 +486,45 @@
             showsOverlay = overlay
             // コメントのシートは、重ね表示の見本のときだけ開く（ボタンが重ね表示の中にあるため）
             showsComments = overlay && arguments.contains(Self.commentsArgument)
+            // 見る人と、偽の保存の失敗（6.4）。知らない値・無いときは既定（他の人・失敗なし）に倒す
+            viewerID = Self.parseViewerID(from: arguments)
+            menuFailure = Self.argumentValue(after: Self.menuFailArgument, in: arguments).flatMap(SkyGazeSampleMenuFailure.init(rawValue:))
             slowSeconds = Self.parseSlowSeconds(from: arguments)
             let startKind = Self.parseStartKind(from: arguments) ?? .landscape
             currentPage = .post(startKind.postID)
             // 絵は最初に全部描いておく（読み込みの時間を「描く時間」で伸ばさないため。
             // 伸びると、すぐ読めるはずのページでも 0.5 秒を越えて、くるくるが出てしまう）
             SkyGazeSampleDrawing.prepareAll()
+            // ブロックできたときの知らせ（.userBlocked）を数える（6.4。本番では VM がこれを受けてその人の投稿を抜く。見本では抜かない）
+            if overlay {
+                userBlockedObserver = NotificationCenter.default.addObserver(
+                    forName: .userBlocked,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] notification in
+                    let uid = notification.userInfo?[Notification.blockedUserIdKey] as? String ?? ""
+                    // SkyGazeViewModel の購読と同じ形（主スレッドへ渡して書く）
+                    Task { @MainActor in
+                        self?.blockedNotices.append(uid)
+                    }
+                }
+            }
+        }
+
+        deinit {
+            if let userBlockedObserver {
+                NotificationCenter.default.removeObserver(userBlockedObserver)
+            }
         }
 
         // MARK: - 1 枚の中身
 
         /// 1 枚の中身（本番の `SkyGazeSlideView`。写真だけ、見本の読み先に差し替える）
+        /// - Parameters:
+        ///   - page: ページ
+        ///   - onMenuItem: 「…」の項目を押したとき（項目とその投稿。状態は画面の @State が持つ。6.4）
         @ViewBuilder
-        func slide(for page: SkyGazePage) -> some View {
+        func slide(for page: SkyGazePage, onMenuItem: @escaping (SkyGazePostMenuItem, Post) -> Void) -> some View {
             if case let .post(id) = page, let entry = postsByID[id] {
                 if showsOverlay {
                     // 重ね表示の見本（sky-gaze 6.1）: 本番の SkyGazeView と同じく、1 枚の中身の上に重ねる。
@@ -461,7 +533,7 @@
                         slideView(entry: entry, page: page, isChromeHidden: isChromeHidden, onTap: { [weak self] in
                             self?.toggleChrome()
                         })
-                        overlay(for: entry.post)
+                        overlay(for: entry.post, onMenuItem: onMenuItem)
                             .modifier(SkyGazeChromeFade(isHidden: isChromeHidden))
                     }
                 } else {
@@ -507,7 +579,7 @@
         ///
         /// 見る人はログイン中（`sampleViewerID`）・撮った人は「見本のユーザー」（アイコンの URL は無し＝通信しない）。
         /// いいね・お気に入りは見本の中の集合だけを切り替える。コメント・撮った人を押しても何もしない。
-        private func overlay(for post: Post) -> some View {
+        private func overlay(for post: Post, onMenuItem: @escaping (SkyGazePostMenuItem, Post) -> Void) -> some View {
             let postID = post.id
             let isLiked = likedPostIDs.contains(postID)
             return SkyGazeOverlay(
@@ -515,7 +587,8 @@
                 content: SkyGazeOverlayContent.make(
                     post: post,
                     author: PublicProfile(id: post.userId, displayName: Self.sampleAuthorName),
-                    viewerId: Self.sampleViewerID
+                    // 見る人（6.4 で起動の引数から変えられるようにした。既定は今までと同じ `sampleViewerID`）
+                    viewerId: viewerID
                 ),
                 isLiked: isLiked,
                 likeCount: Self.sampleLikeCount + (isLiked ? 1 : 0),
@@ -533,7 +606,8 @@
                     self.commentTarget = SkyGazeCommentTarget.make(
                         postID: postID,
                         postUserID: post.userId,
-                        viewerUserId: Self.sampleViewerID
+                        // 見る人（既定は今までと同じ `sampleViewerID`。ゲストの見本では開かない）
+                        viewerUserId: self.viewerID
                     )
                 },
                 onFavorite: { [weak self] in
@@ -542,8 +616,57 @@
                 },
                 onAuthor: {
                     // 見本ではプロフィールを開かない（本番は SkyGazeView が全画面で開く）
+                },
+                // 右上の「…」（6.4）。何を出すか・押した後どうなるかは本番と同じ決まり
+                menuItems: SkyGazePostMenuContent.items(postUserID: post.userId, viewerUserId: viewerID),
+                onMenuItem: { item in
+                    // 押した項目と投稿を画面へ渡す（状態は画面の @State が持つ）
+                    onMenuItem(item, post)
                 }
             )
+        }
+
+        // MARK: - 「…」のメニュー（6.4）
+
+        /// 通報・ブロックを送る本物の `PostDetailViewModel` を作る（付け方の部品が 1 回だけ呼ぶ）
+        ///
+        /// Firestore と認証だけを通信しない偽物に差す（Storage は作るだけで通信しない）。
+        func makePostDetailViewModel() -> PostDetailViewModel {
+            let service = safetyService ?? SkyGazeSampleSafetyService(
+                failure: menuFailure,
+                failureMessage: Self.sampleFailureMessage,
+                onReport: { [weak self] in self?.reportAttempts += 1 },
+                onBlock: { [weak self] in self?.blockAttempts += 1 }
+            )
+            safetyService = service
+            return PostDetailViewModel(
+                firestoreService: service,
+                authService: SkyGazeSampleAuthService(viewerID: viewerID),
+                storageService: StorageService()
+            )
+        }
+
+        /// 詳細画面（見本の板）を閉じた後の「読み直しの口」（本番は VM の refreshPost。見本は呼ばれた ID を数える）
+        func recordDetailClosed(postID: String) {
+            detailRefreshes.append(postID)
+        }
+
+        /// 起動の引数から見る人を読む（guest＝nil・own＝撮った人と同じ uid・それ以外と無いとき＝今までの `sampleViewerID`）
+        private static func parseViewerID(from arguments: [String]) -> String? {
+            switch argumentValue(after: viewerArgument, in: arguments) {
+            case "guest":
+                nil
+            case "own":
+                sampleAuthorID
+            default:
+                sampleViewerID
+            }
+        }
+
+        /// 起動の引数で、名前の次に置かれた値（無ければ nil）
+        private static func argumentValue(after name: String, in arguments: [String]) -> String? {
+            guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
+            return arguments[index + 1]
         }
 
         /// 今のページの種類（空だけ表示から見て、投稿のページか。本番と同じ純関数で決める）
@@ -782,16 +905,16 @@
         }
     }
 
-    /// 見ている人をログイン中に固定する、認証の偽物 ⭐️（通信しない。コメントの見本だけ）
+    /// 見ている人を固定する、認証の偽物 ⭐️（通信しない。コメントの見本と「…」のメニューの見本）
     ///
-    /// `CommentViewModel` が呼ぶのは `currentUser()` だけ。ほかは呼ばれない見込みなので、失敗か何もしないにする。
+    /// `CommentViewModel`・`PostDetailViewModel` が呼ぶのは `currentUser()` だけ。ほかは呼ばれない見込みなので、失敗か何もしないにする。
     final class SkyGazeSampleAuthService: AuthServiceProtocol {
-        /// 見ている人の uid
-        private let viewerID: String
+        /// 見ている人の uid（ゲストは nil。6.4 でゲストの見本のために nil も受けるようにした）
+        private let viewerID: String?
 
         /// 初期化
-        /// - Parameter viewerID: 見ている人の uid
-        init(viewerID: String) {
+        /// - Parameter viewerID: 見ている人の uid（ゲストは nil）
+        init(viewerID: String?) {
             self.viewerID = viewerID
         }
 
@@ -814,16 +937,114 @@
         func reauthenticate(email _: String, password _: String) async throws {}
 
         func currentUser() -> User? {
-            User(id: viewerID)
+            viewerID.map { User(id: $0) }
         }
 
         func observeAuthState() -> AsyncStream<User?> {
             let viewerID = viewerID
             return AsyncStream { continuation in
-                continuation.yield(User(id: viewerID))
+                continuation.yield(viewerID.map { User(id: $0) })
                 continuation.finish()
             }
         }
+    }
+
+    // MARK: - 通報・ブロックの偽物（6.4）
+
+    /// 偽の保存を失敗させるもの（起動の引数 `-SkyGazePhotoSampleMenuFail` の値）
+    enum SkyGazeSampleMenuFailure: String {
+        /// 通報の保存を失敗させる
+        case report
+        /// ブロックの保存を失敗させる
+        case block
+    }
+
+    /// 偽の保存の失敗（理由の文は `localizedDescription` で「エラー」の本文に出る）
+    struct SkyGazeSampleSafetyError: LocalizedError {
+        /// 理由の文
+        let message: String
+
+        var errorDescription: String? {
+            message
+        }
+    }
+
+    /// 通報・ブロックの偽物 ⭐️（通信しない。「…」のメニューの見本だけ）
+    ///
+    /// 本物の `FirestoreService` を継承し、`PostDetailViewModel` の通報・ブロックが呼ぶ 2 つだけを上書きする（6.3 のコメントの偽物と同じ形）。
+    /// 呼ばれた回数は、成功も失敗も数える（UI テストが「送った数」と「ゲストは 0」を見る）。
+    final class SkyGazeSampleSafetyService: FirestoreService {
+        /// 失敗させるもの（nil なら失敗させない）
+        private let failure: SkyGazeSampleMenuFailure?
+        /// 失敗させたときの理由の文
+        private let failureMessage: String
+        /// 通報が呼ばれたとき
+        private let onReport: @MainActor () -> Void
+        /// ブロックが呼ばれたとき
+        private let onBlock: @MainActor () -> Void
+
+        /// 初期化
+        /// - Parameters:
+        ///   - failure: 失敗させるもの
+        ///   - failureMessage: 失敗させたときの理由の文
+        ///   - onReport: 通報が呼ばれたとき
+        ///   - onBlock: ブロックが呼ばれたとき
+        init(
+            failure: SkyGazeSampleMenuFailure?,
+            failureMessage: String,
+            onReport: @escaping @MainActor () -> Void,
+            onBlock: @escaping @MainActor () -> Void
+        ) {
+            self.failure = failure
+            self.failureMessage = failureMessage
+            self.onReport = onReport
+            self.onBlock = onBlock
+            super.init()
+        }
+
+        /// 通報を「保存」する（通信しない。失敗させるときは投げる）
+        override func reportPost(postId _: String, reporterId _: String, reportedUserId _: String, reason _: String) async throws {
+            await onReport()
+            if failure == .report {
+                throw SkyGazeSampleSafetyError(message: failureMessage)
+            }
+        }
+
+        /// ブロックを「保存」する（通信しない。失敗させるときは投げる）
+        override func blockUser(userId _: String, blockedUserId _: String) async throws {
+            await onBlock()
+            if failure == .block {
+                throw SkyGazeSampleSafetyError(message: failureMessage)
+            }
+        }
+    }
+
+    /// 「詳しく見る」で出す、詳細画面の代わりの板 ⭐️（通信しない。「…」のメニューの見本だけ）
+    ///
+    /// 本物の `PostDetailView` は LikeManager・FavoriteManager を環境から読み、開くとすぐ読みに行くので、見本では使わない。
+    /// 見出しと「閉じる」だけ（本物と同じく、閉じるのは「閉じる」のボタン）。
+    struct SkyGazeSampleDetailBoard: View {
+        /// 開いた投稿
+        let post: Post
+        @Environment(\.dismiss) private var dismiss
+
+        var body: some View {
+            NavigationView {
+                Text("見本の詳細: \(post.id)")
+                    .accessibilityIdentifier(Self.boardIdentifier)
+                    .navigationTitle("投稿詳細")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("閉じる") { dismiss() }
+                        }
+                    }
+            }
+            .navigationViewStyle(.stack)
+        }
+
+        /// 板の文字の識別子（UI テストが読む）
+        static let boardIdentifier = "SkyGazeSampleDetail.board"
     }
 
     // MARK: - 絵を描く
@@ -960,6 +1181,10 @@
                     // 識別子は DEBUG の入口の起動の引数の文字を含まない形にする（指揮の指示・2026-12-24）
                     row("コメント読み", "\(model.commentFetchCount)", identifier: Self.commentFetchCountIdentifier)
                 }
+                if model.showsOverlay {
+                    // 「…」のメニューの見本の計測（6.4）。識別子は DEBUG の入口の起動の引数の文字を含まない形にする
+                    row("メニュー", menuText, identifier: Self.menuCountsIdentifier)
+                }
             }
             .font(.caption2.monospacedDigit())
             .foregroundColor(.white)
@@ -1008,5 +1233,14 @@
 
         /// 計測の「コメント読み」の識別子（6.3。UI テストが読む）
         static let commentFetchCountIdentifier = "SkyGazeSampleComments.fetchCount"
+
+        /// 計測の「メニュー」の識別子（6.4。UI テストが読む）
+        static let menuCountsIdentifier = "SkyGazeSampleMenu.counts"
+
+        /// 計測の「メニュー」の文字（"report=通報の数;block=ブロックの数;notices=知らせの uid（カンマ区切り）;refresh=読み直しの ID（カンマ区切り）"）
+        private var menuText: String {
+            "report=\(model.reportAttempts);block=\(model.blockAttempts);"
+                + "notices=\(model.blockedNotices.joined(separator: ","));refresh=\(model.detailRefreshes.joined(separator: ","))"
+        }
     }
 #endif

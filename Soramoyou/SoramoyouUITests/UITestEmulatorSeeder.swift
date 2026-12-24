@@ -223,6 +223,15 @@ enum UITestEmulatorSeeder {
         try exists("\(firestoreDocumentsBase)/\(path)")
     }
 
+    /// Firestore の投稿の文書を 1 件だけ消す（管理者の口で。sky-gaze 6.4 の「詳細画面を開いている間に投稿が消えた」を作るため）
+    ///
+    /// 消すのは文書（`posts/<id>`）だけで、Storage の写真は残す（画面が読み直すのは文書なので）。
+    /// 宛先は、ほかの口と同じく `perform` の中の門（127.0.0.1・demo- のプロジェクトだけ）を通る。
+    /// - Parameter id: 投稿の ID
+    static func deletePostDocument(id: String) throws {
+        try send("DELETE", "\(firestoreDocumentsBase)/posts/\(id)", asOwner: true)
+    }
+
     /// 管理者の口で GET して、あるか無いかを返す
     private static func exists(_ urlString: String) throws -> Bool {
         let response = try perform("GET", urlString, headers: ["Authorization": "Bearer owner"])

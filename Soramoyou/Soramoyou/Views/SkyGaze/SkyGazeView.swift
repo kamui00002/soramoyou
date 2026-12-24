@@ -84,6 +84,12 @@ struct SkyGazeView: View {
     ///    縦のページ送りのページを作り直すため。
     @State private var commentDraft = SkyGazeCommentDraft.empty
 
+    /// 「…」のメニューを押した後の状態（通報の理由・ブロックの確認・知らせ・詳細画面。sky-gaze 6.4）
+    ///
+    /// プロフィール・コメントと同じく、ページの中でなくこの画面が持つ（ページの入れ物は縦の払いで作り直されるため）。
+    /// 移り方は `SkyGazePostMenuState` の副作用なしの関数で決め、この画面は結果を書き込むだけ。
+    @State private var postMenuState = SkyGazePostMenuState()
+
     /// 空だけ表示か（重ね表示・上下の幕・何枚目かのドットを消しているか。sky-gaze 6.2・design.md の `isChromeHidden`）
     ///
     /// 持ち主は外（タブの側がタブバーを出し入れするため。本物のタブバーへの配線は 8.1・8.3）。
@@ -157,6 +163,8 @@ struct SkyGazeView: View {
                 viewModel.applyCommentCountChange(postID: postID, delta: delta)
             }
         ))
+        // 「…」のメニューの後のダイアログと詳細画面（sky-gaze 6.4・要件 6.9・11.1・11.2）。ページの中でなくこの画面に付ける
+        .modifier(postMenuPresenter)
         // 空だけ表示を必ず戻すきっかけ（画面が消えた・バックグラウンド・VoiceOver・投稿でないページ・読み込み中/0 件/失敗）。
         // 決め直すのは SkyGazeChromeRule だけ（6.2）
         .modifier(SkyGazeChromeAutoReveal(
@@ -307,6 +315,33 @@ struct SkyGazeView: View {
             onAuthor: {
                 // 撮った人のプロフィールを全画面で開く（自分の投稿では重ね表示がこの口を呼ばない）
                 profileUserId = post.userId
+            },
+            // 右上の「…」（6.4）。何を出すかは純関数、押した後どうなるかは SkyGazePostMenuState の 1 か所で決める
+            menuItems: SkyGazePostMenuContent.items(postUserID: post.userId, viewerUserId: viewModel.viewerUserId),
+            onMenuItem: { item in
+                // 投稿は押したときのものを控える（ゲストの通報・ブロックは、状態が変わらず何も出ない。案内は 6.5）
+                postMenuState = postMenuState.selecting(item, post: post, viewerUserId: viewModel.viewerUserId)
+            }
+        )
+    }
+
+    /// 「…」のメニューの後のダイアログと詳細画面の付け方（6.4）
+    ///
+    /// 送り手は本物の `PostDetailViewModel`（通報・ブロックの送り方と文言は詳細画面と同じ）。
+    /// 詳細画面は今までの `PostDetailView`（ホーム・検索・タグと同じ方。ゲストも開ける）に、LikeManager・FavoriteManager を入れ直す。
+    /// 閉じたら、その投稿を 1 回読み直す（自分の投稿の削除・再編集に追いつくため。design.md 127 行）。
+    private var postMenuPresenter: SkyGazePostMenuPresenter<some View> {
+        SkyGazePostMenuPresenter(
+            state: $postMenuState,
+            makeViewModel: { PostDetailViewModel() },
+            makeDetail: { [likeManager, favoriteManager] post in
+                PostDetailView(post: post)
+                    .environmentObject(likeManager)
+                    .environmentObject(favoriteManager)
+            },
+            onDetailClosed: { [viewModel] postID in
+                // 読み直しの Task は待たない（無ければページを抜き、あれば差し替える）
+                Task { await viewModel.refreshPost(id: postID) }
             }
         )
     }

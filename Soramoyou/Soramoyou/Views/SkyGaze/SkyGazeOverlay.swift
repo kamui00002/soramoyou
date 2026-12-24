@@ -216,6 +216,10 @@ struct SkyGazeOverlay: View {
     let onFavorite: () -> Void
     /// 撮った人の名前かアイコンを押したとき（プロフィールを開ける欄のときだけ呼ぶ）
     let onAuthor: () -> Void
+    /// 右上の「…」のメニューに並べる項目（`SkyGazePostMenuContent.items` の結果。空なら「…」を出さない。sky-gaze 6.4）
+    let menuItems: [SkyGazePostMenuItem]
+    /// 「…」のメニューの項目を押したとき（sky-gaze 6.4）
+    let onMenuItem: (SkyGazePostMenuItem) -> Void
 
     /// 文字の大きさの設定（アクセシビリティの大きさのときは、札を 1 行に減らす）
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -234,6 +238,15 @@ struct SkyGazeOverlay: View {
             .padding(.horizontal, SkyGazeOverlayMetrics.edgePadding)
             .padding(.bottom, SkyGazeOverlayMetrics.edgePadding)
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
+        }
+        // 右上の「…」（sky-gaze 6.4。design.md の図どおり、ドットと同じ上の段・安全領域の中）。
+        // 重ね表示の一部なので、空だけ表示では外の SkyGazeChromeFade でほかのボタンと一緒に消える（押せない）。
+        // 全面の入れ物に contentShape は付けない（付けると、何も描いていない所の指が下の写真へ届かなくなる）
+        .overlay(alignment: .topTrailing) {
+            if !menuItems.isEmpty {
+                SkyGazePostMenuButton(postID: postID, items: menuItems, onSelect: onMenuItem)
+                    .padding(.trailing, SkyGazeOverlayMetrics.edgePadding)
+            }
         }
     }
 
