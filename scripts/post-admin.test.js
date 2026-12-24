@@ -5277,6 +5277,233 @@ function markerTakedownWorld(kind) {
   return { deps: world.deps, reads: () => world.hideCalls.length };
 }
 
+// MARK: - U17 restore の断る側（作業 6.1・design.md「restore」の流れ・要件 3.6, 3.7, 7.5, 11.8）
+//
+// restore はまだ COMMANDS につながない（つなぐのは 6.2・2026-12-25 利用者の決定）。判定の checkRestorable と、
+// 断る行の restoreRefusalLines を直に見る。偽の世界は show と同じ fakeShowWorld（書く口・写真の口・updateUser を拒む）。
+// ⚠️ 6.2・6.3 で期待が変わらないよう、答えの語と、狙った行の有無だけを見る（出す行を全文一致で固定しない）。
+// ⚠️ 偽物と種はどれも関数の宣言にする。
+
+/** 隠している投稿（公開範囲は private・知らない項目 1 つつき＝知らない項目の対照に使う） */
+function restorePost(overrides = {}) {
+  return showPost({ visibility: "private", caption: "戻す試験の種", likesCount: 2, extraNote: "知らない項目の種", ...overrides });
+}
+
+/** restorePost() のときの指紋を持つ控え（結果なし・戻していない） */
+function restoreRecord(overrides = {}) {
+  return showRecord({ fieldHashes: coreRecordFingerprints(restorePost()), ...overrides });
+}
+
+/** restore の判定の世界。投稿・控え（null なら置かない）と通報を置く */
+function restoreWorld({ post = restorePost(), record = restoreRecord(), reports = [showReport()], hooks = {} } = {}) {
+  const docs = {};
+  if (post !== null) docs[`posts/${POST}`] = post;
+  if (record !== null) docs[`moderationRecords/${POST}`] = record;
+  return fakeShowWorld({ docs, reports, hooks });
+}
+
+/** 判定が読む口の順（投稿 → 控え → 通報） */
+function restoreReads() {
+  return [...postsDocReads(), reportsQueryRead()];
+}
+
+/**
+ * 判定の答えを、答えの語と、渡した項目だけで確かめる（6.2・6.3 が答えに項目を足しても、この試験の期待は変わらない）。
+ * @param {Object} actual checkRestorable の答え
+ * @param {{ outcome: string }} expected 答えの語と、見たい項目
+ * @param {string} [label]
+ */
+function assertGate(actual, expected, label) {
+  for (const [key, value] of Object.entries(expected)) {
+    assert.deepEqual(actual[key], value, `${label ?? ""} ${key}`);
+  }
+}
+
+/** 判定が進むときの答え（答えの語と相手） */
+function restoreProceed() {
+  return { outcome: "proceed", ownerId: UID };
+}
+
+test("U17 restore の判定（控えが無い）: 通報に保全中があっても読まずに no_record。0 で「戻すものは無い」", async () => {
+  const world = restoreWorld({ record: null, reports: [showReviewedReport("hold", jstMidnightPlus(90))] });
+  const gate = await admin.checkRestorable(world.deps, POST);
+  assertGate(gate, { outcome: "no_record" });
+  assert.deepEqual(world.reads, postsDocReads());
+  const refused = admin.restoreRefusalLines(POST, gate);
+  assert.equal(refused.exitCode, 0);
+  assert.ok(refused.lines[0].startsWith("控えが無いので、戻すものは無い"), refused.lines.join("\n"));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U17 restore の判定（断る側・保全中・要件 3.7, 11.8）: 通報の最後の結果が hold なら held で 1。対照: 後から no_violation・violation を書けば進む", async () => {
+  const held = restoreWorld({ reports: [showReviewedReport("hold", jstMidnightPlus(90))] });
+  const gate = await admin.checkRestorable(held.deps, POST);
+  assertGate(gate, { outcome: "held", broken: false });
+  assert.deepEqual(held.reads, restoreReads());
+  const refused = admin.restoreRefusalLines(POST, gate);
+  assert.equal(refused.exitCode, 1);
+  assert.ok(refused.lines.includes("  保全中は、戻す・消すを流さない（手順書の 3 章）"), refused.lines.join("\n"));
+  assert.deepEqual(held.misuse, []);
+  for (const result of ["no_violation", "violation"]) {
+    const later = restoreWorld({
+      reports: [showReviewedReport("hold", jstMidnightPlus(90)), showReviewedReport(result, jstMidnightPlus(120))],
+    });
+    assertGate(await admin.checkRestorable(later.deps, POST), restoreProceed(), result);
+    assert.equal(admin.restoreRefusalLines(POST, restoreProceed()), null, result);
+    assert.deepEqual(later.misuse, [], result);
+  }
+});
+
+test("U17 restore の判定（断る側・保全中（通報なし）・要件 7.5, 11.8）: 控えだけに hold があれば held で 1。対照: 控えに結果が無ければ進む", async () => {
+  const held = restoreWorld({ reports: [], record: restoreRecord({ reviewResult: "hold", reviewedAt: jstMidnightPlus(90) }) });
+  assertGate(await admin.checkRestorable(held.deps, POST), { outcome: "held", broken: false });
+  assert.deepEqual(held.misuse, []);
+  const plain = restoreWorld({ reports: [] });
+  assertGate(await admin.checkRestorable(plain.deps, POST), restoreProceed());
+  assert.deepEqual(plain.misuse, []);
+});
+
+test("U17 restore の判定（断る側・壊れた値と食い違い）: 結果の形が合わない・同じ時刻で食い違う記録があれば、保全中として扱って 1", async () => {
+  const cases = [
+    ["控えの結果が知らない語", { record: restoreRecord({ reviewResult: "maybe", reviewedAt: jstMidnightPlus(90) }) }],
+    ["控えの結果に時刻が無い", { record: restoreRecord({ reviewResult: "violation" }) }],
+    [
+      "同じ時刻で食い違う通報",
+      { reports: [showReviewedReport("violation", jstMidnightPlus(90)), showReviewedReport("no_violation", jstMidnightPlus(90))] },
+    ],
+  ];
+  for (const [label, options] of cases) {
+    const world = restoreWorld(options);
+    const gate = await admin.checkRestorable(world.deps, POST);
+    assertGate(gate, { outcome: "held", broken: true }, label);
+    const refused = admin.restoreRefusalLines(POST, gate);
+    assert.equal(refused.exitCode, 1, label);
+    assert.ok(refused.lines[0].includes("食い違う"), label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U17 restore の判定（断る側・中身が変わった・要件 3.6, 11.8）: 違う項目の名前だけを出して 1（上書きしない）。対照: いいね・コメントの数だけなら進む", async () => {
+  const { visibility: _visibility, ...withoutVisibility } = restorePost();
+  /** [説明, 今の投稿, 違う名前, 知らない項目に違いがあるか] */
+  const changed = [
+    ["キャプション", restorePost({ caption: "書き換えた" }), ["caption"], false],
+    ["写真", restorePost({ images: [] }), ["images"], false],
+    ["知らない項目", restorePost({ extraNote: "書き換えた知らない項目" }), [], true],
+    ["公開範囲が public", restorePost({ visibility: "public" }), ["visibility"], false],
+    ["公開範囲の欄が無い", withoutVisibility, ["visibility"], false],
+  ];
+  for (const [label, post, names, othersDiffer] of changed) {
+    const world = restoreWorld({ post });
+    const gate = await admin.checkRestorable(world.deps, POST);
+    assertGate(gate, { outcome: "changed", names, othersDiffer }, label);
+    const refused = admin.restoreRefusalLines(POST, gate);
+    assert.equal(refused.exitCode, 1, label);
+    assert.ok(refused.lines.includes("投稿の中身が、隠したときと違うので、戻さない（上書きしない）"), label);
+    // 知らない項目の名前（extraNote）は出さない
+    assert.equal(
+      refused.lines.some((line) => line.includes("extraNote")),
+      false,
+      label
+    );
+    assert.deepEqual(world.misuse, [], label);
+  }
+  // 出す行の形: 知っている名前・知らない項目・公開範囲が private でなければ hide の 1 行
+  assert.ok(
+    admin.restoreRefusalLines(POST, { outcome: "changed", names: ["caption"], othersDiffer: true }).lines.includes(
+      "  違う項目: caption・知らない項目（名前は出さない）"
+    )
+  );
+  assert.ok(
+    admin
+      .restoreRefusalLines(POST, { outcome: "changed", names: ["visibility"], othersDiffer: false })
+      .lines.includes(`  隠し直す: ${showCommand(`hide ${POST}`)}`)
+  );
+  // 対照: 数だけの違い・何も変えていない
+  for (const [label, post] of [
+    ["いいねの数", restorePost({ likesCount: 99 })],
+    ["コメントの数", restorePost({ commentsCount: 5 })],
+    ["変えていない", restorePost()],
+  ]) {
+    const world = restoreWorld({ post });
+    assertGate(await admin.checkRestorable(world.deps, POST), restoreProceed(), label);
+    assert.deepEqual(world.reads, restoreReads(), label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U17 restore の判定（断る側・投稿が無い・要件 3.6）: 隠した後に消された投稿は post_missing で 1。delete の 1 行を添える", async () => {
+  const world = restoreWorld({ post: null });
+  const gate = await admin.checkRestorable(world.deps, POST);
+  assertGate(gate, { outcome: "post_missing", ownerId: UID });
+  const refused = admin.restoreRefusalLines(POST, gate);
+  assert.equal(refused.exitCode, 1);
+  assert.ok(refused.lines.includes(`  消す（控えと運営だけの場所が残っている）: ${showCommand(`delete ${POST}`)}`));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U17 restore の判定（断る側・形）: 持ち主の形・持ち主が違う・公開範囲の形・控えの写真の一覧や指紋の形が合わなければ malformed で 6 章へ", async () => {
+  const cases = [
+    ["投稿の持ち主の形", { post: restorePost({ userId: "名前の形" }) }, "投稿の持ち主（userId）の形が合わない"],
+    ["持ち主が違う", { record: restoreRecord({ ownerId: "dddddddddddddddddddddddddddd" }) }, "投稿の持ち主と、控えの持ち主が違う（値は出さない）"],
+    ["公開範囲の形", { post: restorePost({ visibility: "secret" }) }, "投稿の公開範囲（visibility）の形が合わない"],
+    ["控えの写真の一覧", { record: restoreRecord({ photos: "一覧でない" }) }, "控えの写真の一覧（photos）の形が合わない"],
+    ["控えの指紋が配列", { record: restoreRecord({ fieldHashes: [] }) }, "控えの指紋（fieldHashes）の形が合わない"],
+    ["控えの指紋の値が数", { record: restoreRecord({ fieldHashes: { caption: 1 } }) }, "控えの指紋（fieldHashes）の形が合わない"],
+  ];
+  for (const [label, options, problem] of cases) {
+    const world = restoreWorld(options);
+    const gate = await admin.checkRestorable(world.deps, POST);
+    assert.equal(gate.outcome, "malformed", label);
+    assert.ok(gate.problems.includes(problem), label);
+    const refused = admin.restoreRefusalLines(POST, gate);
+    assert.equal(refused.exitCode, 1, label);
+    assert.equal(refused.lines.at(-1), "戻さない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる", label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U17 restore の判定（戻した後）: restoredAt があれば、中身が変わっていても cleanup（後始末へ）。保全中なら restoredAt があっても held", async () => {
+  const restoredAt = jstMidnightPlus(100);
+  const cleanup = restoreWorld({ post: restorePost({ caption: "戻した後に書き換えた" }), record: restoreRecord({ restoredAt }) });
+  const gate = await admin.checkRestorable(cleanup.deps, POST);
+  assertGate(gate, { outcome: "cleanup", ownerId: UID });
+  assert.equal(admin.restoreRefusalLines(POST, gate), null);
+  const held = restoreWorld({ record: restoreRecord({ restoredAt }), reports: [showReviewedReport("hold", jstMidnightPlus(90))] });
+  assertGate(await admin.checkRestorable(held.deps, POST), { outcome: "held", broken: false });
+  assert.deepEqual([...cleanup.misuse, ...held.misuse], []);
+});
+
+test("U17 restore の判定（読めない）: 文書・通報の読み込みの失敗は、同じ失敗を投げる（0 件・「無い」と読み替えない）", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  const docFail = restoreWorld({ hooks: { getError: (path) => (path === `moderationRecords/${POST}` ? failure : undefined) } });
+  await assert.rejects(admin.checkRestorable(docFail.deps, POST), (err) => err === failure);
+  assert.deepEqual(docFail.reads, postsDocReads());
+  // 通報が保全中の世界で、通報だけが読めない（0 件と読めば進んでしまう）
+  const queryFail = restoreWorld({
+    reports: [showReviewedReport("hold", jstMidnightPlus(90))],
+    hooks: { queryError: (collection) => (collection === "reports" ? failure : undefined) },
+  });
+  await assert.rejects(admin.checkRestorable(queryFail.deps, POST), (err) => err === failure);
+  assert.deepEqual([...docFail.misuse, ...queryFail.misuse], []);
+});
+
+test("U17 restore の判定（出してはいけないもの・要件 8.5）: 目印入りの投稿を書き換えても、答えと行に目印が出ない", async () => {
+  const before = markerPostData({ visibility: "private" });
+  const now = markerPostData({ visibility: "private", caption: MARKERS.bio, [MARKERS.landmark]: MARKERS.city });
+  const world = restoreWorld({
+    post: now,
+    record: showRecord({ fieldHashes: coreRecordFingerprints(before) }),
+    reports: [showReport({ reason: MARKERS.caption, reportedUserId: MARKERS.email })],
+  });
+  const gate = await admin.checkRestorable(world.deps, POST);
+  // 空振りでないこと: キャプションと、目印の名前の知らない項目の違いを見つけている
+  assertGate(gate, { outcome: "changed", names: ["caption"], othersDiffer: true });
+  const refused = admin.restoreRefusalLines(POST, gate);
+  assert.deepEqual(findMarkers([JSON.stringify(gate), ...refused.lines]), []);
+  assert.deepEqual(world.misuse, []);
+});
+
 // MARK: - 柵の確かめ（このファイルの先頭の止め）
 
 test("このファイルの中で、firebase-admin などを 1 度も読もうとしていない", () => {

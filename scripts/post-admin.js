@@ -74,7 +74,9 @@ const { createPostPhotoGateway } = require("./postModerationStorage");
 // 通報の受け付けた時刻も Core から借りる（期限と同じ判定にするため。作業 4.1a）
 // posts（作業 4.2）は、作成日時の前後の比べ方も Core から借りる
 // 隠すトランザクション（作業 5.2）は、控えに書く指紋も Core から借りる（知っている項目は 1 つずつ・ほかはまとめて 1 つ。作業 5.2a）
+// restore の断る側（作業 6.1）は、違う項目の名前の出し方も Core から借りる（知らない項目の名前を出さないため）
 const {
+  diffFields,
   readTime,
   millisOf,
   decidePhotoStep,
@@ -1805,6 +1807,136 @@ async function cmdTakedown(deps, { postId }) {
   return { lines, exitCode: pending.length === 0 ? 0 : 1 };
 }
 
+// MARK: - restore の断る側（作業 6.1・design.md「restore」の流れ・要件 3.6, 3.7, 7.5, 11.8）
+//
+// 戻してよいかを、読むだけで確かめる（書く口・写真の口・Auth に触れない）。restore を COMMANDS につなぐのは 6.2
+// （断るだけで戻せない restore を出さないため。2026-12-25 利用者の決定・5.2 → 5.3 と同じ形）。
+// 順番は design.md の流れの図のとおり: 控えなし → 保全中 → 形 → restoredAt → 投稿なし・private でない・中身が違う → 進む。
+// ⚠️ 保全中の決め方は show と同じ（latestResult の result が hold。壊れた値・食い違いも断る側）。
+//    通報は作成時刻・更新時刻つきで渡す（中身だけだと、通報の結果が 1 件も数えられず、保全中を素通しする）。
+// ⚠️ 答えと出す行に入れるのは、閉じた語・知っている項目の名前・数だけ（値・知らない項目の名前を入れない・要件 8.5）。
+
+/**
+ * 控えの指紋（fieldHashes）の形か。配列でないオブジェクトで、値がどれも文字列（recordFingerprints の答えの形）。
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isFieldHashes(value) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.values(value).every((hash) => typeof hash === "string")
+  );
+}
+
+/**
+ * 投稿の今の中身が、控えのときと同じか（restore の S4。6.2 の S7 も、トランザクションの中でもう一度これで比べる）。
+ * 「同じ」は、公開範囲が private で、今の中身の recordFingerprints が控えの fieldHashes と全部同じこと
+ * （いいね・コメントの数は指紋に入らないので比べない）。公開範囲は指紋に入らないので、別に見る。
+ * @param {Object} post 投稿の中身
+ * @param {Record<string, string>} fieldHashes 控えの指紋（形は呼ぶ側が isFieldHashes で確かめる）
+ * @returns {{ same: boolean, names: string[], othersDiffer: boolean }}
+ *   names は違う項目のうち知っている名前（文字の順）。othersDiffer は、知らない項目（まとめた 1 つ）に違いがあるか
+ */
+function compareWithRecord(post, fieldHashes) {
+  const { names, otherCount } = diffFields(fieldHashes, recordFingerprints(post));
+  const all = post.visibility === "private" ? names : [...names, "visibility"].sort();
+  return { same: all.length === 0 && otherCount === 0, names: all, othersDiffer: otherCount > 0 };
+}
+
+/**
+ * restore の前に、戻してよいかを確かめる（読むだけ・作業 6.1）。読み込みの失敗は投げる（0 件・「無い」と読み替えない）。
+ *   - 控えが無い → no_record（通報は読まない）
+ *   - 今の結果が保全中（控えだけに付いた場合・壊れた値・食い違いを含む）→ held
+ *   - 持ち主の形・投稿と控えの持ち主が違う・控えの写真の一覧や指紋の形が合わない → malformed
+ *   - restoredAt がある → cleanup（中身は比べずに後始末へ・6.2）
+ *   - 投稿が無い → post_missing。公開範囲が private でない・指紋が違う → changed（上書きしない）
+ *   - どれでもない → proceed（6.2 が写真を戻す）
+ * @param {Object} deps PostAdminDeps（db だけを使う）
+ * @param {string} postId
+ * @returns {Promise<{ outcome: "no_record" }
+ *   | { outcome: "held", broken: boolean }
+ *   | { outcome: "malformed", problems: string[] }
+ *   | { outcome: "cleanup", ownerId: string }
+ *   | { outcome: "post_missing", ownerId: string }
+ *   | { outcome: "changed", names: string[], othersDiffer: boolean }
+ *   | { outcome: "proceed", ownerId: string }>}
+ */
+async function checkRestorable(deps, postId) {
+  const { db } = deps;
+  // 1. 投稿と控えを読む
+  const { post, record } = await readPostAndRecord(db, postId);
+  // 2. 控えが無ければ、戻すものが無い（通報は読まない）
+  if (record === null) return { outcome: "no_record" };
+  // 3. 今の結果（show と同じ決め方）。保全中なら、restoredAt があっても先へ進まない
+  const reportsSnap = await db.collection("reports").where("postId", "==", postId).get();
+  const reports = reportsSnap.docs.map((doc) => ({ data: doc.data(), createTime: doc.createTime, updateTime: doc.updateTime }));
+  const latest = latestResult({ reports, record });
+  if (latest.result === "hold") return { outcome: "held", broken: latest.broken };
+  // 4. 形（持ち主・控えの写真の一覧・控えの指紋）
+  const { ownerId, problems } = inspectOwner(post, record);
+  if (!isRecordPhotoList(record.photos)) problems.push("控えの写真の一覧（photos）の形が合わない");
+  if (!isFieldHashes(record.fieldHashes)) problems.push("控えの指紋（fieldHashes）の形が合わない");
+  if (problems.length > 0) return { outcome: "malformed", problems };
+  // 5. 戻した後（公開範囲はもう戻してある）は、中身を比べずに後始末へ
+  if (record.restoredAt !== undefined) return { outcome: "cleanup", ownerId };
+  // 6. 投稿が無い・控えのときと違う（上書きしない・要件 3.6）
+  if (post === null) return { outcome: "post_missing", ownerId };
+  const compared = compareWithRecord(post, record.fieldHashes);
+  if (!compared.same) return { outcome: "changed", names: compared.names, othersDiffer: compared.othersDiffer };
+  return { outcome: "proceed", ownerId };
+}
+
+/**
+ * checkRestorable の答えのうち、先へ進まないものの行と終了コード（進むとき＝cleanup・proceed は null）。
+ * @param {string} postId
+ * @param {Object} gate checkRestorable の答え
+ * @returns {{ lines: string[], exitCode: 0|1 }|null}
+ */
+function restoreRefusalLines(postId, gate) {
+  const cmd = (rest) => `${COMMAND_PREFIX} ${rest}`;
+  switch (gate.outcome) {
+    case "no_record":
+      return {
+        lines: ["控えが無いので、戻すものは無い（隠していない投稿か、もう戻し終えた投稿）", `  今の状態を見る: ${cmd(`show ${postId}`)}`],
+        exitCode: 0,
+      };
+    case "held":
+      return {
+        lines: [
+          gate.broken
+            ? "今の結果を保全中として扱う（結果が食い違う・形が合わない記録がある）ので、戻さない"
+            : "今の結果が保全中なので、戻さない",
+          "  保全中は、戻す・消すを流さない（手順書の 3 章）",
+        ],
+        exitCode: 1,
+      };
+    case "malformed":
+      return { lines: [...gate.problems.map((problem) => `⚠️ ${problem}`), `戻さない。${CONSOLE_CHAPTER_GUIDE}`], exitCode: 1 };
+    case "post_missing":
+      return {
+        lines: [
+          "投稿の文書が無い（隠した後に消された）ので、戻さない（上書きしない）",
+          `  消す（控えと運営だけの場所が残っている）: ${cmd(`delete ${postId}`)}`,
+        ],
+        exitCode: 1,
+      };
+    case "changed": {
+      const parts = [...gate.names];
+      // 知らない項目は、名前に値が入っていることがあるので、名前も数も出さない（まとめた 1 つの指紋なので、数は分からない）
+      if (gate.othersDiffer) parts.push("知らない項目（名前は出さない）");
+      const lines = ["投稿の中身が、隠したときと違うので、戻さない（上書きしない）", `  違う項目: ${parts.join("・")}`];
+      // 公開範囲が private でなければ、まず隠し直す（show の表と同じ）
+      if (gate.names.includes("visibility")) lines.push(`  隠し直す: ${cmd(`hide ${postId}`)}`);
+      lines.push(`  今の状態を見る: ${cmd(`show ${postId}`)}`);
+      return { lines, exitCode: 1 };
+    }
+    default:
+      return null;
+  }
+}
+
 // MARK: - 本体
 
 /**
@@ -1893,5 +2025,8 @@ module.exports = {
   hideInTransaction,
   cmdHide,
   cmdTakedown,
+  compareWithRecord,
+  checkRestorable,
+  restoreRefusalLines,
   main,
 };
