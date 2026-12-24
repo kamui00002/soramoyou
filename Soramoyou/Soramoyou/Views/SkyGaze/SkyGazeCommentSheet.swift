@@ -15,7 +15,7 @@
 //  - 書きかけは、同じ投稿のコメントをもう一度開けば残る。別の投稿のコメントを開いたら消える。送れたら消える
 //    （決まりは `SkyGazeCommentDraft` の 1 か所。送れたら空にするのは `CommentSection` 自身）
 //  - ゲスト（見ている人の uid が無い）は、押してもシートを開かず、読みもしない（要件 10.3。決まりは `SkyGazeCommentTarget.make` の 1 か所。
-//    案内の文は 6.5 で足す）
+//    「ログインが必要です」の案内は、この手前で画面（`SkyGazeView`）が `SkyGazeGuestNotice` で出す＝前の門）
 //  - 件数: 送れたら +1・消せたら −1 を `CommentViewModel.onCountChanged` で受け、持ち主（画面）が投稿の写しの件数へ足す
 //    （0 未満にしない決まりは `SkyGazeCommentCount` の 1 か所）
 //
@@ -198,7 +198,7 @@ struct SkyGazeCommentTarget: Identifiable, Equatable {
     /// コメントのボタンを押したときに、開く投稿を決める（副作用なし）
     ///
     /// ゲスト（見ている人の uid が nil）には開かない（要件 10.3。Firestore のルールで、ゲストはコメントを読めないため）。
-    /// 案内の文を出すのは 6.5（今は何も出さない）。
+    /// 「ログインが必要です」の案内は、この手前で画面（`SkyGazeView`）が `SkyGazeGuestNotice` で出す（前の門）。ここは二重の門の後ろ側で、何も出さない。
     /// - Parameters:
     ///   - postID: 投稿の ID
     ///   - postUserID: 投稿した人の uid

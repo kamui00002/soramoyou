@@ -138,7 +138,7 @@ enum SkyGazePostMenuAlert: Equatable {
 /// 「…」のメニューを押した後の状態 ⭐️（持ち主は画面＝`SkyGazeView`。ページの中に持たせない）
 ///
 /// どのダイアログ・画面を出しているかを 1 つの値にまとめ、移り方（押した・送った・閉じた）を副作用なしの関数で決める。
-/// 単体の試験（`SkyGazePostMenuStateTests`）はこの関数を固定する。
+/// 単体の試験（`SkyGazePostMenuTests`）はこの関数を固定する。
 ///
 /// ⚠️ 送った後の知らせ（`alert`）だけは、画面ではこの値に書き込まない。`afterReport`・`afterBlock` が返した `alert` を、
 /// 付け方の部品（`SkyGazePostMenuPresenter`）の別の @State に写して出す。理由は `alert` の説明を参照。

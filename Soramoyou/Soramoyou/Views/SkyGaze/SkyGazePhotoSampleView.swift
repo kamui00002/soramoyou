@@ -77,7 +77,7 @@
         /// 「…」のメニューを押した後の状態（6.4。本番の SkyGazeView と同じく画面の @State で持つ）
         ///
         /// モデルの @Published に持たせると、ダイアログを閉じるときに SwiftUI が画面の更新の中で書き込み、
-        /// 「Publishing changes from within view updates」の警告が出た（12/24 の 6-4-03 で 4 件）。本番と同じ持ち方にそろえる。
+        /// 「Publishing changes from within view updates」の警告が出た（12/24 に 4 件）。本番と同じ持ち方にそろえる。
         @State private var postMenuState = SkyGazePostMenuState()
 
         /// ゲストに出している「ログインが必要です」の案内（6.5。本番の SkyGazeView と同じく画面の @State で、ほかの状態とは別に持つ）
