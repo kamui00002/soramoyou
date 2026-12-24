@@ -568,13 +568,18 @@ class AppContainer(context: Context) {
         )
 
     /** 編集のプレビューを描く。写真は ContentResolver で読む（投稿の変換と同じ窓口）。 */
-    val editPreviewRenderer: com.yoshidometoru.soramoyou.data.image.EditPreviewRenderer =
+    private val defaultEditPreviewRenderer =
         com.yoshidometoru.soramoyou.data.image.DefaultEditPreviewRenderer(
             com.yoshidometoru.soramoyou.data.image.AndroidImageCodec(appContext.contentResolver),
             analytics,
             kotlinx.coroutines.Dispatchers.IO,
             kotlinx.coroutines.Dispatchers.Default,
         )
+    val editPreviewRenderer: com.yoshidometoru.soramoyou.data.image.EditPreviewRenderer = defaultEditPreviewRenderer
+
+    /** 空の種類・主な色・色温度の自動判定。写真は編集のプレビューと同じ部品で読む（編集を掛けた後の絵で判定する）。 */
+    val skyAnalyzer: com.yoshidometoru.soramoyou.data.image.SkyAnalyzer =
+        com.yoshidometoru.soramoyou.data.image.DefaultSkyAnalyzer(defaultEditPreviewRenderer, analytics)
 
     // ── 投稿の曲（曲 PR 8）。ここでも完全修飾名で書く ──
 

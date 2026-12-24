@@ -15,6 +15,7 @@ import com.yoshidometoru.soramoyou.contract.edit.EditWorkPhoto
 import com.yoshidometoru.soramoyou.contract.edit.Loadout
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.rules.HashtagExtractor
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
@@ -34,12 +35,16 @@ import com.yoshidometoru.soramoyou.data.image.PhotoProbe
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
 import com.yoshidometoru.soramoyou.data.image.PreviewBase
 import com.yoshidometoru.soramoyou.data.image.PreviewImage
+import com.yoshidometoru.soramoyou.data.image.SkyAnalysisState
+import com.yoshidometoru.soramoyou.data.image.SkyAnalyzer
 import com.yoshidometoru.soramoyou.data.repository.PostDraft
 import com.yoshidometoru.soramoyou.data.repository.PostPhoto
 import com.yoshidometoru.soramoyou.data.repository.PostPublisher
 import com.yoshidometoru.soramoyou.data.repository.PublishState
+import com.yoshidometoru.soramoyou.data.repository.timeOfDayOf
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
 import com.yoshidometoru.soramoyou.platform.ScreenName
+import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +59,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** 投稿の作成の画面の段（[PostComposerUiState.step]）。 */
@@ -146,6 +152,8 @@ sealed interface PublishProgress {
  *   [sliderStart] と一緒に、離す・写真の送り・写真の選び直しで 0 に戻す。2 回以上の間（＝指で引いている間）だけ、表示中の写真を
  *   長辺 720 の土台で描く。TalkBack の ±5・「0に戻す」・線のタップのような 1 手の操作は 1 回で離すので、長辺 1024 の描き 1 回のまま
  *   （タスク 20.5・利用者の決定 2026-11-14）。design.md:727 の表に無い項目。
+ * @property skyAnalysis 1 枚目の写真の空の自動判定（Kiro android-sky-analysis）。投稿情報の段に入ると始まる。
+ * @property manualSkyType 手で選んだ空の種類。選んでいなければ null。自動判定が後から届いても変えない。
  */
 data class PostComposerUiState(
     val photos: List<EditingPhoto> = emptyList(),
@@ -184,7 +192,17 @@ data class PostComposerUiState(
     val draftCountLoaded: Boolean = false,
     val failedPreviews: Set<Int> = emptySet(),
     val sliderChanges: Int = 0,
+    // ── 空の自動判定（Kiro android-sky-analysis） ──
+    val skyAnalysis: SkyAnalysisState = SkyAnalysisState.Idle,
+    val manualSkyType: SkyType? = null,
 ) {
+    /** 投稿に保存する空の種類：手の選択、無ければ自動判定。どちらも無ければ null。 */
+    val effectiveSkyType: SkyType?
+        get() = manualSkyType ?: (skyAnalysis as? SkyAnalysisState.Done)?.analysis?.classification?.type
+
+    /** 投稿の入力を変えてよいか。この画面の投稿が戻るまで・投稿できた後・下書きの保存中は変えさせない。 */
+    val canEditSkyType: Boolean get() = !isPublishing && !published && !isSavingDraft
+
     /** いまの段。 */
     val step: ComposeStep
         get() = when {
@@ -317,9 +335,13 @@ class PostComposerViewModel(
     private val previewRenderer: EditPreviewRenderer,
     /** いまログインしている人の uid（ログインしていなければ null）。呼ぶたびに読む */
     private val currentUid: () -> Uid?,
-    /** アプリの寿命のスコープ。投稿とその後始末だけに使う（画面を閉じても最後まで行う：design.md:988） */
+    /** アプリの寿命のスコープ。投稿とその後始末（画面を閉じても最後まで行う：design.md:988）と、投稿が結果を待つ空の自動判定に使う */
     private val appScope: CoroutineScope,
     private val sessionSaveDelayMillis: Long = 500L,
+    /** 1 枚目の写真の空の自動判定（Kiro android-sky-analysis） */
+    private val skyAnalyzer: SkyAnalyzer,
+    /** 判定に使う時間帯を決めるタイムゾーン（投稿に保存する時間帯と同じ決め方） */
+    private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
 ) : ViewModel(scope) {
 
     // ※ ここから init までの変数は、init の中で走らせる処理が使うので、全て init より上に置く（下に置くと、init で入れた値が後の初期化で消える）
@@ -370,7 +392,20 @@ class PostComposerViewModel(
     /** 今のフィルターの見本の元の土台（変わったときだけ作り直す）。 */
     private var samplesKey: PreviewKey? = null
 
+    /** 今の空の自動判定（1 回分）。画面へ写すのはこの 1 つの結果だけ（遅れて届いた前の写真の結果を使わない）。 */
+    private val skyRun = MutableStateFlow<SkyAnalysisRun?>(null)
+
     init {
+        scope.launch {
+            skyRun.collectLatest { run ->
+                run?.state?.collect { sky ->
+                    // 取りやめと入れ違いに届いた結果を写さない
+                    if (skyRun.value === run) mutableState.update { it.copy(skyAnalysis = sky) }
+                }
+            }
+        }
+        // 判定は appScope で走るので、この画面が閉じたら自分で取りやめる（投稿が待っている間は続ける）
+        scope.coroutineContext[Job]?.invokeOnCompletion { skyRun.value?.cancelUnlessUsed() }
         // 共有の進み具合から、進行中の段階だけを写す（成功・失敗は写さない：PublishProgress）
         scope.launch {
             postPublisher.state.collect { publishState ->
@@ -443,6 +478,8 @@ class PostComposerViewModel(
             val working: List<WorkingPhoto> = if (readable.isEmpty()) emptyList() else importOrKeep(currentUid(), readable)
             val wasEditing = mutableState.value.isEditing
             previewGeneration++
+            dropSkyRun()
+            savedState.remove<String>(KEY_SKY_TYPE)
             sessionIdFlow.value = if (working.isEmpty()) null else newSessionId()
             mutableState.update {
                 it.withPhotos(working.map { photo -> EditingPhoto(photo) }).copy(
@@ -638,6 +675,41 @@ class PostComposerViewModel(
         if (state.step != ComposeStep.EDITING || state.isChecking) return
         if (state.cropSession != null) return
         mutableState.update { it.copy(isEnteringInfo = true) }
+        startSkyAnalysis()
+    }
+
+    // ── 空の自動判定（Kiro android-sky-analysis） ──
+
+    /** 1 枚目の写真の判定を始める（投稿情報の段に入った時）。写真・編集・時間帯が前と同じで結果があるか判定中なら、始め直さない。 */
+    private fun startSkyAnalysis() {
+        val first = mutableState.value.photos.firstOrNull() ?: return
+        val key = SkyKey(previewGeneration, first.photo, first.edit, timeOfDayOf(first.photo.capturedAt, deviceZone()))
+        val current = skyRun.value
+        if (current?.key == key && current.state.value !is SkyAnalysisState.Idle) return
+        // 前の写真の結果を出したままにしない（新しい判定の結果は、下の流れが写す）
+        mutableState.update { it.copy(skyAnalysis = SkyAnalysisState.Running) }
+        skyRun.value = SkyAnalysisRun(key, skyAnalyzer, appScope)
+        // 差し替えた後に取りやめる。先に取りやめると、別のスレッドで投稿が終わるのと入れ違ったときに、どちらも前の判定を取りやめない
+        current?.cancelUnlessUsed()
+    }
+
+    /** 今の判定を捨てる（写真が変わる時）。画面の状態は、写真の一覧の作り直し（[withPhotos] など）が消す。 */
+    private fun dropSkyRun() {
+        val run = skyRun.value ?: return
+        skyRun.value = null
+        run.cancelUnlessUsed()
+    }
+
+    /** 空の種類を手で選ぶ。投稿の処理中・投稿できた後・下書きの保存中は受け付けない（要件 3.9）。 */
+    fun selectSkyType(type: SkyType) = setManualSkyType(type)
+
+    /** 手の選択を消して、自動判定の種類に戻す。 */
+    fun resetSkyTypeToAuto() = setManualSkyType(null)
+
+    private fun setManualSkyType(type: SkyType?) {
+        if (!mutableState.value.canEditSkyType) return
+        mutableState.update { it.copy(manualSkyType = type) }
+        savedState[KEY_SKY_TYPE] = type?.raw ?: SKY_TYPE_AUTO
     }
 
     /**
@@ -663,7 +735,7 @@ class PostComposerViewModel(
     fun requestLeave() {
         val state = mutableState.value
         if (!state.canLeave) return
-        if (EditingState.hasWork(state.photos, state.caption, state.visibility)) {
+        if (EditingState.hasWork(state.photos, state.caption, state.visibility, state.manualSkyType)) {
             mutableState.update { it.copy(leaveQuestion = LeaveQuestion.DISCARD_OR_DRAFT) }
             return
         }
@@ -710,6 +782,7 @@ class PostComposerViewModel(
     private fun leaveToSelecting() {
         checkJob?.cancel()
         previewGeneration++
+        dropSkyRun()
         sessionIdFlow.value = null
         mutableState.update {
             PostComposerUiState(
@@ -773,6 +846,7 @@ class PostComposerViewModel(
             visibilityRaw = state.visibility.raw,
             enteredInfo = state.step == ComposeStep.INFO,
             photos = photos.filterNotNull(),
+            manualSkyTypeRaw = state.manualSkyType?.raw,
         )
         val first = state.photos.first()
         mutableState.update { it.copy(isSavingDraft = true) }
@@ -829,12 +903,15 @@ class PostComposerViewModel(
         val document = opened.document
         val wasEditing = mutableState.value.isEditing
         val visibility = Visibility.fromRaw(document.visibilityRaw) ?: Visibility.PUBLIC
+        val manualSkyType = SkyType.fromRaw(document.manualSkyTypeRaw)
         previewGeneration++
+        dropSkyRun()
         sessionIdFlow.value = newSessionId()
         mutableState.update {
             it.withPhotos(opened.photos.zip(document.photos) { photo, saved -> EditingPhoto(photo, saved.edit) }).copy(
                 caption = document.caption,
                 visibility = visibility,
+                manualSkyType = manualSkyType,
                 isEnteringInfo = false,
                 draftId = id,
                 hasPicked = true,
@@ -848,6 +925,7 @@ class PostComposerViewModel(
         savedState[KEY_HAS_PICKED] = true
         savedState[KEY_CAPTION] = document.caption
         savedState[KEY_VISIBILITY] = visibility.raw
+        savedState[KEY_SKY_TYPE] = manualSkyType?.raw ?: SKY_TYPE_AUTO
         savedState[KEY_HAS_SESSION] = true
         if (!wasEditing && mutableState.value.isEditing) analytics.logScreen(ScreenName.EDIT)
     }
@@ -894,10 +972,20 @@ class PostComposerViewModel(
             caption = state.caption,
             visibility = state.visibility,
             firstPhotoCapturedAt = state.photos.first().photo.capturedAt,
+            manualSkyType = state.manualSkyType,
+            skyAnalysis = skyRun.value?.state,
         )
+        // 投稿が結果を待つ間は、画面を閉じても編集をやり直しても、この判定を取りやめない
+        val sky = skyRun.value?.also { it.usedByPublish = true }
         // 投稿と後始末はアプリの寿命のスコープで最後まで行う（保存中に画面を閉じても、後始末だけが取り消されないように：design.md:988）
         val running = appScope.async {
-            val result = postPublisher.publish(draft)
+            val result = try {
+                postPublisher.publish(draft)
+            } finally {
+                sky?.usedByPublish = false
+                // 待つ人がいなくなった：画面が閉じたか、別の判定に替わっていたら、残りを走らせない
+                if (sky != null && (!scope.isActive || skyRun.value !== sky)) sky.cancelUnlessUsed()
+            }
             if (result is AppResult.Ok) cleanUpAfterPost(cleanup)
             result
         }
@@ -910,6 +998,7 @@ class PostComposerViewModel(
                     is AppResult.Ok -> it.copy(
                         isPublishing = false,
                         published = true,
+                        manualSkyType = null,
                         photos = it.photos.map { photo -> photo.copy(history = EditHistory.EMPTY) },
                     )
                     is AppResult.Err -> it.copy(isPublishing = false, publishError = result.error)
@@ -933,10 +1022,11 @@ class PostComposerViewModel(
         cleanup.draftId?.let { drafts.delete(uid, it) }
     }
 
-    /** 残した入力（キャプション・公開範囲）を捨てる。一度選んだことは残す（写真の選択の段に戻った後も残すのと同じ）。 */
+    /** 残した入力（キャプション・公開範囲・手で選んだ空の種類）を捨てる。一度選んだことは残す（写真の選択の段に戻った後も残すのと同じ）。 */
     private fun forgetInputs() {
         savedState.remove<String>(KEY_CAPTION)
         savedState.remove<String>(KEY_VISIBILITY)
+        savedState.remove<String>(KEY_SKY_TYPE)
     }
 
     // ── 編集の途中の保存と作り直し ──
@@ -988,6 +1078,8 @@ class PostComposerViewModel(
         val visibility = Visibility.fromRaw(savedState.get<String>(KEY_VISIBILITY))
             ?: Visibility.fromRaw(document.visibilityRaw)
             ?: Visibility.PUBLIC
+        // 残した値があればそれを使う。空の文字列は「自動に戻した」なので、文書の古い選択を戻さない
+        val manualSkyType = SkyType.fromRaw(savedState.get<String>(KEY_SKY_TYPE) ?: document.manualSkyTypeRaw)
         previewGeneration++
         // 印が空の文書（下書きを開いた直後に落ちたなど：EditDocumentCodec.decodeWork）は、新しい印で作り直す
         sessionIdFlow.value = document.sessionId.ifEmpty { newSessionId() }
@@ -995,12 +1087,15 @@ class PostComposerViewModel(
             it.withPhotos(loaded.photos.zip(document.photos) { photo, saved -> EditingPhoto(photo, saved.edit) }).copy(
                 caption = caption,
                 visibility = visibility,
+                manualSkyType = manualSkyType,
                 isEnteringInfo = document.enteredInfo,
                 draftId = document.draftId?.let { id -> DraftId(id) },
                 hasPicked = true,
             )
         }
         savedState[KEY_HAS_PICKED] = true
+        // 自動判定の結果は保存していないので、投稿情報の段に戻ったら計算し直す
+        if (mutableState.value.step == ComposeStep.INFO) startSkyAnalysis()
         if (mutableState.value.isEditing) analytics.logScreen(ScreenName.EDIT)
     }
 
@@ -1021,6 +1116,7 @@ class PostComposerViewModel(
             caption = state.caption,
             visibility = state.visibility,
             enteredInfo = state.step == ComposeStep.INFO,
+            manualSkyType = state.manualSkyType,
         )
     }
 
@@ -1049,6 +1145,8 @@ class PostComposerViewModel(
         previews = emptyMap(),
         failedPreviews = emptySet(),
         filterSamples = emptyList(),
+        skyAnalysis = SkyAnalysisState.Idle,
+        manualSkyType = null,
     )
 
     // ── プレビュー（表示中の写真とその両隣・フィルターの見本） ──
@@ -1193,6 +1291,7 @@ class PostComposerViewModel(
         val caption: String,
         val visibility: Visibility,
         val enteredInfo: Boolean,
+        val manualSkyType: SkyType?,
     ) {
         fun toDocument(savedAtEpochMillis: Long) = EditWorkDocument(
             sessionId = sessionId,
@@ -1202,6 +1301,7 @@ class PostComposerViewModel(
             visibilityRaw = visibility.raw,
             enteredInfo = enteredInfo,
             photos = photos,
+            manualSkyTypeRaw = manualSkyType?.raw,
         )
     }
 
@@ -1216,6 +1316,10 @@ class PostComposerViewModel(
         const val KEY_VISIBILITY = "visibility"
         const val KEY_HAS_PICKED = "hasPicked"
         const val KEY_HAS_SESSION = "hasSession"
+        const val KEY_SKY_TYPE = "skyType"
+
+        /** [KEY_SKY_TYPE] の「自動に戻した・選んでいない」の値（鍵が無いのは「残していない」で、途中の文書の値を使う）。 */
+        const val SKY_TYPE_AUTO = ""
 
         /**
          * スライダーを動かしている間の、表示中の写真のプレビューの土台の長辺（design.md:1157・タスク 20.5・利用者の決定 2026-11-14）。

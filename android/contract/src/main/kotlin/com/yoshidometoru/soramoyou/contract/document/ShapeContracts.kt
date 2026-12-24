@@ -3,10 +3,12 @@ package com.yoshidometoru.soramoyou.contract.document
 
 import com.yoshidometoru.soramoyou.contract.model.FeedbackCategory
 import com.yoshidometoru.soramoyou.contract.model.ReportReason
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.rules.StorageDownloadUrl
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
+import com.yoshidometoru.soramoyou.contract.sky.SkyColorMath
 
 // 契約は「このコレクションへ、この操作で書いてよいキーと値」を静的な定数として書いたもの（設計書 :556-595）。
 // 契約の型（ShapeContract・FieldRule・Basis など）は ShapeContract.kt、検証は DocumentShapeValidator.kt にある。
@@ -264,11 +266,14 @@ object ShapeContracts {
      * `timeOfDay` は `capturedAt` があるときだけ書く（要件 7.14。組み立ての呼び出し側の責任）。
      * `createdAt` と `updatedAt` の同値は、組み立てが同じ値を入れる。
      *
+     * 空の自動判定の `skyType`・`skyColors`・`colorTemperature` は、値が得られたときだけ書く（Kiro android-sky-analysis の決定 S1。
+     * それまでの「書かない」〔要件 7.17・決定事項 D4〕を変えた）。型と値域は iOS と同じ：列挙値の `raw`・大文字の `#RRGGBB` を 1〜5 個・2000〜10000 の整数。
+     *
      * 書かないもの（契約に無いので違反になる）：
      * - 編集情報 `editSettings`・`editRecipeV1`（要件 8.1・8.2）、オリジナル画像 `originalImages`（要件 7.12）
      * - 気分・フレーム・投稿の種類 `mood`・`frameId`・`frameCaption`・`frameTextColorHex`・`frameFontStyle`・`postKind`・
      *   `collageLayout`・`panelLabels`（iOS も 1 枚の投稿では `postKind` を書かない：PostViewModel.swift:901）
-     * - 位置 `location`、自動判定 `skyType`・`skyColors`・`colorTemperature`（要件 7.17・決定事項 D4）
+     * - 位置 `location`（要件 7.17）
      *
      * 投稿の更新の契約は、いいね数の増減（[POST_LIKE_COUNTER]）と、退会のときのコメント数の減算（[POST_COMMENT_COUNTER]）だけで、
      * 他は作らない。iOS で編集した投稿の編集情報などを Android が書き換えないためである（要件 8.2）。
@@ -291,6 +296,12 @@ object ShapeContracts {
             FieldRule("hashtags", setOf(ValueKind.STR_LIST), false, Basis.RULES_VALUE, ValueConstraint.CountIn(1..TextLimits.HASHTAGS_MAX)),
             FieldRule("capturedAt", setOf(ValueKind.TIME), false, Basis.OPTIONAL),
             FieldRule("timeOfDay", setOf(ValueKind.STR), false, Basis.OPTIONAL, ValueConstraint.OneOf(TimeOfDay.entries.map { it.raw }.toSet())),
+            FieldRule("skyType", setOf(ValueKind.STR), false, Basis.OPTIONAL, ValueConstraint.OneOf(SkyType.entries.map { it.raw }.toSet())),
+            FieldRule("skyColors", setOf(ValueKind.STR_LIST), false, Basis.OPTIONAL, ValueConstraint.HexColors(1..5)),
+            FieldRule(
+                "colorTemperature", setOf(ValueKind.INT64), false, Basis.OPTIONAL,
+                ValueConstraint.IntIn(SkyColorMath.KELVIN_RANGE.first.toLong()..SkyColorMath.KELVIN_RANGE.last.toLong()),
+            ),
         ),
         nested = mapOf("images" to POST_IMAGE),
     )

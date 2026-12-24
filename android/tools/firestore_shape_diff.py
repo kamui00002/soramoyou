@@ -87,9 +87,9 @@ EXPECTED_IOS_ONLY = {
         "collageLayout": "コラージュ（Android MVP に無い）",
         "panelLabels": "コラージュ（Android MVP に無い）",
         "location": "位置情報（Android MVP に無い）",
-        "skyColors": "空の色の解析（Android MVP に無い・要件 7.17）",
-        "skyType": "空の種類の判定（Android MVP に無い・要件 7.17）",
-        "colorTemperature": "色温度の解析（Android MVP に無い・要件 7.17）",
+        "skyColors": "空の色の解析（Android は求められなかったときだけ省く）",
+        "skyType": "空の種類の判定（Android は求められなかったときだけ省く）",
+        "colorTemperature": "色温度の解析（Android は求められなかったときだけ省く）",
         # 配列の中のマップのキーも、道筋で書ける（その下の道筋も想定内になる）
         "images[].externalEditInfo": "写真の編集歴（Android は書かない・ImagePickerService.swift:188-190）",
     },
