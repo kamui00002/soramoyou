@@ -4,14 +4,18 @@ package com.yoshidometoru.soramoyou.feature.profile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -49,10 +53,12 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
 
 /**
- * プロフィールの画面（自分・他人の両方）。上に戻るボタン（と [title]。下のタブの一番上の画面では戻るを出さない）、その下に見出し、その下に投稿の一覧を出す。
+ * プロフィールの画面（自分・他人の両方）。上に戻るボタン（と [title]。下のタブの一番上の画面では戻るを出さない）、その下に見出しと投稿の一覧を出す。
+ * 見出しと入口のカードは、投稿と一緒に縦に送る（iOS と同じ。上に固定すると、横向きでは高さが足りず、下の入口と一覧が消える）。上の帯は固定。
  * 見出しと一覧は別々に読み込むので、片方の失敗でもう片方を隠さない。一覧の表示はフィードと同じ [feedContentOf] で決める。
  *
- * ⚠️ この画面そのもの（Compose の描画・スクロールでの続きの取得・引っ張って更新の手触り）は、実機・エミュレータで未検証。
+ * エミュレータで確かめた範囲（2026-12-25）：縦・横・文字 200% の並び、続きの取得と再試行、オフライン、0 件、TalkBack の順番。
+ * ⚠️ 未検証：実機・引っ張って更新の手触り。
  *
  * @param title 見出しの上に出す画面の名前（自分のプロフィールだけ「プロフィール」。他人は null で出さない）。
  * @param isOnline 接続の有無。オフラインで失敗した後の表示（OfflineContent）が、接続の回復で再試行を押せるようにするのに使う。
@@ -121,37 +127,36 @@ fun ProfileScreen(
                 }
             }
         }
-        ProfileHeader(header, isOnline, onRetryHeader)
-        calendarEntry?.let { entry ->
-            // 上の間は見出しのカードの外の余白が持つので、左右と下だけに付ける
-            Box(
-                modifier = Modifier.padding(
-                    start = DesignTokens.Spacing.md,
-                    end = DesignTokens.Spacing.md,
-                    bottom = DesignTokens.Spacing.md,
-                ),
-            ) {
-                entry(Modifier.fillMaxWidth().glassSurface(LocalSkyPalette.current.glass.card))
-            }
-        }
         // 引っ張って更新の表示は、投稿があるときの読み直しだけに出す（投稿が無いときは LoadingContent が出る）
         PullToRefreshBox(
             isRefreshing = posts.isRefreshing && posts.posts.isNotEmpty(),
             onRefresh = onRefresh,
             modifier = Modifier.weight(1f),
         ) {
+            // 一覧の先頭（投稿があるとき）か、状態の表示の上（無いとき）に出す見出し
+            val top: @Composable () -> Unit = {
+                Column {
+                    ProfileHeader(header, isOnline, onRetryHeader)
+                    ProfileEntries(listOfNotNull(calendarEntry))
+                }
+            }
             // 状態の表示の再試行は、ガラスのボタンで出す（android-ui-ios-parity 要件 2.1。文言と読み上げは同じ）
             when (feedContentOf(posts)) {
-                FeedContent.LOADING -> LoadingContent()
-                FeedContent.ERROR -> ErrorContent(
-                    onRetry = onRefresh,
-                    message = stringResource(feedErrorMessageRes(requireNotNull(posts.error))),
-                    buttonLook = ButtonLook.GLASS,
-                )
-                FeedContent.OFFLINE -> OfflineContent(isOnline = isOnline, onRetry = onRefresh, buttonLook = ButtonLook.GLASS)
-                FeedContent.EMPTY -> EmptyContent(message = stringResource(R.string.feed_empty_title))
+                FeedContent.LOADING -> StateWithHeader(top) { LoadingContent(it) }
+                FeedContent.ERROR -> StateWithHeader(top) {
+                    ErrorContent(
+                        onRetry = onRefresh,
+                        modifier = it,
+                        message = stringResource(feedErrorMessageRes(requireNotNull(posts.error))),
+                        buttonLook = ButtonLook.GLASS,
+                    )
+                }
+                FeedContent.OFFLINE -> StateWithHeader(top) {
+                    OfflineContent(isOnline = isOnline, onRetry = onRefresh, modifier = it, buttonLook = ButtonLook.GLASS)
+                }
+                FeedContent.EMPTY -> StateWithHeader(top) { EmptyContent(modifier = it, message = stringResource(R.string.feed_empty_title)) }
                 FeedContent.LIST -> when (displayMode) {
-                    ProfileDisplayMode.GRID -> ProfilePostGrid(posts, onLoadMore, onOpenPost) { PostsFooter(posts, onLoadMore) }
+                    ProfileDisplayMode.GRID -> ProfilePostGrid(posts, onLoadMore, onOpenPost, header = top) { PostsFooter(posts, onLoadMore) }
                     ProfileDisplayMode.LIST -> ProfilePostList(
                         state = posts,
                         onLoadMore = onLoadMore,
@@ -159,9 +164,43 @@ fun ProfileScreen(
                         likeCountOf = likeCountOf,
                         // カードの面は、フィードの投稿のカードと同じガラス（ガラスを使えるのはこのファイルだけ）
                         cardModifier = Modifier.glassSurface(LocalSkyPalette.current.glass.postCard),
+                        header = top,
                     ) { PostsFooter(posts, onLoadMore) }
                 }
             }
+        }
+    }
+}
+
+/** 見出しのカードの下に置く入口のカード（空カレンダー）。上の間は見出しのカードの外の余白が持つので、左右と下だけに付ける。 */
+@Composable
+private fun ProfileEntries(entries: List<@Composable (Modifier) -> Unit>) {
+    entries.forEach { entry ->
+        Box(
+            modifier = Modifier.padding(
+                start = DesignTokens.Spacing.md,
+                end = DesignTokens.Spacing.md,
+                bottom = DesignTokens.Spacing.md,
+            ),
+        ) {
+            entry(Modifier.fillMaxWidth().glassSurface(LocalSkyPalette.current.glass.card))
+        }
+    }
+}
+
+/**
+ * 投稿の一覧が無いとき（読み込み中・空・失敗・オフライン）に、見出しの下へ状態の表示を出す。見出しが高いとき（横向き・大きな文字）は、
+ * 場所の半分までにしてその中で縦に送る（GalleryScreen の StateWithHeader と同じ形）。
+ * 状態の表示は自分で縦に送る面を持ち、高さの上限が無い親の中には置けないので、見出しと 1 つにつなげて送ることはしない。
+ */
+@Composable
+private fun StateWithHeader(header: @Composable () -> Unit, content: @Composable (Modifier) -> Unit) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // Column の中では外側の maxHeight を受け手なしで読めない（レイアウトの範囲の決まり）ので、先に受けておく
+        val headerMaxHeight = maxHeight / 2
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.heightIn(max = headerMaxHeight).verticalScroll(rememberScrollState())) { header() }
+            content(Modifier.weight(1f))
         }
     }
 }
