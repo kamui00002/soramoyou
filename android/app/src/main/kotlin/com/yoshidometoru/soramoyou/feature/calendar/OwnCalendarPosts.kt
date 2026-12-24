@@ -1,4 +1,4 @@
-// ⭐️ 自分の投稿の読み込み（1000 件・3 つの表示で共有する元）と、作った・消した知らせの反映
+// ⭐️ 自分の投稿の読み込み（1000 件・4 つの表示で共有する元）と、作った・消した知らせの反映
 package com.yoshidometoru.soramoyou.feature.calendar
 
 import com.yoshidometoru.soramoyou.contract.AppResult
@@ -16,6 +16,7 @@ import com.yoshidometoru.soramoyou.platform.PostDecodeSource
 /**
  * 自分の投稿（公開範囲で絞らない・新しい順・最大 [QuerySpec.OwnPostsForCalendar.LIMIT] 件）を 1 回で読む入口。
  * 空カレンダー・連続日数・過去の今日が同じものを使う（iOS も同じ 1 回の取得から出す。CalendarDiaryViewModel.swift:66-70）。
+ * 空図鑑（feature/zukan）も使うので、件数の上限や並びを変えると、図鑑の枚数とバッジも変わる。
  * ViewModel の単体テストが、Firestore なしで偽物に差し替えられるよう、型にしてある。
  */
 interface OwnCalendarPostsSource {

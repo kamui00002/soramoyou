@@ -5,12 +5,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.di.AppContainer
 import com.yoshidometoru.soramoyou.feature.root.mainScope
@@ -26,16 +28,16 @@ import com.yoshidometoru.soramoyou.feature.root.mainScope
  * ホームの一番上の「◯日連続」（iOS: Views/Components/SkyStreakChipView.swift）。続いているときだけ返す。
  *
  * 連続日数と過去の今日は、同じ ViewModel（ホームの戻る履歴の 1 枚に 1 つ）を共有し、自分の投稿を 1 回だけ読んで両方を出す
- * （[CalendarHomeViewModel.onHomeShown]）。押したら `streak_chip_tapped` を送ってから、空カレンダーを開く。
+ * （[CalendarHomeViewModel.onHomeShown]）。押したら `streak_chip_tapped` を送ってから、空図鑑を開く。
  *
  * @param refreshCount ホームを引っ張って更新した回数。増えたら読み直す。
- * @param onOpenCalendar 押したとき。iOS は空図鑑を開くが、Android に図鑑は無いので空カレンダーを開く。
+ * @param onOpenZukan 押したとき。空図鑑を開く（iOS と同じ）。
  */
 @Composable
 internal fun streakHomeCard(
     container: AppContainer,
     refreshCount: Int,
-    onOpenCalendar: () -> Unit,
+    onOpenZukan: () -> Unit,
 ): (@Composable (Modifier) -> Unit)? {
     val viewModel = rememberCalendarHomeViewModel(container, refreshCount)
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -46,7 +48,7 @@ internal fun streakHomeCard(
             streak = streak,
             onClick = {
                 viewModel.onStreakChipTapped()
-                onOpenCalendar()
+                onOpenZukan()
             },
             modifier = modifier,
         )
@@ -75,7 +77,9 @@ internal fun onThisDayHomeCard(
 /** 自分のプロフィールの「空カレンダーを見る」（iOS: Views/ProfileView.swift:439-459）。見出しのカードの下に置く。 */
 @Composable
 internal fun skyCalendarProfileEntry(onOpenCalendar: () -> Unit): (@Composable (Modifier) -> Unit)? =
-    { modifier -> SkyCalendarEntryCard(onClick = onOpenCalendar, modifier = modifier) }
+    { modifier ->
+        ProfileEntryCard(icon = CalendarIcon, label = stringResource(R.string.calendar_open), onClick = onOpenCalendar, modifier = modifier)
+    }
 
 /**
  * ホームの 2 枚のカードが共有する ViewModel を取り、ホームが出たとき・更新の回数が増えたときに読ませる。

@@ -6,6 +6,7 @@ import com.yoshidometoru.soramoyou.feature.gallery.GalleryRoute
 import com.yoshidometoru.soramoyou.feature.search.SearchRoute
 import com.yoshidometoru.soramoyou.feature.search.TagDetailRoute
 import com.yoshidometoru.soramoyou.feature.search.tagDetailRouteOf
+import com.yoshidometoru.soramoyou.feature.zukan.SkyZukanRoute
 import com.yoshidometoru.soramoyou.ui.UiTextSources
 import kotlin.reflect.KClass
 import kotlin.test.Test
@@ -82,6 +83,7 @@ class MainTabTest {
             FeedbackRoute::class to true,
             TagDetailRoute::class to true,
             SkyCalendarRoute::class to true,
+            SkyZukanRoute::class to true,
         )
         assertEquals(table, table.keys.associateWith { destination -> showsTabsAt(destination) { current, route -> current == route } })
     }

@@ -1,4 +1,4 @@
-// ⭐️ ホームの「◯日連続」と「◯年前の今日の空」のカードの見た目、プロフィールの「空カレンダーを見る」（iOS: SkyStreakChipView・OnThisDayCardView・ProfileView.swift:439-459）
+// ⭐️ ホームの「◯日連続」と「◯年前の今日の空」のカードの見た目、プロフィールの入口のカード（iOS: SkyStreakChipView・OnThisDayCardView・ProfileView.swift）
 package com.yoshidometoru.soramoyou.feature.calendar
 
 import androidx.compose.foundation.background
@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -45,7 +46,7 @@ private val CARD_MIN_HEIGHT = 48.dp
 
 /**
  * 連続日数のカード（iOS: SkyStreakChipView）。「🔥◯日連続」と、今日まだ投稿していなければ「今日も撮ろう」。
- * 押すと空カレンダーを開く（iOS は空図鑑。Android に図鑑は無い）。
+ * 押すと空図鑑を開く（iOS と同じ）。
  */
 @Composable
 internal fun StreakCard(streak: SkyStreakState, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -143,10 +144,9 @@ internal fun OnThisDayCard(memories: List<OnThisDayMemory>, onOpenPost: (PostId)
     }
 }
 
-/** 自分のプロフィールの「空カレンダーを見る」の入口（iOS: ProfileView.swift:439-459）。押すと空カレンダーを開く。 */
+/** 自分のプロフィールの入口のカード（「空図鑑を見る」「空カレンダーを見る」。iOS: ProfileView.swift）。 */
 @Composable
-internal fun SkyCalendarEntryCard(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val label = stringResource(R.string.calendar_open)
+internal fun ProfileEntryCard(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .heightIn(min = CARD_MIN_HEIGHT)
@@ -160,7 +160,7 @@ internal fun SkyCalendarEntryCard(onClick: () -> Unit, modifier: Modifier = Modi
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.sm),
         ) {
-            Icon(imageVector = CalendarIcon, contentDescription = null)
+            Icon(imageVector = icon, contentDescription = null)
             Text(text = label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             Icon(imageVector = ChevronRightIcon, contentDescription = null)
         }

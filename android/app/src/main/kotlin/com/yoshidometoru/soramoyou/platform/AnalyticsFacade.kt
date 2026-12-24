@@ -71,6 +71,9 @@ value class EventName private constructor(val value: String) {
         /** 自分の空カレンダーを開いたとき（iOS: SkyCalendarDiaryView.swift:111）。 */
         val SKY_CALENDAR_VIEWED = EventName("sky_calendar_viewed")
 
+        /** 自分の空図鑑を読み終えたとき（iOS: SkyCollectionViewModel.swift の load）。項目は `total_posts`・`unlocked_badges`。 */
+        val SKY_ZUKAN_VIEWED = EventName("sky_zukan_viewed")
+
         /** ホームの連続日数を押したとき（iOS: HomeView.swift:440）。 */
         val STREAK_CHIP_TAPPED = EventName("streak_chip_tapped")
 
@@ -80,13 +83,13 @@ value class EventName private constructor(val value: String) {
                 POST_COMPLETED, ERROR_OCCURRED, RETRY_OPERATION, POST_DECODE_FAILED, MUSIC_PLAYED, MUSIC_PLAY_FAILED,
                 GALLERY_FILTER_SELECTED, GALLERY_SORT_CHANGED, GALLERY_COLOR_SEARCHED, GALLERY_SHUFFLE_TOGGLED, GALLERY_LAYOUT_TOGGLED,
                 RANKING_LOADED, TAG_DETAIL_OPENED, DAILY_PICK_SHOWN, DAILY_PICK_TAPPED, DAILY_PICK_UNAVAILABLE,
-                SKY_CALENDAR_VIEWED, STREAK_CHIP_TAPPED,
+                SKY_CALENDAR_VIEWED, STREAK_CHIP_TAPPED, SKY_ZUKAN_VIEWED,
             )
     }
 }
 
 /**
- * PostHog に送る画面名。iOS 版が計測している画面のうちの 8 つだけ（設計書「画面名」・Q10）。
+ * PostHog に送る画面名。iOS 版が計測している画面のうちの 9 つだけ（設計書「画面名」・Q10）。
  * [EventName] と同じく、コンストラクタを private にして集合を閉じている。
  */
 @JvmInline
@@ -116,8 +119,11 @@ value class ScreenName private constructor(val value: String) {
         /** 自分の空カレンダー（iOS: SkyCalendarDiaryView.swift:112）。 */
         val SKY_CALENDAR = ScreenName("空カレンダー")
 
+        /** 自分の空図鑑（iOS: SkyZukanView.swift の `.task`）。 */
+        val SKY_ZUKAN = ScreenName("空図鑑")
+
         /** 送ってよい画面名の全て。 */
-        val entries: List<ScreenName> = listOf(HOME, POST, EDIT, PROFILE, GALLERY, SEARCH, TAG_DETAIL, SKY_CALENDAR)
+        val entries: List<ScreenName> = listOf(HOME, POST, EDIT, PROFILE, GALLERY, SEARCH, TAG_DETAIL, SKY_CALENDAR, SKY_ZUKAN)
     }
 }
 

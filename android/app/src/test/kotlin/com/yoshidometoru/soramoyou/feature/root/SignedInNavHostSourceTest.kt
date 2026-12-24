@@ -28,10 +28,11 @@ import kotlin.test.assertTrue
  * - SoramoyouApp.kt の戻る・閉じる 9：投稿・詳細・プロフィール（上に開いたときだけ）・プロフィール編集・他人のプロフィール・設定・
  *   ブロック中のユーザー・ご意見・退会
  * - 同じく自動の閉じる 3：消し終えた・投稿者をブロックできた・保存できた（[autoCloses]。上の 9 には数えない）
- * - SoramoyouApp.kt の開く 13：ホーム 2（詳細・空カレンダー）・詳細 3（自分・他人のプロフィール・タグ詳細）・プロフィール 4（詳細・設定・
- *   空カレンダー・編集）・他人のプロフィール 1（詳細）・設定 3（ブロック中のユーザー・ご意見・退会）。
+ * - SoramoyouApp.kt の開く 14：ホーム 2（詳細・空図鑑）・詳細 3（自分・他人のプロフィール・タグ詳細）・プロフィール 5（詳細・設定・
+ *   空図鑑・空カレンダー・編集）・他人のプロフィール 1（詳細）・設定 3（ブロック中のユーザー・ご意見・退会）。
  *   組1 の前は 12（ホーム 4・詳細 2・プロフィール 2・他人のプロフィール 1・設定 3）で、ホームから投稿・プロフィール・設定の 3 つが減り、
- *   設定の入口がプロフィールへ移り、空カレンダー 2 つとタグ詳細 1 つが増えた
+ *   設定の入口がプロフィールへ移り、空カレンダー 2 つとタグ詳細 1 つが増えた。
+ *   空図鑑で、ホームの連続日数の行き先が空カレンダーから空図鑑に替わり、プロフィールに 1 つ増えた（13 → 14）
  * - 機能ごとの NavGraph の数は [featureGraphCounts]
  * 下のタブの切り替えは本文の外（MainTabNavigation.kt）にあるので、MainTabNavigationSourceTest と MainTabTest が見る。
  *
@@ -50,11 +51,12 @@ class SignedInNavHostSourceTest {
         "calendar/CalendarNavGraph.kt" to (1 to 1), // 空カレンダーの戻る・投稿の詳細
         "gallery/GalleryNavGraph.kt" to (0 to 1), // 投稿の詳細
         "search/SearchNavGraph.kt" to (1 to 2), // タグ詳細の戻る・検索とタグ詳細から投稿の詳細
+        "zukan/ZukanNavGraph.kt" to (1 to 0), // 空図鑑の戻る
     )
 
     /** 機能ごとの行き先を NavHost に足す 1 行ずつ。行き先の組み立てに NavController を渡すだけなので、この形のままだけ許す。 */
     private val featureGraphCalls =
-        listOf("galleryGraph(container, navController)", "searchGraph(container, navController)", "calendarGraph(container, navController)")
+        listOf("galleryGraph", "searchGraph", "calendarGraph", "zukanGraph").map { "$it(container, navController)" }
 
     /** 自動の閉じる（消し終えた・投稿者をブロックできた・保存できた）。この形のまま、守りを通して閉じる。 */
     private val autoCloses = listOf(
@@ -129,7 +131,7 @@ class SignedInNavHostSourceTest {
         val bare = body.lines().filter { "navigate(" in it }
 
         assertEquals(emptyList(), bare, "守りを通さない開くがある（二度押しで同じ画面を 2 枚積む）")
-        assertEquals(13, body.countOf("navController.navigateFrom("), "守りを通す開くの数が合わない（押す開くを守りから外した？）")
+        assertEquals(14, body.countOf("navController.navigateFrom("), "守りを通す開くの数が合わない（押す開くを守りから外した？）")
     }
 
     @Test
