@@ -30,6 +30,12 @@
 //    付けないときは今までと同じ木のまま（5.2・5.3 の UI テストの画面を変えないため）。
 //    見る人はログイン中に固定し、撮った人の名前は「見本のユーザー」・アイコンは既定（通信しない）。
 //    いいね・お気に入りは見本の中だけで切り替わる（LikeManager・FavoriteManager には触らない）。コメント・撮った人を押しても何もしない
+//  - `-SkyGazePhotoSampleComments`: 重ね表示の見本で、コメントのボタンから本番のコメントのシート（`SkyGazeCommentSheet`）を開く（sky-gaze 6.3。
+//    `-SkyGazePhotoSampleOverlay` と一緒に付ける）。付けないときは、今までどおりコメントを押しても何もしない
+//    （6.2 の UI テストはコメントを押した後にほかのボタンを押すので、シートが開くと邪魔になるため）。
+//    コメントの読み書きは通信しない偽物（`SkyGazeSampleCommentService`・`SkyGazeSampleAuthService`）。どの投稿にも見本のコメントが 3 件ある
+//    （ボタンの件数の見本の値 3 と合わせる）。送ったコメントは見ている人の物なので「…」から消せる。
+//    計測に「コメント読み」（コメントを読んだ回数）を足す。シートの付け方・書きかけ・開くかの決まりは本番と同じ部品を通る
 //
 //  左上の小さい文字が計測。UI テスト（SkyGazePhotoUITests）は、ここを識別子（SkyGazePhotoSample.*）で読む。
 //  - current: 今のページ（`onSettle` で変わる）
@@ -41,6 +47,9 @@
 
 #if DEBUG
     import Combine
+
+    // コメントの読み書きの偽物が、本物の `fetchComments` の型（DocumentSnapshot）を使うため（6.3）
+    import FirebaseFirestore
     import Kingfisher
     import SwiftUI
     import UIKit
@@ -53,6 +62,9 @@
 
         /// 並び・今のページ・写真の読み先
         @StateObject private var model = SkyGazePhotoSampleModel()
+
+        /// コメントの書きかけ（コメントの見本だけ・6.3。本番の SkyGazeView と同じく画面が持ち、body では文字を読まない）
+        @State private var commentDraft = SkyGazeCommentDraft.empty
 
         // MARK: - Body
 
@@ -68,6 +80,16 @@
                                 isChromeHidden: $model.isChromeHidden,
                                 screenContent: .pages,
                                 pageKind: model.currentPageKind
+                            ))
+                            // コメントのシート（6.3）: 本番の SkyGazeView と同じ部品で付ける。
+                            // 開く投稿が入るのは `-SkyGazePhotoSampleComments` のときだけ（付けないときは、ずっと閉じたまま）
+                            .modifier(SkyGazeCommentSheetPresenter(
+                                target: $model.commentTarget,
+                                draft: $commentDraft,
+                                makeViewModel: { [model] in model.makeCommentViewModel() },
+                                onCountChanged: { [model] postID, delta in
+                                    model.applyCommentCountChange(postID: postID, delta: delta)
+                                }
                             ))
                     } else {
                         // 引数が無いときは今までと同じ
@@ -343,6 +365,8 @@
         static let sampleLikeCount = 128
         /// 重ね表示の見本の、コメント数
         static let sampleCommentCount = 3
+        /// 重ね表示の見本で、コメントのボタンからコメントのシートを開く起動の引数（sky-gaze 6.3）
+        static let commentsArgument = "-SkyGazePhotoSampleComments"
 
         // MARK: - Properties
 
@@ -360,6 +384,17 @@
         @Published private var favoritedPostIDs: Set<String> = []
         /// 空だけ表示か（重ね表示の見本だけ・6.2。本番ではタブの側が持つものを、ここで持つ。計測の「空だけ」に出す）
         @Published var isChromeHidden = false
+        /// コメントのボタンからコメントのシートを開くか（起動の引数 `-SkyGazePhotoSampleComments`。重ね表示の見本のときだけ true になりうる）
+        let showsComments: Bool
+        /// コメントのシートで開いている投稿（nil なら閉じている。コメントの見本だけ値が入る。6.3）
+        @Published var commentTarget: SkyGazeCommentTarget?
+        /// 投稿ごとのコメント数（コメントの見本で増減した投稿だけ入る。無ければ `sampleCommentCount`）
+        @Published private(set) var commentCounts: [String: Int] = [:]
+        /// コメントを読んだ回数（偽物の `fetchComments` が呼ばれた回数。計測の「コメント読み」に出す）
+        @Published private(set) var commentFetchCount = 0
+
+        /// コメントの読み書きの偽物（コメントの見本で最初にシートを開いたときに作る。通信しない）
+        private var commentService: SkyGazeSampleCommentService?
 
         /// 遅いページの待つ秒数
         private let slowSeconds: Double
@@ -403,6 +438,8 @@
             pages = SkyGazePhotoSampleKind.allCases.map { .post($0.postID) } + (overlay ? [.finished] : [])
             isHUDAtBottom = arguments.contains(Self.hudAtBottomArgument)
             showsOverlay = overlay
+            // コメントのシートは、重ね表示の見本のときだけ開く（ボタンが重ね表示の中にあるため）
+            showsComments = overlay && arguments.contains(Self.commentsArgument)
             slowSeconds = Self.parseSlowSeconds(from: arguments)
             let startKind = Self.parseStartKind(from: arguments) ?? .landscape
             currentPage = .post(startKind.postID)
@@ -482,14 +519,22 @@
                 ),
                 isLiked: isLiked,
                 likeCount: Self.sampleLikeCount + (isLiked ? 1 : 0),
-                commentCount: Self.sampleCommentCount,
+                // 増減していない投稿は見本の値（3）のまま（コメントの見本で送った・消した分だけ変わる。6.3）
+                commentCount: commentCounts[postID] ?? Self.sampleCommentCount,
                 isFavorited: favoritedPostIDs.contains(postID),
                 onLike: { [weak self] in
                     // 入っていれば外し、無ければ入れる
                     self?.likedPostIDs.formSymmetricDifference([postID])
                 },
-                onComment: {
-                    // 見本ではコメントのシートを開かない（6.3 で本番につなぐ）
+                onComment: { [weak self] in
+                    // コメントの見本（`-SkyGazePhotoSampleComments`）のときだけ、本番と同じ決まりで開く投稿を決める（6.3）。
+                    // 見る人はログイン中に固定（`sampleViewerID`）なので、いつも開く。付けないときは今までどおり何もしない
+                    guard let self, self.showsComments else { return }
+                    self.commentTarget = SkyGazeCommentTarget.make(
+                        postID: postID,
+                        postUserID: post.userId,
+                        viewerUserId: Self.sampleViewerID
+                    )
                 },
                 onFavorite: { [weak self] in
                     // 入っていれば外し、無ければ入れる
@@ -518,6 +563,35 @@
                 after: .tap(pageKind: .post, isVoiceOverRunning: UIAccessibility.isVoiceOverRunning),
                 wasHidden: isChromeHidden
             )
+        }
+
+        // MARK: - コメント（6.3・コメントの見本だけ）
+
+        /// コメントのシートが持つ、コメントの読み書きの部品を作る（シートを開くたびに 1 回呼ばれる）
+        ///
+        /// 読み書きの偽物は、最初に呼ばれたときに 1 つ作り、後は使い回す（送ったコメントが、閉じて開き直しても残るように）。
+        /// 見る人は `sampleViewerID` に固定（送ったコメントを「自分のコメント」として「…」から消せる）。
+        func makeCommentViewModel() -> CommentViewModel {
+            let service = commentService ?? SkyGazeSampleCommentService(
+                postIDs: SkyGazePhotoSampleKind.allCases.map(\.postID),
+                commentCount: Self.sampleCommentCount,
+                authorID: Self.sampleAuthorID,
+                authorName: Self.sampleAuthorName,
+                onFetch: { [weak self] in
+                    // 読んだ回数を計測に出す（ボタンを押すまで 0・開くたびに +1 になることを UI テストが見る）
+                    self?.commentFetchCount += 1
+                }
+            )
+            commentService = service
+            return CommentViewModel(firestoreService: service, authService: SkyGazeSampleAuthService(viewerID: Self.sampleViewerID))
+        }
+
+        /// コメントを送れた・消せたときに、ボタンの件数を増減する（決まりは本番の VM と同じ `SkyGazeCommentCount`）
+        /// - Parameters:
+        ///   - postID: 投稿の ID
+        ///   - delta: 増減（+1 か −1）
+        func applyCommentCountChange(postID: String, delta: Int) {
+            commentCounts[postID] = SkyGazeCommentCount.applying(delta, to: commentCounts[postID] ?? Self.sampleCommentCount)
         }
 
         /// 計測に出す、今のページの名前（無ければ "none"）
@@ -616,6 +690,140 @@
         case intentionalFailure
         /// 絵を描けなかった
         case drawingFailed
+    }
+
+    // MARK: - コメントの読み書きの偽物（6.3）
+
+    /// コメントの読み書きの偽物 ⭐️（通信しない。コメントの見本だけ）
+    ///
+    /// `FirestoreServiceProtocol` の既定の実装は試験のターゲットにしか無いので、本物の `FirestoreService` を継承し、
+    /// コメントの 3 つ（読む・送る・消す）と、送るときに呼ばれるプロフィールの読み込みだけを上書きする。
+    /// ほかの処理は呼ばない（呼ばれたら本物へ行くが、`CommentViewModel` が呼ぶのはこの 4 つだけ）。
+    /// 作るとき（親の初期化）は Firestore の入口を受け取るだけで、通信はしない。
+    final class SkyGazeSampleCommentService: FirestoreService {
+        /// 投稿ごとのコメント（新しい順）。`CommentViewModel` の呼び出しは主スレッドの外で走りうるので、鍵をかけて読み書きする
+        private var commentsByPostID: [String: [Comment]]
+        /// 鍵
+        private let lock = NSLock()
+        /// 読まれたときに呼ぶ（読んだ回数を計測に出すため）
+        private let onFetch: @MainActor () -> Void
+
+        /// 初期化
+        /// - Parameters:
+        ///   - postIDs: コメントを置く投稿の ID
+        ///   - commentCount: 投稿ごとに置く見本のコメントの数（ボタンの件数の見本の値と合わせる）
+        ///   - authorID: 見本のコメントを書いた人の uid（見ている人と違う値＝見本のコメントは「…」から消せない）
+        ///   - authorName: 見本のコメントを書いた人の名前（人の名前に見えない文字）
+        ///   - onFetch: 読まれたときに呼ぶ
+        init(
+            postIDs: [String],
+            commentCount: Int,
+            authorID: String,
+            authorName: String,
+            onFetch: @escaping @MainActor () -> Void
+        ) {
+            let now = Date()
+            var commentsByPostID: [String: [Comment]] = [:]
+            for postID in postIDs {
+                // 新しい順に並べる（1 件目が一番新しい。数分ずつ古くする）
+                commentsByPostID[postID] = (0 ..< commentCount).map { index in
+                    Comment(
+                        userId: authorID,
+                        postId: postID,
+                        content: "見本のコメント \(index + 1)",
+                        createdAt: now.addingTimeInterval(-Double(index + 1) * 300),
+                        authorName: authorName
+                    )
+                }
+            }
+            self.commentsByPostID = commentsByPostID
+            self.onFetch = onFetch
+            super.init()
+        }
+
+        /// コメントを読む（見本のコメントと、送ったコメントを返す。続きは無い）
+        override func fetchComments(
+            postId: String,
+            limit _: Int,
+            lastDocument _: DocumentSnapshot?
+        ) async throws -> (comments: [Comment], lastDocument: DocumentSnapshot?, hasMore: Bool) {
+            await onFetch()
+            return (comments: withLock { commentsByPostID[postId] ?? [] }, lastDocument: nil, hasMore: false)
+        }
+
+        /// コメントを送る（先頭に足す。投稿の件数は持たない＝ボタンの件数は画面の側が増やす）
+        override func addComment(
+            postId: String,
+            userId: String,
+            content: String,
+            authorName: String?,
+            authorPhotoURL: String?
+        ) async throws -> Comment {
+            let comment = Comment(userId: userId, postId: postId, content: content, authorName: authorName, authorPhotoURL: authorPhotoURL)
+            withLock { commentsByPostID[postId, default: []].insert(comment, at: 0) }
+            return comment
+        }
+
+        /// コメントを消す
+        override func deleteComment(commentId: String, postId: String, userId _: String) async throws {
+            withLock { commentsByPostID[postId]?.removeAll { $0.id == commentId } }
+        }
+
+        /// 送るときの、見ている人のプロフィール（通信しない。名前とアイコンは無し＝コメントは「ユーザー」と出る）
+        override func fetchUser(userId: String) async throws -> User {
+            User(id: userId)
+        }
+
+        /// 鍵をかけて実行する
+        private func withLock<T>(_ body: () -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return body()
+        }
+    }
+
+    /// 見ている人をログイン中に固定する、認証の偽物 ⭐️（通信しない。コメントの見本だけ）
+    ///
+    /// `CommentViewModel` が呼ぶのは `currentUser()` だけ。ほかは呼ばれない見込みなので、失敗か何もしないにする。
+    final class SkyGazeSampleAuthService: AuthServiceProtocol {
+        /// 見ている人の uid
+        private let viewerID: String
+
+        /// 初期化
+        /// - Parameter viewerID: 見ている人の uid
+        init(viewerID: String) {
+            self.viewerID = viewerID
+        }
+
+        func signIn(email _: String, password _: String) async throws -> User {
+            throw SkyGazeSampleError.intentionalFailure
+        }
+
+        func signUp(email _: String, password _: String) async throws -> User {
+            throw SkyGazeSampleError.intentionalFailure
+        }
+
+        func signInAnonymously() async throws -> User {
+            throw SkyGazeSampleError.intentionalFailure
+        }
+
+        func signOut() async throws {}
+
+        func deleteAccount() async throws {}
+
+        func reauthenticate(email _: String, password _: String) async throws {}
+
+        func currentUser() -> User? {
+            User(id: viewerID)
+        }
+
+        func observeAuthState() -> AsyncStream<User?> {
+            let viewerID = viewerID
+            return AsyncStream { continuation in
+                continuation.yield(User(id: viewerID))
+                continuation.finish()
+            }
+        }
     }
 
     // MARK: - 絵を描く
@@ -747,6 +955,11 @@
                     // 空だけ表示か（6.2。本物のタブバーの代わりの目印。重ね表示の見本だけ出す＝今までの見本の計測は変えない）
                     row("空だけ", model.isChromeHidden ? "hidden" : "shown", key: "chromeHidden")
                 }
+                if model.showsComments {
+                    // コメントを読んだ回数（6.3。コメントの見本だけ出す）。
+                    // 識別子は DEBUG の入口の起動の引数の文字を含まない形にする（指揮の指示・2026-12-24）
+                    row("コメント読み", "\(model.commentFetchCount)", identifier: Self.commentFetchCountIdentifier)
+                }
             }
             .font(.caption2.monospacedDigit())
             .foregroundColor(.white)
@@ -781,11 +994,19 @@
 
         /// 1 行（見出しと値。値の Text にだけ識別子を付ける）
         private func row(_ title: String, _ value: String, key: String) -> some View {
+            row(title, value, identifier: "SkyGazePhotoSample.\(key)")
+        }
+
+        /// 1 行（識別子をそのまま渡す形。6.3 で足した行に使う）
+        private func row(_ title: String, _ value: String, identifier: String) -> some View {
             HStack(spacing: 4) {
                 Text(title)
                 Text(value)
-                    .accessibilityIdentifier("SkyGazePhotoSample.\(key)")
+                    .accessibilityIdentifier(identifier)
             }
         }
+
+        /// 計測の「コメント読み」の識別子（6.3。UI テストが読む）
+        static let commentFetchCountIdentifier = "SkyGazeSampleComments.fetchCount"
     }
 #endif

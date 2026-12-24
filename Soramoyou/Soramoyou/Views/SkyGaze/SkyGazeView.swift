@@ -25,6 +25,10 @@
 //  （`updateUIViewController` → `refreshContents`）で、生きているページの中身を作り直す。
 //  撮った人のプロフィールは、この画面が持つ状態（`profileUserId`）で全画面に開く（要件 6.4・design.md「コメント」の節）。
 //
+//  コメント（6.3・要件 8）: コメントのボタンで、下からコメントのシート（`SkyGazeCommentSheet`）を出す。
+//  開く投稿（`commentTarget`）と書きかけ（`commentDraft`）はこの画面が持ち、シートの付け方は `SkyGazeCommentSheetPresenter` 1 つ。
+//  ゲストには開かない（`SkyGazeCommentTarget.make`）。送れた・消せたら、VM の投稿の写しの件数を増減する（`applyCommentCountChange`）。
+//
 //  先読み（`SkyGazePhotoPrefetcher`）はこの画面が持つ（5.2 から持ち越した仕事）:
 //  - 先読みする URL（`SkyGazePhotoPrefetchPlan.urls`）を、出たとき（onAppear）と、結果が変わるたび（onChange）に渡す
 //  - 消えるとき（onDisappear）に全部止める（`stopAll()`）
@@ -69,6 +73,16 @@ struct SkyGazeView: View {
 
     /// 全画面で開いている撮った人のプロフィール（撮った人の uid。nil なら開いていない）
     @State private var profileUserId: String?
+
+    /// コメントのシートで開いている投稿（nil なら閉じている。sky-gaze 6.3）
+    ///
+    /// プロフィールと同じく、ページの中でなくこの画面が持つ（ページの入れ物は縦の払いで作り直されるため）。
+    @State private var commentTarget: SkyGazeCommentTarget?
+    /// コメントの書きかけ（同じ投稿をもう一度開けば残る・別の投稿を開いたら消える。決まりは `SkyGazeCommentDraft`）
+    ///
+    /// ⚠️ この画面の body では文字を読まない（Binding のままシートへ渡す）。読むと 1 文字打つたびにこの画面の body が回り、
+    ///    縦のページ送りのページを作り直すため。
+    @State private var commentDraft = SkyGazeCommentDraft.empty
 
     /// 空だけ表示か（重ね表示・上下の幕・何枚目かのドットを消しているか。sky-gaze 6.2・design.md の `isChromeHidden`）
     ///
@@ -132,6 +146,17 @@ struct SkyGazeView: View {
         )) { wrapper in
             profileView(userId: wrapper.id)
         }
+        // コメントのシート（要件 8）。プロフィールと同じく、ページの中でなくこの画面に付ける。
+        // 標準のシートのまま（後ろを触れる設定は付けない）＝開いている間は次の投稿へ進まず、空だけ表示も切り替わらない（要件 8.4）
+        .modifier(SkyGazeCommentSheetPresenter(
+            target: $commentTarget,
+            draft: $commentDraft,
+            makeViewModel: { CommentViewModel() },
+            onCountChanged: { [viewModel] postID, delta in
+                // 送れたら +1・消せたら −1 を、VM が持つ投稿の写しへ足す（重ね表示の件数は post.commentsCount のまま変わる）
+                viewModel.applyCommentCountChange(postID: postID, delta: delta)
+            }
+        ))
         // 空だけ表示を必ず戻すきっかけ（画面が消えた・バックグラウンド・VoiceOver・投稿でないページ・読み込み中/0 件/失敗）。
         // 決め直すのは SkyGazeChromeRule だけ（6.2）
         .modifier(SkyGazeChromeAutoReveal(
@@ -268,7 +293,12 @@ struct SkyGazeView: View {
                 Task { await likeManager.toggleLike(post: post, source: Self.analyticsSource, method: .button) }
             },
             onComment: {
-                // コメントのシートは 6.3 でつなぐ（今は押しても何もしない）
+                // コメントのシートを開く（6.3）。ゲストには開かず、コメントも読まない（要件 10.3。案内の文は 6.5 で足す）
+                commentTarget = SkyGazeCommentTarget.make(
+                    postID: post.id,
+                    postUserID: post.userId,
+                    viewerUserId: viewModel.viewerUserId
+                )
             },
             onFavorite: {
                 // ゲストへの案内は 6.5 で足す（いいねと同じ）
