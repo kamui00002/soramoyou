@@ -38,7 +38,7 @@ class DefaultEditPreviewRenderer internal constructor(
     private val analytics: AnalyticsFacade,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
-) : EditPreviewRenderer {
+) : EditPreviewRenderer, EditedPixelsLoader {
 
     /**
      * 読めない・復号できない・窓口の例外は `ImageUnreadable(photo.index)`。
@@ -67,12 +67,22 @@ class DefaultEditPreviewRenderer internal constructor(
     override suspend fun draftThumbnail(photo: PickedPhoto, edit: PhotoEdit, longEdge: Int): ByteArray? {
         require(longEdge > 0) { "longEdge は 1 以上: $longEdge" }
         return withContext(ioDispatcher) {
-            when (val result = guarded(photo) { encodeThumbnail(photo, edit, longEdge) }) {
+            when (val result = guarded(photo) { renderEdited(photo, edit, longEdge) { codec.encodeJpeg(it, DRAFT_THUMBNAIL_QUALITY).bytes } }) {
                 is AppResult.Ok -> result.value
                 is AppResult.Err -> {
                     analytics.logError(result.error, LOG_CONTEXT_DRAFT_THUMBNAIL)
                     null
                 }
+            }
+        }
+    }
+
+    /** 空の判定に使う絵（Kiro android-sky-analysis）。下書きの見本と同じ [renderEdited] で描き、JPEG にせずに画素を返す。記録は呼ぶ側。 */
+    override suspend fun loadEdited(photo: PickedPhoto, edit: PhotoEdit, longEdge: Int): AppResult<PreviewBase> {
+        require(longEdge > 0) { "longEdge は 1 以上: $longEdge" }
+        return withContext(ioDispatcher) {
+            guarded(photo) {
+                renderEdited(photo, edit, longEdge) { PreviewBase(codec.readPixels(it), it.width, it.height) }
             }
         }
     }
@@ -115,8 +125,8 @@ class DefaultEditPreviewRenderer internal constructor(
     }
 
     /**
-     * [draftThumbnail] の中身（design.md:905）。大きさ → 向き → 間引いて復号 → 回転・切り抜き・縮小（今の 6 種だけなら行列も）
-     * → 必要なら色 → 品質 80 の JPEG。
+     * [draftThumbnail] と [loadEdited] の中身（design.md:905）。大きさ → 向き → 間引いて復号 → 回転・切り抜き・縮小（今の 6 種だけなら行列も）
+     * → 必要なら色 → [use]（JPEG にする・画素を読む）。描いた絵は [use] の後で（失敗・例外でも）解放する。
      *
      * - 間引きは焼き込みと同じく全体の寸法で決める（`sampleSizeFor(幅, 高さ, longEdge)`：design.md:874）
      * - 出力の寸法は、回した後の絵の切り抜いた範囲の寸法（[cropPixelSize]）を、長辺 [longEdge] 以下にしたもの（拡大しない）。
@@ -124,7 +134,7 @@ class DefaultEditPreviewRenderer internal constructor(
      * - 色は、中立（`isIdentity`）でも今の 6 種だけ（`legacyMatrixOnly`）でもないときだけ [ImageCodec.applyColor] で掛ける。
      *   範囲は切り抜いた範囲、縦横比は回した後の全体の絵の 幅÷高さ（周辺減光の位置は切り抜きで変わらない）
      */
-    private fun encodeThumbnail(photo: PickedPhoto, edit: PhotoEdit, longEdge: Int): AppResult<ByteArray> {
+    private inline fun <T> renderEdited(photo: PickedPhoto, edit: PhotoEdit, longEdge: Int, use: (DecodedImage) -> T): AppResult<T> {
         val unreadable = AppResult.Err(AppError.ImageUnreadable(photo.index))
         val stored = codec.readSize(photo.uri) ?: return unreadable
         if (stored.width <= 0 || stored.height <= 0) return unreadable
@@ -146,7 +156,7 @@ class DefaultEditPreviewRenderer internal constructor(
             if (!recipe.isIdentity && recipe.legacyMatrixOnly == null) {
                 codec.applyColor(output, recipe, frame = crop, fullAspect = turned.width.toDouble() / turned.height)
             }
-            return AppResult.Ok(codec.encodeJpeg(output, DRAFT_THUMBNAIL_QUALITY).bytes)
+            return AppResult.Ok(use(output))
         } finally {
             codec.release(output)
         }

@@ -438,6 +438,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.editPreviewRenderer,
                                 container.currentUid,
                                 container.appScope,
+                                skyAnalyzer = container.skyAnalyzer,
                             )
                         }
                     },
@@ -484,6 +485,8 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onBackToEditing = viewModel::backToEditing,
                     onCaptionChange = viewModel::onCaptionChange,
                     onSelectVisibility = viewModel::selectVisibility,
+                    onSelectSkyType = viewModel::selectSkyType,
+                    onResetSkyType = viewModel::resetSkyTypeToAuto,
                     onPublish = viewModel::publish,
                     onDismissPublishError = viewModel::dismissPublishError,
                     onClose = { navController.popFrom(entry) },

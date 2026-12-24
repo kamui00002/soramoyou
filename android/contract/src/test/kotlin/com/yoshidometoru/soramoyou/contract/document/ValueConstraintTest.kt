@@ -253,6 +253,7 @@ class ValueConstraintTest {
             ValueConstraint.StoragePathUnder("posts", ".jpg") to FsValue.Int64(1L),
             ValueConstraint.NonBlankUtf16LengthAtMost(10) to FsValue.StrList(emptyList()),
             ValueConstraint.MatchesAnyPattern(listOf("a")) to FsValue.Int64(1L),
+            ValueConstraint.HexColors(1..5) to FsValue.Str("#000000"),
         )
         // 制約の種類を足したら、ここにも並べる。並べ忘れを、sealed の種類の一覧（JVM の PermittedSubclasses）との突き合わせで止める
         assertEquals(
@@ -290,6 +291,8 @@ class ValueConstraintTest {
             ValueConstraint.EqualsAuthUid.violation(FsValue.Str(leakProbe)) to listOf(leakProbe, target.authUid.value),
             // 整数・加算の値
             ValueConstraint.IntIn(0L..0L).violation(FsValue.Int64(987654321L)) to listOf("987654321"),
+            // 色の値
+            ValueConstraint.HexColors(1..5).violation(FsValue.StrList(listOf("#000000", leakProbe))) to listOf(leakProbe),
             ValueConstraint.IncrementIn(setOf(1L, -1L)).violation(FsValue.Increment(987654321L)) to listOf("987654321"),
             // 画像の URL：パスの uid とクエリのダウンロードの token を出さない
             imageUrl.violation(FsValue.Str("https://example.com/o/LEAK-UID%2Fx.jpg?token=LEAK-TOKEN-1")) to

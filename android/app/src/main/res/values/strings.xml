@@ -260,6 +260,14 @@
     <string name="compose_hashtag_hint">ハッシュタグは「#」で始まる単語で自動的に抽出されます</string>
     <string name="compose_hashtags_label">ハッシュタグ</string>
     <string name="compose_hashtags_none">ハッシュタグはありません</string>
+    <!-- 空の自動判定と選び直し（Kiro android-sky-analysis）。種類の名前は term_sky_type_* と同じ :contract の displayName -->
+    <string name="compose_sky_type_label">空の種類</string>
+    <string name="compose_sky_type_running">空の種類を判定しています…</string>
+    <string name="compose_sky_type_result">自動判定：%1$s（確度%2$d%%）</string>
+    <string name="compose_sky_type_failed">自動で判定できませんでした。下から選べます。</string>
+    <string name="compose_sky_type_manual">手で選択中</string>
+    <string name="compose_sky_type_reset">自動判定に戻す</string>
+    <string name="compose_sky_type_clear">選択を消す</string>
     <string name="compose_visibility_label">公開設定</string>
     <string name="compose_publish">投稿</string>
     <string name="compose_publishing">投稿中...</string>

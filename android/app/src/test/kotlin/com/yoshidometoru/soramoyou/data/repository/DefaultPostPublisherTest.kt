@@ -10,8 +10,10 @@ import com.yoshidometoru.soramoyou.contract.ValidationReason
 import com.yoshidometoru.soramoyou.contract.document.UploadedImage
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
 import com.yoshidometoru.soramoyou.data.image.CapturedAt
 import com.yoshidometoru.soramoyou.data.image.CapturedAtSource
 import com.yoshidometoru.soramoyou.data.image.ImagePipeline
@@ -19,6 +21,8 @@ import com.yoshidometoru.soramoyou.data.image.JpegSpec
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
 import com.yoshidometoru.soramoyou.data.image.PreparedImage
 import com.yoshidometoru.soramoyou.data.image.PreparedPostImage
+import com.yoshidometoru.soramoyou.data.image.SkyAnalysis
+import com.yoshidometoru.soramoyou.data.image.SkyAnalysisState
 import com.yoshidometoru.soramoyou.data.remote.write.DefaultStorageGateway
 import com.yoshidometoru.soramoyou.data.remote.write.FakeStorageWriteClient
 import com.yoshidometoru.soramoyou.data.remote.write.FixedWriteGate
@@ -40,8 +44,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 
 /**
  * 投稿の公開が、iOS の savePost・uploadImages・rollbackUploadedImages（PostViewModel.swift:502-760, 976-994）と同じ順序で
@@ -74,6 +82,7 @@ class DefaultPostPublisherTest {
         zone: ZoneId = TOKYO,
         client: StorageWriteClient = storageClient,
         rollbackDeleteTimeout: Duration = 30.seconds,
+        skyAnalysisTimeout: Duration = 5.seconds,
     ): DefaultPostPublisher = DefaultPostPublisher(
         storage = storage(client),
         pipeline = pipeline,
@@ -83,6 +92,7 @@ class DefaultPostPublisherTest {
         deviceZone = { zone },
         newId = { "ID-${++lastId}" },
         rollbackDeleteTimeout = rollbackDeleteTimeout,
+        skyAnalysisTimeout = skyAnalysisTimeout,
     ).also { publisher = it }
 
     private fun storage(client: StorageWriteClient): StorageGateway =
@@ -492,6 +502,95 @@ class DefaultPostPublisherTest {
         assertEquals(1, saver.calls.size)
         assertEquals(emptyList<String>(), deletes())
         assertEquals(PublishState.Succeeded(PostId("ID-1")), publisher.state.value)
+    }
+
+    // ── 空の自動判定の受け渡し（Kiro android-sky-analysis タスク 5・要件 4.1〜4.3・5.5） ──
+    // 陽性対照：withSky の待ちの上限（withTimeoutOrNull）を外す → 「上限までに終わらなければ」が赤（見張りが終わらせる）
+
+    private val analysis = SkyAnalysis(SkyClassification(SkyType.SUNSET, 0.8), listOf("#E4762E"), 2500)
+
+    /** 保存に渡った空の 3 項目 */
+    private fun savedSky() = saver.calls.single().first.let { Triple(it.skyType, it.skyColors, it.colorTemperature) }
+
+    @Test
+    fun `判定が終わっていれば3項目を保存に渡し、手の選択があれば種類だけをそちらにする`() = runBlocking {
+        val done = MutableStateFlow<SkyAnalysisState>(SkyAnalysisState.Done(analysis))
+        publisher().publish(draft(count = 1).copy(skyAnalysis = done))
+        assertEquals(Triple<SkyType?, List<String>?, Int?>(SkyType.SUNSET, listOf("#E4762E"), 2500), savedSky())
+
+        saver.calls.clear()
+        publisher().publish(draft(count = 1).copy(skyAnalysis = done, manualSkyType = SkyType.STORM))
+        assertEquals(Triple<SkyType?, List<String>?, Int?>(SkyType.STORM, listOf("#E4762E"), 2500), savedSky())
+    }
+
+    @Test
+    fun `判定を渡さない・取りやめた・一部だけ失敗のときは、得られた項目だけを渡して投稿を続ける`() = runBlocking {
+        publisher().publish(draft(count = 1))
+        assertEquals(Triple<SkyType?, List<String>?, Int?>(null, null, null), savedSky())
+
+        saver.calls.clear()
+        publisher().publish(draft(count = 1).copy(skyAnalysis = MutableStateFlow(SkyAnalysisState.Idle), manualSkyType = SkyType.CLOUDY))
+        assertEquals(Triple<SkyType?, List<String>?, Int?>(SkyType.CLOUDY, null, null), savedSky())
+
+        saver.calls.clear()
+        val partial = SkyAnalysisState.Done(analysis.copy(classification = null, colorTemperature = null))
+        publisher().publish(draft(count = 1).copy(skyAnalysis = MutableStateFlow(partial)))
+        assertEquals(Triple<SkyType?, List<String>?, Int?>(null, listOf("#E4762E"), null), savedSky())
+        assertEquals(emptyList<RecordingAnalytics.LoggedError>(), analytics.errors)
+    }
+
+    @Test
+    fun `判定中なら全ての画像を上げた後に待ち、届いた結果で保存する。待つ間はアップロード中のまま`() = runBlocking {
+        val sky = MutableStateFlow<SkyAnalysisState>(SkyAnalysisState.Running)
+        publisher(skyAnalysisTimeout = 30.seconds)
+        val job = launch { publisher.publish(draft(count = 2).copy(skyAnalysis = sky)) }
+        withTimeout(5.seconds) { publisher.state.first { it == PublishState.Uploading(2, 2) } }
+        repeat(10) { yield() }
+        assertEquals(4, puts().size)
+        assertEquals(0, saver.calls.size)
+        assertEquals(PublishState.Uploading(2, 2), publisher.state.value)
+
+        sky.value = SkyAnalysisState.Done(analysis)
+        job.join()
+        assertEquals(SkyType.SUNSET, savedSky().first)
+    }
+
+    @Test
+    fun `判定が上限までに終わらなければ、手の選択だけを渡して投稿し、失敗として記録しない`() = runBlocking {
+        val sky = MutableStateFlow<SkyAnalysisState>(SkyAnalysisState.Running)
+        // 見張り：上限が効かない改変でも、テストを赤で終わらせる
+        val watchdog = launch {
+            delay(5.seconds)
+            sky.value = SkyAnalysisState.Done(analysis)
+        }
+        try {
+            val result = publisher(skyAnalysisTimeout = 50.milliseconds).publish(draft(count = 1).copy(skyAnalysis = sky, manualSkyType = SkyType.CLEAR))
+            assertEquals(AppResult.Ok(PostId("ID-1")), result)
+            assertEquals(Triple<SkyType?, List<String>?, Int?>(SkyType.CLEAR, null, null), savedSky())
+            assertEquals(emptyList<RecordingAnalytics.LoggedError>(), analytics.errors)
+        } finally {
+            watchdog.cancel()
+        }
+    }
+
+    @Test
+    fun `判定を待つ間に取り消されたら、上げた画像を消して待機に戻し、保存しない`() = runBlocking {
+        publisher(skyAnalysisTimeout = 30.seconds)
+        val job = launch { publisher.publish(draft(count = 1).copy(skyAnalysis = MutableStateFlow(SkyAnalysisState.Running))) }
+        withTimeout(5.seconds) { publisher.state.first { it == PublishState.Uploading(1, 1) } }
+        job.cancel()
+        job.join()
+
+        assertEquals(listOf(body("ID-2"), thumb("ID-2")), deletes())
+        assertEquals(PublishState.Idle, publisher.state.value)
+        assertEquals(0, saver.calls.size)
+    }
+
+    @Test
+    fun `判定を待つ上限は、本番では5秒にする`() {
+        val source = File("src/main/kotlin/com/yoshidometoru/soramoyou/data/repository/PostPublisher.kt").readText()
+        assertTrue("private val skyAnalysisTimeout: Duration = SKY_ANALYSIS_TIMEOUT," in source)
+        assertTrue("val SKY_ANALYSIS_TIMEOUT: Duration = 5.seconds" in source)
     }
 
     // ── 下ごしらえ ──

@@ -192,6 +192,23 @@ sealed interface ValueConstraint {
             return if (regexes.any { it.matches(value.value) }) null else "value does not match any of the ${patterns.size} allowed patterns"
         }
     }
+
+    /**
+     * 文字列の配列。要素の数が [count] 内で、どの要素も `#` と**大文字の** 16 進数 6 桁である（投稿の `skyColors`。Kiro android-sky-analysis）。
+     * iOS は大文字だけを書き、「色で探す」は完全一致で探すので、小文字は通さない。説明には数と位置だけを入れ、色の値は入れない。
+     */
+    data class HexColors(val count: IntRange) : ValueConstraint {
+        override fun check(value: FsValue, target: WriteTarget, root: FsDocument): String? {
+            if (value !is FsValue.StrList) return unsupportedKind(this, value)
+            if (value.values.size !in count) return "count ${value.values.size} not in $count"
+            val bad = value.values.indexOfFirst { !HEX_COLOR.matches(it) }
+            return if (bad < 0) null else "element $bad is not in the #RRGGBB form"
+        }
+
+        private companion object {
+            val HEX_COLOR = Regex("#[0-9A-F]{6}")
+        }
+    }
 }
 
 /** 制約が想定していない種類の値に当たったときの説明。種類の名前だけを入れ、値は入れない。 */
