@@ -76,7 +76,9 @@ const { createPostPhotoGateway } = require("./postModerationStorage");
 // posts（作業 4.2）は、作成日時の前後の比べ方も Core から借りる
 // 隠すトランザクション（作業 5.2）は、控えに書く指紋も Core から借りる（知っている項目は 1 つずつ・ほかはまとめて 1 つ。作業 5.2a）
 // restore の断る側（作業 6.1）は、違う項目の名前の出し方も Core から借りる（知らない項目の名前を出さないため）
+// restore --accept（作業 6.3）は、合言葉の作り方も Core から借りる（delete と同じ関数で、用途の語だけを変える）
 const {
+  confirmWord,
   diffFields,
   readTime,
   millisOf,
@@ -1879,31 +1881,47 @@ function compareWithRecord(post, fieldHashes) {
  *   | { outcome: "proceed", ownerId: string, photos: Array<{ path: string, state: string }> }>}
  */
 async function checkRestorable(deps, postId) {
+  return (await inspectRestorable(deps, postId)).gate;
+}
+
+/**
+ * checkRestorable の中身。判定の答え（gate）に、読んだ投稿・控えと持ち主を添えて返す（作業 6.3 の --accept が、
+ * 判定と同じ回に読んだ物で合言葉を作るため。読み直さない）。読む口と順は checkRestorable と同じ。
+ * ⚠️ 投稿と控えは、判定の答えに入れない（答えは出力の材料にもなるので、閉じた語・知っている名前・数だけにする・要件 8.5）。
+ * @param {Object} deps PostAdminDeps（db だけを使う）
+ * @param {string} postId
+ * @returns {Promise<{ gate: Object, post: Object|null, record: Object|null, ownerId: string|null }>}
+ *   ownerId は、形を確かめた持ち主（形の問題より前で決まった答えのときは null）
+ */
+async function inspectRestorable(deps, postId) {
   const { db } = deps;
   // 1. 投稿と控えを読む
   const { post, record } = await readPostAndRecord(db, postId);
+  const answer = (gate, ownerId = null) => ({ gate, post, record, ownerId });
   // 2. 控えが無ければ、戻すものが無い（通報は読まない）
-  if (record === null) return { outcome: "no_record" };
+  if (record === null) return answer({ outcome: "no_record" });
   // 3. 今の結果（show と同じ決め方）。保全中なら、restoredAt があっても先へ進まない
   const reportsSnap = await db.collection("reports").where("postId", "==", postId).get();
   const reports = reportsSnap.docs.map((doc) => ({ data: doc.data(), createTime: doc.createTime, updateTime: doc.updateTime }));
   const latest = latestResult({ reports, record });
-  if (latest.result === "hold") return { outcome: "held", broken: latest.broken };
+  if (latest.result === "hold") return answer({ outcome: "held", broken: latest.broken });
   // 4. 形（持ち主・控えの写真の一覧・控えの指紋）
   const { ownerId, problems } = inspectOwner(post, record);
   if (!isRecordPhotoList(record.photos)) problems.push("控えの写真の一覧（photos）の形が合わない");
   if (!isFieldHashes(record.fieldHashes)) problems.push("控えの指紋（fieldHashes）の形が合わない");
   if (!isOriginalVisibility(record.originalVisibility)) problems.push("控えの元の公開範囲（originalVisibility）の形が合わない");
-  if (problems.length > 0) return { outcome: "malformed", problems };
+  if (problems.length > 0) return answer({ outcome: "malformed", problems });
   // 控えの写真の一覧（置き場所と state だけを写す。6.2 が戻す・消すのに使う）
   const photos = record.photos.map(({ path, state }) => ({ path, state }));
   // 5. 戻した後（公開範囲はもう戻してある）は、中身を比べずに後始末へ
-  if (record.restoredAt !== undefined) return { outcome: "cleanup", ownerId, photos };
+  if (record.restoredAt !== undefined) return answer({ outcome: "cleanup", ownerId, photos }, ownerId);
   // 6. 投稿が無い・控えのときと違う（上書きしない・要件 3.6）
-  if (post === null) return { outcome: "post_missing", ownerId };
+  if (post === null) return answer({ outcome: "post_missing", ownerId }, ownerId);
   const compared = compareWithRecord(post, record.fieldHashes);
-  if (!compared.same) return { outcome: "changed", names: compared.names, othersDiffer: compared.othersDiffer };
-  return { outcome: "proceed", ownerId, photos };
+  if (!compared.same) {
+    return answer({ outcome: "changed", names: compared.names, othersDiffer: compared.othersDiffer }, ownerId);
+  }
+  return answer({ outcome: "proceed", ownerId, photos }, ownerId);
 }
 
 /**
@@ -2033,20 +2051,36 @@ function restorePhotoProblem(result) {
 }
 
 /**
+ * 2 つの並び（文字の配列）が、長さも順も要素もちょうど同じか。要素は === で比べる。どちらかが配列でなければ「違う」。
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
+function sameList(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((value, index) => value === b[index]);
+}
+
+/**
  * 公開範囲と restoredAt を、1 つのトランザクションで書く（restore の S7）。
  * 中で投稿 → 控えの順に読み直し、判定のときと同じであることを全部確かめてから書く（外で比べた答えで書かない）:
  *   控えがある・restoredAt が無い・投稿がある・持ち主の形と組が判定のときと同じ・指紋と元の公開範囲の形が合う・
  *   compareWithRecord が同じ。どれか合わなければ、書かずに changed（content は中身の違い・state はそれ以外）。
  * 投稿に書くのは visibility だけ（元が absent なら欄を消す・元が private なら投稿には書かない）。控えには restoredAt だけ。
  * 保全中は、ここでは読み直さない（判定で見た。同じ投稿に 2 つのコマンドを同時に流さない前提）。
+ * --accept（作業 6.3）のときは、控えの指紋の代わりに、合言葉を確かめたときの今の中身の指紋（accepted.fieldHashes）と比べる。
+ * あわせて、控えの写真の一覧（置き場所の並び）と元の公開範囲が、合言葉を確かめたときと同じことも見る（間に hide が
+ * 控えを書き直していたら書かない）。
  * トランザクションの失敗は投げる（呼ぶ側が受けて「まだ」に入れる）。
  * @param {Object} deps PostAdminDeps（db・serverTimestamp・deleteField を使う）
- * @param {{ postId: string, ownerId: string }} options ownerId は判定の答えの持ち主
+ * @param {{ postId: string, ownerId: string,
+ *   accepted?: { fieldHashes: Record<string, string>, recordPaths: string[], originalVisibility: string }|null }} options
+ *   ownerId は判定の答えの持ち主。accepted は --accept の計画（planAccept の答え）から渡す
  * @returns {Promise<{ outcome: "restored", original: string }
  *   | { outcome: "changed", reason: "state" }
  *   | { outcome: "changed", reason: "content", names: string[], othersDiffer: boolean }>}
  */
-async function restoreInTransaction(deps, { postId, ownerId }) {
+async function restoreInTransaction(deps, { postId, ownerId, accepted = null }) {
   const { db, serverTimestamp, deleteField } = deps;
   const postRef = db.collection("posts").doc(postId);
   const recordRef = db.collection("moderationRecords").doc(postId);
@@ -2068,7 +2102,20 @@ async function restoreInTransaction(deps, { postId, ownerId }) {
     ) {
       return { outcome: "changed", reason: "state" };
     }
-    const compared = compareWithRecord(post, record.fieldHashes);
+    // --accept: 控えの写真の一覧と元の公開範囲が、合言葉を確かめたときと同じか（作業 6.3）
+    if (
+      accepted !== null &&
+      (!isRecordPhotoList(record.photos) ||
+        !sameList(
+          record.photos.map(({ path }) => path),
+          accepted.recordPaths
+        ) ||
+        record.originalVisibility !== accepted.originalVisibility)
+    ) {
+      return { outcome: "changed", reason: "state" };
+    }
+    // --accept なら、合言葉を確かめたときの今の中身と比べる（控えのときの中身とは比べない・判断 A）
+    const compared = compareWithRecord(post, accepted === null ? record.fieldHashes : accepted.fieldHashes);
     if (!compared.same) {
       return { outcome: "changed", reason: "content", names: compared.names, othersDiffer: compared.othersDiffer };
     }
@@ -2260,28 +2307,228 @@ async function cleanUpRestored(deps, { postId, ownerId, entries }) {
   return { done, pending, recheckLine };
 }
 
+// MARK: - restore --accept（作業 6.3・design.md「restore」の「--accept の細部」・判断 A・要件 3.4, 3.6, 3.7, 4.7）
+//
+// 中身が変わった投稿を、今の中身のまま戻す。restore が「違う」で止まったときに合言葉を出し、次の回に合言葉が合えば戻す。
+//   - 戻すのは、今の文書が使う写真のうち控えにあるものだけ。使われなくなった写真は戻さず、後始末で運営だけの場所から消す
+//     （後始末は控えの写真の全部の先を消すので、6.2 の cleanUpRestored のまま）
+//   - 今の公開範囲が private でない・今の文書に形が合わない写真の参照がある・今の文書の写真の置き場所の公開範囲が
+//     戻す公開範囲と違う、のどれかなら、合言葉を出さずに断る（2026-12-25 利用者の決定）
+//   - 合言葉は、対象が変わったら変わる。写真を元の場所へ戻しても変わらない（途中で止まっても、同じ 1 行で続きから動ける）
+// ⚠️ 合言葉が合っても、公開範囲のトランザクションの中で、今の中身を合言葉を確かめたときの指紋ともう一度比べてから書く。
+// ⚠️ 出すのは、閉じた語・数・合言葉（16 進の 8 桁）だけ。写真の置き場所は出さない（要件 8.5）。
+
+/**
+ * 写真の置き場所の公開範囲の段と比べる、戻す公開範囲。欄が無かった古い投稿（absent）は、アプリと同じく public と読む
+ * （2026-12-25 利用者の決定）。
+ * @param {string} original 控えの元の公開範囲（形は確かめ済み）
+ * @returns {string}
+ */
+function acceptTargetVisibility(original) {
+  return original === ORIGINAL_VISIBILITY_ABSENT ? "public" : original;
+}
+
+/**
+ * 元の場所の名前の、公開範囲の段。今の形（4 段）のときだけ返し、古い形（3 段）は null（比べから外す）。
+ * 名前の形は collectPhotos が確かめ済み。
+ * @param {string} path
+ * @returns {string|null}
+ */
+function visibilitySegmentOf(path) {
+  const segments = path.split("/");
+  return segments.length === 4 ? segments[2] : null;
+}
+
+/**
+ * 中身が変わった投稿を、今の中身のまま戻す計画（読むだけ・作業 6.3）。判定が changed のときだけ呼ぶ。
+ *   - 今の公開範囲が private でない → not_private（Storage は読まない。先に hide → restore）
+ *   - 今の文書に、形が合わない写真の参照がある → skipped（Storage は読まない。コンソール）
+ *   - 今の文書の写真（今の形）の置き場所の公開範囲が、戻す公開範囲と違う → visibility_mismatch（Storage は読まない）
+ *   - どれでもない → ready。合言葉と、戻す写真（控えの写真のうち今の文書が使うもの）と、枚数を添える
+ * 合言葉の対象: 控えの写真と今の文書の写真（重なりは 1 つ）の、運営だけの場所にあればその世代・無ければ元の場所の世代
+ * （どちらにも無ければ入れない）と、今の中身の指紋（recordFingerprints）。運営だけの場所の名前を作れない控えの要素は、
+ * 写真の口を呼ばずに外す（後始末でコンソールへ回る）。
+ * Storage の読み込みの失敗は投げる（呼ぶ側が受ける。まだ何も書いていない）。
+ * @param {Object} deps PostAdminDeps（photos・bucketName を使う）
+ * @param {{ postId: string, post: Object, record: Object, ownerId: string }} options 判定と同じ回に読んだ投稿と控え
+ * @returns {Promise<{ outcome: "not_private" }
+ *   | { outcome: "skipped", count: number }
+ *   | { outcome: "visibility_mismatch", count: number, target: string }
+ *   | { outcome: "ready", word: string, fieldHashes: Record<string, string>, recordPaths: string[],
+ *       originalVisibility: string, restoreEntries: Array<{ path: string, state: string }>,
+ *       usedCount: number, unusedCount: number, addedCount: number }>}
+ */
+async function planAccept(deps, { postId, post, record, ownerId }) {
+  const { photos, bucketName } = deps;
+  // 1. 今の公開範囲が private でなければ、先に隠し直す（show の表と同じ）
+  if (post.visibility !== "private") return { outcome: "not_private" };
+  // 2. 今の文書が使う写真。形が合わない参照があれば、公開範囲を比べられないので断る
+  const current = collectPhotos(post, { ownerId, postId, bucketName });
+  if (current.skipped.length > 0) return { outcome: "skipped", count: current.skipped.length };
+  // 3. 置き場所の公開範囲（今の形だけ）が、戻す公開範囲と違えば断る
+  const target = acceptTargetVisibility(record.originalVisibility);
+  const mismatched = current.photos.filter(({ path }) => {
+    const segment = visibilitySegmentOf(path);
+    return segment !== null && segment !== target;
+  }).length;
+  if (mismatched > 0) return { outcome: "visibility_mismatch", count: mismatched, target };
+
+  // 4. 戻す写真（控えの写真のうち、今の文書が使うもの）と枚数
+  const usedPaths = new Set(current.photos.map(({ path }) => path));
+  const recordPaths = record.photos.map(({ path }) => path);
+  const inRecord = new Set(recordPaths);
+  const restoreEntries = record.photos.filter(({ path }) => usedPaths.has(path)).map(({ path, state }) => ({ path, state }));
+
+  // 5. 合言葉の対象（運営だけの場所にあればその世代・無ければ元の場所の世代）
+  const objects = [];
+  for (const path of new Set([...recordPaths, ...usedPaths])) {
+    const heldPath = heldPathOf(path, { ownerId, postId });
+    if (heldPath === null) continue;
+    const held = await photos.stat(heldPath);
+    if (held !== null) {
+      objects.push({ path: heldPath, generation: held.generation });
+      continue;
+    }
+    const original = await photos.stat(path);
+    if (original !== null) objects.push({ path, generation: original.generation });
+  }
+  const fieldHashes = recordFingerprints(post);
+  return {
+    outcome: "ready",
+    word: confirmWord("accept", { objects, fieldHashes }),
+    fieldHashes,
+    recordPaths,
+    originalVisibility: record.originalVisibility,
+    restoreEntries,
+    usedCount: current.photos.length,
+    unusedCount: record.photos.length - restoreEntries.length,
+    addedCount: current.photos.filter(({ path }) => !inRecord.has(path)).length,
+  };
+}
+
+/**
+ * 判定が changed のときの、--accept の行（断る行の後ろに足す）。計画が ready で、渡された合言葉が合うときだけ通す。
+ *   - 計画が ready: 枚数・合言葉・--accept の 1 行。合言葉が渡されて合わなければ、その旨を先に出す
+ *   - not_private・skipped・visibility_mismatch: 合言葉を出さない理由
+ *   - 計画を作れなかった（Storage の読み込みの失敗）: 種類だけ
+ * @param {string} postId
+ * @param {Object|null} plan planAccept の答え（作れなかったら null）
+ * @param {{ accept: string|null, failure: string|null }} options failure は errorKind の答え
+ * @returns {{ pass: boolean, lines: string[] }}
+ */
+function acceptOfferLines(postId, plan, { accept, failure }) {
+  const cmd = (rest) => `${COMMAND_PREFIX} ${rest}`;
+  const refusedHead = accept === null ? [] : ["--accept でも戻さない（何も書いていない）"];
+  if (plan === null) {
+    return {
+      pass: false,
+      lines: [
+        ...refusedHead,
+        `今の中身のまま戻す（--accept）の合言葉: 作れなかった（写真を読めなかった・${failure}）。同じ 1 行をもう一度`,
+      ],
+    };
+  }
+  switch (plan.outcome) {
+    case "not_private":
+      return {
+        pass: false,
+        lines: [
+          ...refusedHead,
+          "今の中身のまま戻す（--accept）の合言葉は出さない（公開範囲が private でない。上の hide を流してから restore を流すと出る）",
+        ],
+      };
+    case "skipped":
+      return {
+        pass: false,
+        lines: [
+          ...refusedHead,
+          `今の中身のまま戻す（--accept）の合言葉は出さない（今の文書に、形が合わない写真の参照が ${plan.count} 件ある。手順書の 4 章で、コンソールで直す）`,
+        ],
+      };
+    case "visibility_mismatch":
+      return {
+        pass: false,
+        lines: [
+          ...refusedHead,
+          `今の中身のまま戻す（--accept）の合言葉は出さない（今の文書の写真のうち ${plan.count} 枚の置き場所の公開範囲が、戻す公開範囲（${plan.target}）と違う。手順書の 4 章で、コンソールで直す）`,
+        ],
+      };
+    default:
+      break;
+  }
+  if (accept !== null && accept === plan.word) return { pass: true, lines: [] };
+  const lines = [];
+  if (accept !== null) {
+    lines.push("渡された合言葉が、今の中身と写真に合わないので、戻さない（何も書いていない。中身か写真が変わった。下の新しい合言葉で、見直してから流す）");
+  }
+  lines.push(
+    "今の中身のまま戻すとき（判断 A。今の中身を show とコンソールで見てから流す）:",
+    `  写真: 今の文書が使う ${plan.usedCount} 枚（控えから元の場所へ戻す ${plan.restoreEntries.length} 枚・隠した後に足された ${plan.addedCount} 枚）・使われなくなった ${plan.unusedCount} 枚（戻さない。後始末で運営だけの場所から消す）`,
+    `  合言葉: ${plan.word}（中身か写真が変わると、合言葉も変わる）`,
+    `  今の中身のまま戻す: ${cmd(`restore ${postId} --accept ${plan.word}`)}`
+  );
+  return { pass: false, lines };
+}
+
+/**
+ * --accept が付いているのに、判定が中身の違いでない（proceed・cleanup）ときの行。合言葉は使わずに断る。
+ * @param {string} postId
+ * @param {{ outcome: "proceed"|"cleanup" }} gate
+ * @returns {string[]}
+ */
+function acceptNotNeededLines(postId, gate) {
+  const head =
+    gate.outcome === "cleanup"
+      ? "--accept は要らない（公開範囲はもう戻してあり、残りは後始末だけ）。合言葉は使わず、何も書いていない"
+      : "--accept は要らない（投稿の中身が、隠したときと同じ）。合言葉は使わず、何も書いていない";
+  return [
+    head,
+    `  --accept なしで流す: ${COMMAND_PREFIX} restore ${postId}`,
+    `  今の状態を見る: ${COMMAND_PREFIX} show ${postId}`,
+  ];
+}
+
 /**
  * restore: 投稿を戻す（写真を元の場所へ戻し、公開範囲と restoredAt を書き、運営だけの場所と控えを空にする）。
  * アカウントは変えない（要件 3.8）。済んだことと、まだのことを分けて出す。「まだ」が 1 つでもあれば 1。
- *   - --accept（判断 A）は作業 6.3 で作る。それまでは deps に触れずに断る（2026-12-25 利用者の決定）
- *   - 判定が断る（控えなし・保全中・形・投稿なし・中身が違う）→ restoreRefusalLines の行と終了コード
+ *   - 判定が断る（控えなし・保全中・形・投稿なし）→ restoreRefusalLines の行と終了コード
+ *   - 判定が中身の違い（changed）→ 今の中身のまま戻す計画（planAccept）を作る。--accept の合言葉が合えば、
+ *     今の文書が使う写真だけを戻して先へ進む（作業 6.3・判断 A）。合わなければ、断る行に合言葉の行を足して 1
+ *   - --accept なのに判定が proceed・cleanup → 合言葉は使わずに断る（--accept なしの 1 行を出す）
  *   - 判定が cleanup（restoredAt あり）→ 後始末だけ
  *   - 判定が proceed → 写真を戻す → 全部そろったら公開範囲のトランザクション → 後始末
- * @param {Object} deps PostAdminDeps（db・photos・serverTimestamp・deleteField を使う。auth・nowMs は使わない）
+ * 保全中は判定が先に断るので、合言葉が合っても戻さない（要件 3.7）。
+ * @param {Object} deps PostAdminDeps（db・photos・bucketName・serverTimestamp・deleteField を使う。auth・nowMs は使わない）
  * @param {{ postId: string, accept: string|null }} parsed
  * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
  */
 async function cmdRestore(deps, { postId, accept }) {
-  if (accept !== null) {
-    return { lines: ["restore --accept: まだ作っていない（何も読み書きしていない。--accept なしの restore は使える）"], exitCode: 1 };
-  }
   const lines = [`投稿 ID: ${postId}`];
   // 1. 判定（読み込みの失敗は投げる。まだ何もしていない）
-  const gate = await checkRestorable(deps, postId);
+  const { gate, post, record, ownerId: gateOwner } = await inspectRestorable(deps, postId);
   const refused = restoreRefusalLines(postId, gate);
-  if (refused !== null) return { lines: [...lines, ...refused.lines], exitCode: refused.exitCode };
-  const { ownerId, photos: entries } = gate;
+  // 1a. 中身が違う: 今の中身のまま戻す計画を作り、合言葉が合うときだけ先へ進む（作業 6.3）
+  let plan = null;
+  if (gate.outcome === "changed") {
+    let failure = null;
+    try {
+      plan = await planAccept(deps, { postId, post, record, ownerId: gateOwner });
+    } catch (err) {
+      failure = errorKind(err);
+    }
+    const offer = acceptOfferLines(postId, plan, { accept, failure });
+    if (!offer.pass) return { lines: [...lines, ...refused.lines, ...offer.lines], exitCode: 1 };
+  } else if (refused !== null) {
+    return { lines: [...lines, ...refused.lines], exitCode: refused.exitCode };
+  } else if (accept !== null) {
+    return { lines: [...lines, ...acceptNotNeededLines(postId, gate)], exitCode: 1 };
+  }
+  const ownerId = gateOwner;
+  // 戻す写真（--accept なら今の文書が使うものだけ）と、後始末で先を消す写真（控えの全部）
+  const allEntries = record.photos.map(({ path, state }) => ({ path, state }));
+  const entries = plan === null ? allEntries : plan.restoreEntries;
   lines.push(`持ち主（uid）: ${ownerId}`);
+  if (plan !== null) lines.push("今の中身のまま戻す（--accept の合言葉が合った・判断 A）");
 
   // ここから後は投げない（戻した写真と「まだ」を出すため）
   const done = [];
@@ -2303,18 +2550,32 @@ async function cmdRestore(deps, { postId, accept }) {
       }
       pending.push({ text: `${photoLabel(result)}: ${problem.text}`, next: problem.next });
     }
-    done.push(
-      results.length === 0
-        ? "写真: 控えに写真が無い（戻すものは無い）"
-        : `写真: 控えの ${results.length} 枚のうち、元の場所にそろった ${restoredCount} 枚・もともと無かった ${absentCount} 枚`
-    );
+    if (plan === null) {
+      done.push(
+        results.length === 0
+          ? "写真: 控えに写真が無い（戻すものは無い）"
+          : `写真: 控えの ${results.length} 枚のうち、元の場所にそろった ${restoredCount} 枚・もともと無かった ${absentCount} 枚`
+      );
+    } else {
+      // --accept: 戻すのは今の文書が使う写真だけ。使われなくなった写真は後始末で消す・足された写真は動かさない
+      done.push(
+        results.length === 0
+          ? "写真: 今の文書が使う写真は、控えに無い（戻すものは無い）"
+          : `写真: 今の文書が使う控えの ${results.length} 枚のうち、元の場所にそろった ${restoredCount} 枚・もともと無かった ${absentCount} 枚`,
+        `写真: 使われなくなった ${plan.unusedCount} 枚は戻していない（後始末で運営だけの場所から消す）・隠した後に足された ${plan.addedCount} 枚は動かしていない`
+      );
+    }
 
     // 3. 全部そろったときだけ、公開範囲と restoredAt を 1 つのトランザクションで書く（要件 3.4）
     if (pending.length > 0) {
       pending.push({ text: "公開範囲: 写真がそろっていないので、変えていない（private のまま）", next: null });
     } else {
       try {
-        const written = await restoreInTransaction(deps, { postId, ownerId });
+        const accepted =
+          plan === null
+            ? null
+            : { fieldHashes: plan.fieldHashes, recordPaths: plan.recordPaths, originalVisibility: plan.originalVisibility };
+        const written = await restoreInTransaction(deps, { postId, ownerId, accepted });
         if (written.outcome === "restored") {
           done.push(visibilityRestoredLine(written.original), "控え: 戻した日時（restoredAt）を書いた");
           reachedCleanup = true;
@@ -2328,10 +2589,10 @@ async function cmdRestore(deps, { postId, accept }) {
     }
   }
 
-  // 4. 後始末（公開範囲を戻した後だけ）
+  // 4. 後始末（公開範囲を戻した後だけ）。先を消すのは控えの写真の全部（--accept で戻さなかった写真も消す）
   let recheckLine = null;
   if (reachedCleanup) {
-    const rest = await cleanUpRestored(deps, { postId, ownerId, entries });
+    const rest = await cleanUpRestored(deps, { postId, ownerId, entries: allEntries });
     done.push(...rest.done);
     pending.push(...rest.pending);
     recheckLine = rest.recheckLine;
@@ -2349,7 +2610,10 @@ async function cmdRestore(deps, { postId, accept }) {
       `  その後に戻す: ${COMMAND_PREFIX} restore ${postId}`
     );
   } else if (nexts.has("retry")) {
-    lines.push(`  続きから（同じ 1 行をもう一度）: ${COMMAND_PREFIX} restore ${postId}`);
+    // --accept で公開範囲を戻す前に止まったら、同じ合言葉の 1 行（写真を戻しても合言葉は変わらない）。
+    // 戻した後（後始末の続き）は、--accept なしの 1 行
+    const again = plan !== null && !reachedCleanup ? `restore ${postId} --accept ${plan.word}` : `restore ${postId}`;
+    lines.push(`  続きから（同じ 1 行をもう一度）: ${COMMAND_PREFIX} ${again}`);
   }
   if (nexts.has("console")) {
     lines.push(

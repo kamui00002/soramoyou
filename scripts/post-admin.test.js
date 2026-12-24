@@ -925,6 +925,17 @@ const U21_SCENES = [
     argv: ["restore", POST],
     makeDeps: () => markerRestoreWorld("restoreReadError"),
   },
+  // 作業 6.3 restore --accept（合言葉が合う回は、出力から合言葉を取る別の試験「U21 restore --accept（合言葉が合う・目印入り）」）
+  {
+    label: "restore（中身が変わった・合言葉の行。目印入りのキャプションと、足された目印のファイル名の写真）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreAcceptOffer"),
+  },
+  {
+    label: "restore --accept（合言葉が合わない・目印入りの投稿と写真）",
+    argv: ["restore", POST, "--accept", WORD],
+    makeDeps: () => markerRestoreWorld("restoreAcceptOffer"),
+  },
 ];
 
 for (const scene of U21_SCENES) {
@@ -6269,9 +6280,12 @@ test("U17 restore（控えを消す直前に読み直す）: 後始末の間に�
   assert.deepEqual(world.misuse, []);
 });
 
-test("U17 restore（断る側・コマンドの段・要件 3.6, 3.7, 7.5, 11.8）: 保全中（通報・控えだけ）・中身が違う・元の公開範囲の形は、判定だけ読んで写真にも書く口にも触れずに 1。対照は通す試験", async () => {
+test("U17 restore（断る側・コマンドの段・要件 3.6, 3.7, 7.5, 11.8）: 保全中（通報・控えだけ）・中身が違う・元の公開範囲の形は、判定だけ読んで（中身が違うときは合言葉のために写真を読むだけで）書く口・写す口・消す口に触れずに 1。対照は通す試験", async () => {
+  // 4 つ目は、判定の後に読む口（作業 6.3: 中身が違うときは、合言葉のために運営だけの場所の写真を読む。
+  // design.md の「期待を変える試験」の表・2026-12-25 利用者が承認）
+  const acceptReads = [HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL].map((path) => `stat ${hideHeldPath(path)}`);
   const cases = [
-    ["保全中（通報）", (seed) => ({ ...seed, reports: [showReviewedReport("hold", jstMidnightPlus(90))] }), "  保全中は、戻す・消すを流さない（手順書の 3 章）"],
+    ["保全中（通報）", (seed) => ({ ...seed, reports: [showReviewedReport("hold", jstMidnightPlus(90))] }), "  保全中は、戻す・消すを流さない（手順書の 3 章）", []],
     [
       "保全中（控えだけ）",
       (seed) => {
@@ -6279,6 +6293,7 @@ test("U17 restore（断る側・コマンドの段・要件 3.6, 3.7, 7.5, 11.8�
         return { ...seed, reports: [] };
       },
       "  保全中は、戻す・消すを流さない（手順書の 3 章）",
+      [],
     ],
     [
       "中身が違う",
@@ -6287,6 +6302,7 @@ test("U17 restore（断る側・コマンドの段・要件 3.6, 3.7, 7.5, 11.8�
         return seed;
       },
       "  違う項目: caption",
+      acceptReads,
     ],
     [
       "元の公開範囲の形",
@@ -6295,15 +6311,16 @@ test("U17 restore（断る側・コマンドの段・要件 3.6, 3.7, 7.5, 11.8�
         return seed;
       },
       "⚠️ 控えの元の公開範囲（originalVisibility）の形が合わない",
+      [],
     ],
   ];
-  for (const [label, edit, line] of cases) {
+  for (const [label, edit, line, afterGate] of cases) {
     const world = fakeRestoreWorld(edit(restoreCommandSeed()));
     const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: null });
     assert.equal(exitCode, 1, label);
     assert.ok(lines.includes(line), `${label}\n${lines.join("\n")}`);
-    // 判定の読む口だけ（写真の口・トランザクション・一覧・数え直しに 1 回も触れない）
-    assert.deepEqual(world.log, restoreGateOps(), label);
+    // 判定の読む口と、中身が違うときの写真を読む口だけ（写す・消す・トランザクション・一覧・数え直しに 1 回も触れない）
+    assert.deepEqual(world.log, [...restoreGateOps(), ...afterGate], label);
     assert.deepEqual(restoreWritesOf(world), [], label);
     assert.deepEqual(world.misuse, [], label);
   }
@@ -6365,6 +6382,443 @@ test("U17 restore（--accept・2026-12-25 利用者の決定）: 合わない合
   }
 });
 
+// MARK: - U17 restore --accept（作業 6.3・design.md「restore」の「--accept の細部」・判断 A・要件 3.4, 3.6, 3.7, 4.7）
+//
+// 中身が違うときに出す合言葉は、出力の 1 行から取り出して次の回に渡す（試験の中で合言葉を作り直さない）。
+// ⚠️ 出す行は狙った行の有無で見る（全文一致にしない）。世界の中身・書く口・口の順はそのまま見る。
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から呼ばれるため）。
+
+/** --accept の 1 行の頭（この後に合言葉が続く） */
+function acceptLineHead() {
+  return `  今の中身のまま戻す: ${showCommand(`restore ${POST} --accept `)}`;
+}
+
+/**
+ * 出力から、--accept の 1 行の合言葉を取り出す（無ければ null）。
+ * @param {string[]} lines
+ * @returns {string|null}
+ */
+function acceptWordOf(lines) {
+  const line = lines.find((text) => text.startsWith(acceptLineHead()));
+  return line === undefined ? null : line.slice(acceptLineHead().length);
+}
+
+/**
+ * 隠した後に投稿だけが書き換えられた世界の種（restoreCommandSeed の上で、投稿にキャプションの書き換えと overrides を足す）。
+ * @param {Object} [overrides] 投稿に重ねる項目
+ * @param {Object} [options] restoreCommandSeed の options
+ */
+function acceptSeed(overrides = {}, options = {}) {
+  const seed = restoreCommandSeed(options);
+  seed.docs[HIDE_POST_PATH] = { ...seed.docs[HIDE_POST_PATH], caption: "隠した後に書き換えた", ...overrides };
+  return seed;
+}
+
+/** 合言葉のために写真を読む口（運営だけの場所 → 無ければ元の場所）。既定は控えの 3 枚（どれも運営だけの場所にある） */
+function acceptStatOps(paths = [HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL]) {
+  return paths.map((path) => `stat ${hideHeldPath(path)}`);
+}
+
+/** 隠した後に足された写真（今の形・公開範囲の段は引数）。運営だけの場所へは移していない */
+function acceptAddedPath(segment = "public") {
+  return `thumbnails/${UID}/${segment}/bbbb.jpg`;
+}
+
+/** 「--accept でも戻さない」の頭の行 */
+const ACCEPT_REFUSED = "--accept でも戻さない（何も書いていない）";
+
+test("U17 restore --accept（通す・対照「合えば戻る」・判断 A）: 中身が違うと合言葉と 1 行を出して書かずに 1。その合言葉で、今の中身のまま戻して 0", async () => {
+  const seed = acceptSeed();
+  const expected = { ...seed.docs[HIDE_POST_PATH], visibility: "public" };
+  const world = fakeRestoreWorld(seed);
+  const first = await admin.cmdRestore(world.deps, { postId: POST, accept: null });
+  assert.equal(first.exitCode, 1);
+  assert.ok(first.lines.includes("  違う項目: caption"), first.lines.join("\n"));
+  const word = acceptWordOf(first.lines);
+  assert.match(word ?? "", /^[0-9a-f]{8}$/, first.lines.join("\n"));
+  assert.ok(first.lines.includes(`  合言葉: ${word}（中身か写真が変わると、合言葉も変わる）`), first.lines.join("\n"));
+  // 断る回は、判定と、合言葉のために写真を読むだけ
+  assert.deepEqual(world.log, [...restoreGateOps(), ...acceptStatOps()]);
+  assert.deepEqual(restoreWritesOf(world), []);
+
+  // 合言葉の回: 判定 → 合言葉 → 写真 3 枚を戻す → 公開範囲と restoredAt → 後始末
+  const start = world.log.length;
+  const second = await admin.cmdRestore(world.deps, { postId: POST, accept: word });
+  assert.equal(second.exitCode, 0, second.lines.join("\n"));
+  assert.deepEqual(world.log.slice(start), [
+    ...restoreGateOps(),
+    ...acceptStatOps(),
+    ...[HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL].flatMap(restorePhotoOps),
+    "tx",
+    ...restoreCleanupOps(),
+  ]);
+  assert.deepEqual(restoreWritesOf(world), [
+    { op: "update", path: HIDE_POST_PATH, data: { visibility: "public" } },
+    { op: "update", path: HIDE_RECORD_PATH, data: { restoredAt: HIDE_SERVER_TIME } },
+    { op: "delete", path: HIDE_RECORD_PATH, data: undefined },
+  ]);
+  // 投稿は今の中身のまま（キャプションは書き換えた後の値）・公開範囲だけが元に戻る。控えと運営だけの場所は空
+  assertRestoredWorld(world, expected);
+  for (const line of ["今の中身のまま戻す（--accept の合言葉が合った・判断 A）", "まだのこと: 無い", restoreUnstopLine()]) {
+    assert.ok(second.lines.includes(line), `${line}\n---\n${second.lines.join("\n")}`);
+  }
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U17 restore --accept（断る・合言葉が違う・要件 3.6, 11.8）: 書く口・写す口・消す口を 1 回も呼ばずに 1。新しい合言葉を出す（main を通しても 1）", async (t) => {
+  const seed = acceptSeed();
+  const world = fakeRestoreWorld(seed);
+  const plain = await admin.cmdRestore(world.deps, { postId: POST, accept: null });
+  const word = acceptWordOf(plain.lines);
+  assert.notEqual(word, WORD);
+  const start = world.log.length;
+  const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: WORD });
+  assert.equal(exitCode, 1);
+  assert.ok(lines.some((line) => line.startsWith("渡された合言葉が、今の中身と写真に合わないので、戻さない（何も書いていない")), lines.join("\n"));
+  // 今の合言葉を出し直す（同じ世界なので、--accept なしの回と同じ値）
+  assert.equal(acceptWordOf(lines), word);
+  assert.deepEqual(world.log.slice(start), [...restoreGateOps(), ...acceptStatOps()]);
+  assert.deepEqual(restoreWritesOf(world), []);
+  assert.deepEqual(takedownWritesOf(world.log), []);
+  assert.deepEqual(world.store.get(HIDE_POST_PATH), seed.docs[HIDE_POST_PATH]);
+  assert.deepEqual(world.store.get(HIDE_RECORD_PATH), seed.docs[HIDE_RECORD_PATH]);
+  const viaMain = fakeRestoreWorld(acceptSeed());
+  const result = await runMain(t, ["restore", POST, "--accept", WORD], { env: {}, loadDeps: () => viaMain.deps });
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(restoreWritesOf(viaMain), []);
+  assert.deepEqual([...world.misuse, ...viaMain.misuse], []);
+});
+
+test("U17 restore --accept（断る・保全中・要件 3.7, 7.5, 11.8）: 合言葉が合っても、通報か控えに保全中があれば、写真も読まずに held で 1", async () => {
+  const fresh = fakeRestoreWorld(acceptSeed());
+  const word = acceptWordOf((await admin.cmdRestore(fresh.deps, { postId: POST, accept: null })).lines);
+  assert.match(word ?? "", /^[0-9a-f]{8}$/);
+  const cases = [
+    ["通報", (seed) => ({ ...seed, reports: [showReviewedReport("hold", jstMidnightPlus(90))] })],
+    [
+      "控えだけ",
+      (seed) => {
+        Object.assign(seed.docs[HIDE_RECORD_PATH], { reviewResult: "hold", reviewedAt: jstMidnightPlus(90) });
+        return { ...seed, reports: [] };
+      },
+    ],
+  ];
+  for (const [label, edit] of cases) {
+    const world = fakeRestoreWorld(edit(acceptSeed()));
+    const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: word });
+    assert.equal(exitCode, 1, label);
+    assert.ok(lines.includes("  保全中は、戻す・消すを流さない（手順書の 3 章）"), `${label}\n${lines.join("\n")}`);
+    assert.deepEqual(world.log, restoreGateOps(), label);
+    assert.deepEqual(restoreWritesOf(world), [], label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U17 restore --accept（使われなくなった写真・足された写真）: 戻すのは今の文書が使う控えの写真だけ。使われなくなった写真は先に枚数を見せ、後始末で運営だけの場所から消す。足された写真は動かさない", async () => {
+  const added = acceptAddedPath("public");
+  // 今の文書: 本体は控えの写真のまま・サムネイルは隠した後に足した写真・元の写真の欄は無い
+  const seed = acceptSeed({ images: [{ storagePath: HIDE_MAIN, thumbnailStoragePath: added }] });
+  delete seed.docs[HIDE_POST_PATH].originalImages;
+  seed.photos.push(appPhoto(added));
+  const expected = { ...seed.docs[HIDE_POST_PATH], visibility: "public" };
+  const world = fakeRestoreWorld(seed);
+  const first = await admin.cmdRestore(world.deps, { postId: POST, accept: null });
+  assert.equal(first.exitCode, 1);
+  assert.ok(
+    first.lines.some(
+      (line) => line.includes("控えから元の場所へ戻す 1 枚") && line.includes("隠した後に足された 1 枚") && line.includes("使われなくなった 2 枚")
+    ),
+    first.lines.join("\n")
+  );
+  // 合言葉の対象: 控えの 3 枚（運営だけの場所）と、足された写真（運営だけの場所に無いので元の場所）
+  assert.deepEqual(world.log, [...restoreGateOps(), ...acceptStatOps([HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL, added]), `stat ${added}`]);
+  const word = acceptWordOf(first.lines);
+
+  const start = world.log.length;
+  const second = await admin.cmdRestore(world.deps, { postId: POST, accept: word });
+  assert.equal(second.exitCode, 0, second.lines.join("\n"));
+  // 戻すのは本体だけ・後始末は控えの 3 枚の先を消す
+  assert.deepEqual(world.log.slice(start), [
+    ...restoreGateOps(),
+    ...acceptStatOps([HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL, added]),
+    `stat ${added}`,
+    ...restorePhotoOps(HIDE_MAIN),
+    "tx",
+    ...restoreCleanupOps(),
+  ]);
+  assert.deepEqual(world.store.get(HIDE_POST_PATH), expected);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), false);
+  assert.deepEqual(world.photoWorld.store.get(HIDE_MAIN).custom, RESTORED_CUSTOM);
+  // 使われなくなった 2 枚は、元の場所にも運営だけの場所にも無い
+  for (const path of [HIDE_THUMB, HIDE_ORIGINAL]) assert.equal(world.photoWorld.store.has(path), false, path);
+  assert.deepEqual([...world.photoWorld.store.keys()].filter((path) => path.startsWith("moderation/")), []);
+  // 足された写真は、置いたときのまま
+  assert.deepEqual(world.photoWorld.store.get(added), appPhoto(added));
+  assert.ok(second.lines.some((line) => line.includes("使われなくなった 2 枚は戻していない")), second.lines.join("\n"));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U17 restore --accept（断る・写真の置き場所の公開範囲・2026-12-25 利用者の決定）: 今の文書の写真の段が戻す公開範囲と違えば、写真も読まずに合言葉を出さずに 1。対照: 段が合う・古い形は出す", async () => {
+  const privateAdded = acceptAddedPath("private");
+  const withPrivate = () => ({ images: [...hidePostData().images, { storagePath: privateAdded }] });
+  /** [説明, 種を作る手（毎回作り直す）] */
+  const refused = [
+    ["元は public・足された写真が private", () => acceptSeed(withPrivate())],
+    ["元は欄なし（public と比べる）・足された写真が private", () => acceptSeed(withPrivate(), { original: admin.ORIGINAL_VISIBILITY_ABSENT })],
+    [
+      "hide をもう一度流して控えに入った写真も比べる",
+      () => {
+        const seed = acceptSeed(withPrivate());
+        seed.docs[HIDE_RECORD_PATH].photos.push({ path: privateAdded, state: "moved" });
+        seed.photos.push(heldPhoto(hideHeldPath(privateAdded)));
+        return seed;
+      },
+    ],
+  ];
+  for (const [label, makeSeed] of refused) {
+    for (const accept of [null, WORD]) {
+      const world = fakeRestoreWorld(makeSeed());
+      const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept });
+      assert.equal(exitCode, 1, label);
+      assert.ok(lines.some((line) => line.includes("の置き場所の公開範囲が、戻す公開範囲（public）と違う")), `${label}\n${lines.join("\n")}`);
+      assert.equal(acceptWordOf(lines), null, label);
+      assert.equal(lines.includes(ACCEPT_REFUSED), accept !== null, label);
+      assert.deepEqual(world.log, restoreGateOps(), label);
+      assert.deepEqual(restoreWritesOf(world), [], label);
+      assert.deepEqual(world.misuse, [], label);
+    }
+  }
+  // 対照: 段が戻す公開範囲と同じ・古い形（段が無い）は比べから外す
+  const offered = [
+    [
+      "元は欄なし・足された写真が public",
+      acceptSeed({ images: [...hidePostData().images, { storagePath: acceptAddedPath("public") }] }, { original: admin.ORIGINAL_VISIBILITY_ABSENT }),
+    ],
+    ["古い形の写真", acceptSeed({ images: [...hidePostData().images, { storagePath: `posts/${UID}/bbbb.jpg` }] })],
+  ];
+  for (const [label, seed] of offered) {
+    const world = fakeRestoreWorld(seed);
+    const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: null });
+    assert.equal(exitCode, 1, label);
+    assert.match(acceptWordOf(lines) ?? "", /^[0-9a-f]{8}$/, `${label}\n${lines.join("\n")}`);
+    assert.deepEqual(restoreWritesOf(world), [], label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U17 restore --accept（断る・公開範囲が private でない・形が合わない写真の参照・2026-12-25 利用者の決定）: 写真も読まずに合言葉を出さずに 1。--accept でも同じ", async () => {
+  /** [説明, 種を作る手（毎回作り直す）, 出す行の一部] */
+  const cases = [
+    ["公開範囲が public", () => acceptSeed({ visibility: "public" }), "公開範囲が private でない"],
+    [
+      "別の人の写真の参照",
+      () => acceptSeed({ images: [...hidePostData().images, { storagePath: "posts/dddddddddddddddddddddddddddd/public/x.jpg" }] }),
+      "形が合わない写真の参照が 1 件",
+    ],
+  ];
+  for (const [label, makeSeed, part] of cases) {
+    for (const accept of [null, WORD]) {
+      const world = fakeRestoreWorld(makeSeed());
+      const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept });
+      assert.equal(exitCode, 1, label);
+      assert.ok(lines.some((line) => line.includes(part)), `${label}\n${lines.join("\n")}`);
+      assert.equal(acceptWordOf(lines), null, label);
+      assert.equal(lines.includes(ACCEPT_REFUSED), accept !== null, label);
+      assert.deepEqual(world.log, restoreGateOps(), label);
+      assert.deepEqual(restoreWritesOf(world), [], label);
+      assert.deepEqual(world.misuse, [], label);
+    }
+  }
+  // 公開範囲が public なら、先に隠し直す 1 行も出す（6.1 のまま）
+  const world = fakeRestoreWorld(acceptSeed({ visibility: "public" }));
+  const { lines } = await admin.cmdRestore(world.deps, { postId: POST, accept: null });
+  assert.ok(lines.includes(`  隠し直す: ${showCommand(`hide ${POST}`)}`), lines.join("\n"));
+});
+
+test("U17 restore --accept（要らない）: 中身が控えのときと同じ・戻した後に --accept が来たら、合言葉は使わずに判定だけ読んで 1。--accept なしの 1 行を出す", async () => {
+  const cases = [
+    ["中身が同じ", restoreCommandSeed(), "--accept は要らない（投稿の中身が、隠したときと同じ）"],
+    ["戻した後", restoreCommandSeed({ record: { restoredAt: jstMidnightPlus(100) } }), "--accept は要らない（公開範囲はもう戻してあり、残りは後始末だけ）"],
+  ];
+  for (const [label, seed, head] of cases) {
+    const world = fakeRestoreWorld(seed);
+    const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: WORD });
+    assert.equal(exitCode, 1, label);
+    assert.ok(lines.some((line) => line.startsWith(head)), `${label}\n${lines.join("\n")}`);
+    assert.ok(lines.includes(`  --accept なしで流す: ${showCommand(`restore ${POST}`)}`), label);
+    assert.deepEqual(world.log, restoreGateOps(), label);
+    assert.deepEqual(restoreWritesOf(world), [], label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U17 restore --accept（途中で止まったら同じ 1 行で続きから・要件 2.8）: 写真がそろわなければ、同じ合言葉の 1 行を出して 1。写真を戻しても合言葉は変わらず、その 1 行で 0", async () => {
+  let failing = true;
+  const seed = acceptSeed();
+  const expected = { ...seed.docs[HIDE_POST_PATH], visibility: "public" };
+  const world = fakeRestoreWorld({
+    ...seed,
+    photoHooks: { copy: (src) => (failing && src.path === hideHeldPath(HIDE_THUMB) ? "changed" : undefined) },
+  });
+  const word = acceptWordOf((await admin.cmdRestore(world.deps, { postId: POST, accept: null })).lines);
+  const first = await admin.cmdRestore(world.deps, { postId: POST, accept: word });
+  assert.equal(first.exitCode, 1, first.lines.join("\n"));
+  assert.ok(first.lines.includes(`  続きから（同じ 1 行をもう一度）: ${showCommand(`restore ${POST} --accept ${word}`)}`), first.lines.join("\n"));
+  assert.equal(world.store.get(HIDE_POST_PATH).visibility, "private");
+  assert.equal(world.store.get(HIDE_RECORD_PATH).restoredAt, undefined);
+  // 本体と元の写真はもう元の場所にあるが、合言葉は変わらない
+  assert.equal(world.photoWorld.store.has(HIDE_MAIN), true);
+  assert.equal(acceptWordOf((await admin.cmdRestore(world.deps, { postId: POST, accept: null })).lines), word);
+  failing = false;
+  const second = await admin.cmdRestore(world.deps, { postId: POST, accept: word });
+  assert.equal(second.exitCode, 0, second.lines.join("\n"));
+  assertRestoredWorld(world, expected);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U17 restore --accept（書く直前に比べ直す・要件 3.6）: 合言葉の後に投稿か控えの写真の一覧が変わったら、トランザクションの中で比べて書かずに 1", async () => {
+  /** [説明, 合言葉の後に世界を変える手, 出す行の後半] */
+  const cases = [
+    [
+      "キャプション",
+      (world) => world.store.set(HIDE_POST_PATH, { ...world.store.get(HIDE_POST_PATH), caption: "合言葉の後に書き換えた" }),
+      "違う項目: caption",
+    ],
+    [
+      "控えの写真の一覧",
+      (world) => {
+        const record = world.store.get(HIDE_RECORD_PATH);
+        world.store.set(HIDE_RECORD_PATH, { ...record, photos: [...record.photos, { path: acceptAddedPath(), state: "planned" }] });
+      },
+      "控えか投稿が変わっていた",
+    ],
+    [
+      "控えの元の公開範囲（形は合う別の語）",
+      (world) => world.store.set(HIDE_RECORD_PATH, { ...world.store.get(HIDE_RECORD_PATH), originalVisibility: "followers" }),
+      "控えか投稿が変わっていた",
+    ],
+  ];
+  for (const [label, change, tail] of cases) {
+    let world;
+    let changed = false;
+    let armed = false;
+    world = fakeRestoreWorld({
+      ...acceptSeed(),
+      // 合言葉の回の 1 枚目を写すとき（判定と合言葉の後・公開範囲のトランザクションの前）に、世界を変える
+      photoHooks: {
+        copy: () => {
+          if (armed && !changed) {
+            changed = true;
+            change(world);
+          }
+          return undefined;
+        },
+      },
+    });
+    const word = acceptWordOf((await admin.cmdRestore(world.deps, { postId: POST, accept: null })).lines);
+    armed = true;
+    const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: word });
+    assert.equal(exitCode, 1, label);
+    assert.equal(changed, true, label);
+    assert.deepEqual(restoreWritesOf(world), [], label);
+    assert.ok(
+      restorePendingOf(lines).includes(
+        `  - 公開範囲: 書く直前に比べ直したら、判定のときと違ったので、変えていない（写真は元の場所にそろっている）。${tail}`
+      ),
+      `${label}\n${lines.join("\n")}`
+    );
+    assert.equal(world.store.get(HIDE_POST_PATH).visibility, "private", label);
+    assert.equal(world.log.some((entry) => entry.startsWith("remove ") || entry.startsWith("list ")), false, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U17 restore --accept（合言葉は対象で変わる・U7 の道具の側）: 写真の世代が変われば別の合言葉（前の合言葉では書かずに 1）。いいねの数だけなら同じ合言葉", async () => {
+  const base = fakeRestoreWorld(acceptSeed());
+  const word = acceptWordOf((await admin.cmdRestore(base.deps, { postId: POST, accept: null })).lines);
+  // 対照: いいねの数だけが違う
+  const likes = fakeRestoreWorld(acceptSeed({ likesCount: 99 }));
+  assert.equal(acceptWordOf((await admin.cmdRestore(likes.deps, { postId: POST, accept: null })).lines), word);
+  // 合言葉を出した後に、運営だけの場所の写真が置き直された（世代が変わった）
+  base.photoWorld.store.set(hideHeldPath(HIDE_MAIN), heldPhoto(hideHeldPath(HIDE_MAIN), { generation: "502" }));
+  const { lines, exitCode } = await admin.cmdRestore(base.deps, { postId: POST, accept: word });
+  assert.equal(exitCode, 1);
+  const fresh = acceptWordOf(lines);
+  assert.match(fresh ?? "", /^[0-9a-f]{8}$/, lines.join("\n"));
+  assert.notEqual(fresh, word);
+  assert.deepEqual(restoreWritesOf(base), []);
+  assert.deepEqual(takedownWritesOf(base.log), []);
+  assert.deepEqual([...base.misuse, ...likes.misuse], []);
+});
+
+test("U17 restore --accept（合言葉は今の中身で変わる・要件 3.6）: 合言葉を出した後に投稿か足された写真が変われば、前の合言葉では書かずに 1。出し直す合言葉は前と違う", async () => {
+  const added = acceptAddedPath("public");
+  /** [説明, 合言葉を出した後に世界を変える手] */
+  const cases = [
+    [
+      "キャプションをもう一度書き換えた",
+      (world) => world.store.set(HIDE_POST_PATH, { ...world.store.get(HIDE_POST_PATH), caption: "合言葉の後にもう一度書き換えた" }),
+    ],
+    ["足された写真を同じ置き場所に置き直した", (world) => world.photoWorld.store.set(added, appPhoto(added, { generation: "222" }))],
+  ];
+  for (const [label, change] of cases) {
+    const seed = acceptSeed({ images: [...hidePostData().images, { storagePath: added }] });
+    seed.photos.push(appPhoto(added));
+    const world = fakeRestoreWorld(seed);
+    const word = acceptWordOf((await admin.cmdRestore(world.deps, { postId: POST, accept: null })).lines);
+    assert.match(word ?? "", /^[0-9a-f]{8}$/, label);
+    change(world);
+    const before = world.store.get(HIDE_POST_PATH);
+    const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: word });
+    assert.equal(exitCode, 1, `${label}\n${lines.join("\n")}`);
+    assert.ok(lines.some((line) => line.startsWith("渡された合言葉が、今の中身と写真に合わないので、戻さない")), `${label}\n${lines.join("\n")}`);
+    const fresh = acceptWordOf(lines);
+    assert.match(fresh ?? "", /^[0-9a-f]{8}$/, label);
+    assert.notEqual(fresh, word, label);
+    assert.deepEqual(restoreWritesOf(world), [], label);
+    assert.deepEqual(takedownWritesOf(world.log), [], label);
+    assert.deepEqual(world.store.get(HIDE_POST_PATH), before, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U17 restore --accept（合言葉を作れない）: 写真を読めなければ、種類だけを出して書かずに 1（「無い」と読み替えて合言葉を出さない）", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: 14 });
+  for (const accept of [null, WORD]) {
+    const world = fakeRestoreWorld({
+      ...acceptSeed(),
+      photoHooks: {
+        stat: (path) => {
+          if (path === hideHeldPath(HIDE_THUMB)) throw failure;
+          return undefined;
+        },
+      },
+    });
+    const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept });
+    assert.equal(exitCode, 1);
+    assert.ok(lines.some((line) => line.startsWith("今の中身のまま戻す（--accept）の合言葉: 作れなかった（写真を読めなかった・")), lines.join("\n"));
+    assert.equal(acceptWordOf(lines), null);
+    assert.equal(lines.some((line) => line.includes("偽の失敗")), false);
+    assert.deepEqual(restoreWritesOf(world), []);
+    assert.deepEqual(takedownWritesOf(world.log), []);
+    assert.deepEqual(world.misuse, []);
+  }
+});
+
+test("U21 restore --accept（合言葉が合う・目印入り）: 今の中身のまま戻した回の出力にも、目印が 1 度も出ない", async (t) => {
+  const { deps } = markerRestoreWorld("restoreAcceptOffer");
+  // 合言葉を出す回は cmdRestore で（出す行は main がそのまま console.log に渡す）。合言葉の回は main を通す
+  const offer = await admin.cmdRestore(deps, { postId: POST, accept: null });
+  assert.equal(offer.exitCode, 1);
+  const word = acceptWordOf(offer.lines);
+  assert.match(word ?? "", /^[0-9a-f]{8}$/, offer.lines.join("\n"));
+  const { out, err, other, exitCode } = await runMain(t, ["restore", POST, "--accept", word], { env: {}, loadDeps: () => deps });
+  assert.equal(exitCode, 0, [...out, ...err].join("\n"));
+  // 空振りでないこと: 今の中身のまま戻した回である
+  assert.ok(out.includes("今の中身のまま戻す（--accept の合言葉が合った・判断 A）"), out.join("\n"));
+  assert.deepEqual(findMarkers([...offer.lines, ...out, ...err, ...other]), []);
+});
+
 /**
  * U21 の restore の場面の世界。目印入りの投稿（ファイル名に目印の写真を含む）・控え（知らない項目に目印）・
  * 写真の属性（鍵と属性に目印）・通報（書かれた投稿者は目印のメールアドレス）・users を置く。
@@ -6375,11 +6829,14 @@ test("U17 restore（--accept・2026-12-25 利用者の決定）: 合わない合
  *   - restoreFinalErrors: 戻した後の後始末で、控えを消すトランザクションと、読み直しの一覧が目印入りのエラーで失敗する
  *   - restoreOwner: 投稿の持ち主の欄が目印の文字
  *   - restoreReadError: 判定で投稿を読むときに、目印入りのエラーで失敗する
- * @param {"restore"|"restorePhotoErrors"|"restoreTxError"|"restoreCleanupErrors"|"restoreFinalErrors"|"restoreOwner"|"restoreReadError"} kind
+ *   - restoreAcceptOffer: 隠した後に中身が変わった（キャプションが目印・本体は控えの目印の写真・2 枚目は隠した後に足された
+ *     目印のファイル名の写真・控えのふつうの写真は使われなくなった）。合言葉を出す回と、合言葉で戻す回に使う（作業 6.3）
+ * @param {"restore"|"restorePhotoErrors"|"restoreTxError"|"restoreCleanupErrors"|"restoreFinalErrors"|"restoreOwner"|"restoreReadError"|"restoreAcceptOffer"} kind
  */
 function markerRestoreWorld(kind) {
   const markedPath = `posts/${UID}/public/目印の空.jpg`;
   const plainPath = `posts/${UID}/public/aaaa.jpg`;
+  const addedMarkedPath = `posts/${UID}/public/目印の新しい空.jpg`;
   const before = markerPostData({
     images: [
       { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
@@ -6389,6 +6846,13 @@ function markerRestoreWorld(kind) {
   const restored = kind === "restoreCleanupErrors" || kind === "restoreFinalErrors";
   const post = { ...before, visibility: restored ? "public" : "private" };
   if (kind === "restoreOwner") post.userId = MARKERS.displayName;
+  if (kind === "restoreAcceptOffer") {
+    post.caption = MARKERS.bio;
+    post.images = [
+      { storagePath: markedPath, width: 1, height: 1, order: 0 },
+      { storagePath: addedMarkedPath, width: 1, height: 1, order: 1 },
+    ];
+  }
   const recordPhotos = [
     { path: markedPath, state: "moved" },
     { path: plainPath, state: "moved" },
@@ -6419,6 +6883,11 @@ function markerRestoreWorld(kind) {
     photos.push(
       appPhoto(markedPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption }, headers: markedHeaders }),
       appPhoto(plainPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token } })
+    );
+  }
+  if (kind === "restoreAcceptOffer") {
+    photos.push(
+      appPhoto(addedMarkedPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption }, headers: markedHeaders })
     );
   }
   const reports = [

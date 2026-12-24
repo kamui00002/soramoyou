@@ -1972,3 +1972,162 @@ describe("6.2 E4 の後半 restore（cmdRestore）", () => {
     await assertReadableAgain(OLD_PATH);
   });
 });
+
+// MARK: - 6.3 restore --accept（道具の cmdRestore で・判断 A）
+//
+// 本物の Firestore と Storage で、hide → 投稿者が中身を書き換えた（キャプション・サムネイルを外した）→ restore（合言葉を出す）
+// → restore --accept（合言葉）を通す。文書は書き換えた後の中身に元の公開範囲を戻したものになり、控えと運営だけの場所は 0・
+// 使われなくなった写真は元の場所にも戻らない・今の文書が使う写真は前の鍵で読めることを見る（作業 6.3）。
+// 合言葉を出す回と、合言葉が違う回は、書く口・写す口・消す口を失敗させる包みで通す（呼べば赤になる）。
+// ⚠️ 更新時刻では「書かない」を測れない（エミュレーターは、同じ値を書き直しても更新時刻が変わらない）ので、包みで見る。
+
+describe("6.3 restore --accept（cmdRestore）", () => {
+  const OWNER_A = `e63-owner-${RUN}`;
+  /** hide → 書き換え → restore --accept する投稿（今の形の写真 2 枚＝本体とサムネイル・公開） */
+  const POST_A = `e63-post-${RUN}`;
+  const PATHS_A = [`posts/${OWNER_A}/public/${POST_A}.jpg`, `thumbnails/${OWNER_A}/public/${POST_A}.jpg`];
+  /** 元の場所 → 運営だけの場所 */
+  const heldOfA = (path) => `moderation/${OWNER_A}/${POST_A}/${path.replace(`/${OWNER_A}/`, "/")}`;
+  /** 差し込む失敗（この試験の中で作った物だけ） */
+  const INJECTED = Object.assign(new Error("6.3: 差し込んだ失敗"), { code: "e63-injected" });
+  const gateway = createPostPhotoGateway({ bucket });
+  /** 呼んだら記録して失敗する Auth（hide と restore は Auth に触れない） */
+  const authCalls = [];
+  const noAuth = {
+    async getUser(uid) {
+      authCalls.push(`getUser ${uid}`);
+      throw INJECTED;
+    },
+    async updateUser(uid) {
+      authCalls.push(`updateUser ${uid}`);
+      throw INJECTED;
+    },
+  };
+  /** トランザクションの書く口と、トランザクションの外の書く口を呼んだら失敗させる db（読む口は本物のまま） */
+  const writeFailDb = {
+    collection: (name) => {
+      const base = db.collection(name);
+      return {
+        doc: (id) => {
+          const ref = base.doc(id);
+          return { get: () => ref.get(), update: () => Promise.reject(INJECTED), set: () => Promise.reject(INJECTED), delete: () => Promise.reject(INJECTED) };
+        },
+        where: (...args) => base.where(...args),
+      };
+    },
+    runTransaction: (fn) =>
+      db.runTransaction((tx) => {
+        const fail = () => {
+          throw INJECTED;
+        };
+        return fn({ get: (ref) => tx.get(ref), create: fail, set: fail, update: fail, delete: fail });
+      }),
+  };
+  /** 写す・消す口を呼んだら失敗させるゲートウェイ（読む口と一覧は本物のまま） */
+  const readOnlyGateway = {
+    stat: (path) => gateway.stat(path),
+    list: (prefix) => gateway.list(prefix),
+    copy: () => Promise.reject(INJECTED),
+    remove: () => Promise.reject(INJECTED),
+  };
+  const deps = ({ database = db, photos = gateway } = {}) => ({
+    db: database,
+    auth: noAuth,
+    photos,
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => Date.UTC(2026, 11, 25, 3, 0, 0),
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+    deleteField: () => FieldValue.delete(),
+  });
+  /** --accept の 1 行の頭（この後に合言葉が続く） */
+  const acceptHead = `  今の中身のまま戻す: node scripts/post-admin.js restore ${POST_A} --accept `;
+  const wordOf = (lines) => {
+    const line = lines.find((text) => text.startsWith(acceptHead));
+    return line === undefined ? null : line.slice(acceptHead.length);
+  };
+  const heldCount = async () => (await bucket.getFiles({ prefix: `moderation/${OWNER_A}/${POST_A}/` }))[0].length;
+  /** 書き換えた後の投稿の中身（hide の後に投稿者が書き換えた分を含む） */
+  let editedPost;
+  /** 最初の回で出た合言葉 */
+  let word;
+
+  before(async () => {
+    for (const path of PATHS_A) {
+      await bucket.file(path).save(JPEG, {
+        resumable: false,
+        contentType: "image/jpeg",
+        metadata: { metadata: { firebaseStorageDownloadTokens: TOKEN } },
+      });
+    }
+    const batch = db.batch();
+    batch.set(db.doc(`posts/${POST_A}`), {
+      userId: OWNER_A,
+      visibility: "public",
+      caption: "6.3 の種",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 14, 0, 0)),
+      updatedAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 15, 30, 0)),
+      likesCount: 3,
+      images: [{ storagePath: PATHS_A[0], thumbnailStoragePath: PATHS_A[1] }],
+    });
+    batch.set(db.doc(`users/${OWNER_A}`), { postsCount: 40, bio: "6.3 の種" });
+    batch.set(db.doc(`publicProfiles/${OWNER_A}`), { postsCount: 41, displayName: "6.3 の種" });
+    batch.set(db.doc(`reports/e63-report-${RUN}`), { postId: POST_A, reportedUserId: OWNER_A, reason: "spam" });
+    await batch.commit();
+  });
+
+  test("6.3（前提）: hide で写真 2 枚が運営だけの場所へ移った後に、投稿者がキャプションを書き換え、サムネイルを外した", async () => {
+    const hidden = await cmdHide(deps(), { postId: POST_A });
+    assert.equal(hidden.exitCode, 0, hidden.lines.join("\n"));
+    assert.equal(await heldCount(), 2);
+    await db.doc(`posts/${POST_A}`).update({
+      caption: "6.3 の隠した後に書き換えた",
+      images: [{ storagePath: PATHS_A[0] }],
+      updatedAt: Timestamp.fromMillis(Date.UTC(2026, 11, 25, 1, 0, 0)),
+    });
+    editedPost = (await db.doc(`posts/${POST_A}`).get()).data();
+    assert.equal(editedPost.visibility, "private");
+  });
+
+  test("6.3（中身が違う）: restore は、書く口・写す口・消す口を失敗させる包みでも、違う項目と合言葉と使われなくなった枚数を出して 1", async () => {
+    const { lines, exitCode } = await cmdRestore(deps({ database: writeFailDb, photos: readOnlyGateway }), { postId: POST_A, accept: null });
+    assert.equal(exitCode, 1, lines.join("\n"));
+    assert.ok(lines.includes("  違う項目: caption・images・updatedAt"), lines.join("\n"));
+    assert.ok(lines.some((line) => line.includes("使われなくなった 1 枚")), lines.join("\n"));
+    word = wordOf(lines);
+    assert.match(word ?? "", /^[0-9a-f]{8}$/, lines.join("\n"));
+    assert.deepEqual((await db.doc(`posts/${POST_A}`).get()).data(), editedPost);
+    assert.equal((await db.doc(`moderationRecords/${POST_A}`).get()).get("restoredAt"), undefined);
+    assert.equal(await heldCount(), 2);
+  });
+
+  test("6.3（断る・合言葉が違う）: 同じ包みのまま、合言葉が違えば書かずに 1。出し直す合言葉は前の回と同じ", async () => {
+    const wrong = word === "0123abcd" ? "0123abce" : "0123abcd";
+    const { lines, exitCode } = await cmdRestore(deps({ database: writeFailDb, photos: readOnlyGateway }), { postId: POST_A, accept: wrong });
+    assert.equal(exitCode, 1, lines.join("\n"));
+    assert.ok(lines.some((line) => line.startsWith("渡された合言葉が、今の中身と写真に合わないので、戻さない")), lines.join("\n"));
+    assert.equal(wordOf(lines), word);
+    assert.deepEqual((await db.doc(`posts/${POST_A}`).get()).data(), editedPost);
+    assert.equal(await heldCount(), 2);
+  });
+
+  test("6.3（通す）: restore --accept で、書き換えた後の中身のまま公開範囲だけが戻り、控えと運営だけの場所は 0。外したサムネイルは元の場所に戻らない", async () => {
+    const { lines, exitCode } = await cmdRestore(deps(), { postId: POST_A, accept: word });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("今の中身のまま戻す（--accept の合言葉が合った・判断 A）"), lines.join("\n"));
+    assert.deepEqual((await db.doc(`posts/${POST_A}`).get()).data(), { ...editedPost, visibility: "public" });
+    assert.equal((await db.doc(`moderationRecords/${POST_A}`).get()).exists, false);
+    assert.equal(await heldCount(), 0);
+    // 今の文書が使う本体は、前の鍵で同じ中身が読める
+    const [meta] = await bucket.file(PATHS_A[0]).getMetadata();
+    assert.equal(meta.metadata?.firebaseStorageDownloadTokens, TOKEN);
+    assert.equal(meta.metadata?.heldDownloadTokens, undefined);
+    const opened = await openUrl(PATHS_A[0], TOKEN);
+    assert.equal(opened.status, 200);
+    assert.deepEqual(opened.body, JPEG);
+    // 使われなくなったサムネイルは、元の場所にも運営だけの場所にも無い
+    assert.equal((await bucket.file(PATHS_A[1]).exists())[0], false);
+    assert.equal((await bucket.file(heldOfA(PATHS_A[1])).exists())[0], false);
+    assert.deepEqual(authCalls, []);
+  });
+});
