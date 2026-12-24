@@ -560,6 +560,8 @@
                         overlay(for: entry.post, onMenuItem: onMenuItem, onGuestNotice: onGuestNotice)
                             .modifier(SkyGazeChromeFade(isHidden: isChromeHidden))
                     }
+                    // VoiceOver の「次の空」「前の空」（6.6）: 本番の SkyGazeView と同じ部品を、1 ページの中身の全体に付ける
+                    .modifier(voiceOverPaging(for: page))
                 } else {
                     // 引数が無いときは今までと同じ中身だけ（重ね表示を置かない。5.2・5.3 の UI テストの画面を変えない）
                     slideView(entry: entry, page: page, isChromeHidden: false, onTap: nil)
@@ -568,7 +570,46 @@
                 // 引数が無いときの見本の並びは投稿のページだけなので、ここに来るのは重ね表示の見本の最後のページ（1 巡した）だけ
                 Color.black
                     .ignoresSafeArea()
+                    // 本番と同じ部品を付ける（6.6。入れ物の識別子を本番と揃えるため。ここは重ね表示の見本だけが通る）。
+                    // ⚠️ このページは読み上げる要素が無いので、VoiceOver の焦点が来ず「前の空」を選べない見込み（実機では未確認）
+                    .modifier(voiceOverPaging(for: page))
             }
+        }
+
+        /// VoiceOver の「次の空」「前の空」の付け方（6.6。重ね表示の見本だけ）
+        ///
+        /// 並びと行き先の決まりは本番と同じ部品（`SkyGazeVoiceOverPaging`・`SkyGazeVoiceOverRule`）。
+        /// 移すのは見本の今のページ（本番の VM の `pageDidSettle` の代わり。ページ送りは「外から今のページが変わった」道で移る）。
+        /// 読ませる口は本番と同じ `.live`（実機の VoiceOver で聞いて確かめるため）。
+        /// - Parameter page: この中身のページ
+        private func voiceOverPaging(for page: SkyGazePage) -> SkyGazeVoiceOverPaging {
+            SkyGazeVoiceOverPaging(
+                page: page,
+                pages: pages,
+                move: { [weak self] destination in
+                    self?.currentPage = destination
+                },
+                announcement: { [weak self] destination in
+                    self?.voiceOverAnnouncement(for: destination)
+                },
+                announcer: .live
+            )
+        }
+
+        /// 進んだ先で読む文（6.6。投稿・撮った人・見る人は、重ね表示の見本と同じ物を渡す）
+        /// - Parameter page: 行き先のページ
+        /// - Returns: 読む文。知らせないなら nil
+        private func voiceOverAnnouncement(for page: SkyGazePage) -> String? {
+            var post: Post?
+            if case let .post(id) = page {
+                post = postsByID[id]?.post
+            }
+            return SkyGazeVoiceOverRule.announcement(
+                for: SkyGazeViewPageContent.make(page: page, post: post),
+                // 撮った人は重ね表示の見本と同じ「見本のユーザー」（通信しない）
+                author: post.map { PublicProfile(id: $0.userId, displayName: Self.sampleAuthorName) },
+                viewerId: viewerID
+            )
         }
 
         /// 本番の 1 枚の中身（写真だけ、見本の読み先に差し替える）

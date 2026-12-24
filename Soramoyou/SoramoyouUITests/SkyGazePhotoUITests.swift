@@ -180,6 +180,24 @@ final class SkyGazePhotoUITests: XCTestCase {
         XCTAssertFalse(element("SkyGazeSlide.spinner.sample-vertical-panorama").exists, "写真が出ているのに、くるくるが残っている")
     }
 
+    // MARK: - VoiceOver の入れ物が無い（6.6）
+
+    /// 引数なしの見本には、VoiceOver の入れ物（"SkyGazeVoiceOver.page." で始まる識別子）が 1 つも無い
+    ///
+    /// 6.6 の入れ物は重ね表示の見本にだけ付ける（引数なしの見本の木を変えない＝5.2・5.3 の UI テストの画面を変えない）。その見張り。
+    /// 空振り（画面が出る前に数えて 0）にならないよう、先に今ある識別子（写真）で見本の画面が出たことを確かめてから数える。
+    func testPlainSampleHasNoVoiceOverContainer() throws {
+        launch(start: "landscape")
+        try waitForCurrent("sample-landscape")
+        XCTAssertTrue(
+            element("SkyGazeSlide.photo.sample-landscape").waitForExistence(timeout: 20),
+            "見本の写真が出ない（数える前に画面が出ていない）"
+        )
+        let containers = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "SkyGazeVoiceOver.page."))
+        XCTAssertEqual(containers.count, 0, "引数なしの見本に、VoiceOver の入れ物が付いている")
+    }
+
     // MARK: - 起動と読み取り
 
     /// 見本を起動し、計測が出るまで待つ

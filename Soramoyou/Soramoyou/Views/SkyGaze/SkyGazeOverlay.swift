@@ -51,9 +51,17 @@ struct SkyGazeOverlayContent: Equatable {
         /// 押したらプロフィールを開くか（自分の投稿は開かない。HomeView・TagDetailView と同じ方針）
         let opensProfile: Bool
 
+        /// 撮った人を読むときの言葉（「投稿者 名前」。開けるかどうかに関わらず同じ）
+        ///
+        /// 重ね表示の読み上げの名前（下の `accessibilityLabel`）と、VoiceOver で進んだ先の知らせ（6.6 の `SkyGazeVoiceOverRule`）が
+        /// 同じ言葉を使うよう、ここ 1 か所で作る。
+        var spokenName: String {
+            "投稿者 \(name)"
+        }
+
         /// 読み上げの名前（開けるときは HomeView のカードの撮った人の欄と同じ文）
         var accessibilityLabel: String {
-            opensProfile ? "投稿者 \(name) のプロフィールを開く" : "投稿者 \(name)"
+            opensProfile ? "\(spokenName) のプロフィールを開く" : spokenName
         }
     }
 

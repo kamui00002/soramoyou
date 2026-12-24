@@ -29,6 +29,11 @@
 //  開く投稿（`commentTarget`）と書きかけ（`commentDraft`）はこの画面が持ち、シートの付け方は `SkyGazeCommentSheetPresenter` 1 つ。
 //  ゲストには開かない（`SkyGazeCommentTarget.make`）。送れた・消せたら、VM の投稿の写しの件数を増減する（`applyCommentCountChange`）。
 //
+//  VoiceOver（6.6・要件 13.1）: 1 ページの中身の全体を入れ物にして、読み上げの操作に「次の空」「前の空」を付ける（`SkyGazeVoiceOverPaging`）。
+//  VoiceOver が動いていると縦の払いが読み上げの操作に取られるため、その代わりの道。行き先は操作を選んだページの隣（端の側は出さない）で、
+//  移すのはページ送りの onSettle と同じ VM の `pageDidSettle`。移った後に、進んだ先の文（「投稿者 名前、札…」など。決まりは
+//  `SkyGazeVoiceOverRule`）を読み上げる。
+//
 //  先読み（`SkyGazePhotoPrefetcher`）はこの画面が持つ（5.2 から持ち越した仕事）:
 //  - 先読みする URL（`SkyGazePhotoPrefetchPlan.urls`）を、出たとき（onAppear）と、結果が変わるたび（onChange）に渡す
 //  - 消えるとき（onDisappear）に全部止める（`stopAll()`）
@@ -226,13 +231,37 @@ struct SkyGazeView: View {
         .ignoresSafeArea()
     }
 
+    /// 縦のページ送りの 1 ページ（中身に、VoiceOver の「次の空」「前の空」を付けた物。sky-gaze 6.6・要件 13.1）
+    ///
+    /// 行き先はこのページから数える（`SkyGazeVoiceOverPaging`）。移すのは VM の `pageDidSettle`（今のページを変える口は VM の pageDidSettle 1 つ。
+    /// ページ送りの onSettle と同じ口）。ページ送りは「外から今のページが変わった」道で、アニメーションなしで移る（onSettle は呼ばれない）。
+    /// 進んだ先で読む文は、行き先の中身・撮った人・見る人から `SkyGazeVoiceOverRule.announcement` で決める。
+    private func pageView(for page: SkyGazePage) -> some View {
+        pageBody(for: page)
+            .modifier(SkyGazeVoiceOverPaging(
+                page: page,
+                pages: viewModel.pages,
+                move: { [viewModel] destination in
+                    // 読み足しの Task は待たない（ページ送りの onSettle と同じ扱い）
+                    _ = viewModel.pageDidSettle(destination)
+                },
+                announcement: { [viewModel] destination in
+                    SkyGazeVoiceOverRule.announcement(
+                        for: SkyGazeViewPageContent.make(page: destination, post: viewModel.post(for: destination)),
+                        author: viewModel.author(for: destination),
+                        viewerId: viewModel.viewerUserId
+                    )
+                }
+            ))
+    }
+
     /// 縦のページ送りの 1 ページの中身
     ///
     /// ページ送りは、並びから抜けたばかりのページでも描けるよう求める（`SkyGazePager.content` の説明）。
     /// 投稿が引けないページは、余白の色だけにする（固まらず、次へ払える）。
     /// `isCurrentPage` は呼ばれたときの VM の今のページで決める（ページ送りは、描き直しのたびにこの中身を作り直す）。
     @ViewBuilder
-    private func pageView(for page: SkyGazePage) -> some View {
+    private func pageBody(for page: SkyGazePage) -> some View {
         let content = SkyGazeViewPageContent.make(page: page, post: viewModel.post(for: page))
         switch content {
         case let .slide(post):

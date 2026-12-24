@@ -254,6 +254,21 @@ final class SkyGazeOverlayUITests: XCTestCase {
         "SkyGazeOverlay.tag.\(kind).\(postID)"
     }
 
+    // MARK: - VoiceOver の入れ物（6.6・要件 13.1）
+
+    /// 重ね表示の見本では、開いた直後の今のページに、VoiceOver の「次の空」「前の空」の入れ物が付いている（取り付けの見張り）
+    ///
+    /// 入れ物の識別子は "SkyGazeVoiceOver.page.<投稿の ID>"（SkyGazeVoiceOver.swift と同じ値）。要素の種類は決めつけない。
+    /// 操作の中身（名前・選んだときの動き）は単体の試験（SkyGazeVoiceOverPagingTests）が見る。
+    func testCurrentPageHasTheVoiceOverContainer() throws {
+        launch(start: "landscape")
+        try waitForPhoto("sample-landscape")
+        XCTAssertTrue(
+            element("SkyGazeVoiceOver.page.sample-landscape").waitForExistence(timeout: 10),
+            "重ね表示の見本の今のページに、VoiceOver の入れ物（SkyGazeVoiceOver.page.sample-landscape）が無い"
+        )
+    }
+
     // MARK: - 起動と読み取り
 
     /// 見本を重ね表示つきで起動し、計測が出るまで待つ（計測の文字は左上のまま。左下は重ね表示が使うため）
