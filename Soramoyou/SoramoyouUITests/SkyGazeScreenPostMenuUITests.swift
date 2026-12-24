@@ -9,7 +9,8 @@
 //  今ある SkyGazeScreen*UITests には触らない（起動の形だけ、同じにする）。
 //
 //  確かめること:
-//  1. ゲストが「この投稿を通報」「このユーザーをブロック」を押しても、理由の選択・確認・知らせが出ない。
+//  1. ゲストが「この投稿を通報」「このユーザーをブロック」を押しても、理由の選択・確認は出ない。
+//     代わりに「ログインが必要です」の案内（6.5）が出て、「OK」で消える。
 //     その直後に縦に払うと次の空へ進む（開いていないことを動きで見る。6.3 のゲストの門の試験と同じ考え）
 //  2. 「詳しく見る」で本物の詳細画面（見出し「投稿詳細」）が出る。開いている間に Emulator でその投稿の文書を消す。
 //     「閉じる」で閉じると、VM がその投稿を読み直して「無い」と分かり、そのページが抜けて次の空が出る
@@ -56,15 +57,15 @@ final class SkyGazeScreenPostMenuUITests: XCTestCase {
         try seedAndLaunch()
         let postID = try waitForFirstPostPhoto()
 
-        // 通報: 理由の選択も知らせも出ない
+        // 通報: 理由の選択は出ず、「ログインが必要です」の案内（6.5）が出る → 「OK」で消える
         try chooseMenuItem("この投稿を通報", postID: postID)
         XCTAssertFalse(app.buttons[Self.reportReason].waitForExistence(timeout: 2), "ゲストなのに通報の理由が出た")
-        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 1), "ゲストの通報の後に知らせが出た")
+        assertGuestNoticeAndClose(after: "ゲストの通報")
 
-        // ブロック: 確認も知らせも出ない
+        // ブロック: 確認は出ず、同じ案内が出る → 「OK」で消える
         try chooseMenuItem("このユーザーをブロック", postID: postID)
         XCTAssertFalse(app.alerts["ユーザーをブロック"].waitForExistence(timeout: 2), "ゲストなのにブロックの確認が出た")
-        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 1), "ゲストのブロックの後に知らせが出た")
+        assertGuestNoticeAndClose(after: "ゲストのブロック")
 
         // 「…」は押せるまま（何も上に被さっていない）
         let menu = element(menuID(postID))
@@ -153,6 +154,15 @@ final class SkyGazeScreenPostMenuUITests: XCTestCase {
         let item = app.buttons[title]
         XCTAssertTrue(item.waitForExistence(timeout: 5), "メニューに「\(title)」が無い")
         item.tap()
+    }
+
+    /// 「ログインが必要です」の案内と通報・ブロックの本文が出ていることを確かめ、「OK」で閉じて消えるまで待つ（6.5）
+    private func assertGuestNoticeAndClose(after action: String) {
+        let notice = app.alerts["ログインが必要です"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5), "\(action)の後に「ログインが必要です」が出ない")
+        XCTAssertTrue(notice.staticTexts["ログインすると、投稿の通報とユーザーのブロックができます。"].exists, "\(action)の案内の本文が違う")
+        notice.buttons["OK"].tap()
+        XCTAssertTrue(waitUntil(timeout: 10) { !notice.exists }, "\(action)の案内が消えない")
     }
 
     /// 識別子で要素を 1 つ探す（種類を問わない）

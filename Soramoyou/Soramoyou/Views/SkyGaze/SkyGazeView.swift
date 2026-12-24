@@ -90,6 +90,12 @@ struct SkyGazeView: View {
     /// 移り方は `SkyGazePostMenuState` の副作用なしの関数で決め、この画面は結果を書き込むだけ。
     @State private var postMenuState = SkyGazePostMenuState()
 
+    /// ゲストに出している「ログインが必要です」の案内（nil なら出していない。sky-gaze 6.5・要件 10.3）
+    ///
+    /// ⚠️ `postMenuState`・`commentTarget` とは別の @State に持つ。ダイアログの isPresented の set は閉じるときに
+    ///    古い控えで値を丸ごと書き戻すことがあり、同じ値の中に置くと出した直後に消える（6.4 の知らせで起きた）。
+    @State private var guestNotice: SkyGazeGuestNotice?
+
     /// 空だけ表示か（重ね表示・上下の幕・何枚目かのドットを消しているか。sky-gaze 6.2・design.md の `isChromeHidden`）
     ///
     /// 持ち主は外（タブの側がタブバーを出し入れするため。本物のタブバーへの配線は 8.1・8.3）。
@@ -165,6 +171,8 @@ struct SkyGazeView: View {
         ))
         // 「…」のメニューの後のダイアログと詳細画面（sky-gaze 6.4・要件 6.9・11.1・11.2）。ページの中でなくこの画面に付ける
         .modifier(postMenuPresenter)
+        // ゲストへの「ログインが必要です」の案内（sky-gaze 6.5・要件 10.3）。メニューと同じく、ページの中でなくこの画面に付ける
+        .modifier(SkyGazeGuestNoticePresenter(notice: $guestNotice))
         // 空だけ表示を必ず戻すきっかけ（画面が消えた・バックグラウンド・VoiceOver・投稿でないページ・読み込み中/0 件/失敗）。
         // 決め直すのは SkyGazeChromeRule だけ（6.2）
         .modifier(SkyGazeChromeAutoReveal(
@@ -296,12 +304,21 @@ struct SkyGazeView: View {
             commentCount: post.commentsCount,
             isFavorited: favoriteManager.isFavorited(post.id),
             onLike: {
-                // 押した場所を「空を仰ぐ」と分かる形で記録する（design.md「計測」・要件 14.2）。
-                // ゲストへの案内は 6.5 で足す（今は LikeManager がログインの案内の印を立てるだけで、画面には何も出ない）
+                // ゲストは書き込まずに「ログインが必要です」の案内を出す（6.5・要件 10.3。LikeManager は呼ばない）
+                if let notice = SkyGazeGuestNotice.make(for: .like, viewerUserId: viewModel.viewerUserId) {
+                    guestNotice = notice
+                    return
+                }
+                // 押した場所を「空を仰ぐ」と分かる形で記録する（design.md「計測」・要件 14.2）
                 Task { await likeManager.toggleLike(post: post, source: Self.analyticsSource, method: .button) }
             },
             onComment: {
-                // コメントのシートを開く（6.3）。ゲストには開かず、コメントも読まない（要件 10.3。案内の文は 6.5 で足す）
+                // ゲストはシートを開かず、コメントも読まずに案内を出す（6.5・要件 10.3）
+                if let notice = SkyGazeGuestNotice.make(for: .comment, viewerUserId: viewModel.viewerUserId) {
+                    guestNotice = notice
+                    return
+                }
+                // コメントのシートを開く（6.3）。ゲストには開かない決まりは SkyGazeCommentTarget.make にも残す（二重の門）
                 commentTarget = SkyGazeCommentTarget.make(
                     postID: post.id,
                     postUserID: post.userId,
@@ -309,7 +326,11 @@ struct SkyGazeView: View {
                 )
             },
             onFavorite: {
-                // ゲストへの案内は 6.5 で足す（いいねと同じ）
+                // ゲストは書き込まずに案内を出す（いいねと同じ。FavoriteManager は呼ばない）
+                if let notice = SkyGazeGuestNotice.make(for: .favorite, viewerUserId: viewModel.viewerUserId) {
+                    guestNotice = notice
+                    return
+                }
                 Task { await favoriteManager.toggleFavorite(post: post, source: Self.analyticsSource) }
             },
             onAuthor: {
@@ -319,7 +340,14 @@ struct SkyGazeView: View {
             // 右上の「…」（6.4）。何を出すかは純関数、押した後どうなるかは SkyGazePostMenuState の 1 か所で決める
             menuItems: SkyGazePostMenuContent.items(postUserID: post.userId, viewerUserId: viewModel.viewerUserId),
             onMenuItem: { item in
-                // 投稿は押したときのものを控える（ゲストの通報・ブロックは、状態が変わらず何も出ない。案内は 6.5）
+                // ゲストの通報・ブロックは、理由の選択・確認へ進まずに案内を出す（6.5・要件 10.3）。「詳しく見る」はゲストも今までどおり開く
+                if let action = SkyGazeGuestAction.make(menuItem: item),
+                   let notice = SkyGazeGuestNotice.make(for: action, viewerUserId: viewModel.viewerUserId)
+                {
+                    guestNotice = notice
+                    return
+                }
+                // 投稿は押したときのものを控える（ゲストの通報・ブロックを進めない決まりは selecting にも残す＝二重の門）
                 postMenuState = postMenuState.selecting(item, post: post, viewerUserId: viewModel.viewerUserId)
             }
         )

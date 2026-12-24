@@ -21,7 +21,7 @@
 //  6. ブロックの失敗 → 「エラー」・知らせは 0・投稿は残る
 //  7. 空だけ表示の間は「…」が押せない（isHittable が false）。戻すと押せる
 //  8. 詳しく見る → 詳細画面（見本の板）が出て、「閉じる」で閉じたら読み直しの口が 1 回（開いた投稿の ID で）
-//  9. ゲストは、通報・ブロックを押しても理由の選択・確認・知らせが出ず、送った数が 0
+//  9. ゲストは、通報・ブロックを押しても理由の選択・確認が出ず、送った数が 0。代わりに「ログインが必要です」の案内（6.5）が出て、「OK」で消える
 //  10. 「…」が 44pt 四方以上・安全領域の中・ドットとも重ね表示のほかのボタンとも重ならない（複数枚の投稿で見る）
 //
 //  ⚠️ Emulator は要らない（見本は通信しない）。それでも起動は、同じフォルダの XCUIApplication.swift の版を通す。
@@ -239,15 +239,15 @@ final class SkyGazePostMenuUITests: XCTestCase {
         try openMenu(Self.whiteCloudPostID)
         XCTAssertTrue(app.buttons["この投稿を通報"].waitForExistence(timeout: 5), "ゲストに「この投稿を通報」が無い")
         app.buttons["この投稿を通報"].tap()
-        // 理由の選択が出ない・知らせも出ない
+        // 理由の選択は出ず、「ログインが必要です」の案内（6.5）が出る → 「OK」で消える
         XCTAssertFalse(app.buttons[Self.reportReason].waitForExistence(timeout: 2), "ゲストなのに通報の理由が出た")
-        assertNoAlert(for: 1, after: "ゲストの通報")
+        try assertGuestNoticeAndClose(after: "ゲストの通報")
 
         try openMenu(Self.whiteCloudPostID)
         XCTAssertTrue(app.buttons["このユーザーをブロック"].waitForExistence(timeout: 5), "ゲストに「このユーザーをブロック」が無い")
         app.buttons["このユーザーをブロック"].tap()
         XCTAssertFalse(app.alerts["ユーザーをブロック"].waitForExistence(timeout: 2), "ゲストなのにブロックの確認が出た")
-        assertNoAlert(for: 1, after: "ゲストのブロック")
+        try assertGuestNoticeAndClose(after: "ゲストのブロック")
 
         // 何も送っていない
         try waitForMenuCounts(report: 0, block: 0, notices: "", refresh: "")
@@ -353,6 +353,15 @@ final class SkyGazePostMenuUITests: XCTestCase {
     private func assertNoAlert(for seconds: TimeInterval, after action: String) {
         let anyAlert = app.alerts.firstMatch
         XCTAssertFalse(anyAlert.waitForExistence(timeout: seconds), "\(action)の後に知らせが出た（\(anyAlert.label)）")
+    }
+
+    /// 「ログインが必要です」の案内と通報・ブロックの本文が出ていることを確かめ、「OK」で閉じて消えるまで待つ（6.5）
+    private func assertGuestNoticeAndClose(after action: String) throws {
+        let notice = app.alerts["ログインが必要です"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5), "\(action)の後に「ログインが必要です」が出ない")
+        XCTAssertTrue(notice.staticTexts["ログインすると、投稿の通報とユーザーのブロックができます。"].exists, "\(action)の案内の本文が違う")
+        notice.buttons["OK"].tap()
+        try waitForGone(notice, name: "\(action)の案内")
     }
 
     /// 要素のラベルが、渡した文になるまで待つ

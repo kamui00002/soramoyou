@@ -41,6 +41,8 @@
 //    「詳しく見る」は本物の詳細画面の代わりに、通信しない板（`SkyGazeSampleDetailBoard`）を出す。閉じたら「読み直しの口」を数える。
 //    ブロックできても、見本では投稿を抜かない（見本には VM が無い）。知らせ（.userBlocked）を受けた数と中の uid を計測に出す。
 //  - `-SkyGazePhotoSampleViewer guest|own`: 見る人を変える（guest＝ゲスト・own＝撮った人と同じ人。知らない値・無いときは今までの「他の人」）
+//    guest のときは、いいね・お気に入り・コメント・通報・ブロックを押すと、本番と同じ部品（`SkyGazeGuestNoticePresenter`）で
+//    「ログインが必要です」の案内を出し、書き込まない（sky-gaze 6.5。いいね・お気に入りの見本の集合も切り替えない）
 //  - `-SkyGazePhotoSampleMenuFail report|block`: 偽の保存を失敗させる（通報か、ブロックか。知らない値・無いときは失敗させない）
 //
 //  左上の小さい文字が計測。UI テスト（SkyGazePhotoUITests）は、ここを識別子（SkyGazePhotoSample.*）で読む。
@@ -78,6 +80,11 @@
         /// 「Publishing changes from within view updates」の警告が出た（12/24 の 6-4-03 で 4 件）。本番と同じ持ち方にそろえる。
         @State private var postMenuState = SkyGazePostMenuState()
 
+        /// ゲストに出している「ログインが必要です」の案内（6.5。本番の SkyGazeView と同じく画面の @State で、ほかの状態とは別に持つ）
+        ///
+        /// モデルの @Published には置かない（メニューの状態と同じく、実行時の警告を避けるため）。
+        @State private var guestNotice: SkyGazeGuestNotice?
+
         // MARK: - Body
 
         var body: some View {
@@ -111,6 +118,8 @@
                                 makeDetail: { post in SkyGazeSampleDetailBoard(post: post) },
                                 onDetailClosed: { [model] postID in model.recordDetailClosed(postID: postID) }
                             ))
+                            // ゲストへの案内（6.5）: 本番の SkyGazeView と同じ部品で付ける。見る人がゲストのときだけ入る
+                            .modifier(SkyGazeGuestNoticePresenter(notice: $guestNotice))
                     } else {
                         // 引数が無いときは今までと同じ
                         pager
@@ -133,8 +142,18 @@
                 onSettle: { model.currentPage = $0 }
             ) { page in
                 model.slide(for: page, onMenuItem: { item, post in
+                    // ゲストの通報・ブロックは、本番と同じ決まりで案内を出して止める（6.5。「詳しく見る」は門を通さない）
+                    if let action = SkyGazeGuestAction.make(menuItem: item),
+                       let notice = SkyGazeGuestNotice.make(for: action, viewerUserId: model.viewerID)
+                    {
+                        guestNotice = notice
+                        return
+                    }
                     // 「…」の項目を押したら、その場で画面の @State に書く（本番の SkyGazeView と同じ。見る人はモデルの見本の値）
                     postMenuState = postMenuState.selecting(item, post: post, viewerUserId: model.viewerID)
+                }, onGuestNotice: { notice in
+                    // いいね・お気に入り・コメントの案内（モデルが本番と同じ決まりで決めたもの）を画面の @State に書く
+                    guestNotice = notice
                 })
             }
             .ignoresSafeArea()
@@ -523,8 +542,13 @@
         /// - Parameters:
         ///   - page: ページ
         ///   - onMenuItem: 「…」の項目を押したとき（項目とその投稿。状態は画面の @State が持つ。6.4）
+        ///   - onGuestNotice: ゲストがいいね・お気に入り・コメントを押したときの案内（状態は画面の @State が持つ。6.5）
         @ViewBuilder
-        func slide(for page: SkyGazePage, onMenuItem: @escaping (SkyGazePostMenuItem, Post) -> Void) -> some View {
+        func slide(
+            for page: SkyGazePage,
+            onMenuItem: @escaping (SkyGazePostMenuItem, Post) -> Void,
+            onGuestNotice: @escaping (SkyGazeGuestNotice) -> Void
+        ) -> some View {
             if case let .post(id) = page, let entry = postsByID[id] {
                 if showsOverlay {
                     // 重ね表示の見本（sky-gaze 6.1）: 本番の SkyGazeView と同じく、1 枚の中身の上に重ねる。
@@ -533,7 +557,7 @@
                         slideView(entry: entry, page: page, isChromeHidden: isChromeHidden, onTap: { [weak self] in
                             self?.toggleChrome()
                         })
-                        overlay(for: entry.post, onMenuItem: onMenuItem)
+                        overlay(for: entry.post, onMenuItem: onMenuItem, onGuestNotice: onGuestNotice)
                             .modifier(SkyGazeChromeFade(isHidden: isChromeHidden))
                     }
                 } else {
@@ -579,7 +603,13 @@
         ///
         /// 見る人はログイン中（`sampleViewerID`）・撮った人は「見本のユーザー」（アイコンの URL は無し＝通信しない）。
         /// いいね・お気に入りは見本の中の集合だけを切り替える。コメント・撮った人を押しても何もしない。
-        private func overlay(for post: Post, onMenuItem: @escaping (SkyGazePostMenuItem, Post) -> Void) -> some View {
+        /// 見る人がゲストのときは、いいね・お気に入り・コメントを押すと、本番と同じ決まり（`SkyGazeGuestNotice.make`）で案内を出し、
+        /// 集合は切り替えない・シートも開かない（6.5）。ログイン中の動きは今までと同じ。
+        private func overlay(
+            for post: Post,
+            onMenuItem: @escaping (SkyGazePostMenuItem, Post) -> Void,
+            onGuestNotice: @escaping (SkyGazeGuestNotice) -> Void
+        ) -> some View {
             let postID = post.id
             let isLiked = likedPostIDs.contains(postID)
             return SkyGazeOverlay(
@@ -595,11 +625,21 @@
                 // 増減していない投稿は見本の値（3）のまま（コメントの見本で送った・消した分だけ変わる。6.3）
                 commentCount: commentCounts[postID] ?? Self.sampleCommentCount,
                 isFavorited: favoritedPostIDs.contains(postID),
-                onLike: { [weak self] in
+                onLike: { [weak self, viewerID] in
+                    // ゲストは集合を切り替えずに案内を出す（6.5。本番と同じ決まり。見る人は値で受け取る＝self が無くてもゲスト扱いにしない）
+                    if let notice = SkyGazeGuestNotice.make(for: .like, viewerUserId: viewerID) {
+                        onGuestNotice(notice)
+                        return
+                    }
                     // 入っていれば外し、無ければ入れる
                     self?.likedPostIDs.formSymmetricDifference([postID])
                 },
-                onComment: { [weak self] in
+                onComment: { [weak self, viewerID] in
+                    // ゲストはシートを開かずに案内を出す（6.5。本番と同じく、コメントの見本の引数が無くても出す）
+                    if let notice = SkyGazeGuestNotice.make(for: .comment, viewerUserId: viewerID) {
+                        onGuestNotice(notice)
+                        return
+                    }
                     // コメントの見本（`-SkyGazePhotoSampleComments`）のときだけ、本番と同じ決まりで開く投稿を決める（6.3）。
                     // 見る人はログイン中に固定（`sampleViewerID`）なので、いつも開く。付けないときは今までどおり何もしない
                     guard let self, self.showsComments else { return }
@@ -610,7 +650,12 @@
                         viewerUserId: self.viewerID
                     )
                 },
-                onFavorite: { [weak self] in
+                onFavorite: { [weak self, viewerID] in
+                    // ゲストは集合を切り替えずに案内を出す（6.5。いいねと同じ）
+                    if let notice = SkyGazeGuestNotice.make(for: .favorite, viewerUserId: viewerID) {
+                        onGuestNotice(notice)
+                        return
+                    }
                     // 入っていれば外し、無ければ入れる
                     self?.favoritedPostIDs.formSymmetricDifference([postID])
                 },

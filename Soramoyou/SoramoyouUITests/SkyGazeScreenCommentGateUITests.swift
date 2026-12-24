@@ -11,7 +11,8 @@
 //
 //  「開いていない」は、シートの識別子が無いことだけでは見ない（6.2 の知見: 見えない要素も木に残ることがある）。動きで見る:
 //  1. 押した後、しばらく待ってもシートの識別子が押せる形で出ていない
-//  2. 後ろのコメントのボタンが押せるまま（isHittable が true。シートが開いていれば、後ろはシートの暗い幕に覆われる）
+//     その間に「ログインが必要です」の案内（6.5）が出ているので、本文を確かめて「OK」で閉じる
+//  2. 案内を閉じた後、後ろのコメントのボタンが押せる（isHittable が true。シートが開いていれば、後ろはシートの暗い幕に覆われる）
 //  3. その直後に縦に払うと、次の空へ進める（シートが開いていれば、払いは後ろへ届かない）
 //
 //  ⚠️ 前提：Firebase Emulator（auth 9099・firestore 8080・storage 9199・プロジェクト demo-soramoyou-security）が起きていること。
@@ -62,7 +63,14 @@ final class SkyGazeScreenCommentGateUITests: XCTestCase {
         let opened = waitUntil(timeout: 3) { sheet.exists && sheet.isHittable }
         XCTAssertFalse(opened, "ゲストが押したのに、コメントのシートが開いた")
 
-        // 2. 後ろのコメントのボタンが押せるまま
+        // 案内（6.5）: 「ログインが必要です」と本文が出る → 「OK」で消える
+        let notice = app.alerts["ログインが必要です"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5), "ゲストが押したのに「ログインが必要です」が出ない")
+        XCTAssertTrue(notice.staticTexts["ログインすると、コメントを読んだり書いたりできます。"].exists, "案内の本文が違う")
+        notice.buttons["OK"].tap()
+        XCTAssertTrue(waitUntil(timeout: 10) { !notice.exists }, "案内が消えない")
+
+        // 2. 案内を閉じた後、後ろのコメントのボタンが押せる
         XCTAssertTrue(waitUntil(timeout: 5) { comment.isHittable }, "後ろのコメントのボタンが押せない（シートに覆われている見込み）")
 
         // 3. 縦に払うと次の空へ進める
