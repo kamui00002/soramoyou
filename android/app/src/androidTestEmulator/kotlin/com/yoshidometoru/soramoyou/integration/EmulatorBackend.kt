@@ -75,6 +75,15 @@ object EmulatorBackend {
         )
     }
 
+    /** [collection] の ID [id] の文書を、ルールを通さずに消す（別の端末が先に消したことにする。android-follow 4.2）。 */
+    fun remove(collection: String, id: String) {
+        request(
+            "DELETE",
+            "$firestoreBase/v1/projects/${FirebaseEmulator.PROJECT_ID}/databases/$DATABASE/documents/$collection/$id",
+            owner = true,
+        )
+    }
+
     /**
      * [collection] の ID [id] の文書のうち [fieldPaths] の項目だけを、ログイン中のユーザー（ID トークン [idToken]）として
      * 書き換え、HTTP の状態コードを返す（rules に断られれば 403）。アプリの書き込みの入口と契約を通さずに、rules だけが
