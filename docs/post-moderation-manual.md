@@ -276,7 +276,10 @@ node scripts/post-admin.js posts --uid <uid>
 ### 決まり
 
 - コンソールの操作も本番。読むだけでも、GO を取ってから（0 章）
-- 保全中の投稿は、コンソールでも戻さない・消さない。道具は断るが、コンソールは断らない。道具が動かないときは、コンソールで、通報と控えのうち `reviewedAt` がいちばん新しいものの `reviewResult` が `hold` でないかを見る
+- 保全中の投稿は、コンソールでも戻さない・消さない。道具は断るが、コンソールは断らない。道具が動かないときは、コンソールで、通報と控えの全部の `reviewResult` と `reviewedAt` を見る。次のどれか 1 つでも当たれば、保全中として扱う（道具と同じ見方）:
+  - `reviewedAt` がいちばん新しいものの `reviewResult` が `hold`
+  - どれか 1 つでも（いちばん新しいものでなくても）、2 項目の片方だけがある・`reviewedAt` が timestamp でない・`reviewResult` が `no_violation`・`violation`・`hold` の綴りのどれでもない
+  - `reviewedAt` がいちばん新しい日時のものが 2 つ以上あり、その `reviewResult` が食い違う
 - 1 件ごとに、何をいつ行ったか（元の公開範囲を含む）を、手元のメモに書く。コンソールで隠した投稿は、控えが無いので `pending` にも、退会の手順書（`docs/account-deletion-manual.md`）の保全中の確かめにも出ない。メモが唯一の手がかり
 - 同じ投稿に、道具とコンソールを同時に使わない
 - コンソールで隠す・戻す・消すと、プロフィールの投稿数（`users/{uid}` と `publicProfiles/{uid}` の `postsCount`）は数え直されない。表示の数がずれたまま残る（直さない）
