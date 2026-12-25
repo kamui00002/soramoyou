@@ -268,7 +268,7 @@ function splitSegments(path) {
  *   - 今の形（4 段）: {posts|thumbnails|originals}/{uid}/{public|followers|private}/{ファイル名}
  *   - 古い形（3 段）: {posts|thumbnails}/{uid}/{ファイル名}
  * 2 段目が ownerId でなければ null（ほかの人の写真を、この投稿の写真として動かさないため）。
- * 段の数がちょうど合うことを見る。iOS の退会の部品（AccountStoragePaths）は 4 段だけを見るので、そのまま写さない。
+ * 段の数がちょうど合うことを見る。iOS の AccountStoragePaths を手本にしつつ、古い形（3 段）も受け付ける。
  *
  * @param {unknown} path
  * @param {string} ownerId 投稿者の uid

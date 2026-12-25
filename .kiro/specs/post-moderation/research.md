@@ -24,7 +24,7 @@
 | `functions/index.js` の投稿のきっかけ | 投稿の文書で動くのは `onPostCreated`（作成）だけ | 隠す・戻すで通知は飛ばない |
 | 投稿数の書き込みで動くもの | `users` の書き込みで `onUserBlockListChanged`、`publicProfiles` の更新で `onPublicProfileUpdated`。後者は、おすすめの空が増えていなければ何も読まずに抜ける | アプリの数え直しと同じ書き方なら、新しい影響は無い |
 | `FirestoreService.recountPostsCount` | `users` は全部・`publicProfiles` は公開だけ。`count()` → `updateData` | 同じ条件・同じ書き先にする |
-| `AccountStoragePaths`（iOS） | 写真は 4 段の形だけを本人の投稿の写真とみなす | 道具は、4 段に加えて下の行の古い形も動かす |
+| `AccountStoragePaths`（iOS） | 写真の置き場所の集め方と、本人の投稿の写真かの確かめ方 | 道具は、これを手本にし、下の行の古い形も動かす |
 | `PostViewModel.swift` の古い版（git の履歴・2026-01-16 より前）と `PostImageSource.swift` の注記 | 古い投稿は `posts/{uid}/{ファイル名}`・`thumbnails/{uid}/{ファイル名}` の 3 段に置いていた。元の写真（`originals`）は後から出来たので、古い形は無い | 古い形も集めて移す（4.1・4.2）。本番に何件あるかは数えていない |
 | `PostImageSource`・`PostViewModel`（iOS） | 公開以外の写真は、URL が空文字で置き場所だけのことがある。置き場所の公開範囲と文書の公開範囲が違う投稿がある | 置き場所と URL の両方から集める。元の場所は控えの `path` で覚え、公開範囲から組み立てない |
 | `firestore.rules`・`storage.rules` | `moderationRecords` と `moderation/` に当たる行は無い | 既定で拒否される見込み。段 0 で、対照つきで確かめる |

@@ -361,7 +361,7 @@ function millisOf(time) {}
 
 - `images[]` の `storagePath` と `url`、`thumbnailStoragePath` と `thumbnail`、`originalImages[]` の `storagePath` と `url`。書かれた置き場所と URL の両方から集め、重なりを除く。空文字と、サムネイルの欄が無いことは「無い」と扱う。
 - URL は、`firebasestorage.googleapis.com` と、渡された `bucketName` のものだけを解く。
-- 上の「今の形」（4 段）か「古い形」（3 段）にちょうど合い、2 段目が `ownerId` のものだけを `photos` に入れる。ほかは `skipped`。iOS の退会の部品（`AccountStoragePaths`）は 4 段だけを見るので、そのまま写さない（4.1）。本体の置き場所も URL も無い写真は `skipped` に数える。
+- 上の「今の形」（4 段）か「古い形」（3 段）にちょうど合い、2 段目が `ownerId` のものだけを `photos` に入れる。ほかは `skipped`。iOS の `AccountStoragePaths` を手本にしつつ、古い形（3 段）も受け付ける（4.1）。本体の置き場所も URL も無い写真は `skipped` に数える。
 
 **指紋の決まり**（3.6）: キーを文字の順に並べ、型の印を付けて文字にしてから sha256 を取る。配列の順は保つ。Timestamp は秒とナノ秒、位置は緯度と経度、参照は置き場所で表す。Firestore の値の型は、クラスでなく形で見分ける（`firebase-admin` を読まないため）。
 

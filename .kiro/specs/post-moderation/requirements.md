@@ -23,7 +23,7 @@
 - Discord の知らせ（`functions/reportDiscord.js`・`functions/index.js` の `notifyReportToDiscord`）に載るのは、理由・投稿 ID・コンソールのリンクだけ。通報の記録の ID は載せていない。だから道具の入口の鍵は投稿 ID にする。
 - 投稿者は、投稿の文書の `userId` から決める（通報の記録の `reportedUserId` は参考の値として扱う）。
 - 写真の置き場所は `{posts|thumbnails|originals}/{uid}/{public|followers|private}/{ファイル名}`。集め方と形の確かめ方の手本は iOS の `AccountStoragePaths`（`Soramoyou/Soramoyou/Services/AccountStorageCleaner.swift`）。古い投稿は文書に `storagePath` が無く、ダウンロード URL から取り出す。
-- 2026-01-16 より前の投稿の写真は、公開範囲の段が無い `{posts|thumbnails}/{uid}/{ファイル名}` に置いていた（git の履歴と `PostImageSource.swift` の注記で確認）。`AccountStoragePaths` はこの形を見ないが、道具はこの形も対象に入れる（2026-12-18 に利用者が決定）。
+- 2026-01-16 より前の投稿の写真は、公開範囲の段が無い `{posts|thumbnails}/{uid}/{ファイル名}` に置いていた（git の履歴と `PostImageSource.swift` の注記で確認）。道具はこの形も対象に入れる（2026-12-18 に利用者が決定）。
 - 投稿の文書を消しても、写真は Storage に残る（投稿の削除で動く関数は無い）。
 - 写真の URL を持つのは投稿の文書だけ。「今日のおすすめ」（`dailyPicks`）が持つのは投稿 ID だけで、通報された投稿は次からの候補から外れる。
 - アプリの投稿の削除（`FirestoreService.deletePost`）は、投稿の文書を消し、投稿数（`users.postsCount`・`publicProfiles.postsCount`）を数え直し、写真を消す。いいね・コメント・お気に入り・コレクションの参照は残す。
