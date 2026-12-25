@@ -681,6 +681,11 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.profileRepository,
                                 container.analytics,
                                 container.networkMonitor.isOnline,
+                                container.followStateStore,
+                                container.writeGate,
+                                container.currentUid,
+                                container.moderationRepository,
+                                container.blockedUsers,
                                 mainScope(),
                             )
                         }

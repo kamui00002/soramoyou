@@ -7,11 +7,14 @@ import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
 import com.yoshidometoru.soramoyou.data.model.PublicProfileView
 import com.yoshidometoru.soramoyou.data.remote.read.RawCursor
+import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
 import com.yoshidometoru.soramoyou.data.repository.SessionState
 import com.yoshidometoru.soramoyou.feature.RecordingFeatureAnalytics
 import com.yoshidometoru.soramoyou.feature.feed.page
 import com.yoshidometoru.soramoyou.feature.feed.posts
+import com.yoshidometoru.soramoyou.feature.follow.FakeFollowStateStore
 import com.yoshidometoru.soramoyou.feature.immediateScope
+import com.yoshidometoru.soramoyou.feature.moderation.FakeModerationRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -24,7 +27,10 @@ class UserProfileViewModelTest {
     private val online = MutableStateFlow(true)
     private val target = Uid("someone")
 
-    private fun viewModel() = UserProfileViewModel(target, repository, analytics, online, immediateScope())
+    private fun viewModel() = UserProfileViewModel(
+        target, repository, analytics, online, FakeFollowStateStore(), FakeWriteGate(emptySet()), { Uid("me") },
+        FakeModerationRepository(), BlockedUsers(), immediateScope(),
+    )
 
     private fun profile(name: String? = "くも") = PublicProfileView(
         uid = target,

@@ -53,18 +53,22 @@ class TagDetailViewModelTest {
     private val deleted = DeletedPosts()
     private val tag = "夕焼け"
 
+    private val tagFollows = FakeTagFollowRepository()
+    private var gate = FakeWriteGate(setOf(WriteCapability.LIKE))
+
     private fun viewModel(tag: String = this.tag) = TagDetailViewModel(
         tag,
         repository,
         blockList,
         authors,
         likes,
-        FakeWriteGate(setOf(WriteCapability.LIKE)),
+        gate,
         analytics,
         online,
         session,
         immediateScope(),
         blockedUsers,
+        tagFollows,
         deleted.events,
     )
 
@@ -72,6 +76,30 @@ class TagDetailViewModelTest {
 
     private fun by(author: String, prefix: String, count: Int, from: Int = 0): List<PostView> =
         List(count) { post("$prefix-${from + it}", author) }
+
+    // ── タグのフォロー（android-follow 要件 6.14・8.2） ──
+
+    @Test
+    fun `一覧が失敗しても、タグのフォローの状態は読めて押せる`() {
+        gate = FakeWriteGate(setOf(WriteCapability.LIKE, WriteCapability.FOLLOW))
+        val vm = viewModel()
+        repository.completeLast(AppResult.Err(AppError.Network))
+        tagFollows.statuses.completeLast(AppResult.Ok(false))
+
+        assertEquals(FeedContent.ERROR, feedContentOf(vm.state.value))
+        vm.tagFollow.setFollowing(true)
+        assertEquals(listOf(tag to true), tagFollows.writes.calls)
+    }
+
+    @Test
+    fun `FOLLOWが無効なビルドと未ログインでは、タグのフォローの状態を読まない`() {
+        viewModel()
+        gate = FakeWriteGate(setOf(WriteCapability.LIKE, WriteCapability.FOLLOW))
+        session.value = SessionState.SignedOut
+        viewModel()
+
+        assertEquals(emptyList(), tagFollows.statuses.calls)
+    }
 
     // ── 先頭から ──
 
