@@ -119,7 +119,7 @@ data class ModerationHandlers(
  * @param writeGate 書き込みの可否。REPORT・BLOCK が無効なビルドでは、その操作を出さない（ビルド時に決まるので作った時点で 1 回だけ読む）。
  * @param isOnline 接続の有無（NetworkMonitor.isOnline）。
  * @param currentUid いまログインしているユーザーの uid（いなければ null）。自分の投稿かを決めるのに、呼ぶたびに読む。
- * @param blockedUsers ブロックできたことの知らせ（アプリ全体で 1 つ）。
+ * @param blockedUsers ブロックできたことの知らせと、送っている途中の相手（アプリ全体で 1 つ）。
  * @param scope 持ち主の ViewModel の viewModelScope。画面を離れると、通報の結果（「通報しました」・失敗）の表示は捨てられる。
  *   通報とブロックの書き込みは、取り消されても届くまで待つ（通報は ModerationRepository の失敗の記録を落とさないため：[submitReport]。
  *   ブロックは届いたら [blockedUsers] に知らせるため：[confirmBlock]）。
@@ -233,7 +233,10 @@ class PostModeration(
             // フィードにその投稿者の投稿が残る（要件 11.4）。自分の投稿の削除（PostDeleter）と同じく NonCancellable で最後まで行う。
             // 状態の更新はその後（取り消し済みなら捨てられるが、見る画面はもう無い）
             val result = withContext(NonCancellable) {
-                repository.block(author).also { if (it is AppResult.Ok) blockedUsers.notify(author) }
+                // 送っている間は、ほかの画面からもこの人をフォローできなくする（FollowStateStore が見る）。画面を離れても、終われば必ず外れる
+                blockedUsers.whileBlocking(author) {
+                    repository.block(author).also { if (it is AppResult.Ok) blockedUsers.notify(author) }
+                }
             }
             mutableState.update { state ->
                 when (result) {

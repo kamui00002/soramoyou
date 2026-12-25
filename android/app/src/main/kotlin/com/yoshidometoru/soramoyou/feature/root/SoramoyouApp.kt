@@ -723,10 +723,10 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onOpenPost = { postId -> navController.navigateFrom(backStackEntry, PostDetailRoute(postId.value)) },
                     onBack = { navController.popFrom(backStackEntry) },
                     onOpenFollowList = { kind -> navController.navigateFrom(backStackEntry, FollowListRoute(kind, route.uid)) },
-                    // フォローとブロックは、片方の通信中（ブロックは確認中も）にもう片方を押せなくする（ViewModel の側でも止める）
+                    // フォローとブロックは、片方の通信中（ブロックは確認中と、できた後に閉じるまでも）にもう片方を押せなくする（ViewModel の側でも止める）
                     follow = ProfileFollow(
                         state = follow,
-                        locked = blocking.confirmingBlock || blocking.sending,
+                        locked = blocking.confirmingBlock || blocking.sending || blocking.blockedAuthor != null,
                         onSetFollowing = viewModel::setFollowing,
                         onRetry = viewModel::retryFollow,
                     ),

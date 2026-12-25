@@ -69,11 +69,12 @@ internal data class FollowersAdjustment(val base: Long, val delta: Long = 0) {
  *   引っ張って更新では、読み終えるまで前の状態を出し続け、読めなかったら「確認できません」にする（読んでいる間に押した結果があれば、それを出す）。
  * - フォローの後も投稿は読み直さない（公開投稿だけのまま）。フォローの計測は送らない（iOS もこの画面では送らない）。
  * - ブロックの確認・送信中とフォローの通信中は、互いに始められない（サーバーがフォローを消した後に、フォローが作られるのを防ぐ）。
+ *   ブロックできた後も、画面が閉じるまでフォローを始められない。
  *
  * @param uid 開いたプロフィールの持ち主。
  * @param isOnline 接続の有無（NetworkMonitor.isOnline）。
  * @param currentUid いまログインしている人の uid（いなければ null）。
- * @param blockedUsers ブロックできたことの知らせ（アプリ全体で 1 つ）。
+ * @param blockedUsers ブロックできたことの知らせと、送っている途中の相手（アプリ全体で 1 つ）。
  * @param scope この ViewModel の viewModelScope。
  */
 class UserProfileViewModel(
@@ -156,13 +157,13 @@ class UserProfileViewModel(
     }
 
     /**
-     * この人へのフォローを、望む状態 [desired] にそろえる。状態が分かっていないとき・通信中・オフライン・ブロックの確認中と送信中は何もしない。
+     * この人へのフォローを、望む状態 [desired] にそろえる。状態が分かっていないとき・通信中・オフライン・ブロックの確認中と送信中・ブロックできた後は何もしない。
      * 画面を離れても書き込みは最後まで行い、失敗の記録も落ちない（FollowStateStore の仕事）。
      */
     fun setFollowing(desired: Boolean) {
         val current = follow.value
         if (current !is FollowButtonState.Ready || current.busy || !isOnline.value) return
-        if (moderation.state.value.let { it.confirmingBlock || it.sending }) return
+        if (moderation.state.value.let { it.confirmingBlock || it.sending || it.blockedAuthor != null }) return
         mutableFollowFailure.value = null
         scope.launch {
             val outcome = followStateStore.setFollowing(uid, desired)

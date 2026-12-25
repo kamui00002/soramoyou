@@ -38,7 +38,7 @@ sealed interface FollowWriteOutcome {
     /** 失敗した。状態は押す前のまま。記録は [FollowRepository] が済ませている。 */
     data class Failed(val error: AppError) : FollowWriteOutcome
 
-    /** 同じ相手の通信中か未ログインなので、何もしなかった。画面は何も知らせない。 */
+    /** 同じ相手の通信中（フォロー・解除・ブロック）か未ログインなので、何もしなかった。画面は何も知らせない。 */
     data object Skipped : FollowWriteOutcome
 }
 
@@ -70,6 +70,7 @@ interface FollowStateStore {
     /**
      * [target] へのフォローを、望む状態 [desired] にそろえる。結果が出るまで [exact] は変えず、[inFlight] に入れるだけにする。
      * 呼んだ画面が無くなっても、書き込みと結果の反映は最後まで行う。
+     * ほかの画面から [target] へのブロックを送っている間は、書かない（サーバーがフォローを消した後に、フォローが作られるのを防ぐ）。
      */
     suspend fun setFollowing(target: Uid, desired: Boolean): FollowWriteOutcome
 }
@@ -79,13 +80,13 @@ interface FollowStateStore {
  * ログアウトの前に始めた読み取りと書き込みの結果は、終わっても書き戻さない（世代で見分ける。DefaultLikeStateStore と同じ）。
  *
  * @param currentUid いまログインしている人の uid（いなければ null）。呼ぶたびに読む。
- * @param blockedUsers ブロックの知らせ。届いた人は「未フォロー」にする（サーバーがフォローを消すため）。
+ * @param blockedUsers ブロックの知らせと、送っている途中の相手。知らせが届いた人は「未フォロー」にする（サーバーがフォローを消すため）。
  * @param scope ブロックの知らせを集めるスコープ。アプリの寿命のものを渡す。
  */
 class DefaultFollowStateStore(
     private val repository: FollowRepository,
     private val currentUid: () -> Uid?,
-    blockedUsers: BlockedUsers,
+    private val blockedUsers: BlockedUsers,
     sessionManager: SessionManager,
     scope: CoroutineScope,
 ) : FollowStateStore, SessionScopedState {
@@ -138,7 +139,7 @@ class DefaultFollowStateStore(
         if (currentUid() == null) return FollowWriteOutcome.Skipped
         // 通信中かの確認と登録を 1 回のロックで行う（分けると、速い 2 度押しが 2 つとも通る）
         val startedAt = synchronized(lock) {
-            if (target in inFlightState.value) return FollowWriteOutcome.Skipped
+            if (target in inFlightState.value || blockedUsers.isBlocking(target)) return FollowWriteOutcome.Skipped
             inFlightState.value += target
             generation
         }

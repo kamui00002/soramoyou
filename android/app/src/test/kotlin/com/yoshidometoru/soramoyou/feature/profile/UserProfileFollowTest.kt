@@ -7,17 +7,21 @@ import com.yoshidometoru.soramoyou.contract.AppResult
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
+import com.yoshidometoru.soramoyou.data.model.FollowListKind
 import com.yoshidometoru.soramoyou.data.model.FollowWrite
 import com.yoshidometoru.soramoyou.data.model.PublicProfileView
 import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
 import com.yoshidometoru.soramoyou.data.repository.DefaultFollowStateStore
 import com.yoshidometoru.soramoyou.feature.FakeWriteGate
 import com.yoshidometoru.soramoyou.feature.RecordingFeatureAnalytics
+import com.yoshidometoru.soramoyou.feature.feed.FakeBlockListRepository
 import com.yoshidometoru.soramoyou.feature.feed.page
 import com.yoshidometoru.soramoyou.feature.feed.posts
 import com.yoshidometoru.soramoyou.feature.follow.FakeFollowRepository
 import com.yoshidometoru.soramoyou.feature.follow.FollowButtonState
+import com.yoshidometoru.soramoyou.feature.follow.FollowListViewModel
 import com.yoshidometoru.soramoyou.feature.follow.IgnoringSessionManager
+import com.yoshidometoru.soramoyou.feature.follow.followPage
 import com.yoshidometoru.soramoyou.feature.immediateScope
 import com.yoshidometoru.soramoyou.feature.moderation.FakeModerationRepository
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
@@ -315,5 +319,45 @@ class UserProfileFollowTest {
         assertEquals(target, vm.moderation.state.value.blockedAuthor)
         // フォロー文書の削除はサーバーに任せる
         assertEquals(emptyList(), follows.writes.calls)
+    }
+
+    @Test
+    fun `ブロックできた後は、画面が閉じるまでフォローを書かない`() {
+        val vm = shown()
+        vm.requestBlock()
+        vm.moderation.confirmBlock()
+        moderation.completeLast(AppResult.Ok(Unit))
+
+        vm.setFollowing(true)
+
+        assertEquals(emptyList(), follows.writes.calls)
+    }
+
+    @Test
+    fun `ブロックの送信中に画面を離れても、一覧からその人をフォローできず、失敗したら押せるようになる`() {
+        val list = followersList()
+        val vm = shown()
+        vm.requestBlock()
+        vm.moderation.confirmBlock()
+        owner.cancel()
+
+        list.setFollowing(target, true)
+        assertEquals(emptyList(), follows.writes.calls)
+        assertEquals<FollowButtonState?>(ready(isFollowing = false), list.follows.value[target])
+        assertEquals(emptyList(), analytics.events)
+
+        moderation.completeLast(AppResult.Err(AppError.Network))
+        list.setFollowing(target, true)
+        assertEquals(listOf(target to true), follows.writes.calls)
+    }
+
+    /** [target] が 1 行だけ並ぶ、自分のフォロワー一覧。プロフィールの下に残っている画面なので、別の scope で動かす。 */
+    private fun followersList(): FollowListViewModel {
+        val list = FollowListViewModel(
+            FollowListKind.FOLLOWERS, me, follows, store, FakeBlockListRepository(), profiles, gate, analytics, online, { me }, blockedUsers, immediateScope(),
+        )
+        follows.pages.completeLast(followPage(target.value))
+        follows.ownFollowings.completeLast(AppResult.Ok(emptySet()))
+        return list
     }
 }

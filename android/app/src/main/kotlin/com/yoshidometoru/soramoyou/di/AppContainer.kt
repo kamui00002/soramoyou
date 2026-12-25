@@ -518,10 +518,10 @@ class AppContainer(context: Context) {
 
     /**
      * ブロックしたユーザーの知らせ（タスク 29.2）。フィード・投稿詳細の通報・ブロックの操作がブロックに成功したら流し、
-     * フィードがその投稿者の投稿を表示中の一覧から除く。溜めないので SessionManager に登録しない。
+     * フィードがその投稿者の投稿を表示中の一覧から除く。送っている途中の相手も持つので、sessionManager へ登録し、ログアウトで捨てる。
      */
     val blockedUsers: com.yoshidometoru.soramoyou.data.repository.BlockedUsers =
-        com.yoshidometoru.soramoyou.data.repository.BlockedUsers()
+        com.yoshidometoru.soramoyou.data.repository.BlockedUsers().also(sessionManager::register)
 
     // ── アプリ内フィードバック（タスク 30）。ここでも完全修飾名で書く ──
 

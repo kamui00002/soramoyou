@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -156,10 +157,8 @@ class FollowListViewModel(
             }
         }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
-    private val mutableFollowLoadFailed = MutableStateFlow(false)
-
     /** 自分のフォロー中を読めなかったか（一覧の上に、読めなかったことと再試行を出す）。 */
-    val followLoadFailed: StateFlow<Boolean> = mutableFollowLoadFailed.asStateFlow()
+    val followLoadFailed: StateFlow<Boolean> = ownFollowing.map { it.failed }.stateIn(scope, SharingStarted.Eagerly, false)
 
     /** 先頭から読み直すたびに 1 進める。読み始めたときの値と違えば、その結果は捨てる。 */
     private var generation = 0L
@@ -233,7 +232,7 @@ class FollowListViewModel(
 
     /** 自分のフォロー中を読めなかった後に、それだけを読み直す。一覧はそのまま残す。 */
     fun retryOwnFollowing() {
-        if (mutableFollowLoadFailed.value) loadOwnFollowing()
+        if (ownFollowing.value.failed) loadOwnFollowing()
     }
 
     /** [after] から 1 ページ読み、表示する行が 0 で続きがあれば、上限まで続けて読む。 */
@@ -302,7 +301,6 @@ class FollowListViewModel(
         if (!followEnabled || me == null || everyRowIsFollowed) return
         val gen = ++ownFollowingGeneration
         val startedAt = followStateStore.mark()
-        mutableFollowLoadFailed.value = false
         ownFollowing.update { it.copy(failed = false) }
         scope.launch {
             val result = followRepository.ownFollowing()
@@ -312,7 +310,6 @@ class FollowListViewModel(
                 is AppResult.Err -> {
                     analytics.logError(result.error, "$CONTEXT.ownFollowing")
                     ownFollowing.value = OwnFollowing(startedAt, failed = true)
-                    mutableFollowLoadFailed.value = true
                 }
             }
         }

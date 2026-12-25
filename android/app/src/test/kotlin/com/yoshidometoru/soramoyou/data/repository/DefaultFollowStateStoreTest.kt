@@ -14,6 +14,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -294,7 +295,44 @@ class DefaultFollowStateStoreTest {
         assertEquals(false, state(a))
     }
 
+    @Test
+    fun `ブロックを送っている間は、その相手だけ書かず、送り終われば書ける`() = test {
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val sending = listOf(first, second).map { done -> start { runCatching { blockedUsers.whileBlocking(a) { done.await() } } } }
+
+        assertEquals(FollowWriteOutcome.Skipped, start { store.setFollowing(a, true) }.finish())
+        assertTrue(store.inFlight.value.isEmpty())
+        start { store.setFollowing(b, true) }
+        assertEquals(listOf(b to true), repository.writeCalls)
+
+        // 同じ相手へ 2 つ送っているとき、先に終わった方が残りの印を消さない
+        first.complete(Unit)
+        sending[0].finish()
+        assertEquals(FollowWriteOutcome.Skipped, start { store.setFollowing(a, true) }.finish())
+
+        // 例外で終わっても印は残らない
+        second.completeExceptionally(IllegalStateException("送信の失敗"))
+        assertTrue(sending[1].finish().isFailure)
+        start { store.setFollowing(a, true) }
+        assertEquals(listOf(b to true, a to true), repository.writeCalls)
+    }
+
     // ── ログアウト ──
+
+    @Test
+    fun `ログアウトの前に送り始めたブロックは、次の人のフォローを止めない`() = test {
+        val done = CompletableDeferred<Unit>()
+        val old = start { blockedUsers.whileBlocking(a) { done.await() } }
+        assertTrue(blockedUsers.isBlocking(a))
+
+        blockedUsers.clearOnSignOut()
+
+        assertFalse(blockedUsers.isBlocking(a))
+        done.complete(Unit)
+        old.finish()
+        assertFalse(blockedUsers.isBlocking(a))
+    }
 
     @Test
     fun `ログアウトで全て捨て、番号は戻さない`() = test {
