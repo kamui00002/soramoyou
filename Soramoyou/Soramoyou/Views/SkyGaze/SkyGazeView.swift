@@ -34,6 +34,11 @@
 //  移すのはページ送りの onSettle と同じ VM の `pageDidSettle`。移った後に、進んだ先の文（「投稿者 名前、札…」など。決まりは
 //  `SkyGazeVoiceOverRule`）を読み上げる。
 //
+//  曲（7.3・要件 9）: 音の部品（`SkyGazeSoundController`）は外から受け取る（音オンをタブの行き来で保つため）。
+//  ページが変わった・消えた・全面の画面を重ねた・アプリを閉じた、を音の部品へ伝えるのは `SkyGazeSoundWiring` 1 つ。
+//  重ね表示へは、曲名とボタンの見た目を値（`SkyGazeOverlaySound`）で渡す。画面に出た・戻っただけでは鳴らさない（要件 9.9）。
+//  コメントのシートを開いても止めない（要件 8.4）。ゲストにも同じように出す（要件 10.2）。
+//
 //  先読み（`SkyGazePhotoPrefetcher`）はこの画面が持つ（5.2 から持ち越した仕事）:
 //  - 先読みする URL（`SkyGazePhotoPrefetchPlan.urls`）を、出たとき（onAppear）と、結果が変わるたび（onChange）に渡す
 //  - 消えるとき（onDisappear）に全部止める（`stopAll()`）
@@ -64,6 +69,11 @@ struct SkyGazeView: View {
 
     /// 並び・今のページ・読み込みの状態（持ち主は外。この画面は読むのと、ボタンとページ送りから VM の口を呼ぶだけ）
     @ObservedObject var viewModel: SkyGazeViewModel
+
+    /// 音オン・オフと、いつ鳴らすかを決める部品（sky-gaze 7.3。持ち主は外＝音オンをタブの行き来で保つため）
+    ///
+    /// 曲名が届いた・音オン/オフ・再生の状態のどれが変わっても、この画面が描き直され、ページの中のボタンも作り直される。
+    @ObservedObject var sound: SkyGazeSoundController
 
     /// 先読みの部品の持ち主（画面を出している間は 1 つだけ。描き直しのたびに作り直さない）
     @StateObject private var prefetchOwner = SkyGazePhotoPrefetchOwner()
@@ -112,9 +122,11 @@ struct SkyGazeView: View {
     /// 初期化（ほかのファイルの持ち主から作れるよう、明示的に書く。private な状態を持つ型の自動の初期化子に頼らない）
     /// - Parameters:
     ///   - viewModel: 並び・今のページ・読み込みの状態（持ち主は外。読み込みを始める `loadIfNeeded` も持ち主が呼ぶ）
+    ///   - sound: 音オン・オフと、いつ鳴らすかを決める部品（持ち主は外。既定の値は付けない＝渡し忘れると組めない）
     ///   - isChromeHidden: 空だけ表示か（持ち主は外。既定の値は付けない＝渡し忘れると組めない。`isCurrentPage` と同じ考え）
-    init(viewModel: SkyGazeViewModel, isChromeHidden: Binding<Bool>) {
+    init(viewModel: SkyGazeViewModel, sound: SkyGazeSoundController, isChromeHidden: Binding<Bool>) {
         _viewModel = ObservedObject(wrappedValue: viewModel)
+        _sound = ObservedObject(wrappedValue: sound)
         _isChromeHidden = isChromeHidden
     }
 
@@ -185,6 +197,25 @@ struct SkyGazeView: View {
             screenContent: SkyGazeViewContent.make(phase: viewModel.phase),
             pageKind: currentPageKind
         ))
+        // 曲: ページが変わった・消えた・全面の画面を重ねた・閉じた、を音の部品へ伝える（sky-gaze 7.3）
+        .modifier(soundWiring)
+    }
+
+    /// 画面の動きを音の部品へ伝える配線（sky-gaze 7.3）
+    ///
+    /// 全面の画面は、撮った人のプロフィールと「詳しく見る」の 2 つ。コメントのシートは入れない（開いても曲を止めない。要件 8.4）。
+    private var soundWiring: SkyGazeSoundWiring {
+        SkyGazeSoundWiring(
+            sound: sound,
+            currentPage: viewModel.currentPage,
+            nearbyTrackIds: SkyGazeSoundPlan.nearbyTrackIds(
+                pages: viewModel.pages,
+                currentPage: viewModel.currentPage,
+                post: { page in viewModel.post(for: page) }
+            ),
+            isCovered: profileUserId != nil || postMenuState.detailPost != nil,
+            trackId: { [viewModel] page in viewModel.post(for: page)?.musicTrackId }
+        )
     }
 
     /// 今のページの種類（空だけ表示から見て、投稿のページか）
@@ -216,6 +247,8 @@ struct SkyGazeView: View {
         let _ = (likeManager.likedPostIds, likeManager.likeCountOverrides, favoriteManager.favoritedPostIds)
         // 同じ理由で、空だけ表示か（6.2）もここで読む。ページの中で読むのは下の content クロージャの中だけのため
         let _ = isChromeHidden
+        // 音のボタンの見た目を決める値（7.3）も、同じ理由でここで読む
+        let _ = (sound.isSoundOn, sound.playerState)
         return SkyGazePager(
             pages: viewModel.pages,
             currentPage: viewModel.currentPage,
@@ -312,7 +345,7 @@ struct SkyGazeView: View {
 
     // MARK: - 重ね表示（6.1）
 
-    /// 投稿のページの重ね表示（撮った人・札・いいね・コメント・お気に入り）
+    /// 投稿のページの重ね表示（撮った人・札・いいね・コメント・お気に入り・曲名と音のボタン）
     ///
     /// いいね済みか・件数・お気に入り済みかは、ここ（ページの外の画面）で環境の物から読み、値で渡す。
     /// 何を出すか（撮った人を出すか・名前・札）は純関数 `SkyGazeOverlayContent.make` で決める。
@@ -378,6 +411,13 @@ struct SkyGazeView: View {
                 }
                 // 投稿は押したときのものを控える（ゲストの通報・ブロックを進めない決まりは selecting にも残す＝二重の門）
                 postMenuState = postMenuState.selecting(item, post: post, viewerUserId: viewModel.viewerUserId)
+            },
+            // 曲名と音のボタン（7.3）。曲が引けた投稿だけに出す。ゲストも同じ（要件 10.2）
+            sound: SkyGazeOverlaySound.make(trackId: post.musicTrackId, controller: sound),
+            onSound: { [sound] in
+                // ボタンは曲が引けた投稿にしか出ないので、曲の ID は必ずある
+                guard let trackId = post.musicTrackId else { return }
+                sound.soundButtonTapped(trackId: trackId)
             }
         )
     }

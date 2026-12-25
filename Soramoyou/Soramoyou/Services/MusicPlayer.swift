@@ -5,7 +5,9 @@
 //  投稿に付ける曲（30 秒の切り出し）を鳴らす部品 ⭐️
 //  曲を選ぶシートの試聴と、投稿の詳細画面の両方で使う。設計は docs/design-music.md §3.7。
 //
-//  - 押したときだけ、1 曲を 1 回だけ流す（自動再生・繰り返し・次の曲への送りはしない）
+//  - `toggle` は、押したときだけ、1 曲を 1 回だけ流す（曲を選ぶシートと投稿の詳細画面が使う）
+//  - `play(_:catalog:loops:)` は「空を仰ぐ」が使う（sky-gaze 7.1）。同じ空を見ている間、曲を繰り返せる。
+//    いつ鳴らすか・いつ止めるかは呼ぶ側が決める。この部品が自分から鳴らし始めたり、次の曲へ送ったりはしない
 //  - アプリの中で音声セッション（AVAudioSession）を触るのは、このファイルだけにする
 //
 
@@ -22,8 +24,9 @@ protocol AudioPlaying: AnyObject {
     var onFinish: (() -> Void)? { get set }
 
     /// 頭から鳴らす
+    /// - Parameter loops: true なら、止めるまで繰り返す
     /// - Returns: 鳴らし始められたら true
-    func play() -> Bool
+    func play(loops: Bool) -> Bool
 
     /// 止める
     func stop()
@@ -42,6 +45,10 @@ protocol AudioSessionControlling {
 // MARK: - MusicPlayer
 
 /// 曲を 1 つだけ鳴らす
+///
+/// 鳴らす口は 2 つ。`toggle` は押すたびに「1 回だけ鳴らす・止める」を切り替え、
+/// `play(_:catalog:loops:)` はいつも頭から鳴らし、繰り返しも選べる（「空を仰ぐ」が使う）。
+/// どちらで鳴らしても、鳴るのは同時に 1 曲だけ
 @MainActor
 final class MusicPlayer: ObservableObject {
     /// アプリ全体で 1 つ（2 つの画面の曲が同時に鳴らないように）
@@ -59,6 +66,14 @@ final class MusicPlayer: ObservableObject {
     }
 
     @Published private(set) var state: State = .idle
+
+    /// 電話などの割り込みが始まった・アプリを閉じた、で止めた回数（増えるだけ）
+    ///
+    /// 「空を仰ぐ」が、鳴らす前に待っている間に外から止められたことを知るために読む（sky-gaze 7.2）。
+    /// そのとき鳴っていなくても増える（待っている間は、まだ何も鳴っていないため）。
+    /// 利用者が押して止めた・曲が終わった・別の曲に替えた、では増えない。
+    /// @Published にしないのは、画面に出す値ではなく、画面の描き直しを増やさないため。
+    private(set) var externalStopCount = 0
 
     private let session: any AudioSessionControlling
     private let makePlayer: @MainActor (URL) throws -> any AudioPlaying
@@ -112,9 +127,9 @@ final class MusicPlayer: ObservableObject {
                 // ⚠️ メイン以外で届いたときに assumeIsolated を呼ぶと、製品版でも落ちる。
                 //    手元の SDK のヘッダーにはどのスレッドで届くかの記述が無いので、メインへ送り直して止める
                 if Thread.isMainThread {
-                    MainActor.assumeIsolated { self?.stop() }
+                    MainActor.assumeIsolated { self?.stopFromOutside() }
                 } else {
-                    Task { @MainActor in self?.stop() }
+                    Task { @MainActor in self?.stopFromOutside() }
                 }
             }
             .store(in: &cancellables)
@@ -134,6 +149,51 @@ final class MusicPlayer: ObservableObject {
         stop()
         guard !wasActive else { return }
 
+        // 試聴と投稿の詳細は、押したときに 1 回だけ鳴らす決まりなので、繰り返さない
+        await prepareAndStart(track, catalog: catalog, loops: false)
+    }
+
+    /// 頭から鳴らす。鳴っている曲は止める。`toggle` と違い、同じ曲でも止めずに頭から鳴らす
+    ///
+    /// 「空を仰ぐ」は、同じ曲の付いた投稿が続いても、進むたびに頭から鳴らす。
+    /// `toggle` を使うと、同じ曲のときに止まってしまうので、別の口にしている。
+    /// - Parameters:
+    ///   - track: 鳴らす曲
+    ///   - catalog: 音声を端末に用意する部品
+    ///   - loops: true なら、止めるまで繰り返す
+    func play(_ track: MusicTrack, catalog: any MusicCatalogServiceProtocol, loops: Bool) async {
+        // 先に止めて操作の番号を進める。前に頼んだ曲がまだ読み込み中でも、番号が変わるので後から鳴り出さない
+        stop()
+        await prepareAndStart(track, catalog: catalog, loops: loops)
+    }
+
+    /// 止める（用意している途中なら、用意できても鳴らさない）
+    func stop() {
+        operationNumber += 1
+        // 音声セッションを手放す前に、必ず音を止める（鳴ったまま手放すと OS がエラーにする）
+        player?.onFinish = nil
+        player?.stop()
+        player = nil
+        releaseSession()
+        state = .idle
+    }
+
+    // MARK: - Private Methods
+
+    /// 電話などの割り込みが始まった・アプリを閉じた、で止める
+    ///
+    /// 先に数を進めてから止める。`stop()` が `state` を変えて知らせが流れた時点で、
+    /// 読む側がもう新しい数を読めるようにするため
+    private func stopFromOutside() {
+        externalStopCount += 1
+        stop()
+    }
+
+    /// 音声を端末に用意して、頭から鳴らす（`toggle` と `play(_:catalog:loops:)` が共有する）
+    ///
+    /// ⚠️ 必ず `stop()` の直後に呼ぶ。`stop()` が進めた番号を、この操作の番号として覚えるため。
+    ///    間に await を挟むと、その間に来た別の操作と番号が同じになり、追い越しを見分けられない
+    private func prepareAndStart(_ track: MusicTrack, catalog: any MusicCatalogServiceProtocol, loops: Bool) async {
         state = .loading(trackId: track.id)
         let operation = operationNumber
         // 見張り: 圏外などでは、音声の用意がなかなか返ってこない（アプリ側に待つ長さの上限が無い）。
@@ -163,33 +223,22 @@ final class MusicPlayer: ObservableObject {
 
         switch result {
         case let .success(url):
-            start(track, url: url)
+            start(track, url: url, loops: loops)
         case let .failure(error):
             let isSizeMismatch = if case MusicCatalogError.sizeMismatch = error { true } else { false }
             fail(track, reason: isSizeMismatch ? "size_mismatch" : "network", error: error)
         }
     }
 
-    /// 止める（用意している途中なら、用意できても鳴らさない）
-    func stop() {
-        operationNumber += 1
-        // 音声セッションを手放す前に、必ず音を止める（鳴ったまま手放すと OS がエラーにする）
-        player?.onFinish = nil
-        player?.stop()
-        player = nil
-        releaseSession()
-        state = .idle
-    }
-
-    // MARK: - Private Methods
-
     /// 端末に用意できた音声を鳴らす
-    private func start(_ track: MusicTrack, url: URL) {
+    private func start(_ track: MusicTrack, url: URL, loops: Bool) {
         do {
             let player = try makePlayer(url)
             isSessionInUse = true
             try session.activate()
-            guard player.play() else { throw PlaybackError.couldNotStart }
+            guard player.play(loops: loops) else { throw PlaybackError.couldNotStart }
+            // 繰り返すときも付けておく。最後まで流れた知らせは来ない見込みだが、
+            // 途中で音声を読めなくなったときは来るので、鳴っていないのに「再生中」を残さず止められる
             player.onFinish = { [weak self] in self?.stop() }
             self.player = player
             state = .playing(trackId: track.id)
@@ -249,8 +298,11 @@ final class SystemAudioPlayer: NSObject, AudioPlaying, AVAudioPlayerDelegate {
         player.delegate = self
     }
 
-    func play() -> Bool {
-        player.play()
+    func play(loops: Bool) -> Bool {
+        // -1 は「`stop()` を呼ぶまで繰り返す」、0 は「1 回だけ鳴らす」という AVAudioPlayer の決まり。
+        // 鳴らし始める前に決めておく（1 回だけのときも、既定の値に頼らず毎回入れる）
+        player.numberOfLoops = loops ? -1 : 0
+        return player.play()
     }
 
     func stop() {
@@ -273,7 +325,8 @@ struct SystemAudioSession: AudioSessionControlling {
 
     func activate() throws {
         let session = AVAudioSession.sharedInstance()
-        // `.playback` は消音スイッチが入っていても鳴る（利用者が自分で押したときだけ鳴らすので、それでよい）
+        // `.playback` は消音スイッチが入っていても鳴る。最初の 1 回は必ず利用者が自分で押すので、それでよい
+        // （「空を仰ぐ」が自動で鳴らすのも、音のボタンを押した後だけ）
         try session.setCategory(.playback)
         try session.setActive(true)
     }

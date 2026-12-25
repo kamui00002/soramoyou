@@ -445,7 +445,7 @@ private final class SilentAudioPlayer: AudioPlaying {
         self.url = url
     }
 
-    func play() -> Bool {
+    func play(loops _: Bool) -> Bool {
         isPlaying = true
         return true
     }

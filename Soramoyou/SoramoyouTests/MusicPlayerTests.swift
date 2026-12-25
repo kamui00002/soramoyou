@@ -281,6 +281,56 @@ final class MusicPlayerTests: XCTestCase {
         XCTAssertEqual(session.calls, [.activate, .deactivate])
     }
 
+    /// 割り込みが始まった・アプリを閉じた、のたびに「外から止められた回数」が 1 ずつ増えること。
+    /// 鳴っていなくても増えること（「空を仰ぐ」が待っている間は、まだ何も鳴っていないため。sky-gaze 7.2）
+    func testExternalStopCountIncreasesOnInterruptionAndBackground() async throws {
+        let player = makePlayer()
+        XCTAssertEqual(player.externalStopCount, 0)
+
+        // 鳴っていないとき
+        postInterruption(.began)
+        XCTAssertEqual(player.externalStopCount, 1)
+        notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertEqual(player.externalStopCount, 2)
+
+        // 鳴っているとき
+        try await startPlaying(track("sora-001"), on: player)
+        postInterruption(.began)
+        XCTAssertEqual(player.externalStopCount, 3)
+        XCTAssertEqual(player.state, .idle, "数えるだけで、止めていない")
+    }
+
+    /// 割り込みの終わり・自分で止めた・別の曲に替えた、では「外から止められた回数」が増えないこと
+    func testExternalStopCountIgnoresOtherStops() async throws {
+        let player = makePlayer()
+        let first = try track("sora-001")
+        let second = try track("sora-002")
+
+        await startPlaying(first, on: player)
+        postInterruption(.ended)
+        XCTAssertEqual(player.externalStopCount, 0, "割り込みの終わりで増えた")
+
+        player.stop()
+        XCTAssertEqual(player.state, .idle, "前提: 止まっている")
+        XCTAssertEqual(player.externalStopCount, 0, "stop() で増えた")
+
+        await startPlaying(first, on: player)
+        await player.toggle(first, catalog: catalog)
+        XCTAssertEqual(player.state, .idle, "前提: 止まっている")
+        XCTAssertEqual(player.externalStopCount, 0, "toggle で止めて増えた")
+
+        await startPlaying(first, on: player)
+        let task = await requestPlay(second, on: player)
+        catalog.finish(.success(Self.url(of: second)))
+        await task.value
+        XCTAssertEqual(player.state, .playing(trackId: "sora-002"), "前提: 別の曲に替わっている")
+        XCTAssertEqual(player.externalStopCount, 0, "play で別の曲に替えて増えた")
+
+        // 陽性対照: 同じ組み立てで、割り込みが始まれば増える
+        postInterruption(.began)
+        XCTAssertEqual(player.externalStopCount, 1)
+    }
+
     private func postInterruption(_ type: AVAudioSession.InterruptionType) {
         // OS が入れるのと同じく、数（NSNumber）で渡す
         notificationCenter.post(
@@ -426,6 +476,128 @@ final class MusicPlayerTests: XCTestCase {
 
         XCTAssertEqual(player.state, .playing(trackId: "sora-001"))
     }
+
+    // MARK: - 頭から鳴らす（「空を仰ぐ」の play。sky-gaze 7.1）
+
+    /// `play` を呼んで、音声の用意を頼むところまで進める（`press` の `play` 版）
+    private func requestPlay(_ track: MusicTrack, on player: MusicPlayer, loops: Bool = true) async -> Task<Void, Never> {
+        let requestCount = catalog.requestCount
+        let task = Task { await player.play(track, catalog: catalog, loops: loops) }
+        while catalog.requestCount == requestCount {
+            await Task.yield()
+        }
+        return task
+    }
+
+    /// `play(loops: true)` で鳴らすと、繰り返しの指定が再生の部品まで届くこと
+    func testPlayWithLoopsPassesLoopsToPlayer() async throws {
+        let player = makePlayer()
+        let track = try track("sora-001")
+
+        let task = await requestPlay(track, on: player, loops: true)
+        XCTAssertEqual(player.state, .loading(trackId: "sora-001"))
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"))
+        XCTAssertEqual(players.map(\.loops), [true])
+        XCTAssertEqual(players.map(\.isPlaying), [true])
+        XCTAssertEqual(session.calls, [.activate])
+    }
+
+    /// `play(loops: false)` なら繰り返さないこと（渡した値がそのまま届く。いつも繰り返すのではない）
+    func testPlayWithoutLoopsDoesNotLoop() async throws {
+        let player = makePlayer()
+        let track = try track("sora-001")
+
+        let task = await requestPlay(track, on: player, loops: false)
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"))
+        XCTAssertEqual(players.map(\.loops), [false])
+    }
+
+    /// `toggle` は今までどおり繰り返さないこと（投稿の詳細と、曲を選ぶシート。要件 9 の 11）
+    func testToggleDoesNotLoop() async throws {
+        let player = makePlayer()
+
+        try await startPlaying(track("sora-001"), on: player)
+
+        XCTAssertEqual(players.map(\.loops), [false])
+    }
+
+    /// 同じ曲が鳴っていても、`play` は止めたままにせず、頭から鳴らし直すこと
+    func testPlaySameTrackRestartsFromBeginning() async throws {
+        let player = makePlayer()
+        let track = try track("sora-001")
+        let firstTask = await requestPlay(track, on: player)
+        catalog.finish(.success(Self.url(of: track)))
+        await firstTask.value
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"), "前提: 鳴っている")
+
+        let secondTask = await requestPlay(track, on: player)
+        XCTAssertEqual(players.map(\.isPlaying), [false], "用意を待つ間に、前の再生が鳴り続けている")
+        catalog.finish(.success(Self.url(of: track)))
+        await secondTask.value
+
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"))
+        // 新しい再生の部品で鳴らす＝途中からの続きではなく、頭から鳴る
+        XCTAssertEqual(players.map(\.isPlaying), [false, true])
+        XCTAssertEqual(session.calls, [.activate, .deactivate, .activate])
+    }
+
+    /// `play` の読み込み中に止めたら（次の空へ払ったなど）、用意ができても鳴らないこと（要件 9 の 12）
+    func testStopWhilePlayIsLoadingNeverPlays() async throws {
+        let player = makePlayer()
+        let track = try track("sora-001")
+        let task = await requestPlay(track, on: player)
+        XCTAssertEqual(player.state, .loading(trackId: "sora-001"), "前提: 読み込み中")
+
+        player.stop()
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertTrue(players.isEmpty)
+        XCTAssertEqual(session.calls, [])
+    }
+
+    /// `play` の読み込み中に別の曲を `play` したら、後の曲だけが鳴ること（要件 9 の 5・12）
+    func testPlayAnotherTrackWhileLoadingPlaysOnlyLastTrack() async throws {
+        let player = makePlayer()
+        let first = try track("sora-001")
+        let second = try track("sora-002")
+        let firstTask = await requestPlay(first, on: player)
+        let secondTask = await requestPlay(second, on: player)
+
+        catalog.finish(.success(Self.url(of: first)))
+        await firstTask.value
+        XCTAssertEqual(player.state, .loading(trackId: "sora-002"))
+        XCTAssertTrue(players.isEmpty, "先に頼んだ曲が鳴り出した")
+
+        catalog.finish(.success(Self.url(of: second)))
+        await secondTask.value
+        XCTAssertEqual(player.state, .playing(trackId: "sora-002"))
+        XCTAssertEqual(players.map(\.url), [Self.url(of: second)])
+    }
+
+    /// 繰り返しで鳴らした曲も、電話などの割り込みが始まったら止まること（要件 9 の 8）
+    func testInterruptionStopsLoopingTrack() async throws {
+        let player = makePlayer()
+        let track = try track("sora-001")
+        let task = await requestPlay(track, on: player, loops: true)
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"), "前提: 鳴っている")
+        XCTAssertEqual(players.map(\.loops), [true], "前提: 繰り返しで鳴らしている")
+
+        postInterruption(.began)
+
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertEqual(players.map(\.isPlaying), [false])
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+    }
 }
 
 // MARK: - 偽物
@@ -455,6 +627,8 @@ private final class FakeAudioPlayer: AudioPlaying {
     let url: URL
     private let playSucceeds: Bool
     private(set) var isPlaying = false
+    /// 鳴らすときに渡された、繰り返しの指定（まだ鳴らすように言われていなければ nil）
+    private(set) var loops: Bool?
     var onFinish: (() -> Void)?
 
     init(url: URL, playSucceeds: Bool) {
@@ -462,7 +636,8 @@ private final class FakeAudioPlayer: AudioPlaying {
         self.playSucceeds = playSucceeds
     }
 
-    func play() -> Bool {
+    func play(loops: Bool) -> Bool {
+        self.loops = loops
         isPlaying = playSucceeds
         return playSucceeds
     }
