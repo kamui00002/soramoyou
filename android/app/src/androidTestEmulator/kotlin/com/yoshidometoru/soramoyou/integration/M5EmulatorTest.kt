@@ -95,18 +95,20 @@ class M5EmulatorTest {
     // ── マイルストーン（レビュー F11 の申し送り） ──
 
     @Test
-    fun 検証用ビルドのマイルストーンはM6で_M5の書き込みが全て有効() {
+    fun 検証用ビルドのマイルストーンはM7で_M6までの書き込みとフォローが全て有効() {
         // PostM4EmulatorTest は「M4 以上」へ緩めたので、マイルストーンの値自体をここで固定する。
         // タスク 34.1 で M6 にした（M6 の書き込みの集合は M5 と同じ。設計書「マイルストーンと有効化の範囲」）。
+        // android-follow のタスク 1.3 で、検証用だけ M7 にした（M6 に FOLLOW を足す。本番向けは M6 のまま）。
         // 写しの関数（writeCapabilitiesOf）で比べると同じ関数どうしの比較になるので、期待する集合はここに書き下す
-        assertEquals("M6", BuildConfig.WRITE_MILESTONE)
-        val m5 = setOf(
+        assertEquals("M7", BuildConfig.WRITE_MILESTONE)
+        val expected = setOf(
             WriteCapability.ACCOUNT_CREATE, WriteCapability.ACCOUNT_REPAIR, WriteCapability.PROFILE_EDIT,
             WriteCapability.LIKE,
             WriteCapability.POST_CREATE, WriteCapability.POSTS_COUNT_SYNC, WriteCapability.POST_DELETE,
             WriteCapability.REPORT, WriteCapability.BLOCK, WriteCapability.FEEDBACK, WriteCapability.ACCOUNT_DELETE,
+            WriteCapability.FOLLOW,
         )
-        assertEquals(m5, container.writeGate.enabled)
+        assertEquals(expected, container.writeGate.enabled)
     }
 
     // ── 通報・ブロック・フィードバック ──

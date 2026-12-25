@@ -128,6 +128,7 @@ class AdsConfigTest {
                 Milestone.M4 to false,
                 Milestone.M5 to true,
                 Milestone.M6 to true,
+                Milestone.M7 to true,
             ),
             Milestone.entries.associateWith { adsEnabledAt(it) },
         )
