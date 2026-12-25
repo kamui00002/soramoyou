@@ -32,13 +32,18 @@
 //  - タスク14.3 のテストの揺れの直しで足した copiesStreamValuesLate は、壊した作りではない（流れの値を 0.1 秒遅れて写すだけ）。
 //    「途中」を読む S1・S21 だけに流し、破れが無い（緑）ことを確かめる。待たずに読む形では S21 の「途中」が赤になった
 //    （S1 の「途中」は待たずに読む形でも緑だったので、S1 の待ち合わせには陽性対照が無い）
-//  - タスク14.4 の壊した作り（K1〜K26・K12b）は V・W 場面（SkyAlbumCoordinatorOpenTests の V1〜V23・W1〜W9）だけに流す。
+//  - 取れない除外を外す件数の表（7 行・タスク18.2）は T10〜T12。「覚えにあるが記録が無い」の行には、赤になる作りが無い
+//  - タスク14.4 の壊した作り（K1〜K26・K12b）とタスク18.2 の壊した作り（K27〜K33）は
+//    V・W 場面（SkyAlbumCoordinatorOpenTests の V1〜V28・W1〜W9）だけに流す。
 //    壊していない所は本物と同じ、開いたときの比較と作り直しの流れ（出口は本物）。タスク15.1 の問7 の壊した作り（Z23）も V・W 場面に流す。
 //    壊した係の開いたときも、本物と同じく置き場が無ければ開かずに off にする（Z23 だけが開く）
-//  - V 場面の赤の無いマス（115 マス中 46）：V1 の計測／V6 の計測／V9 の記録・呼び出し・計測・名前／V10 の状態・計測／V11 の状態／
+//  - V 場面の赤の無いマス（140 マス中 55）：V1 の記録・計測／V5 の計測／V6 の記録・計測／V9 の記録・呼び出し・計測・名前／
+//    V10 の状態・計測／V11 の状態／
 //    V12 の状態・記録・計測・名前／V13 の状態・記録・計測／V14 の状態・記録・計測・名前／V15 の全部／
 //    V16 の状態・記録・呼び出し・計測／V17 の状態・記録／V19 の状態・記録・呼び出し・計測／V20〜V21 の状態・記録・計測／V22 の状態／
-//    V23 の状態・呼び出し・計測・名前（V23 で赤になるのは Z23 の記録だけ）
+//    V23 の状態・呼び出し・計測・名前（V23 で赤になるのは Z23 の記録だけ）／V25 の記録・計測・名前／V26〜V28 の計測
+//  - 取れない除外（タスク18.2）で、場面も作りも無い所（検証済みとは言わない）：アルバムが消えた回と ID が無い回の読みが投げたとき、
+//    前の覚えを残すこと／記録の消去で覚えを消すこと／アルバムにあって今もある写真の読みに出ない除外の、消えた時刻を外すこと
 //  - W 場面の赤の無いマス（54 マス中 27）：W1 の返り値／W2 の状態・記録・呼び出し・計測・返り値／W3 の状態・記録・呼び出し・名前／
 //    W4 の状態・記録・名前／W5 の状態・計測・返り値／W6 の名前／W7 の状態・名前／W8〜W9 の状態・記録・呼び出し・名前
 //  - 赤の無いマスは、どれも「書かない・呼ばない・送らない」か、表示・名前・返り値の確かめで、ここを変える作りを置いていない
@@ -107,9 +112,10 @@
 //    作り直しで「もうあった」回（覚えを消さない）には場面も作りも無い
 //  - 写しの消す 3 か所：開いたときは markMissing の名前を消す隣（K9 の早い戻りより前＝K の作りは覚えを変えない）、外す・確定の途中は
 //    reportApplyFailure の消えた覚えを立てる所、作り直しは「作った」の分岐（C2 の作りとは分けて置く＝C2 は覚えを変えない）
-//  - タスク15.8 の後の画面の直し（入れた写真が減ったら結果の覚えを消す）の壊した作り（Z151〜Z154）も、P 場面の全部（P1〜P46）に流す。
-//    結果の覚えの壊した作り（Z105〜Z111・Z133〜Z135）も P42〜P46 に流れ、赤になるのは Z105 だけ（ほかは P42〜P46 に、その時機の手が無い）。
-//    P42〜P46 の結果の覚え以外の 7 項目（35 マス）には、ここを変える作りを置いていない（検証済みとは言わない）
+//  - タスク15.8 の後の画面の直し（入れた写真が減ったら結果の覚えを消す）の壊した作り（Z151〜Z154）と、
+//    タスク18.2 の壊した作り（Z194）も、P 場面の全部（P1〜P47）に流す。
+//    結果の覚えの壊した作り（Z105〜Z111・Z133〜Z135）も P42〜P47 に流れ、赤になるのは Z105 だけ（ほかは P42〜P47 に、その時機の手が無い）。
+//    P42〜P47 の結果の覚え以外の 7 項目（42 マス）には、ここを変える作りを置いていない（検証済みとは言わない）
 //  - 入れた写真が減ったときの、作りも場面も無い所（検証済みとは言わない）：比べて書けなかった回に残すこと／外せたが記録に書けなかった回に
 //    残すこと／表示を今に合わせる前に消す順番。作りだけが無い所：外した（newlyExcluded）と消した（vanished）の片方だけを見る作り
 //    （Z153 は両方を見ない）／追加済みでない回と外せなかった回の片方だけで消す作り（Z152 は両方で消す）
@@ -878,7 +884,7 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
 
     private typealias OpenItem = SkyAlbumCoordinatorOpenItem
 
-    /// タスク14.4 の壊した係（K1〜K26・K12b）を、V・W 場面に流した破れ
+    /// タスク14.4 とタスク18.2 の壊した係（K1〜K33・K12b）を、V・W 場面に流した破れ
     @MainActor
     private static func openProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
         await SkyAlbumCoordinatorOpenScript.problems(SkyAlbumCoordinatorOpenScript.allScenes, FlawedCoordinator.maker(flaw))
@@ -912,7 +918,8 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
     func testPositiveControlK02PreparesWithoutAlbumIDFails() async {
         let problems = await Self.openProblems(.preparesWithoutAlbumID)
         SkyRuleTable.assertFlawCaught(
-            problems, expected: Self.brokenOpen(("V14", [.calls])), "ID が無くても準備を呼ぶ作りでは確かめが失敗するはず"
+            problems, expected: Self.brokenOpen(("V14", [.calls]), ("V25", [.state, .calls])),
+            "ID が無くても準備を呼ぶ作りでは確かめが失敗するはず"
         )
     }
 
@@ -923,7 +930,7 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
             problems,
             expected: Self.brokenOpen(
                 ("V7", [.state, .record, .calls, .events]), ("V8", [.state, .record, .calls, .events]),
-                ("V22", [.record, .calls, .events]),
+                ("V22", [.record, .calls, .events]), ("V24", [.state, .record, .calls, .events]),
                 ("W1", [.state, .record, .calls, .events]), ("W6", [.state, .record, .calls, .events]),
                 ("W7", [.record, .calls, .events])
             ),
@@ -931,12 +938,18 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照 K4（要件9.9）：消えた除外を取り除かない作りでは赤になる
-    func testPositiveControlK04KeepsVanishedExclusionsFails() async {
-        let problems = await Self.openProblems(.keepsVanishedExclusions)
+    /// 陽性対照 K4（要件9.15・タスク18.2 で向きを逆にした）：取れない除外を記録から取り除く作りでは赤になる
+    ///
+    /// 取り除くと件数からも消えるので、1 回だけ開く V4・V5・V28 では状態は本物と同じ。赤になるのは記録
+    func testPositiveControlK04RemovesVanishedExclusionsFails() async {
+        let problems = await Self.openProblems(.removesVanishedExclusions)
         SkyRuleTable.assertFlawCaught(
-            problems, expected: Self.brokenOpen(("V4", [.state, .record]), ("V5", [.state, .record])),
-            "消えた除外を残す作りでは確かめが失敗するはず"
+            problems,
+            expected: Self.brokenOpen(
+                ("V4", [.record]), ("V5", [.record]), ("V26", [.record, .calls]), ("V27", [.state, .record, .calls]),
+                ("V28", [.record])
+            ),
+            "取れない除外を取り除く作りでは確かめが失敗するはず"
         )
     }
 
@@ -944,7 +957,8 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
     func testPositiveControlK05ComparesWithEmptyOnReadFailureFails() async {
         let problems = await Self.openProblems(.comparesWithEmptyOnReadFailure)
         SkyRuleTable.assertFlawCaught(
-            problems, expected: Self.brokenOpen(("V10", [.record])), "読みの失敗を空として比べる作りでは確かめが失敗するはず"
+            problems, expected: Self.brokenOpen(("V10", [.record]), ("V26", [.state])),
+            "読みの失敗を空として比べる作りでは確かめが失敗するはず"
         )
     }
 
@@ -957,10 +971,11 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 K7（要件15）：取り除いた写真も sky_album_removed に数える作りでは赤になる
+    /// （タスク18.2 で V5 は何も取り除かなくなったので抜けた・利用者の決定）
     func testPositiveControlK07CountsRemovalsAsRemovedFails() async {
         let problems = await Self.openProblems(.countsRemovalsAsRemoved)
         SkyRuleTable.assertFlawCaught(
-            problems, expected: Self.brokenOpen(("V3", [.events]), ("V4", [.events]), ("V5", [.events])),
+            problems, expected: Self.brokenOpen(("V3", [.events]), ("V4", [.events])),
             "取り除いた写真も数える作りでは確かめが失敗するはず"
         )
     }
@@ -989,21 +1004,24 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照 K11（R4 と同じ考え）：アルバムにある除外も取り除く作りでは赤になる
-    func testPositiveControlK11RemovesExclusionsInAlbumFails() async {
-        let problems = await Self.openProblems(.removesExclusionsInAlbum)
+    /// 陽性対照 K11（R4 と同じ考え・タスク18.2 で「取り除く」から「件数から外す」に替えた）：
+    /// アルバムにある除外も、取れないとして件数から外す作りでは赤になる
+    func testPositiveControlK11HidesExclusionsInAlbumFails() async {
+        let problems = await Self.openProblems(.hidesExclusionsInAlbum)
         SkyRuleTable.assertFlawCaught(
-            problems, expected: Self.brokenOpen(("V6", [.state, .record])), "アルバムにある除外も取り除く作りでは確かめが失敗するはず"
+            problems, expected: Self.brokenOpen(("V6", [.state])), "アルバムにある除外も件数から外す作りでは確かめが失敗するはず"
         )
     }
 
-    /// 陽性対照 K12（要件9.8）：今もある写真を追加済みだけで読む作りでは、生きている除外が取り除かれて赤になる
+    /// 陽性対照 K12（要件9.8）：今もある写真を追加済みだけで読む作りでは、生きている除外が件数から外れて赤になる
+    /// （V28 では、また取れた除外の時刻も外れない）
     func testPositiveControlK12ReadsExistingForAddedOnlyFails() async {
         let problems = await Self.openProblems(.readsExistingForAddedOnly)
         SkyRuleTable.assertFlawCaught(
             problems,
             expected: Self.brokenOpen(
-                ("V1", [.state, .record, .calls]), ("V4", [.state, .record, .calls]), ("V5", [.calls]), ("V6", [.calls])
+                ("V1", [.state, .calls]), ("V4", [.state, .calls]), ("V5", [.calls]), ("V6", [.calls]),
+                ("V26", [.state, .calls]), ("V27", [.state, .calls]), ("V28", [.state, .record, .calls])
             ),
             "追加済みだけで読む作りでは確かめが失敗するはず"
         )
@@ -1017,7 +1035,8 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
             expected: Self.brokenOpen(
                 ("V1", [.calls]), ("V2", [.state, .record, .calls, .events]), ("V3", [.calls]),
                 ("V4", [.state, .record, .calls, .events]), ("V6", [.calls]), ("V10", [.calls]), ("V17", [.calls]),
-                ("V18", [.state, .record, .calls, .events]), ("V20", [.calls]), ("V21", [.calls])
+                ("V18", [.state, .record, .calls, .events]), ("V20", [.calls]), ("V21", [.calls]),
+                ("V26", [.calls]), ("V27", [.calls]), ("V28", [.calls])
             ),
             "除外だけで読む作りでは確かめが失敗するはず"
         )
@@ -1040,7 +1059,8 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
             expected: Self.brokenOpen(
                 ("V1", [.title]), ("V2", [.title]), ("V3", [.title]), ("V4", [.title]), ("V5", [.title]), ("V6", [.title]),
                 ("V10", [.title]), ("V16", [.title]), ("V17", [.title]), ("V18", [.title]), ("V19", [.title]),
-                ("V20", [.title]), ("V21", [.title]), ("W1", [.title]), ("W2", [.title])
+                ("V20", [.title]), ("V21", [.title]), ("V26", [.title]), ("V27", [.title]), ("V28", [.title]),
+                ("W1", [.title]), ("W2", [.title])
             ),
             "名前を写さない作りでは確かめが失敗するはず"
         )
@@ -1095,7 +1115,8 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
             problems,
             expected: Self.brokenOpen(
                 ("V7", [.state, .record, .calls, .title]), ("V8", [.state, .record, .calls, .title]),
-                ("V22", [.record, .calls, .title]), ("W1", [.calls]), ("W6", [.calls]), ("W7", [.record, .calls])
+                ("V22", [.record, .calls, .title]), ("V24", [.state, .record, .calls, .title]),
+                ("W1", [.calls]), ("W6", [.calls]), ("W7", [.record, .calls])
             ),
             "利用者の操作なしに作り直す作りでは確かめが失敗するはず"
         )
@@ -1161,6 +1182,69 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         let problems = await Self.openProblems(.recreatesWhileOff)
         SkyRuleTable.assertFlawCaught(
             problems, expected: Self.brokenOpen(("W5", [.record, .calls, .title])), "OFF でも作り直す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K27（要件9.15・タスク18.2）：覚えた取れない除外を、件数を読むときに渡さない作りでは赤になる
+    /// （V27 は最後にはまた取れているので、変わらない）
+    func testPositiveControlK27CountsUnreachableFails() async {
+        let problems = await Self.openProblems(.countsUnreachable)
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.brokenOpen(
+                ("V4", [.state]), ("V5", [.state]), ("V24", [.state]), ("V25", [.state]), ("V26", [.state]), ("V28", [.state])
+            ),
+            "取れない除外も件数に出す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K28（要件9.15・タスク18.2）：アルバムが消えたと分かった回に除外を読まない作りでは赤になる
+    /// （W1 の除外は取れるので、赤になるのは呼び出しだけ）
+    func testPositiveControlK28SkipsUnreachableWhenMissingFails() async {
+        let problems = await Self.openProblems(.skipsUnreachableWhenMissing)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V24", [.state, .calls]), ("W1", [.calls])),
+            "消えた回に除外を読まない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K29（要件9.15・タスク18.2）：記録にアルバムの ID が無い回に除外を読まない作りでは赤になる
+    func testPositiveControlK29SkipsUnreachableWithoutAlbumIDFails() async {
+        let problems = await Self.openProblems(.skipsUnreachableWithoutAlbumID)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V25", [.state, .calls])), "ID が無い回に除外を読まない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K30（タスク18.2・Claudeが決めた：読めなければ前の覚えのまま）：読みが投げたら覚えを空にする作りでは赤になる
+    func testPositiveControlK30ForgetsUnreachableOnReadFailureFails() async {
+        let problems = await Self.openProblems(.forgetsUnreachableOnReadFailure)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V26", [.state])), "読めない回に覚えを空にする作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K31（要件9.15・タスク18.2）：また取れた除外を覚えから外さない作りでは、件数に戻らずに赤になる
+    func testPositiveControlK31KeepsUnreachableForeverFails() async {
+        let problems = await Self.openProblems(.keepsUnreachableForever)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V27", [.state])), "また取れても件数に戻さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K32（タスク18.2・Claudeが決めた）：また取れた除外の、消えた時刻を外さない作りでは赤になる
+    func testPositiveControlK32KeepsDeletionTimeFails() async {
+        let problems = await Self.openProblems(.keepsDeletionTime)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V28", [.record])), "また取れても時刻を外さない作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 K33（タスク18.2・Claudeが決めた）：まだ取れない除外の、消えた時刻も外す作りでは赤になる
+    func testPositiveControlK33ClearsTimeOfUnreachableFails() async {
+        let problems = await Self.openProblems(.clearsTimeOfUnreachable)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenOpen(("V28", [.record])), "取れない除外の時刻も外す作りでは確かめが失敗するはず"
         )
     }
 
@@ -1539,16 +1623,16 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
-    // MARK: - 確定の結果の覚え（タスク15.7。P 場面の全部〔P1〜P38、タスク15.8 から P39〜P41、その後の画面の直しから P42〜P46 も〕に流す）
+    // MARK: - 確定の結果の覚え（タスク15.7。P 場面の全部〔P1〜P38、タスク15.8 から P39〜P41、画面の直しから P42〜P46、18.2 から P47 も〕に流す）
 
-    /// 結果の覚えの壊した係を、P 場面の全部（P1〜P32 と P33〜P46）に流した破れ
+    /// 結果の覚えの壊した係を、P 場面の全部（P1〜P32 と P33〜P47）に流した破れ
     @MainActor
     private static func appliedProblems(_ flaw: FlawedCoordinator.Flaw) async -> [String] {
         let script = SkyAlbumCoordinatorApplyScript.self
         return await script.problems(script.allScenes + script.appliedScenes, FlawedCoordinator.maker(flaw))
     }
 
-    /// P1〜P46 の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
+    /// P1〜P47 の赤のマスを、流し手の破れの文の形にし、場面の順・項目の順に並べる（台本に無い番号は、その番号の文を足す）
     private static func brokenApplied(_ marks: (String, [ApplyItem])...) -> [String] {
         let scenes = SkyAlbumCoordinatorApplyScript.allScenes + SkyAlbumCoordinatorApplyScript.appliedScenes
         var lines: [String] = []
@@ -1565,7 +1649,8 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照 Z105（タスク15.7・問3 で利用者が決めた：結果は最初の画面に出す＝係が覚える）：覚えない作りでは赤になる
-    /// （タスク15.8 で足した P39〜P41 と、その後の画面の直しで足した P42〜P46 も、1 回目の確定の後の覚えが無くて赤になる）
+    /// （タスク15.8 で足した P39〜P41 と、その後の画面の直しで足した P42〜P46、タスク18.2 で足した P47 も、
+    /// 1 回目の確定の後の覚えが無くて赤になる）
     func testPositiveControlZ105ForgetsAppliedFails() async {
         let problems = await Self.appliedProblems(.forgetsApplied)
         SkyRuleTable.assertFlawCaught(
@@ -1574,7 +1659,7 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
                 ("P33", [.lastApplied]), ("P35", [.lastApplied]), ("P36", [.lastApplied]), ("P37", [.lastApplied]),
                 ("P38", [.lastApplied]), ("P39", [.lastApplied]), ("P40", [.lastApplied]), ("P41", [.lastApplied]),
                 ("P42", [.lastApplied]), ("P43", [.lastApplied]), ("P44", [.lastApplied]), ("P45", [.lastApplied]),
-                ("P46", [.lastApplied])
+                ("P46", [.lastApplied]), ("P47", [.lastApplied])
             ),
             "確定の結果を覚えない作りでは確かめが失敗するはず"
         )
@@ -1681,11 +1766,20 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照 Z154（同じ・案で利用者が承認した：消えた除外だけなら残す）：除外だけの回も消す作りでは赤になる（P45 だけ）
+    /// 陽性対照 Z154（同じ・案で利用者が承認した：消えた除外だけなら残す）：除外だけの回も消す作りでは赤になる（P45 だけ。
+    /// タスク18.2 で、この回は何も書かなくなった）
     func testPositiveControlZ154ClearsAppliedOnVanishedExclusionsFails() async {
         let problems = await Self.appliedProblems(.clearsAppliedOnVanishedExclusions)
         SkyRuleTable.assertFlawCaught(
             problems, expected: Self.brokenApplied(("P45", [.lastApplied])), "消えた除外だけでも消す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z194（タスク18.2・Claudeが決めた：時刻を外しただけなら残す）：書いた回はいつも消す作りでは赤になる（P47 だけ）
+    func testPositiveControlZ194ClearsAppliedOnTimeClearedFails() async {
+        let problems = await Self.appliedProblems(.clearsAppliedOnTimeCleared)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenApplied(("P47", [.lastApplied])), "時刻を外しただけでも消す作りでは確かめが失敗するはず"
         )
     }
 
@@ -2617,6 +2711,47 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
+    // MARK: - 取れない除外を外す件数の表（9.15・タスク18.2）
+
+    /// 陽性対照 T10：渡された取れない除外を見ずに全部数える数え方では、除外の 4 行が赤になる
+    func testPositiveControlT10IgnoresUnreachableFails() {
+        SkyRuleTable.assertFlawCaught(
+            SkyRuleTable.problems(SkyAlbumCoordinatorTables.omissionRows) { FlawedRules.tally($0.records) },
+            expected: [
+                "取れない除外の空：期待と違う", "取れない除外の保留：期待と違う", "取れない除外の非該当：期待と違う",
+                "取れない除外の未処理：期待と違う",
+            ],
+            "取れない除外も数える数え方では確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 T11：除外の数だけから外し、空・保留・非該当・未処理の数には残す数え方では、同じ 4 行が赤になる
+    func testPositiveControlT11OmitsOnlyExcludedCountFails() {
+        SkyRuleTable.assertFlawCaught(
+            SkyRuleTable.problems(SkyAlbumCoordinatorTables.omissionRows) { input in
+                var counts = FlawedRules.tally(input.records)
+                counts.excluded -= input.records.filter { $0.membership == .excluded && input.unreachable.contains($0.id) }.count
+                return counts
+            },
+            expected: [
+                "取れない除外の空：期待と違う", "取れない除外の保留：期待と違う", "取れない除外の非該当：期待と違う",
+                "取れない除外の未処理：期待と違う",
+            ],
+            "除外の数だけから外す数え方では確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 T12：除外かを見ずに、渡された写真の記録を全部外す数え方では、除外でない 2 行が赤になる
+    func testPositiveControlT12OmitsAnyMembershipFails() {
+        SkyRuleTable.assertFlawCaught(
+            SkyRuleTable.problems(SkyAlbumCoordinatorTables.omissionRows) { input in
+                FlawedRules.tally(input.records.filter { !input.unreachable.contains($0.id) })
+            },
+            expected: ["覚えにあるが関係なし：期待と違う", "覚えにあるが追加済み：期待と違う"],
+            "除外でない記録も外す数え方では確かめが失敗するはず"
+        )
+    }
+
     // MARK: - タスク15.1 の壊した作り（Z1〜Z3）を J 場面（SkyAlbumAssemblyTests の係の段）に流す
 
     private typealias ClassifierFailureItem = SkyClassifierFailureItem
@@ -3011,8 +3146,8 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case preparesWithoutAlbumID
         /// K3：消えたとき、覚えず名前も変えずに、空の中身のアルバムとして比べる
         case comparesWhenMissing
-        /// K4：消えた除外を取り除かない
-        case keepsVanishedExclusions
+        /// K4：取れない除外を記録から取り除く（タスク18.2 の前の作り。向きを逆にした・案で利用者が承認した）
+        case removesVanishedExclusions
         /// K5：今もある写真の読みが投げたら、空の集まりを渡して比べる
         case comparesWithEmptyOnReadFailure
         /// K6：書き換えと取り除きを、2 回に分けて保存する（書き換えが先）
@@ -3025,8 +3160,8 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case forgetsMissing
         /// K10：消えた覚えを ID でなく旗で持つ（作り直しでは外れず、開いてアルバムが読めたときだけ外れる）
         case missingAsFlag
-        /// K11：アルバムにある除外も、今もある写真に無ければ取り除く
-        case removesExclusionsInAlbum
+        /// K11：アルバムにある除外も、今もある写真に無ければ、取れないとして件数から外す
+        case hidesExclusionsInAlbum
         /// K12：今もある写真を追加済みだけで読む（除外を入れない）
         case readsExistingForAddedOnly
         /// K12b：今もある写真を除外だけで読む（追加済みを入れない）
@@ -3059,6 +3194,21 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case opensBeforeInitialScan
         /// K26：作り直しで、OFF かを見ない（許可は本物と同じく見る）
         case recreatesWhileOff
+        // ここからタスク18.2（取れない除外を残し、件数にだけ出さない・9.15。V・W 場面だけに流す）
+        /// K27：取れない除外を覚えても、件数を読むときに渡さない（全部数える）
+        case countsUnreachable
+        /// K28：アルバムが消えたと分かった回に、除外を読まない
+        case skipsUnreachableWhenMissing
+        /// K29：記録にアルバムの ID が無い回に、除外を読まない
+        case skipsUnreachableWithoutAlbumID
+        /// K30：比べるときの今もある写真の読みが投げたら、取れない除外の覚えを空にする
+        case forgetsUnreachableOnReadFailure
+        /// K31：一度取れなかった除外を、また取れても覚えから外さない
+        case keepsUnreachableForever
+        /// K32：また取れた除外の、消えた時刻を外さない
+        case keepsDeletionTime
+        /// K33：まだ取れない除外の、消えた時刻も外す
+        case clearsTimeOfUnreachable
         // ここからタスク14.5 の前半（C10 は E 場面に、ほかは P 場面だけに流す）
         /// C1：excluded_count に採らなかった保留を数えない（外した空だけを数える）
         case excludedCountSkipsHold
@@ -3257,15 +3407,17 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case keepsAppliedOnDeliverMissing
         /// Z135：作り直して新しいアルバムを作っても、結果の覚えを消さない
         case keepsAppliedOnRecreate
-        // ここからタスク15.8 の後の画面の直し（入れた写真が減ったら結果の覚えを消す。P 場面の全部〔P1〜P46〕に流す）
+        // ここからタスク15.8 の後の画面の直し（入れた写真が減ったら結果の覚えを消す。P 場面の全部〔P1〜P47〕に流す）
         /// Z151：アプリでアルバムから外しても、結果の覚えを消さない
         case keepsAppliedOnRemove
         /// Z152：外せたかを見ずに、外す口を呼ぶ前に結果の覚えを消す（追加済みでない回も、外せなかった回も消える）
         case clearsAppliedBeforeRemove
         /// Z153：開いたときの比較で、追加済みが減った（写真アプリで外した・消した）と分かっても、結果の覚えを消さない
         case keepsAppliedOnCompare
-        /// Z154：開いたときの比較で書いたら、消えた除外だけの回も、結果の覚えを消す
+        /// Z154：開いたときの比較で、取れない除外があるだけの回（何も書かない・タスク18.2）も、結果の覚えを消す
         case clearsAppliedOnVanishedExclusions
+        /// Z194（タスク18.2）：開いたときの比較で書いたら、除外の消えた時刻を外しただけの回も、結果の覚えを消す
+        case clearsAppliedOnTimeCleared
         // ここからタスク15.5 の件数の画面の添え物を読む口（EX 場面だけに流す）
         /// Z155：写真の並びは読むが絞らず、記録だけで「ほかの版がある」を決める
         case detailsSkipsLibraryFilter
@@ -3308,7 +3460,7 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
     /// 写真アプリでの今の名前（タスク14.4。本物と同じく、読めたとき・作り直したときに入れ、消えたときに nil）
     private(set) var albumTitle: String?
     /// 最後の確定でアルバムに入っている写真の数（タスク15.7。本物と同じ時機に入れ・消す。
-    /// Z105〜Z111・Z133〜Z135・Z151〜Z154 だけが変える）
+    /// Z105〜Z111・Z133〜Z135・Z151〜Z154・Z194 だけが変える）
     private(set) var lastApplied: Int?
 
     private let flaw: Flaw
@@ -3347,6 +3499,8 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
     private let recordError: (SkyAlbumError, Int) -> Void
     /// まだ送っていない作った ID（本物と同じ・タスク14.5）
     private var unannouncedCreatedAlbumID: SkyAlbumID?
+    /// 今は取れない除外の写真（本物と同じ・タスク18.2。K27〜K31 と、K5・K11・K12 だけが変える）
+    private var unreachableExclusions: Set<SkyPhotoID> = []
     /// その確定で作ったアルバムの ID（C3 だけが使う。確定のはじめに外す）
     private var createdInThisApply: SkyAlbumID?
 
@@ -4050,9 +4204,15 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         let enabled = stored.settings.isEnabled || flaw == .opensWhileOff
         let authorized = permission.currentStatus() == .authorized || flaw == .opensWithoutPermission
         let scanned = stored.initialScanCompleted || flaw == .opensBeforeInitialScan
-        guard enabled, authorized, scanned,
-              stored.albumID != nil || flaw == .preparesWithoutAlbumID
-        else {
+        guard enabled, authorized, scanned else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        guard stored.albumID != nil || flaw == .preparesWithoutAlbumID else {
+            // 本物と同じく、比べずに除外だけを読む（K29 は読まない）
+            if flaw != .skipsUnreachableWithoutAlbumID {
+                await rememberUnreachableExclusions()
+            }
             await refresh(stored: .success(stored))
             return
         }
@@ -4104,10 +4264,14 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             // 本物と同じく、確定の結果の覚えも消す（タスク15.8。Z133 は消さない。K9 の早い戻りより前に置く＝K の作りは覚えを変えない）
             lastApplied = nil
         }
+        // 本物と同じく、比べずに除外だけを読む（K28 は読まない。K9 の早い戻りより前に置く＝K9 は件数を変えない）
+        if flaw != .skipsUnreachableWhenMissing {
+            await rememberUnreachableExclusions()
+        }
         if flaw == .forgetsMissing {
             // 覚えずに、この場だけ albumMissing を出す
             do {
-                state = try await .albumMissing(store.counts())
+                state = try await .albumMissing(store.counts(omitting: unreachableExclusions))
             } catch {
                 state = .storeUnavailable((error as? SkyAlbumError) ?? .storeUnreadable)
             }
@@ -4127,6 +4291,20 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             return
         }
         await refresh(stored: .success(stored))
+    }
+
+    /// 本物と同じ、比べない回に除外だけを読んで、取れない除外を覚える（読めなければ前の覚えのまま・タスク18.2）
+    private func rememberUnreachableExclusions() async {
+        do {
+            let excluded = try await Set(store.records(.all).filter { $0.membership == .excluded }.map(\.id))
+            guard !excluded.isEmpty else {
+                unreachableExclusions = []
+                return
+            }
+            unreachableExclusions = try await excluded.subtracting(reader.existingIDs(among: excluded))
+        } catch {
+            // 読めなければ前の覚えのまま
+        }
     }
 
     private func compare(_ snapshot: SkyAlbumSnapshot, stored: SkyAlbumStoreState) async {
@@ -4150,6 +4328,7 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             }
         }
         guard !added.union(excluded).isEmpty else {
+            unreachableExclusions = []
             await refresh(stored: .success(stored))
             return
         }
@@ -4166,28 +4345,39 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             existing = try await reader.existingIDs(among: watched)
         } catch {
             guard flaw == .comparesWithEmptyOnReadFailure else {
+                // 本物は、取れない除外の覚えを前のまま残す（K30 は空にする）
+                if flaw == .forgetsUnreachableOnReadFailure {
+                    unreachableExclusions = []
+                }
                 await refresh(stored: .success(stored))
                 return
             }
             existing = []
         }
         let result = SkyAlbumRules.reconcile(added: added, album: .present(snapshot), existing: existing)
-        var vanishedExclusions = excluded.subtracting(existing)
-        if flaw != .removesExclusionsInAlbum {
-            vanishedExclusions.subtract(snapshot.memberIDs)
+        // 取れない除外（本物：今もある写真にも、読んだアルバムにも無い除外。記録に残し、件数にだけ出さない・タスク18.2）
+        var unreachable = excluded.subtracting(existing)
+        if flaw != .hidesExclusionsInAlbum {
+            unreachable.subtract(snapshot.memberIDs)
         }
-        if flaw == .keepsVanishedExclusions {
-            vanishedExclusions = []
-        }
+        unreachableExclusions = flaw == .keepsUnreachableForever ? unreachableExclusions.union(unreachable) : unreachable
         let vanishedAdded: Set<SkyPhotoID> = flaw == .keepsVanishedAdded ? [] : result.vanished
-        let removals = vanishedAdded.union(vanishedExclusions)
+        // K4：取れない除外も取り除く（タスク18.2 の前の作り）
+        let removals = flaw == .removesVanishedExclusions ? vanishedAdded.union(unreachable) : vanishedAdded
         let date = now()
         let upserts: [SkyPhotoRecord] = records.compactMap { record in
-            guard result.newlyExcluded.contains(record.id) else {
-                return nil
-            }
             var changed = record
-            changed.membership = .excluded
+            if result.newlyExcluded.contains(record.id) {
+                changed.membership = .excluded
+            } else {
+                // 本物と同じく、また取れた除外の時刻だけを外す（K32 は外さない。K33 は取れない除外の時刻も外す）
+                guard flaw != .keepsDeletionTime, record.membership == .excluded, record.deletionNoticedAt != nil,
+                      !unreachable.contains(record.id) || flaw == .clearsTimeOfUnreachable
+                else {
+                    return nil
+                }
+            }
+            changed.deletionNoticedAt = nil
             changed.updatedAt = date
             return changed
         }
@@ -4216,12 +4406,16 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             if count > 0 {
                 sendEvent(.removed(count: count, source: .photosApp))
             }
-            // 本物と同じく、追加済みが減ったら確定の結果の覚えも消す（Z153 は消さない。Z154 は消えた除外だけの回も消す。
+            // 本物と同じく、追加済みが減ったら確定の結果の覚えも消す（Z153 は消さない。Z194 は時刻を外しただけの回も消す。
             // K の作りで変わる vanishedAdded でなく、規則の結果を見る＝K の作りは覚えを変えない）
             let shrank = !result.newlyExcluded.isEmpty || !result.vanished.isEmpty
-            if shrank ? flaw != .keepsAppliedOnCompare : flaw == .clearsAppliedOnVanishedExclusions {
+            if shrank ? flaw != .keepsAppliedOnCompare : flaw == .clearsAppliedOnTimeCleared {
                 lastApplied = nil
             }
+        }
+        // Z154：取れない除外があれば、書かない回でも結果の覚えを消す
+        if flaw == .clearsAppliedOnVanishedExclusions, !unreachable.isEmpty {
+            lastApplied = nil
         }
         await refresh(stored: .success(stored))
     }
@@ -4800,7 +4994,7 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             // M15：件数を読まない
             if flaw != .eraseSkipsCountsCheck {
                 do {
-                    _ = try await store.counts()
+                    _ = try await store.counts(omitting: [])
                 } catch {
                     unreadable = ((error as? SkyAlbumError) ?? .storeUnreadable) == .storeUnreadable
                 }
@@ -4848,6 +5042,7 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             albumTitle = nil
             missingAlbumID = nil
             unannouncedCreatedAlbumID = nil
+            unreachableExclusions = []
         }
         if flaw != .keepsAppliedOnErase {
             // 本物と同じく、確定の結果の覚えも消す（タスク15.7。Z111 は消さない）
@@ -5328,18 +5523,20 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         if flaw == .ignoresInitialScan, case let .success(value) = stored, value.settings.isEnabled, authorization == .authorized {
             step = .readCounts
         }
+        // K27 は、覚えた取れない除外を渡さない（全部数える）
+        let omitted: Set<SkyPhotoID> = flaw == .countsUnreachable ? [] : unreachableExclusions
         switch step {
         case let .decided(decided):
             state = decided
         case .readCounts:
             do {
-                state = try await .idle(store.counts())
+                state = try await .idle(store.counts(omitting: omitted))
             } catch {
                 state = .storeUnavailable((error as? SkyAlbumError) ?? .storeUnreadable)
             }
         case .readCountsAlbumMissing:
             do {
-                state = try await .albumMissing(store.counts())
+                state = try await .albumMissing(store.counts(omitting: omitted))
             } catch {
                 state = .storeUnavailable((error as? SkyAlbumError) ?? .storeUnreadable)
             }

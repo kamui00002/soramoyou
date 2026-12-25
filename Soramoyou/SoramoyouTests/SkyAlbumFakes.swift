@@ -17,7 +17,7 @@
 //  - 写真とアルバムの識別子は見本の短い文字列（p01・a01）。ランダムに見える文字列は使わない
 //  - 偽物が持つのは、今ある口だけ（確認待ちなどの絞り込みは、口を足すタスクで偽物にも足す。変更履歴の差分の口は
 //    タスク 19.1 で足した）。
-//    記録の件数（counts）はタスク14.1 で足した（数え方は本物と同じ SkyRecordCounts(tallying:)）
+//    記録の件数（counts）はタスク14.1 で足した（数え方は本物と同じ SkyRecordCounts(tallying:omitting:)）
 //
 
 import CoreGraphics
@@ -749,7 +749,7 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
 /// - 同じ識別子の書き換えが重なれば後ろのもの・取り除く写真は書き換えより優先・記録に無い写真の取り除きは何もしない・
 ///   状態を渡さなければ状態を変えない・records は識別子の文字列の順（見本の ASCII の識別子では本物と同じ順）
 /// - 失敗は errors で決める。投げた操作は何も変えない（commit も全部か無しか）
-/// - 件数（counts）は、本物と同じ SkyRecordCounts(tallying:) で今の記録から数える（タスク14.1）
+/// - 件数（counts）は、本物と同じ SkyRecordCounts(tallying:omitting:) で今の記録から数える（タスク14.1）
 /// - commit の当てる前に呼ぶ処理（setCommitHook）を置ける（タスク14.1）。処理が返るまで、その commit は何も当てない。
 ///   保存を待たせて、係の操作の順を確かめるため。エラーは処理が返った後に見る
 /// - 置き場があるか（storeExists・タスク14.2）：本物は読む・数える・書くと置き場のフォルダを作り（投げたときも、開く段で作る）、
@@ -852,13 +852,13 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
         }
     }
 
-    func counts() async throws -> SkyRecordCounts {
+    func counts(omitting unreachable: Set<SkyPhotoID>) async throws -> SkyRecordCounts {
         try lock.withLock {
             exists = true
             if let error = errorsValue.counts {
                 throw error
             }
-            return SkyRecordCounts(tallying: Array(rows.values))
+            return SkyRecordCounts(tallying: Array(rows.values), omitting: unreachable)
         }
     }
 

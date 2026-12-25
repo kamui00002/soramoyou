@@ -59,6 +59,8 @@
 //    P44 は開いたときに写真アプリで外したのが分かる、P45 は消えた除外だけ、P46 は開いたときに写真アプリで消したのが分かる。
 //    P44〜P46 の減った写真は、はじめの記録とアルバムの食い違いで作る（確定は比べないので、開くまで気づかない。偽物の口を足さない）
 //
+//  タスク18.2（取れない除外を残す・9.15）で、P45 は何も書かない形に直し、P47（除外の消えた時刻を外しただけの回）を足した
+//
 
 import Foundation
 @testable import Soramoyou
@@ -1100,7 +1102,7 @@ enum SkyAlbumCoordinatorApplyScript {
         ),
     ]
 
-    /// 確定の結果の覚えの場面（P33〜P38・タスク15.7。P39〜P41 はタスク15.8、P42〜P46 はその後の画面の直し）。
+    /// 確定の結果の覚えの場面（P33〜P38・タスク15.7。P39〜P41 はタスク15.8、P42〜P46 はその後の画面の直し、P47 はタスク18.2）。
     /// 7 つの項目に「結果の覚え」（手ごとの lastApplied）を足した 8 つを見る。
     /// P 場面の並び（allScenes）には入れない（14.5 の陽性対照 C・15.7 の Z97〜Z100 を流さないため）
     static let appliedScenes: [SkyAlbumCoordinatorApplyScene] = [
@@ -1337,8 +1339,8 @@ enum SkyAlbumCoordinatorApplyScript {
                 appliedAfterSteps: [2, nil]
             )
         ),
-        // P45 消えた除外だけなら残す：除外の p04 はライブラリに無い。開くと V5 と同じ道で p04 の記録だけを取り除く（送らない）。
-        //   入れた p01・p02 は減っていない
+        // P45 消えた除外だけなら残す：除外の p04 はライブラリに無い。開くと V5 と同じ道で、何も書かず、p04 を件数にだけ出さない
+        //   （9.15・タスク18.2。送らない）。入れた p01・p02 は減っていない
         SkyAlbumCoordinatorApplyScene(
             code: "P45", title: "消えた除外だけなら残す",
             records: [plain(1), plain(2), excluded(4)], photos: photos(2, 1), albums: [.present(title: decidedTitle, members: [])],
@@ -1347,8 +1349,8 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(counts(sky: 2, added: 2)),
                 record: trace(
-                    [appending(onState, window(1, 2, 1, 2)), nil], attempts: 2, state: appending(onState, window(1, 2, 1, 2)),
-                    records: [addedNow(1), addedNow(2)]
+                    [appending(onState, window(1, 2, 1, 2))], attempts: 1, state: appending(onState, window(1, 2, 1, 2)),
+                    records: [addedNow(1), addedNow(2), excluded(4)]
                 ),
                 calls: [
                     targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1),
@@ -1379,6 +1381,29 @@ enum SkyAlbumCoordinatorApplyScript {
                 events: [applied(2, 0, 0, .reused)], title: decidedTitle,
                 returned: [delivered([1, 2], attempted: 2)],
                 appliedAfterSteps: [2, nil]
+            )
+        ),
+        // P47 また取れた除外の時刻を外しただけなら残す（タスク18.2）：除外の p04 はライブラリにあり、消えた時刻が付いている。
+        //   開くと V28 と同じ道で時刻だけを外して書く（送らない）。入れた p01・p02 は減っていない
+        SkyAlbumCoordinatorApplyScene(
+            code: "P47", title: "除外の消えた時刻を外しただけなら残す",
+            records: [plain(1), plain(2), OpenScript.noticed(4)], photos: photos(2, 1, 4),
+            albums: [.present(title: decidedTitle, members: [])],
+            checksLastApplied: true,
+            steps: [.apply([:], nil), .open],
+            expected: SkyAlbumCoordinatorApplyExpectation(
+                state: .idle(counts(sky: 3, added: 2, excluded: 1)),
+                record: trace(
+                    [appending(onState, window(1, 2, 1, 2)), nil], attempts: 2, state: appending(onState, window(1, 2, 1, 2)),
+                    records: [addedNow(1), addedNow(2), OpenScript.reachableAgain(4)]
+                ),
+                calls: [
+                    targetsCall, albumCall(1), albumCall(1), existingCall(1, 2), addCall([2, 1], to: 1), albumCall(1),
+                    existingCall(1, 2, 4),
+                ],
+                events: [applied(2, 0, 0, .reused)], title: decidedTitle,
+                returned: [delivered([1, 2], attempted: 2)],
+                appliedAfterSteps: [2, 2]
             )
         ),
     ]
@@ -2607,7 +2632,7 @@ final class SkyAlbumCoordinatorApplyTests: XCTestCase {
         XCTAssertEqual(Set(codes).count, codes.count)
     }
 
-    /// 確定の結果の覚えの台本（P33〜P38・タスク15.7。P39〜P41 はタスク15.8、P42〜P46 はその後の画面の直しで足した）
+    /// 確定の結果の覚えの台本（P33〜P38・タスク15.7。P39〜P41 はタスク15.8、P42〜P46 はその後の画面の直し、P47 はタスク18.2 で足した）
     @MainActor
     func testApplyResultScriptHolds() async {
         let scenes = SkyAlbumCoordinatorApplyScript.appliedScenes

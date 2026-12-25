@@ -115,8 +115,14 @@
 //  タスク15.8 の後の画面の直し（2026-12-08）で足したこと：
 //  - 確定の結果の覚え（lastApplied）を、入れた写真が減ったときにも消す。アプリでアルバムから外せた回（1 枚でも外したら消す・
 //    利用者が決めた）と、開いたときの比較で、写真アプリで外した・消したと分かって記録に書けた回（案で利用者が承認した）。
-//    追加済みでなかった回・外せなかった回・書けなかった回・消えた除外だけの回は消さない。外せたのに記録に書けなかった回は、
+//    追加済みでなかった回・外せなかった回・書けなかった回・取れない除外があるだけの回は消さない。外せたのに記録に書けなかった回は、
 //    次に開いたときの比較で消える
+//
+//  タスク18.2（取れない除外を残す・要件9.15）で足したこと：
+//  - 開いたときの比較で、取れない除外（消した・非表示にした写真など）を記録から取り除かない。その写真をメモリに覚え
+//    （unreachableExclusions）、件数にだけ出さない（保存する項目は増やさない・案で利用者が承認した）
+//  - アルバムが消えた回と、記録にアルバムの ID が無い回は、比べず・書かず、除外だけを読んで覚える。読めなければ前の覚えのまま（Claudeが決めた）
+//  - また取れた除外の、消えたと分かった時刻（deletionNoticedAt）は外す（Claudeが決めた）
 //
 //  タスク15.5（前半＝判定と記録の側）で足したこと：
 //  - 件数の画面の添え物を読む口（overviewDetails）。記録の大きさと、ほかの版で判定した写真があるかを返す。スキャン中も断らずに
@@ -383,6 +389,9 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 確定で作ったとき・作り直しで記録と違う ID が返ったときに入れ、その ID のアルバムへの確定を送れたら外す。
     /// アプリを閉じると忘れる（次の確定は「使い回した」になる＝限り）
     private var unannouncedCreatedAlbumID: SkyAlbumID?
+    /// 今は取れない除外の写真（消した・非表示にした写真など。要件9.15・タスク18.2・メモリだけ）。件数から外すのに使う。
+    /// 画面を開いたときと裏から戻ったときの読みで入れ替える。読めなかった回は前の覚えのまま。アプリを閉じると忘れ、次に開いたときに読む
+    private var unreachableExclusions: Set<SkyPhotoID> = []
 
     /// 止める知らせの番号（世代・タスク14.3）。OFF・中断・背面で、最初の await の前に同期で進める
     private var stopGeneration = 0
@@ -580,15 +589,18 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - 置き場が無い（本機能を使ったことのない端末）なら、置き場を開かず off にする（何も読まず、何も送らない・
     ///   タスク15.1 の問7 で利用者が決めた。復帰と同じ決め方）
     /// - 列の中では状態の行を読み、ON・全写真・初回スキャン済み・記録にアルバムの ID がある、のどれかが欠けたら比べず、
-    ///   表示を今に合わせる（出口の準備も呼ばない＝ID が無いときに名前で探さない）。読めなければ storeUnavailable（計測は送らない）
+    ///   表示を今に合わせる（出口の準備も呼ばない＝ID が無いときに名前で探さない）。読めなければ storeUnavailable（計測は送らない）。
+    ///   欠けたのが ID だけなら、件数のために除外だけを読んで、取れない除外を覚える（9.15・タスク18.2）
     /// - 出口の準備（prepare）の結果を写す：記録と同じ ID のアルバムが読めた → 比べる／見つからない → 比べず、その ID を覚えて
-    ///   albumMissing（新しいアルバムは作らない・8.9。sky_album_error は送らない）／許可の不足 → 比べず、消えたにしない（4.14）／
+    ///   albumMissing（新しいアルバムは作らない・8.9。sky_album_error は送らない。ID が無い回と同じく、取れない除外だけを覚える）／
+    ///   許可の不足 → 比べず、消えたにしない（4.14）／
     ///   ほかのエラー → storeUnavailable（計測は送らない）
     /// - 読めたら、消えた覚えを外して名前を写し、記録を全部読む。追加済みと除外を合わせて 1 回で今もある写真を読み、
     ///   読めなければ比べず書かない（空を渡さない）
-    /// - 規則（reconcile）で新しい除外と消えた追加済みを出し、消えた除外（今もある写真にも、読んだアルバムにも無い除外）を足して、
-    ///   1 回の保存で書く。保存できて新しい除外が 1 枚以上なら sky_album_removed（source=photos_app）を送る。
-    ///   保存できて新しい除外か消えた追加済みが 1 枚以上なら、確定の結果の覚え（lastApplied）も消す（消えた除外だけなら残す）。
+    /// - 規則（reconcile）で新しい除外と消えた追加済みを出し、1 回の保存で書く。取れない除外（今もある写真にも、読んだアルバムにも
+    ///   無い除外）は取り除かずに覚え、件数にだけ出さない。また取れた除外は、消えたと分かった時刻を外す（9.15・タスク18.2）。
+    ///   保存できて新しい除外が 1 枚以上なら sky_album_removed（source=photos_app）を送る。
+    ///   保存できて新しい除外か消えた追加済みが 1 枚以上なら、確定の結果の覚え（lastApplied）も消す（時刻を外しただけなら残す）。
     ///   保存に失敗したら storeUnavailable にし、sky_album_error を送る
     /// - Returns: 並べた比べる操作の Task（本番は待たない。テストはこれで終わりを待つ）
     @discardableResult
@@ -838,9 +850,13 @@ final class SkyAlbumCoordinator: ObservableObject {
             return
         }
         // ON・全写真・初回スキャン済み・記録に ID があるときだけ比べる（ID が無いときに準備を呼ぶと、開くたびに名前で探すため）
-        guard stored.settings.isEnabled, permission.currentStatus() == .authorized, stored.initialScanCompleted,
-              let recordedID = stored.albumID
-        else {
+        guard stored.settings.isEnabled, permission.currentStatus() == .authorized, stored.initialScanCompleted else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        guard let recordedID = stored.albumID else {
+            // 比べないが、件数を出すので、取れない除外だけを調べる（タスク18.2）
+            await rememberUnreachableExclusions()
             await refresh(stored: .success(stored))
             return
         }
@@ -855,6 +871,8 @@ final class SkyAlbumCoordinator: ObservableObject {
             albumTitle = nil
             // 確定の結果の覚えも消す（タスク15.8。消えたアルバムに「N枚入れました」を残さない。表示を今に合わせる前に消す）
             lastApplied = nil
+            // 比べないが、件数を出すので、取れない除外だけを調べる（タスク18.2）
+            await rememberUnreachableExclusions()
             await refresh(stored: .success(stored))
             return
         case let .unavailable(error):
@@ -875,6 +893,22 @@ final class SkyAlbumCoordinator: ObservableObject {
         missingAlbumID = nil
         albumTitle = snapshot.title
         await compare(snapshot, stored: stored)
+    }
+
+    /// 比べない回（アルバムが消えた・記録に ID が無い）に、除外だけを読んで、取れない除外を覚える（列の中で呼ぶ・9.15・タスク18.2）
+    ///
+    /// 書かず、送らない。記録か写真ライブラリが読めなければ、前の覚えのまま（読めないことの表示は、後の件数の読みと許可の確かめに任せる）
+    private func rememberUnreachableExclusions() async {
+        do {
+            let excluded = try await Set(store.records(.all).filter { $0.membership == .excluded }.map(\.id))
+            guard !excluded.isEmpty else {
+                unreachableExclusions = []
+                return
+            }
+            unreachableExclusions = try await excluded.subtracting(reader.existingIDs(among: excluded))
+        } catch {
+            // 読めなければ前の覚えのまま（空にすると、取れない除外が件数に戻るため）
+        }
     }
 
     /// 読めたアルバムと記録を比べ、書き換えと取り除きを 1 回の保存で書く（列の中で呼ぶ）
@@ -905,32 +939,41 @@ final class SkyAlbumCoordinator: ObservableObject {
         // 追加済みも除外も無ければ、比べる写真が無いので今もある写真を読まない
         let watched = added.union(excluded)
         guard !watched.isEmpty else {
+            unreachableExclusions = []
             await refresh(stored: .success(stored))
             return
         }
         let existing: Set<SkyPhotoID>
         do {
             // 追加済みと除外を合わせて 1 回で読む（追加済みを入れ忘れると外した写真が消えた写真に、
-            // 除外を入れ忘れると生きている除外が消えた除外に見えるため）
+            // 除外を入れ忘れると生きている除外が取れない除外に見えるため）
             existing = try await reader.existingIDs(among: watched)
         } catch {
-            // 投げたら比べず、書かない（空の集合を渡すと全部消えたに見える）。表示は今の許可に合わせる
+            // 投げたら比べず、書かない（空の集合を渡すと全部消えたに見える）。取れない除外の覚えも前のまま。表示は今の許可に合わせる
             await refresh(stored: .success(stored))
             return
         }
         // 新しい除外（写真アプリで外した・9.7）と、消えた追加済み（9.9）は規則で出す
         let result = SkyAlbumRules.reconcile(added: added, album: .present(snapshot), existing: existing)
-        // 消えた除外（9.9）：今もある写真にも、読んだアルバムにも無い除外（アルバムにある写真は取り除かない。規則の R4 と同じ考え）
-        let vanishedExclusions = excluded.subtracting(existing).subtracting(snapshot.memberIDs)
-        let removals = result.vanished.union(vanishedExclusions)
+        // 取れない除外（9.15・タスク18.2）：今もある写真にも、読んだアルバムにも無い除外（アルバムにある写真は取れると見る。規則の R4 と同じ考え）。
+        // 記録に残し（また取れたときに、除外のまま戻すため）、件数にだけ出さない
+        unreachableExclusions = excluded.subtracting(existing).subtracting(snapshot.memberIDs)
+        let removals = result.vanished
         // 新しい除外は、関係と時刻だけを書き換える（選択・判定・版・印は残す。追加を確定したときの除外と同じ）
         let date = now()
         let upserts: [SkyPhotoRecord] = records.compactMap { record in
-            guard result.newlyExcluded.contains(record.id) else {
-                return nil
-            }
             var changed = record
-            changed.membership = .excluded
+            if result.newlyExcluded.contains(record.id) {
+                changed.membership = .excluded
+            } else {
+                // また取れた除外は、消えたと分かった時刻だけを外す（残すと、次に消えたときに 30 日を前の時刻から数えるため）
+                guard record.membership == .excluded, record.deletionNoticedAt != nil,
+                      !unreachableExclusions.contains(record.id)
+                else {
+                    return nil
+                }
+            }
+            changed.deletionNoticedAt = nil
             changed.updatedAt = date
             return changed
         }
@@ -948,7 +991,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             }
             if !result.newlyExcluded.isEmpty || !result.vanished.isEmpty {
                 // 追加済みが減った（写真アプリで外した・消した）ので、確定の結果の覚えも消す（「N枚入れました」を残さない。
-                // 表示を今に合わせる前に消す）。消えた除外だけの回は、入っている写真が減っていないので残す
+                // 表示を今に合わせる前に消す）。除外の時刻を外しただけの回は、入っている写真が減っていないので残す
                 lastApplied = nil
             }
         }
@@ -1577,7 +1620,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         switch await readState() {
         case .success:
             do {
-                _ = try await store.counts()
+                _ = try await store.counts(omitting: [])
             } catch {
                 unreadable = Self.featureError(error, otherwise: .storeUnreadable) == .storeUnreadable
             }
@@ -1608,6 +1651,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         albumTitle = nil
         missingAlbumID = nil
         unannouncedCreatedAlbumID = nil
+        unreachableExclusions = []
         state = .off
     }
 
@@ -2054,13 +2098,13 @@ final class SkyAlbumCoordinator: ObservableObject {
             state = decided
         case .readCounts:
             do {
-                state = try await .idle(store.counts())
+                state = try await .idle(store.counts(omitting: unreachableExclusions))
             } catch {
                 state = .storeUnavailable(Self.featureError(error, otherwise: .storeUnreadable))
             }
         case .readCountsAlbumMissing:
             do {
-                state = try await .albumMissing(store.counts())
+                state = try await .albumMissing(store.counts(omitting: unreachableExclusions))
             } catch {
                 state = .storeUnavailable(Self.featureError(error, otherwise: .storeUnreadable))
             }

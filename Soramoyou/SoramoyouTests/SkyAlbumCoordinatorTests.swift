@@ -7,7 +7,8 @@
 //
 //  - 決め方の表：状態の行の読みの結果と許可の状態（タスク14.4 から、消えたと分かったアルバムの ID も）から、
 //    状態（か「件数を読む」）を決める関数を、表の形で確かめる
-//  - 件数の表：記録の並びから件数を数える決まり（SkyRecordCounts(tallying:)）を、表の形で確かめる
+//  - 件数の表：記録の並びから件数を数える決まり（SkyRecordCounts(tallying:omitting:)）を、表の形で確かめる。
+//    取れない除外を外す決まり（9.15・タスク18.2）は、別の表（omissionRows）で見る
 //  - 係の台本：偽物の写真ライブラリ（許可の口と読み取りの口を兼ねる）・偽物の記録・本物のスキャン（偽物の部品で組む）で場面を組み、
 //    係に流す。場面ごとに見る項目は 5 つ：状態（最後の state）／記録（反映した commit の状態の並び・commit を試みた回数・
 //    場面の後の状態の行と写真の記録・場面の後に置き場があるか）／呼び出し（偽物のライブラリに来た呼び出しの全部）／
@@ -1285,10 +1286,51 @@ enum SkyAlbumCoordinatorTables {
         ),
     ]
 
-    /// 本物の数え方（表に流す形）
+    /// 本物の数え方（表に流す形。取れない除外は無し）
     static let realTally: ([SkyPhotoRecord]) -> SkyRecordCounts = { records in
-        SkyRecordCounts(tallying: records)
+        SkyRecordCounts(tallying: records, omitting: [])
     }
+
+    /// 取れない除外を外す件数の表（9.15・タスク18.2。期待は手で数えた値。渡すのは、どの行も p01 だけ）
+    static let omissionRows: [SkyRuleRow<SkyAlbumOmissionInput, SkyRecordCounts>] = [
+        omissionRow(
+            "取れない除外の空", [
+                SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded),
+                SkyFixture.record(2, SkyFixture.judged(.sky), membership: .excluded),
+            ],
+            counts(sky: 1, excluded: 1)
+        ),
+        omissionRow("取れない除外の保留", [SkyFixture.record(1, SkyFixture.judged(.hold), membership: .excluded)], counts()),
+        omissionRow("取れない除外の非該当", [SkyFixture.record(1, SkyFixture.judged(.nonSky), membership: .excluded)], counts()),
+        omissionRow("取れない除外の未処理", [SkyFixture.record(1, .pending(.iCloudOnly), membership: .excluded)], counts()),
+        // 除外の取り消しの後など、覚えに残っていても、除外でない記録は数える
+        omissionRow("覚えにあるが関係なし", [SkyFixture.record(1, SkyFixture.judged(.sky))], counts(sky: 1, awaitingReview: 1)),
+        omissionRow(
+            "覚えにあるが追加済み", [SkyFixture.record(1, SkyFixture.judged(.sky), membership: .added(automatically: false))],
+            counts(sky: 1, added: 1)
+        ),
+        omissionRow("覚えにあるが記録が無い", [SkyFixture.record(2, SkyFixture.judged(.sky))], counts(sky: 1, awaitingReview: 1)),
+    ]
+
+    /// 取れない除外を外す件数の表の 1 行（p01 を渡す）
+    private static func omissionRow(
+        _ label: String, _ records: [SkyPhotoRecord], _ expected: SkyRecordCounts
+    ) -> SkyRuleRow<SkyAlbumOmissionInput, SkyRecordCounts> {
+        SkyRuleRow(
+            label: label, input: SkyAlbumOmissionInput(records: records, unreachable: [SkyFixture.photo(1)]), expected: expected
+        )
+    }
+
+    /// 本物の、取れない除外を外す数え方（表に流す形）
+    static let realOmission: (SkyAlbumOmissionInput) -> SkyRecordCounts = { input in
+        SkyRecordCounts(tallying: input.records, omitting: input.unreachable)
+    }
+}
+
+/// 取れない除外を外す件数の表の入力（端末の記録の全部と、今は取れない除外の写真）
+struct SkyAlbumOmissionInput {
+    let records: [SkyPhotoRecord]
+    let unreachable: Set<SkyPhotoID>
 }
 
 // MARK: - 本物のテスト
@@ -1306,6 +1348,11 @@ final class SkyAlbumCoordinatorTests: XCTestCase {
     /// 件数の表（記録の並び → 件数。確認待ちは確認の画面と同じ規則）
     func testCountTableHolds() {
         SkyRuleTable.assertHolds(SkyAlbumCoordinatorTables.countRows, SkyAlbumCoordinatorTables.realTally)
+    }
+
+    /// 取れない除外を外す件数の表（9.15・タスク18.2。除外の記録だけを、どの数からも外す）
+    func testOmissionTableHolds() {
+        SkyRuleTable.assertHolds(SkyAlbumCoordinatorTables.omissionRows, SkyAlbumCoordinatorTables.realOmission)
     }
 
     /// 読み直しの台本（E1）

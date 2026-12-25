@@ -1029,7 +1029,7 @@ final class SkyAlbumFakesTests: XCTestCase {
     private func countsScriptProblems(_ store: any SkyAlbumRecordStoring) async -> [String] {
         var problems: [String] = []
         do {
-            if try await store.counts() != .zero {
+            if try await store.counts(omitting: []) != .zero {
                 problems.append("はじめの件数が 0 でない")
             }
 
@@ -1049,7 +1049,7 @@ final class SkyAlbumFakesTests: XCTestCase {
                 sky: 3, hold: 2, nonSky: 1, awaitingReview: 2, added: 2, autoAdded: 1, excluded: 1,
                 pending: [.iCloudOnly: 2, .interrupted: 1]
             )
-            if try await store.counts() != written {
+            if try await store.counts(omitting: []) != written {
                 problems.append("書いた後の件数が違う")
             }
 
@@ -1062,12 +1062,12 @@ final class SkyAlbumFakesTests: XCTestCase {
                 sky: 2, hold: 2, nonSky: 1, awaitingReview: 1, added: 1, autoAdded: 0, excluded: 2,
                 pending: [.iCloudOnly: 1, .interrupted: 1]
             )
-            if try await store.counts() != rewritten {
+            if try await store.counts(omitting: []) != rewritten {
                 problems.append("書き換えと取り除きの後の件数が違う")
             }
 
             try await store.eraseAll()
-            if try await store.counts() != .zero {
+            if try await store.counts(omitting: []) != .zero {
                 problems.append("消した後の件数が 0 でない")
             }
         } catch {
@@ -1120,6 +1120,64 @@ final class SkyAlbumFakesTests: XCTestCase {
             problems,
             expected: ["消した後の件数が 0 でない"],
             "消去で写真の記録を残す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 取れない除外を渡して件数を読む台本（本物にも流す・9.15・タスク18.2）。決め事と違う所を集める（空なら同じ）
+    ///
+    /// 渡した写真のうち、除外の p01（空）と p02（未処理）だけが件数のどの数からも外れる。渡していない除外の p03 と、
+    /// 渡したが除外でない p04 は数える。空を渡せば全部数える。期待の数は手で数えた値。
+    /// どの記録がどう数わるかの細かい決まりは、件数の表（SkyAlbumCoordinatorTables.omissionRows）で見る
+    private func omissionScriptProblems(_ store: any SkyAlbumRecordStoring) async -> [String] {
+        var problems: [String] = []
+        do {
+            try await store.commit(SkyRecordBatch(upserts: [
+                SkyFixture.record(1, SkyFixture.judged(.sky), membership: .excluded),
+                SkyFixture.record(2, .pending(.iCloudOnly), membership: .excluded),
+                SkyFixture.record(3, SkyFixture.judged(.hold), membership: .excluded),
+                SkyFixture.record(4, SkyFixture.judged(.sky)),
+            ]))
+            let omitted = SkyRecordCounts(
+                sky: 1, hold: 1, nonSky: 0, awaitingReview: 1, added: 0, autoAdded: 0, excluded: 1, pending: [:]
+            )
+            if try await store.counts(omitting: [SkyFixture.photo(1), SkyFixture.photo(2), SkyFixture.photo(4)]) != omitted {
+                problems.append("取れない除外を渡した件数が違う")
+            }
+            let all = SkyRecordCounts(
+                sky: 2, hold: 1, nonSky: 0, awaitingReview: 1, added: 0, autoAdded: 0, excluded: 3, pending: [.iCloudOnly: 1]
+            )
+            if try await store.counts(omitting: []) != all {
+                problems.append("空を渡した件数が違う")
+            }
+        } catch {
+            problems.append("途中で失敗した：\(error)")
+        }
+        return problems
+    }
+
+    func testOmissionScriptHoldsOnFakeStore() async {
+        let problems = await omissionScriptProblems(FakeSkyRecordStore())
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 本物の記録にも同じ台本を流す
+    func testOmissionScriptHoldsOnRealStore() async {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SkyAlbumFakesTests-\(UUID().uuidString)", isDirectory: true)
+        let store = CoreDataSkyAlbumRecordStore(directory: directory)
+        let problems = await omissionScriptProblems(store)
+        await store.close()
+        try? FileManager.default.removeItem(at: directory)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 陽性対照：渡した写真を数え方へ渡さない作りでは赤になる
+    func testOmissionScriptPositiveControlDropsArgumentFails() async {
+        let problems = await omissionScriptProblems(FlawedRecordStore(.countsDropOmission))
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: ["取れない除外を渡した件数が違う"],
+            "渡した写真を数え方へ渡さない作りでは確かめが失敗するはず"
         )
     }
 
@@ -1245,7 +1303,7 @@ final class SkyAlbumFakesTests: XCTestCase {
         }
         let steps: [(String, () async throws -> Void)] = [
             ("状態の行を読んだ", { _ = try await store.loadState() }),
-            ("件数を読んだ", { _ = try await store.counts() }),
+            ("件数を読んだ", { _ = try await store.counts(omitting: []) }),
             ("記録を読んだ", { _ = try await store.records(.all) }),
             ("書いた", { try await store.commit(SkyRecordBatch(upserts: [SkyFixture.record(1, SkyFixture.judged(.sky))])) }),
         ]
@@ -1936,6 +1994,8 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
         case eraseKeepsStore
         /// 置き場があるかを見るときに、先に状態の行を読む（置き場を開いてしまう・タスク14.2）
         case existsCheckOpens
+        /// 件数を読むとき、渡された「取れない除外」を捨てて全部数える（タスク18.2）
+        case countsDropOmission
     }
 
     let base = FakeSkyRecordStore()
@@ -1991,22 +2051,25 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
         return flaw == .unsortedRecords ? Array(records.reversed()) : records
     }
 
-    func counts() async throws -> SkyRecordCounts {
+    func counts(omitting unreachable: Set<SkyPhotoID>) async throws -> SkyRecordCounts {
         noteOpened(byReading: true)
+        if flaw == .countsDropOmission {
+            return try await base.counts(omitting: [])
+        }
         if flaw == .zeroReasonKeys {
-            var counts = try await base.counts()
+            var counts = try await base.counts(omitting: unreachable)
             for reason in SkyPendingReason.allCases where counts.pending[reason] == nil {
                 counts.pending[reason] = 0
             }
             return counts
         }
         guard flaw == .staleCounts else {
-            return try await base.counts()
+            return try await base.counts(omitting: unreachable)
         }
         if let remembered = lock.withLock({ rememberedCounts }) {
             return remembered
         }
-        let counts = try await base.counts()
+        let counts = try await base.counts(omitting: unreachable)
         lock.withLock { rememberedCounts = counts }
         return counts
     }
@@ -2062,7 +2125,7 @@ private final class FlawedRecordStore: SkyAlbumRecordStoring, @unchecked Sendabl
                 // 決めたエラーを投げずに返る（base は投げるときに何も当てていない）
             }
         case .unsortedRecords, .eraseKeepsState, .staleCounts, .zeroReasonKeys, .eraseKeepsRecords, .numbersOnlyApplied,
-             .readsDoNotCreateStore, .eraseKeepsStore, .existsCheckOpens:
+             .readsDoNotCreateStore, .eraseKeepsStore, .existsCheckOpens, .countsDropOmission:
             try await base.commit(batch)
         }
     }

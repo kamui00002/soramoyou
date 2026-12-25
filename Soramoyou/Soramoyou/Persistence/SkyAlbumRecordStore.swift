@@ -110,10 +110,15 @@ struct SkyRecordCounts: Equatable, Sendable {
 
 extension SkyRecordCounts {
     /// 記録の並びから数える（入出力なし。本物の記録と偽物の記録の両方がこれで数える）
-    /// - Parameter records: 端末の記録の全部
-    init(tallying records: [SkyPhotoRecord]) {
+    /// - Parameters:
+    ///   - records: 端末の記録の全部
+    ///   - unreachable: 今は取れない除外の写真（9.15・タスク 18.2）。除外の記録だけを、どの数からも外す
+    ///     （渡されても、除外でない記録は数える。覚えた後に除外を取り消した写真などを落とさないため）
+    init(tallying records: [SkyPhotoRecord], omitting unreachable: Set<SkyPhotoID>) {
         self = .zero
-        for record in records {
+        // 取れない除外は、記録ごと外してから数える（判定の区分・未処理・確認待ちのどの数にも残さない）
+        let counted = records.filter { !($0.membership == .excluded && unreachable.contains($0.id)) }
+        for record in counted {
             switch record.outcome {
             case let .judged(classification, _):
                 switch classification.verdict {
@@ -135,7 +140,7 @@ extension SkyRecordCounts {
             }
         }
         // 確認待ちは、確認の画面と同じ規則で数える（数え方を 2 か所に書かない・R1）
-        let review = SkyAlbumRules.reviewList(records)
+        let review = SkyAlbumRules.reviewList(counted)
         awaitingReview = review.sky.count + review.hold.count
     }
 }
@@ -154,9 +159,11 @@ protocol SkyAlbumRecordStoring: Sendable {
     ///   開くときの空き容量の不足は storageFull
     func records(_ filter: SkyRecordFilter) async throws -> [SkyPhotoRecord]
     /// 写真ごとの記録の件数（SkyRecordCounts の数え方・タスク 14.1）。状態の行は見ない
-    /// - Throws: 開けない・1 行でも値の型に戻せなければ storeUnreadable（records と同じ。飛ばして数えない）。
-    ///   開くときの空き容量の不足は storageFull
-    func counts() async throws -> SkyRecordCounts
+    /// - Parameter unreachable: 今は取れない除外の写真（9.15・タスク 18.2。除外の記録だけを、件数のどの数からも外す。
+    ///   外す写真が無ければ空を渡す）
+    /// - Throws: 開けない・1 行でも値の型に戻せなければ storeUnreadable（records と同じ。飛ばして数えない。
+    ///   外す写真の行でも同じ）。開くときの空き容量の不足は storageFull
+    func counts(omitting unreachable: Set<SkyPhotoID>) async throws -> SkyRecordCounts
     /// 1 回分の中身を書く。全部が反映されるか、何も反映されない（5.7）
     /// - Throws: 空き容量の不足なら storageFull、開けない・状態の行が複数なら storeUnreadable、ほかは saveFailed。
     ///   どれでも何も反映されていない
@@ -454,9 +461,11 @@ final class CoreDataSkyAlbumRecordStore: SkyAlbumRecordStoring {
         try await performOpened { context in try SkyAlbumRecordQuery.records(filter, in: context) }
     }
 
-    func counts() async throws -> SkyRecordCounts {
+    func counts(omitting unreachable: Set<SkyPhotoID>) async throws -> SkyRecordCounts {
         // 全部の行を値の型に戻してから数える（1 行でも戻せなければ投げる＝records と同じ厳しさ）
-        try await performOpened { context in try SkyRecordCounts(tallying: SkyAlbumRecordQuery.records(.all, in: context)) }
+        try await performOpened { context in
+            try SkyRecordCounts(tallying: SkyAlbumRecordQuery.records(.all, in: context), omitting: unreachable)
+        }
     }
 
     func commit(_ batch: SkyRecordBatch) async throws {

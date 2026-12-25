@@ -276,7 +276,7 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
             if await !Self.throwsUnreadable({ _ = try await photoStore.records(.all) }) {
                 problems.append("知らない値の行で storeUnreadable を投げなかった")
             }
-            if await !Self.throwsUnreadable({ _ = try await photoStore.counts() }) {
+            if await !Self.throwsUnreadable({ _ = try await photoStore.counts(omitting: []) }) {
                 problems.append("知らない値の行で件数が storeUnreadable を投げなかった")
             }
             try await Self.writeRawRow(in: stateDirectory, entity: SkyAlbumRecordModel.stateEntityName) { row in
@@ -1883,8 +1883,8 @@ private final class BrokenRecordStore: TestRecordStore, @unchecked Sendable {
     }
 
     /// 既定の旗なら本物と同じ（records が本物の読み方）。戻せない行を飛ばす旗のときは、件数も飛ばして数える
-    func counts() async throws -> SkyRecordCounts {
-        try await SkyRecordCounts(tallying: records(.all))
+    func counts(omitting unreachable: Set<SkyPhotoID>) async throws -> SkyRecordCounts {
+        try await SkyRecordCounts(tallying: records(.all), omitting: unreachable)
     }
 
     func commit(_ batch: SkyRecordBatch) async throws {
