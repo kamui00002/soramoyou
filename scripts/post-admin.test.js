@@ -2651,6 +2651,19 @@ function showConsoleUrl(...segments) {
     .join("")}`;
 }
 
+/** 試験の Storage のフォルダのコンソールの場所（偽の deps は demo-show・demo-show.appspot.com）。folder は「/」区切り */
+function showFolderUrl(folder) {
+  return `https://console.firebase.google.com/project/demo-show/storage/demo-show.appspot.com/files/${folder
+    .split("/")
+    .map((segment) => `~2F${segment}`)
+    .join("")}`;
+}
+
+/** 出力の中の、Storage のフォルダの URL の行 */
+function folderLinesOf(lines) {
+  return lines.filter((line) => line.includes("/storage/"));
+}
+
 /** 次に流す 1 行の形 */
 function showCommand(rest) {
   return `node scripts/post-admin.js ${rest}`;
@@ -2906,6 +2919,9 @@ test("U14 show（通報あり・隠していない）: 決まった行を出し�
     "写真の置き場所（Storage。道具は写真を開かない）:",
     `  - posts/${UID}/public/aaaa.jpg`,
     `  - thumbnails/${UID}/public/aaaa.jpg`,
+    "写真のフォルダ（コンソール）:",
+    `  - https://console.firebase.google.com/project/demo-show/storage/demo-show.appspot.com/files/~2Fposts~2F${UID}~2Fpublic`,
+    `  - https://console.firebase.google.com/project/demo-show/storage/demo-show.appspot.com/files/~2Fthumbnails~2F${UID}~2Fpublic`,
     "次に流す 1 行:",
     `  違反なら（隠す＋止める）: ${showCommand(`takedown ${POST}`)}`,
     `  違反でなければ（結果を書く）: ${showCommand(`review ${POST} --result no_violation`)}`,
@@ -2972,6 +2988,11 @@ test("U14 show（隠した後）: 隠した日時と元の公開範囲、移し�
   assert.ok(lines.includes(`  - moderation/${UID}/${POST}/posts/public/aaaa.jpg（移した（運営だけの場所））`));
   assert.ok(lines.includes(`  - thumbnails/${UID}/public/aaaa.jpg（まだ移していない記録（元の場所））`));
   assert.equal(lines.includes(`  - posts/${UID}/public/aaaa.jpg`), false);
+  // フォルダの URL は、出した置き場所と同じ（移した写真は運営だけの場所の 5 段・まだの写真は元の場所）
+  assert.deepEqual(folderLinesOf(lines), [
+    `  - ${showFolderUrl(`moderation/${UID}/${POST}/posts/public`)}`,
+    `  - ${showFolderUrl(`thumbnails/${UID}/public`)}`,
+  ]);
   assert.equal(lines.some((line) => line.includes("private でない")), false);
   assert.deepEqual(nextLinesOf(lines), [
     `  ほかの投稿を見る: ${showCommand(`posts ${POST}`)}`,
@@ -3004,6 +3025,57 @@ test("U14 show（隠した後・作業 5.2）: 控えの元の公開範囲が ab
     );
     assert.deepEqual(world.misuse, [], String(value));
   }
+});
+
+test("U14 show（写真のフォルダ・作業 10.5）: 同じフォルダは 1 行。ファイル名だけ伏せた写真もフォルダは出す", async () => {
+  const world = fakeShowWorld({
+    docs: {
+      [`posts/${POST}`]: showPost({
+        images: [
+          { storagePath: `posts/${UID}/public/aaaa.jpg` },
+          { storagePath: `posts/${UID}/public/bbbb.jpg` },
+          { storagePath: `posts/${UID}/followers/空.jpg` },
+        ],
+      }),
+    },
+  });
+  const { lines } = await runShow(world);
+  assert.ok(lines.includes(`  - posts/${UID}/followers/（ファイル名の形が合わない）`));
+  assert.deepEqual(lines.slice(lines.indexOf("写真のフォルダ（コンソール）:"), lines.indexOf("次に流す 1 行:")), [
+    "写真のフォルダ（コンソール）:",
+    `  - ${showFolderUrl(`posts/${UID}/public`)}`,
+    `  - ${showFolderUrl(`posts/${UID}/followers`)}`,
+  ]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U14 show（写真のフォルダ・作業 10.5）: 形が合わない写真だけなら、見出しも URL も出さない。対照: 合う写真があれば出る", async () => {
+  const odd = { storagePath: `videos/${UID}/public/aaaa.jpg` };
+  const oddRecord = { photos: [{ path: odd.storagePath, state: "moved" }] };
+  const cases = [
+    ["隠していない", { [`posts/${POST}`]: showPost({ images: [odd] }) }],
+    [
+      "隠した後",
+      {
+        [`posts/${POST}`]: showPost({ visibility: "private", images: [odd] }),
+        [`moderationRecords/${POST}`]: showRecord(oddRecord),
+      },
+    ],
+  ];
+  for (const [label, docs] of cases) {
+    const world = fakeShowWorld({ docs });
+    const { lines } = await runShow(world);
+    assert.ok(lines.some((line) => line.startsWith("形が合わない写真: 1 件")), label);
+    assert.equal(lines.includes("写真のフォルダ（コンソール）:"), false, label);
+    assert.deepEqual(folderLinesOf(lines), [], label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+  const mixed = fakeShowWorld({
+    docs: { [`posts/${POST}`]: showPost({ images: [odd, { storagePath: `posts/${UID}/public/aaaa.jpg` }] }) },
+  });
+  const { lines } = await runShow(mixed);
+  assert.ok(lines.includes("写真のフォルダ（コンソール）:"));
+  assert.deepEqual(folderLinesOf(lines), [`  - ${showFolderUrl(`posts/${UID}/public`)}`]);
 });
 
 test("U14 show（控えあり・非公開でない）: そのことを出し、次の 1 行の先頭に hide を添える", async () => {

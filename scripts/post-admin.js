@@ -883,10 +883,32 @@ function photoCountText(post) {
 }
 
 /**
- * 写真の置き場所の行（Storage は読まない）。
+ * Firebase コンソールの Storage のフォルダの URL を作る（作業 10.5・要確認 4 のうち URL の形だけ済み・2026-12-25 に本番で確かめた）。
+ * ルートの後ろに、各段を「~2F{段}」で続ける。「?」の後ろと末尾の「/」は付けない。
+ * @param {string} projectId 形を確かめ済みのプロジェクト ID
+ * @param {string} bucket 形を確かめ済みのバケット名
+ * @param {string[]} folderSegments どれも形を確かめ済みの段（uid・公開範囲・投稿 ID・種類・moderation）
+ * @returns {string}
+ */
+function storageFolderConsoleUrl(projectId, bucket, folderSegments) {
+  const folder = folderSegments.map((segment) => `~2F${segment}`).join("");
+  return `https://console.firebase.google.com/project/${projectId}/storage/${bucket}/files/${folder}`;
+}
+
+/**
+ * 写真の置き場所の行と、そのフォルダのコンソールの URL の行（Storage は読まない）。
+ * URL は、置き場所を出した写真のフォルダ（ファイル名を除いた段）から作り、同じフォルダは最初の 1 回だけ出す。
+ * 形が合わない写真からは作らない。ファイル名だけを伏せた写真は、フォルダは形を確かめた段だけなので出す。
  * @returns {string[]}
  */
-function photoLocationLines({ post, record, hidden, ownerId, postId, bucketName }) {
+function photoLocationLines({ post, record, hidden, ownerId, postId, projectId, bucketName }) {
+  /** 出した置き場所のフォルダ（重なりを除き、最初に出た順） */
+  const folders = new Set();
+  /** 置き場所を出す形にし、そのフォルダを覚える */
+  const location = (path) => {
+    folders.add(path.slice(0, path.lastIndexOf("/")));
+    return shownPath(path);
+  };
   const lines = ["写真の置き場所（Storage。道具は写真を開かない）:"];
   if (ownerId === null) return [...lines, "  （持ち主が分からないか形が合わないので、出せない）"];
   if (record !== null && (hidden || post === null)) {
@@ -899,23 +921,27 @@ function photoLocationLines({ post, record, hidden, ownerId, postId, bucketName 
       if (heldPath === null) {
         lines.push(`  - ${MALFORMED}`);
       } else if (entry.state === "moved") {
-        lines.push(`  - ${shownPath(heldPath)}（${RECORD_PHOTO_NOTES.moved}）`);
+        lines.push(`  - ${location(heldPath)}（${RECORD_PHOTO_NOTES.moved}）`);
       } else if (typeof entry.state === "string" && Object.hasOwn(RECORD_PHOTO_NOTES, entry.state)) {
-        lines.push(`  - ${shownPath(path)}（${RECORD_PHOTO_NOTES[entry.state]}）`);
+        lines.push(`  - ${location(path)}（${RECORD_PHOTO_NOTES[entry.state]}）`);
       } else {
-        lines.push(`  - ${shownPath(path)}（状態の形が合わない）`);
+        lines.push(`  - ${location(path)}（状態の形が合わない）`);
       }
     }
   } else if (post !== null) {
     const { photos } = collectPhotos(post, { ownerId, postId, bucketName });
     if (photos.length === 0) lines.push("  （置き場所の分かる写真が無い）");
-    for (const photo of photos) lines.push(`  - ${shownPath(photo.path)}`);
+    for (const photo of photos) lines.push(`  - ${location(photo.path)}`);
   }
   if (post !== null) {
     const { skipped } = collectPhotos(post, { ownerId, postId, bucketName });
     if (skipped.length > 0) {
       lines.push(`形が合わない写真: ${skipped.length} 件（位置: ${skipped.join("・")}。道具では動かさない。コンソールで見る）`);
     }
+  }
+  if (folders.size > 0) {
+    lines.push("写真のフォルダ（コンソール）:");
+    for (const folder of folders) lines.push(`  - ${storageFolderConsoleUrl(projectId, bucketName, folder.split("/"))}`);
   }
   return lines;
 }
@@ -1049,11 +1075,11 @@ async function cmdShow(deps, { postId }) {
   }
   for (const problem of problems) lines.push(`⚠️ ${problem}`);
 
-  // 5. コンソールの場所（文書は URL・写真は要確認 4 が済むまで置き場所の文字）
+  // 5. コンソールの場所（文書は URL・写真は置き場所の文字と、そのフォルダの URL。作業 10.5・要確認 4 は URL の形だけ済み）
   lines.push("コンソールの場所:");
   if (post !== null) lines.push(`  投稿の文書: ${firestoreConsoleUrl(projectId, ["posts", postId])}`);
   if (record !== null) lines.push(`  控え: ${firestoreConsoleUrl(projectId, ["moderationRecords", postId])}`);
-  lines.push(...photoLocationLines({ post, record, hidden, ownerId, postId, bucketName }));
+  lines.push(...photoLocationLines({ post, record, hidden, ownerId, postId, projectId, bucketName }));
 
   // 6. 次に流す 1 行
   lines.push("次に流す 1 行:", ...nextCommandLines({ postId, post, record, reportCount: reports.length, latest, problems }));
