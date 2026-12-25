@@ -7370,15 +7370,6 @@ test("U18 delete（断る側・形の問題）: 持ち主の形・持ち主の�
   assertDeleteReadOnly(legacy);
 });
 
-test("U18 delete --leave-skipped: deps に触れずに「まだ作っていない」で 1（何も読み書きしない）", async () => {
-  const touched = [];
-  const deps = new Proxy({}, { get: (_target, key) => touched.push(String(key)) });
-  const result = await admin.cmdDelete(deps, { postId: POST, confirm: WORD, leaveSkipped: true });
-  assert.equal(result.exitCode, 1);
-  assert.ok(result.lines[0].startsWith("delete --leave-skipped: まだ作っていない（何も読み書きしていない"), result.lines.join("\n"));
-  assert.deepEqual(touched, []);
-});
-
 test("U18 delete（読み込みの失敗・要件 5.6 と同じ向き）: 文書・通報・stat・一覧の失敗は 0 件と読まずに投げ、main は種類だけを出して 1（一覧も合言葉も出さない）", async (t) => {
   const failure = () => Object.assign(new Error("偽の失敗"), { code: "storage/unknown" });
   const throwOn = (target) => (path) => {
@@ -8119,6 +8110,236 @@ test("U18 delete（2 回目・手順 2 が断る）: 一覧の後に文書が無
   }
 });
 
+// MARK: - U18 delete の --leave-skipped と、文書が無いとき（作業 8.3・design.md「delete」の「--leave-skipped と文書が無いときの細部」・
+//   要件 1.7, 4.4, 4.7, 6.1, 6.4, 6.6, 6.8, 11.8）
+//
+// 断る試験と対照の「形が合わない写真」の組: 断る（--leave-skipped なし＝上の「2 回目・断る・形が合わない写真」）・
+// 残すと決めて消す（下の 1 本目）・1 枚も無い（--leave-skipped なしは上の「2 回目・隠した後」で消えて 0、付ければ「要らない」で 1）。
+// ⚠️ 残す写真は、偽の Storage に実際に置く（置かないと「残った」が、空と空の一致で通ってしまう）。
+//    その置き場所に読む口も消す口も 1 度も呼ばれないことと、最後に Storage がその写真だけであることを見る。
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から呼ばれうるため）。
+
+/** --leave-skipped つきで 2 回目を流す */
+async function runLeaveSkipped(world, word) {
+  return admin.cmdDelete(world.deps, { postId: POST, confirm: word, leaveSkipped: true });
+}
+
+/** 文書の 2 枚目に置く、形が合わない写真の置き場所（ほかの人の写真の形） */
+function leavePostPath() {
+  return `posts/${OTHER_UID}/public/bbbb.jpg`;
+}
+
+/** 控えの 4 枚目に置く、形が合わない写真の置き場所（ほかの人の写真の形） */
+function leaveRecordPath() {
+  return `posts/${OTHER_UID}/public/cccc.jpg`;
+}
+
+/** 残したものの 2 行 */
+function deleteLeftLines(count, positions) {
+  return [
+    `残したもの: 形が合わない写真 ${count} 件（位置: ${positions}）。道具では読んでも消してもいない`,
+    "  位置を控えておく（文書と控えを消した後は、道具からはたどれない。手順書の 5 章）",
+  ];
+}
+
+/**
+ * 隠した後の世界に、形が合わない写真を足す（文書の 2 枚目と控えの 4 枚目）。どちらの写真も Storage に実際に置く。
+ * withPost が false なら、投稿の文書を消しておく（隠した後に文書が無くなった）。reports・photoHooks は deleteHiddenWorld へ渡す
+ */
+function deleteSkippedWorld({ withPost = true, reports, photoHooks = {} } = {}) {
+  return deleteHiddenWorld({
+    reports,
+    photoHooks,
+    edit: (seed) => {
+      const post = seed.docs[HIDE_POST_PATH];
+      seed.docs[HIDE_POST_PATH] = { ...post, images: [...post.images, { storagePath: leavePostPath() }] };
+      const record = seed.docs[HIDE_RECORD_PATH];
+      seed.docs[HIDE_RECORD_PATH] = { ...record, photos: [...record.photos, { path: leaveRecordPath(), state: "planned" }] };
+      if (!withPost) delete seed.docs[HIDE_POST_PATH];
+      return { ...seed, photos: [...seed.photos, appPhoto(leavePostPath()), appPhoto(leaveRecordPath())] };
+    },
+  });
+}
+
+/** 残すと決めた写真だけが Storage にあり、その置き場所に一度も触れていない */
+function assertOnlyLeftRemain(world, label = "") {
+  assert.deepEqual([...world.photoWorld.store.keys()].sort(), [leavePostPath(), leaveRecordPath()].sort(), label);
+  assert.equal(world.log.some((entry) => entry.includes(OTHER_UID)), false, `${label}\n${world.log.join("\n")}`);
+}
+
+test("U18 delete（--leave-skipped・残すと決めて消す・要件 6.4, 6.6, 11.8）: 形が合わない写真だけを読まず消さずに残し、ほかを全部消して 1。残した件数と位置を出し、続きからの 1 行は出さない", async () => {
+  const world = deleteSkippedWorld();
+  const listed = await runDelete(world);
+  const word = deleteWordOf(listed.lines);
+  assertHasLines(listed.lines, [deleteLeaveSkippedLine(word)]);
+  const start = world.log.length;
+  const { lines, exitCode } = await runLeaveSkipped(world, word);
+  const ops = world.log.slice(start);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, [
+    "  - 運営だけの場所の写真: 一覧の 3 枚のうち、消した 3 枚・もう無かった 0 枚",
+    "  - 投稿の文書: 消した",
+    "  - 控え: 消した",
+    "まだのこと: 無い",
+    ...deleteLeftLines(2, "images[1].storagePath・控えの写真の 4 枚目"),
+    DELETE_FINAL_CLEAN,
+    ...deleteAfterLines(),
+  ]);
+  assert.equal(lines.some((line) => line.startsWith("  続きから")), false, lines.join("\n"));
+  assertOnlyLeftRemain(world);
+  assert.equal(world.store.has(HIDE_POST_PATH), false);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), false);
+  assert.deepEqual(world.misuse, []);
+  // 順番は --confirm だけのときと同じ（隠す → 運営だけの場所を消す → 文書 → 数え直す → 控え）
+  const heldPaths = [HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL].map(hideHeldPath).sort();
+  assert.deepEqual(deleteWriteOps(ops), ["tx", ...heldPaths.map((path) => `remove ${path}`), "tx", ...hideRecountOps().slice(2), "tx"]);
+});
+
+test("U18 delete（--leave-skipped・形が合わない写真が 0 件・2026-12-25 の決定）: 何も書かず・消さずに「要らない」と一覧（--confirm だけの 1 行）を出して 1。対照: 同じ合言葉で --leave-skipped なしなら消えて 0", async () => {
+  const world = deleteHiddenWorld();
+  const word = await deleteWordFor(world);
+  const { lines, exitCode } = await runLeaveSkipped(world, word);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, [
+    "--leave-skipped は要らない（形が合わない写真が無い）。何も消していない・何も書いていない",
+    ...deleteCountLines({ held: 3 }),
+    deleteConfirmLine(word),
+  ]);
+  assert.equal(lines.includes(deleteLeaveSkippedLine(word)), false, lines.join("\n"));
+  assertDeleteReadOnly(world);
+  assert.equal(world.photoWorld.store.size, 3);
+  assert.equal(world.store.has(HIDE_POST_PATH), true);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), true);
+  // 対照: 札なしで同じ合言葉なら消えて 0
+  assertDeleteFinished(world, await runConfirm(world, word));
+});
+
+test("U18 delete（--leave-skipped でも先に断る・要件 6.3, 6.7, 11.8）: 合言葉が違う・保全中なら、形が合わない写真があっても何も書かず・消さずに 1。対照は --leave-skipped の 1 本目", async () => {
+  const expected = await deleteWordFor(deleteSkippedWorld());
+  assert.notEqual(expected, WORD, "作り物の合言葉が、たまたま今の合言葉と同じ");
+  const wrong = deleteSkippedWorld();
+  const mismatch = await runLeaveSkipped(wrong, WORD);
+  assert.equal(mismatch.exitCode, 1, mismatch.lines.join("\n"));
+  assertHasLines(mismatch.lines, [
+    "渡された合言葉が、今の一覧に合わないので、消さない（何も消していない・何も書いていない）",
+    deleteLeaveSkippedLine(expected),
+  ]);
+  assert.equal(mismatch.lines.some((line) => line.startsWith("残したもの")), false, mismatch.lines.join("\n"));
+  assertDeleteReadOnly(wrong);
+  assert.equal(wrong.photoWorld.store.size, 5);
+
+  // 合言葉は通報を含まないので、通報の無い同じ世界で取る
+  const word = await deleteWordFor(deleteSkippedWorld({ reports: [] }));
+  const held = deleteSkippedWorld({ reports: [showReviewedReport("hold", jstMidnightPlus(90))] });
+  const refused = await runLeaveSkipped(held, word);
+  assert.equal(refused.exitCode, 1, refused.lines.join("\n"));
+  assertHasLines(refused.lines, ["今の結果が保全中なので、消さない（一覧も合言葉も出さない）"]);
+  assert.deepEqual(held.log, restoreGateOps());
+  assertDeleteReadOnly(held);
+});
+
+test("U18 delete（--leave-skipped・途中の失敗・要件 6.4, 6.5）: 消せない写真があれば、残したものの行に加えて「まだ」と続きからの 1 行を出し、文書と控えを消さずに 1", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: "storage/unknown" });
+  const world = deleteSkippedWorld({
+    photoHooks: {
+      remove: (path) => {
+        if (path === hideHeldPath(HIDE_THUMB)) throw failure;
+        return undefined;
+      },
+    },
+  });
+  const word = await deleteWordFor(world);
+  const { lines, exitCode } = await runLeaveSkipped(world, word);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, [
+    "  - 運営だけの場所の写真: 消す途中で失敗した 1 枚（storage/unknown）",
+    ...deleteLeftLines(2, "images[1].storagePath・控えの写真の 4 枚目"),
+    ...deleteRetryLines(),
+  ]);
+  assert.equal(world.store.has(HIDE_POST_PATH), true);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), true);
+});
+
+test("U18 delete（--leave-skipped・文書が無く控えだけ・要件 6.8）: 控えの形が合わない要素は --confirm だけでは断り、--leave-skipped で運営だけの場所と控えを消して 1。隠すトランザクションは流さない", async () => {
+  const world = deleteSkippedWorld({ withPost: false });
+  const listed = await runDelete(world);
+  assert.equal(listed.exitCode, 0, listed.lines.join("\n"));
+  const word = deleteWordOf(listed.lines);
+  assertHasLines(listed.lines, [
+    ...deleteCountLines({ held: 3, doc: false, skipped: 1 }),
+    "⚠️ 形が合わない写真: 1 件（位置: 控えの写真の 4 枚目）。--confirm だけでは何も消さない",
+    deleteLeaveSkippedLine(word),
+  ]);
+  const plain = await runConfirm(world, word);
+  assert.equal(plain.exitCode, 1, plain.lines.join("\n"));
+  assertHasLines(plain.lines, ["形が合わない写真があるので、--confirm だけでは消さない（何も消していない・何も書いていない）"]);
+  assertDeleteReadOnly(world);
+  const start = world.log.length;
+  const { lines, exitCode } = await runLeaveSkipped(world, word);
+  const ops = world.log.slice(start);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, [
+    "  - 公開範囲・控え: 投稿の文書が一覧のときから無いので、隠すトランザクションは流していない",
+    "  - 運営だけの場所の写真: 一覧の 3 枚のうち、消した 3 枚・もう無かった 0 枚",
+    "  - 投稿の文書: 一覧のときから無い",
+    "  - 控え: 消した",
+    "まだのこと: 無い",
+    ...deleteLeftLines(1, "控えの写真の 4 枚目"),
+    DELETE_FINAL_CLEAN,
+  ]);
+  // トランザクションは控えを消す 1 回だけ（隠すトランザクションも文書のトランザクションも流さない）
+  assert.deepEqual(
+    ops.filter((entry) => entry === "tx"),
+    ["tx"]
+  );
+  assertOnlyLeftRemain(world);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), false);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U18 delete（文書が無く控えだけ・控えの skippedCount・2026-12-25 の決定）: 1 以上なら一覧にその数を 1 行出すだけで、--confirm だけで消して 0。0 なら出さない・文書があるときは読まない・形が合わなければ数の代わりに出す", async () => {
+  /** 文書を消し、控えの skippedCount を置いた世界（absent なら欄を消す） */
+  const noPost = (skippedCount) =>
+    deleteHiddenWorld({
+      edit: (seed) => {
+        delete seed.docs[HIDE_POST_PATH];
+        const record = { ...seed.docs[HIDE_RECORD_PATH], skippedCount };
+        seed.docs[HIDE_RECORD_PATH] = skippedCount === "absent" ? omitKey(record, "skippedCount") : record;
+        return seed;
+      },
+    });
+  const countLine = (text) => `隠したときに形が合わなかった写真（控えの数）: ${text}（投稿の文書が無いので、位置は分からない。道具では消さない）`;
+  const isCountLine = (line) => line.startsWith("隠したときに形が合わなかった写真");
+
+  const world = noPost(2);
+  const listed = await runDelete(world);
+  assert.equal(listed.exitCode, 0, listed.lines.join("\n"));
+  const word = deleteWordOf(listed.lines);
+  assertHasLines(listed.lines, [countLine("2 件"), ...deleteCountLines({ held: 3, doc: false }), deleteConfirmLine(word)]);
+  assert.equal(listed.lines.includes(deleteLeaveSkippedLine(word)), false, listed.lines.join("\n"));
+  // 消す判断には使わない（--confirm だけで消して 0）
+  assertDeleteFinished(world, await runConfirm(world, word));
+
+  // 対照: 0 なら出さない・文書があるときは読まない
+  assert.equal((await runDelete(noPost(0))).lines.some(isCountLine), false);
+  const withPost = await runDelete(deleteHiddenWorld({ seedOptions: { record: { skippedCount: 2 } } }));
+  assert.equal(withPost.exitCode, 0, withPost.lines.join("\n"));
+  assert.equal(withPost.lines.some(isCountLine), false, withPost.lines.join("\n"));
+
+  // 形: 欄が無ければ（無い）、0 以上の整数でなければ（形が合わない）。どれも断らずに一覧を出す
+  for (const [value, text] of [
+    ["absent", "（無い）"],
+    ["2", "（形が合わない）"],
+    [-1, "（形が合わない）"],
+    [1.5, "（形が合わない）"],
+    [null, "（形が合わない）"],
+  ]) {
+    const { lines, exitCode } = await runDelete(noPost(value));
+    assert.equal(exitCode, 0, `${String(value)}\n${lines.join("\n")}`);
+    assertHasLines(lines, [countLine(text)], String(value));
+  }
+});
+
 test("U21 delete --confirm（合言葉が合う・目印入り）: 消し終えた回・途中で失敗した回の出力にも、目印が 1 度も出ない", async (t) => {
   const cases = [
     ["deleteConfirm", 0, "  - 控え: 消した"],
@@ -8141,6 +8362,21 @@ test("U21 delete --confirm（合言葉が合う・目印入り）: 消し終え�
     else assert.ok(out.includes(proof), `${kind}\n${out.join("\n")}`);
     assert.deepEqual(findMarkers([...listed.lines, ...out, ...err, ...other]), [], kind);
   }
+});
+
+test("U21 delete --confirm --leave-skipped（合言葉が合う・目印入り・作業 8.3）: 目印の URL の形が合わない写真を残して消し終えた回の出力にも、目印が 1 度も出ない", async (t) => {
+  // 1 回目の場面と同じ世界（投稿の写真の URL は別のバケット・控えの 3 枚目は URL の形＝どちらも形が合わない写真）
+  const { deps } = markerDeleteWorld("delete");
+  const listed = await admin.cmdDelete(deps, { postId: POST, confirm: null, leaveSkipped: false });
+  assert.equal(listed.exitCode, 0, listed.lines.join("\n"));
+  const word = deleteWordOf(listed.lines);
+  assert.match(word ?? "", /^[0-9a-f]{8}$/);
+  const { out, err, other, exitCode } = await runMain(t, ["delete", POST, "--confirm", word, "--leave-skipped"], { env: {}, loadDeps: () => deps });
+  assert.equal(exitCode, 1, [...out, ...err].join("\n"));
+  // 空振りでないこと: 残したものの行と、控えを消した行がある（消す所まで進んだ）
+  assert.ok(out.some((line) => line.startsWith("残したもの: 形が合わない写真 3 件")), out.join("\n"));
+  assert.ok(out.includes("  - 控え: 消した"), out.join("\n"));
+  assert.deepEqual(findMarkers([...listed.lines, ...out, ...err, ...other]), []);
 });
 
 // MARK: - U19 review（作業 7.1・design.md「post-admin」の「review の細部」・要件 5.5, 7.1〜7.6）

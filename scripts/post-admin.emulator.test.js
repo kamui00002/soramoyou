@@ -3027,3 +3027,331 @@ describe("8.2 E5 delete の 2 回目（cmdDelete --confirm）", () => {
     assert.deepEqual(authCalls, []);
   });
 });
+
+// MARK: - 8.3 E6 と --leave-skipped（道具の cmdShow・cmdPending・cmdDelete で）
+//
+// 本物の Firestore と Storage で、2 つの場面を見る。場面ごとに持ち主を分ける（投稿数の答えをほかの場面に左右させないため）。
+//   - gone（E6）: hide で写真を運営だけの場所へ移した後に、投稿の文書を Admin で消す。show・pending・delete の一覧が
+//     書かずに動き、一覧に控えの skippedCount の 1 行が出る。形が合わない写真の位置は文書と一緒に無くなったので、
+//     --leave-skipped は「要らない」で断り、--confirm だけで運営だけの場所と控えを消して 0（2026-12-25 利用者の決定）。
+//   - kept: 文書に形が合わない写真の参照がある投稿。--confirm だけは断り、--leave-skipped で残すと決めてほかを消して 1。
+// どちらの場面も、形が合わない写真（ほかの人の写真の形の置き場所）を本物の Storage に置き、道具がその置き場所に
+// 読む・一覧する・写す・消す口を 1 度も向けないことと、最後にその写真が同じ世代のまま残ることを見る
+// （置かないと、「残った」が空と空の一致で通ってしまうため）。
+// ⚠️ 断る側の「書かない」は、書く口・写す口・消す口を失敗させる包みで見る（エミュレーターは、同じ値を書き直しても
+//    更新時刻が変わらないので、更新時刻では測れない）。文書の中身・控え・写真の世代も読み直す。
+// ⚠️ pending は控えの集まり全体を読むので、その投稿 ID の行だけを見る（件数は、ほかの節の種で変わる）。
+
+describe("8.3 E6 と --leave-skipped（cmdShow・cmdPending・cmdDelete）", () => {
+  const INJECTED = Object.assign(new Error("8.3: 差し込んだ失敗"), { code: "e83-injected" });
+  const gateway = createPostPhotoGateway({ bucket });
+  /** 形が合わない写真の持ち主（ほかの人）。この uid を含む置き場所に道具の口が向いたら、記録して失敗させる */
+  const OTHER83 = `e83-other-${RUN}`;
+  /** 場面ごとの持ち主と投稿 */
+  const SCENES = {
+    gone: { owner: `e83-o-gone-${RUN}`, post: `e83-gone-${RUN}` },
+    kept: { owner: `e83-o-kept-${RUN}`, post: `e83-kept-${RUN}` },
+  };
+  const pathsOf = ({ owner, post }, kinds) => kinds.map((kind) => `${kind}/${owner}/public/${post}.jpg`);
+  /** gone は本体とサムネイル、kept は本体・サムネイル・元の写真 */
+  const GONE_PATHS = pathsOf(SCENES.gone, ["posts", "thumbnails"]);
+  const KEPT_PATHS = pathsOf(SCENES.kept, ["posts", "thumbnails", "originals"]);
+  /** 場面ごとの、形が合わない写真の置き場所（文書の images[1].storagePath に書き、本物の Storage にも置く） */
+  const otherPathOf = ({ post }) => `posts/${OTHER83}/public/${post}.jpg`;
+  /** 種を置いたときの、形が合わない写真の世代（置き場所 → 世代） */
+  const otherGenerations = new Map();
+  /** 道具の口が、形が合わない写真の置き場所に向いた記録（どの場面でも空のはず） */
+  const touchedOther = [];
+  const touches = (path) => {
+    if (typeof path !== "string" || !path.includes(OTHER83)) return false;
+    touchedOther.push(path);
+    return true;
+  };
+  /** 形が合わない写真の置き場所に口が向いたら記録して失敗し、ほかは本物のゲートウェイ */
+  const guardedGateway = {
+    stat: (path) => (touches(path) ? Promise.reject(INJECTED) : gateway.stat(path)),
+    list: (prefix) => (touches(prefix) ? Promise.reject(INJECTED) : gateway.list(prefix)),
+    copy: (src, destPath, custom) => (touches(src.path) || touches(destPath) ? Promise.reject(INJECTED) : gateway.copy(src, destPath, custom)),
+    remove: (path, generation) => (touches(path) ? Promise.reject(INJECTED) : gateway.remove(path, generation)),
+  };
+  /** 上に加えて、写す・消す口を呼んだら失敗させるゲートウェイ（読む口と一覧は本物のまま） */
+  const readOnlyGateway = {
+    stat: guardedGateway.stat,
+    list: guardedGateway.list,
+    copy: () => Promise.reject(INJECTED),
+    remove: () => Promise.reject(INJECTED),
+  };
+  /** 消す口の最初の呼び出しの直前に、投稿を読んでおくゲートウェイ（手順 2 が先に済んでいるかを見る） */
+  const watchingGateway = (scene, seen) => ({
+    ...guardedGateway,
+    async remove(path, generation) {
+      if (seen.post === undefined) seen.post = (await db.doc(`posts/${scene.post}`).get()).data();
+      return guardedGateway.remove(path, generation);
+    },
+  });
+  /** 呼んだら記録して失敗する Auth（hide・pending・delete は Auth に触れない） */
+  const authCalls = [];
+  const noAuth = {
+    async getUser(uid) {
+      authCalls.push(`getUser ${uid}`);
+      throw INJECTED;
+    },
+    async updateUser(uid) {
+      authCalls.push(`updateUser ${uid}`);
+      throw INJECTED;
+    },
+  };
+  /** show 用の Auth（アカウントの状態は読めるが、書く口は記録して失敗する） */
+  const readableAuth = {
+    getUser: async () => ({ disabled: false }),
+    async updateUser(uid) {
+      authCalls.push(`updateUser ${uid}`);
+      throw INJECTED;
+    },
+  };
+  /** トランザクションの書く口と、トランザクションの外の書く口を呼んだら失敗させる db（読む口・問い合わせは本物のまま） */
+  const reject = () => Promise.reject(INJECTED);
+  const writeFailDb = {
+    collection: (name) => {
+      const base = db.collection(name);
+      return {
+        get: () => base.get(),
+        select: (...fields) => base.select(...fields),
+        where: (...args) => base.where(...args),
+        doc: (id) => {
+          const ref = base.doc(id);
+          return { get: () => ref.get(), create: reject, update: reject, set: reject, delete: reject };
+        },
+        add: reject,
+      };
+    },
+    runTransaction: (fn) =>
+      db.runTransaction((tx) => {
+        const fail = () => {
+          throw INJECTED;
+        };
+        return fn({ get: (ref) => tx.get(ref), create: fail, set: fail, update: fail, delete: fail });
+      }),
+    batch: () => {
+      throw INJECTED;
+    },
+  };
+  const deps = ({ database = db, photos = guardedGateway, auth = noAuth } = {}) => ({
+    db: database,
+    auth,
+    photos,
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => Date.UTC(2026, 11, 25, 3, 0, 0),
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+    deleteField: () => FieldValue.delete(),
+  });
+  /** 書く口・写す口・消す口を失敗させる包み（Auth も記録して失敗する） */
+  const readOnlyDeps = (auth = noAuth) => deps({ database: writeFailDb, photos: readOnlyGateway, auth });
+  const runDelete = (postId, { confirm = null, leaveSkipped = false, options } = {}) =>
+    cmdDelete(options ?? readOnlyDeps(), { postId, confirm, leaveSkipped });
+  const wordOf = (lines) => {
+    const line = lines.find((text) => text.startsWith("合言葉: "));
+    return line === undefined ? null : line.slice("合言葉: ".length, "合言葉: ".length + 8);
+  };
+  /** 1 回目（包みの中で流す）の合言葉と行 */
+  const listedWord = async (postId) => {
+    const listed = await runDelete(postId);
+    assert.equal(listed.exitCode, 0, listed.lines.join("\n"));
+    const word = wordOf(listed.lines);
+    assert.match(word ?? "", /^[0-9a-f]{8}$/, listed.lines.join("\n"));
+    return { word, lines: listed.lines };
+  };
+  const assertHas = (lines, expected, label = "") => {
+    for (const line of expected) assert.ok(lines.includes(line), `${label} 無い行: ${line}\n${lines.join("\n")}`);
+  };
+  const exists = async (path) => (await bucket.file(path).exists())[0];
+  const generationOf = async (path) => (await bucket.file(path).getMetadata())[0].generation;
+  const heldFiles = async ({ owner, post }) => (await bucket.getFiles({ prefix: `moderation/${owner}/${post}/` }))[0];
+  const heldGenerations = async (scene) =>
+    Object.fromEntries((await heldFiles(scene)).map((file) => [file.name, file.metadata.generation]));
+  const docExists = async (path) => (await db.doc(path).get()).exists;
+  /** 形が合わない写真が、種を置いたときと同じ世代で残っていて、道具の口が 1 度も向いていない */
+  const assertOtherKept = async (scene, label = "") => {
+    const path = otherPathOf(scene);
+    assert.equal(await exists(path), true, `${label} 形が合わない写真が無い`);
+    assert.equal(await generationOf(path), otherGenerations.get(path), `${label} 形が合わない写真の世代が変わった`);
+    assert.deepEqual(touchedOther, [], label);
+  };
+  const FINAL_CLEAN =
+    "読み直した結果（元の場所・運営だけの場所・投稿の文書・控えを、もう一度読んだ）: 元の場所に残っている 0 枚・運営だけの場所に残っている 0 枚・投稿の文書: 無い・控え: 無い";
+  const seedPost = (scene, paths) => ({
+    userId: scene.owner,
+    visibility: "public",
+    caption: "8.3 の種",
+    createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 14, 0, 0)),
+    updatedAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 15, 30, 0)),
+    likesCount: 3,
+    images: [{ storagePath: paths[0], thumbnailStoragePath: paths[1] }, { storagePath: otherPathOf(scene) }],
+    ...(paths[2] === undefined ? {} : { originalImages: [{ storagePath: paths[2] }] }),
+  });
+
+  before(async () => {
+    for (const path of [...GONE_PATHS, ...KEPT_PATHS]) {
+      await bucket.file(path).save(JPEG, {
+        resumable: false,
+        contentType: "image/jpeg",
+        metadata: { metadata: { firebaseStorageDownloadTokens: TOKEN } },
+      });
+    }
+    for (const scene of Object.values(SCENES)) {
+      const path = otherPathOf(scene);
+      await bucket.file(path).save(JPEG, { resumable: false, contentType: "image/jpeg" });
+      otherGenerations.set(path, await generationOf(path));
+    }
+    const batch = db.batch();
+    batch.set(db.doc(`posts/${SCENES.gone.post}`), seedPost(SCENES.gone, GONE_PATHS));
+    batch.set(db.doc(`posts/${SCENES.kept.post}`), seedPost(SCENES.kept, KEPT_PATHS));
+    for (const scene of Object.values(SCENES)) {
+      batch.set(db.doc(`users/${scene.owner}`), { postsCount: 40, bio: "8.3 の種" });
+      batch.set(db.doc(`publicProfiles/${scene.owner}`), { postsCount: 41, displayName: "8.3 の種" });
+    }
+    await batch.commit();
+  });
+
+  test("8.3 E6（隠した後に文書が無くなる・要件 1.7, 6.8, 7.7）: hide の後に投稿の文書を消しても、show・pending・delete の一覧が、書く口・写す口・消す口を失敗させる包みで動く。一覧に控えの skippedCount の 1 行が出る", async () => {
+    const scene = SCENES.gone;
+    const hidden = await cmdHide(deps(), { postId: scene.post });
+    // 形が合わない写真があるので、hide は「まだ」にその位置を出して 1（コンソールで見る）。写真 2 枚は運営だけの場所へ移っている
+    assert.equal(hidden.exitCode, 1, hidden.lines.join("\n"));
+    assert.ok(
+      hidden.lines.some((line) => line.startsWith("  - 形が合わない写真: 1 件（位置: images[1].storagePath。")),
+      hidden.lines.join("\n")
+    );
+    assertHas(hidden.lines, [
+      "読み直した結果（元の場所と運営だけの場所を、もう一度読んだ）: 運営だけの場所にある 2 枚・元の場所に残っている 0 枚・どちらにも無い 0 枚",
+    ]);
+    // 前提: 控えの skippedCount は 1 で、控えの写真の一覧に形が合わない写真は入っていない
+    const record = (await db.doc(`moderationRecords/${scene.post}`).get()).data();
+    assert.equal(record.skippedCount, 1);
+    assert.deepEqual(record.photos.map((entry) => entry.path).sort(), [...GONE_PATHS].sort());
+    await db.doc(`posts/${scene.post}`).delete();
+    const heldBefore = await heldGenerations(scene);
+    assert.equal(Object.keys(heldBefore).length, 2);
+
+    // show（Auth は読めるものを渡す）
+    const shown = await cmdShow(readOnlyDeps(readableAuth), { postId: scene.post });
+    assert.equal(shown.exitCode, 0, shown.lines.join("\n"));
+    assertHas(shown.lines, [
+      "投稿の文書: 無い（消されたか、投稿 ID が違う）",
+      `  消す（控えと運営だけの場所が残っている）: node scripts/post-admin.js delete ${scene.post}`,
+    ], "show");
+    assert.ok(shown.lines.some((line) => line.startsWith("隠しているか: 隠している（")), shown.lines.join("\n"));
+
+    // pending（その投稿 ID の行だけを見る）
+    const pending = await cmdPending(readOnlyDeps(), { command: "pending" });
+    assert.equal(pending.exitCode, 0, pending.lines.join("\n"));
+    const row = pending.lines.find((line) => line.startsWith(`  - ${scene.post}・隠している・`)) ?? "";
+    assert.ok(row.endsWith("・投稿の文書: 無い"), `${row}\n${pending.lines.join("\n")}`);
+
+    // delete の 1 回目
+    const { word, lines } = await listedWord(scene.post);
+    assertHas(lines, [
+      "控え: ある（隠している）",
+      "  - 写真: 0 枚（元の場所）",
+      "  - サムネイル: 0 枚（元の場所）",
+      "  - 運営だけの場所へ移した写真: 2 枚（うち控えの写真に無い物 0 件）",
+      "  - 投稿の文書: 0 件（もう無い）",
+      "  - 形が合わない写真: 0 件（道具では消さない）",
+      "隠したときに形が合わなかった写真（控えの数）: 1 件（投稿の文書が無いので、位置は分からない。道具では消さない）",
+      `  消す（文書は戻せない。一覧を見直してから流す）: node scripts/post-admin.js delete ${scene.post} --confirm ${word}`,
+    ], "delete");
+
+    // どれも書いていない: 控え・運営だけの場所の世代は同じ、文書は無いまま
+    assert.deepEqual((await db.doc(`moderationRecords/${scene.post}`).get()).data(), record);
+    assert.deepEqual(await heldGenerations(scene), heldBefore);
+    assert.equal(await docExists(`posts/${scene.post}`), false);
+    await assertOtherKept(scene);
+    assert.deepEqual(authCalls, []);
+  });
+
+  test("8.3 E6（形が合わない写真が 1 枚も無い・2026-12-25 の決定）: 文書が無く控えだけの投稿に --leave-skipped を付けると、包みの中で「要らない」と一覧を出して 1。同じ合言葉で --confirm だけなら、運営だけの場所と控えを消して 0。形が合わない写真は同じ世代で残る", async () => {
+    const scene = SCENES.gone;
+    const { word } = await listedWord(scene.post);
+    const recordBefore = (await db.doc(`moderationRecords/${scene.post}`).get()).data();
+    const heldBefore = await heldGenerations(scene);
+
+    // 断る側: --leave-skipped は要らない（書く口・写す口・消す口を失敗させる包みで）
+    const refused = await runDelete(scene.post, { confirm: word, leaveSkipped: true });
+    assert.equal(refused.exitCode, 1, refused.lines.join("\n"));
+    assertHas(refused.lines, [
+      "--leave-skipped は要らない（形が合わない写真が無い）。何も消していない・何も書いていない",
+      `  消す（文書は戻せない。一覧を見直してから流す）: node scripts/post-admin.js delete ${scene.post} --confirm ${word}`,
+    ]);
+    assert.equal(refused.lines.some((line) => line.startsWith("残したもの")), false, refused.lines.join("\n"));
+    assert.deepEqual((await db.doc(`moderationRecords/${scene.post}`).get()).data(), recordBefore);
+    assert.deepEqual(await heldGenerations(scene), heldBefore);
+
+    // 対照: 同じ合言葉で --confirm だけなら消えて 0（隠すトランザクションは流さない）
+    const result = await runDelete(scene.post, { confirm: word, options: deps() });
+    assert.equal(result.exitCode, 0, result.lines.join("\n"));
+    assertHas(result.lines, [
+      "  - 公開範囲・控え: 投稿の文書が一覧のときから無いので、隠すトランザクションは流していない",
+      "  - 運営だけの場所の写真: 一覧の 2 枚のうち、消した 2 枚・もう無かった 0 枚",
+      "  - 控え: 消した",
+      "まだのこと: 無い",
+      FINAL_CLEAN,
+    ]);
+    assert.equal(result.lines.some((line) => line.startsWith("残したもの")), false, result.lines.join("\n"));
+    assert.equal((await heldFiles(scene)).length, 0);
+    assert.equal(await docExists(`moderationRecords/${scene.post}`), false);
+    // 数え直しは、消した後の数（この持ち主の投稿は 0 件）。ほかの項目は変わらない
+    assert.deepEqual((await db.doc(`users/${scene.owner}`).get()).data(), { postsCount: 0, bio: "8.3 の種" });
+    assert.deepEqual((await db.doc(`publicProfiles/${scene.owner}`).get()).data(), { postsCount: 0, displayName: "8.3 の種" });
+    await assertOtherKept(scene);
+    assert.deepEqual(authCalls, []);
+  });
+
+  test("8.3（断る・形が合わない写真・要件 6.4, 11.8）: 文書に形が合わない写真があれば、--confirm だけでは、包みの中で何も消さずに件数と位置を出して 1。文書・控え・写真の世代は変わらない", async () => {
+    const scene = SCENES.kept;
+    const { word, lines: listed } = await listedWord(scene.post);
+    const skippedLine = "⚠️ 形が合わない写真: 1 件（位置: images[1].storagePath）。--confirm だけでは何も消さない";
+    assertHas(listed, [
+      "  - 形が合わない写真: 1 件（道具では消さない）",
+      skippedLine,
+      `  形が合わない写真を残すと決めたうえで消す（文書は戻せない）: node scripts/post-admin.js delete ${scene.post} --confirm ${word} --leave-skipped`,
+    ]);
+    const postBefore = (await db.doc(`posts/${scene.post}`).get()).data();
+    const generationsBefore = await Promise.all(KEPT_PATHS.map(generationOf));
+
+    const refused = await runDelete(scene.post, { confirm: word });
+    assert.equal(refused.exitCode, 1, refused.lines.join("\n"));
+    assertHas(refused.lines, ["形が合わない写真があるので、--confirm だけでは消さない（何も消していない・何も書いていない）", skippedLine]);
+    assert.equal(refused.lines.some((line) => line.startsWith("残したもの")), false, refused.lines.join("\n"));
+    assert.deepEqual((await db.doc(`posts/${scene.post}`).get()).data(), postBefore);
+    assert.equal(await docExists(`moderationRecords/${scene.post}`), false);
+    assert.deepEqual(await Promise.all(KEPT_PATHS.map(generationOf)), generationsBefore);
+    await assertOtherKept(scene);
+    assert.deepEqual(authCalls, []);
+  });
+
+  test("8.3（--leave-skipped・残すと決めて消す・要件 6.4, 6.6）: 同じ合言葉に --leave-skipped を足すと、形が合わない写真には口を向けずに残し、写真 3 枚・文書・控えを消して 1。残した件数と位置を出し、続きからの 1 行は出さない。写真を消す前に投稿は private だった", async () => {
+    const scene = SCENES.kept;
+    const { word } = await listedWord(scene.post);
+    const seen = {};
+    const result = await runDelete(scene.post, { confirm: word, leaveSkipped: true, options: deps({ photos: watchingGateway(scene, seen) }) });
+    assert.equal(result.exitCode, 1, result.lines.join("\n"));
+    assertHas(result.lines, [
+      "  - 元の場所の写真: 一覧の 3 枚のうち、消した 3 枚・もう無かった 0 枚",
+      "  - 投稿の文書: 消した",
+      "  - 控え: 消した",
+      "まだのこと: 無い",
+      "残したもの: 形が合わない写真 1 件（位置: images[1].storagePath）。道具では読んでも消してもいない",
+      "  位置を控えておく（文書と控えを消した後は、道具からはたどれない。手順書の 5 章）",
+      FINAL_CLEAN,
+    ]);
+    assert.equal(result.lines.some((line) => line.startsWith("  続きから")), false, result.lines.join("\n"));
+    assert.equal(seen.post.visibility, "private");
+    for (const path of KEPT_PATHS) assert.equal(await exists(path), false, path);
+    assert.equal((await heldFiles(scene)).length, 0);
+    assert.equal(await docExists(`posts/${scene.post}`), false);
+    assert.equal(await docExists(`moderationRecords/${scene.post}`), false);
+    await assertOtherKept(scene);
+    assert.deepEqual(authCalls, []);
+  });
+});

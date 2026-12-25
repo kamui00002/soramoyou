@@ -16,7 +16,7 @@
  *   pending（隠している投稿の全部と、結果の無い通報を期限の早い順に並べる cmdPending。作業 7.2）と、
  *   delete の 1 回目（消すものの一覧と合言葉を出すだけの cmdDelete と、一覧と合言葉を作る planDelete。作業 8.1）と、
  *   delete の 2 回目（--confirm で、隠す → 写真を消す → 読み直す → 文書を消す → 数え直す → 控えを消す confirmDelete。作業 8.2。
- *   --leave-skipped つきは 8.3 まで「まだ作っていない」）。
+ *   形が合わない写真を残すと決めたうえで消す --leave-skipped つきと、文書が無いときの控えの skippedCount の 1 行。作業 8.3）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -2835,6 +2835,16 @@ function deleteListLines(postId, { post, record, ownerId, plan }) {
   if (plan.neither > 0) {
     lines.push(`文書か控えにあるが、元の場所にも運営だけの場所にも無い写真: ${plan.neither} 枚（消すものは無い）`);
   }
+  // 文書が無く控えだけのときは、控えの skippedCount（隠したときに形が合わなかった写真の数）を 1 行だけ出す
+  // （作業 8.3・2026-12-25 利用者の決定）。位置は文書と一緒に無くなったので出せない。消す判断には使わない（0 件でも 1 件以上でも
+  // --confirm だけで消せる）。文書があるときは、文書から数えた形が合わない写真（plan.skipped）を出すので読まない
+  if (post === null && record !== null) {
+    const count = shown(record.skippedCount, (value) => Number.isSafeInteger(value) && value >= 0);
+    if (count !== "0") {
+      const countText = count === ABSENT || count === MALFORMED ? count : `${count} 件`;
+      lines.push(`隠したときに形が合わなかった写真（控えの数）: ${countText}（投稿の文書が無いので、位置は分からない。道具では消さない）`);
+    }
+  }
   if (plan.skipped.length > 0) {
     lines.push(
       `⚠️ 形が合わない写真: ${plan.skipped.length} 件（位置: ${plan.skipped.join("・")}）。--confirm だけでは何も消さない`,
@@ -2856,23 +2866,16 @@ function deleteListLines(postId, { post, record, ownerId, plan }) {
 /**
  * delete: 消すもの（写真・サムネイル・元の写真・運営だけの場所の写真・投稿の文書・形が合わない写真）の件数と合言葉を出す
  * （作業 8.1。読むだけ。何も消さず、何も書かない。控えも作らない・要件 6.1, 6.2）。
- *   - --leave-skipped つき → 8.3 まで、deps に触れずに「まだ作っていない」で 1
- *   - --confirm → 2 回目（confirmDelete・作業 8.2）
+ *   - --confirm → 2 回目（confirmDelete・作業 8.2。--leave-skipped つきも同じ所へ渡す・作業 8.3）
  *   - 投稿も控えも無い・保全中・形の問題 → 一覧も合言葉も出さずに 1（Storage を読まない）
  *   - どれでもない → 一覧と合言葉を出して 0（形が合わない写真があっても 0。⚠️ と --leave-skipped の 1 行で知らせる）
+ * --leave-skipped は --confirm が無いと付けられない（parseArgs が 2 で断る）。
  * @param {Object} deps PostAdminDeps（1 回目は db・photos・bucketName を使う。書く口・写す口・消す口・auth・nowMs は使わない）
  * @param {{ postId: string, confirm: string|null, leaveSkipped?: boolean }} parsed
  * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
  */
 async function cmdDelete(deps, { postId, confirm, leaveSkipped = false }) {
-  // 形が合わない写真を残すと決めたうえで消す回は 8.3 で作る。それまでは deps に触れずに断る（何も読み書きしない）
-  if (leaveSkipped) {
-    return {
-      lines: ["delete --leave-skipped: まだ作っていない（何も読み書きしていない。--leave-skipped なしの delete --confirm は使える）"],
-      exitCode: 1,
-    };
-  }
-  if (confirm !== null) return confirmDelete(deps, { postId, confirm });
+  if (confirm !== null) return confirmDelete(deps, { postId, confirm, leaveSkipped });
   const lines = [`投稿 ID: ${postId}`];
   // 1. 判定（読み込みの失敗は投げる）
   const { gate, post, record, ownerId } = await inspectDeletable(deps, postId);
@@ -2894,6 +2897,9 @@ async function cmdDelete(deps, { postId, confirm, leaveSkipped = false }) {
 // ⚠️ 写真が 1 枚でも残れば、文書を消さない（要件 6.4）。読み直しは planDelete をもう一度流して数える
 //    （消した物だけを読み直すと、一覧の後に置かれた写真を見落とすため）。
 // ⚠️ 出すのは、決まった語・数・失敗の種類だけ。置き場所は出さない（一覧から取った名前は形を確かめていないため。1 回目とそろえる）。
+// ⚠️ --leave-skipped（作業 8.3）: 手順 1 の「形が合わない写真」の断りの所だけで分ける（保全中・形の問題・合言葉が違う、は
+//    札つきでも先に断る）。残す写真は「まだ」に入れない（入れると手順 6〜8 へ進まず、文書と控えが残る）。読みも消しもしない。
+//    形が合わない写真が 0 件なのに札が付いていれば「要らない」で断る（2026-12-25 利用者の決定・restore --accept と同じ形）。
 
 /**
  * 一覧の写真を、一覧のときの世代を条件にして 1 枚ずつ消す（手順 3・4）。1 枚が失敗しても残りを続け、投げない。
@@ -3030,14 +3036,17 @@ function remainingText(left) {
 
 /**
  * delete の 2 回目（--confirm）。順番は上の MARK のとおり。
- *   - 判定で断る・合言葉が違う・形が合わない写真がある → 何も書かずに 1（合言葉が違う・形が合わないときは、一覧と新しい合言葉）
+ *   - 判定で断る・合言葉が違う・形が合わない写真があって --leave-skipped が無い → 何も書かずに 1
+ *     （合言葉が違う・形が合わないときは、一覧と新しい合言葉）
+ *   - --leave-skipped が付いているのに、形が合わない写真が 0 件 → 何も書かずに「要らない」と一覧を出して 1（作業 8.3）
  *   - 隠すトランザクションが断った（文書が無くなった・形）・持ち主が一覧のときと違う → 写真を消さずに 1
- *   - 済んだこと・まだのこと・読み直しを出す。「まだ」が無く、最後の読み直しが全部 0 のときだけ 0
+ *   - 済んだこと・まだのこと・（--leave-skipped なら）残したもの・読み直しを出す。
+ *     「まだ」が無く、最後の読み直しが全部 0 で、残した写真が 0 件のときだけ 0（残せば 1・要件 6.6）
  * @param {Object} deps PostAdminDeps（db・photos・bucketName・serverTimestamp を使う。auth・nowMs は使わない）
- * @param {{ postId: string, confirm: string }} parsed
+ * @param {{ postId: string, confirm: string, leaveSkipped?: boolean }} parsed
  * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
  */
-async function confirmDelete(deps, { postId, confirm }) {
+async function confirmDelete(deps, { postId, confirm, leaveSkipped = false }) {
   const { db } = deps;
   const lines = [`投稿 ID: ${postId}`];
   const cmd = (rest) => `${COMMAND_PREFIX} ${rest}`;
@@ -3054,12 +3063,21 @@ async function confirmDelete(deps, { postId, confirm }) {
       exitCode: 1,
     };
   }
-  if (plan.skipped.length > 0) {
+  if (plan.skipped.length > 0 && !leaveSkipped) {
     return {
       lines: [...lines, "形が合わない写真があるので、--confirm だけでは消さない（何も消していない・何も書いていない）", ...listLines()],
       exitCode: 1,
     };
   }
+  // 札が要らない回は止める（1 回目の一覧の後に形が合わない写真が無くなった変化にも気づける・2026-12-25 利用者の決定）
+  if (plan.skipped.length === 0 && leaveSkipped) {
+    return {
+      lines: [...lines, "--leave-skipped は要らない（形が合わない写真が無い）。何も消していない・何も書いていない", ...listLines()],
+      exitCode: 1,
+    };
+  }
+  /** 残すと決めた写真の位置（--leave-skipped のときだけ。「まだ」には入れない・読みも消しもしない） */
+  const left = leaveSkipped ? plan.skipped : [];
 
   // 2. 隠すトランザクション（一覧のときに文書があるときだけ。失敗は投げる＝まだ何も書けていない）
   const done = [];
@@ -3182,6 +3200,14 @@ async function confirmDelete(deps, { postId, confirm }) {
   // 出す（済んだこと・まだのこと・読み直し・次に流す 1 行）
   lines.push("済んだこと:", ...done.map((line) => `  - ${line}`));
   lines.push(pending.length === 0 ? "まだのこと: 無い" : "まだのこと:", ...pending.map((line) => `  - ${line}`));
+  // 残したもの（--leave-skipped・作業 8.3）。位置は 1 回目と同じ名前（置き場所は出さない）。
+  // 文書と控えを消した後は、この行が位置の最後の手がかり
+  if (left.length > 0) {
+    lines.push(
+      `残したもの: 形が合わない写真 ${left.length} 件（位置: ${left.join("・")}）。道具では読んでも消してもいない`,
+      "  位置を控えておく（文書と控えを消した後は、道具からはたどれない。手順書の 5 章）"
+    );
+  }
   lines.push(recheckLine, "次に流す 1 行:");
   if (pending.length > 0) {
     lines.push(`  続きから（一覧と新しい合言葉を出す）: ${cmd(`delete ${postId}`)}`, `  今の状態を見る: ${cmd(`show ${postId}`)}`);
@@ -3193,7 +3219,8 @@ async function confirmDelete(deps, { postId, confirm }) {
       `  アカウントを戻すとき（delete はアカウントを変えない）: ${cmd(`unstop --uid ${ownerId}`)}`
     );
   }
-  return { lines, exitCode: pending.length === 0 ? 0 : 1 };
+  // 残した写真があれば、ほかが全部済んでも 1（要件 6.6）
+  return { lines, exitCode: pending.length === 0 && left.length === 0 ? 0 : 1 };
 }
 
 // MARK: - review（作業 7.1・design.md「post-admin」の「review の細部」・要件 5.5, 7.1〜7.6）
