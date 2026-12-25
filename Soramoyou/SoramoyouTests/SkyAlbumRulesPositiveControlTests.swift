@@ -2638,8 +2638,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         "足された写真（記録なし）", "範囲の外の足された写真", "未処理（4 つの理由）", "窓の外の更新（同じ版）",
         "窓の中の更新だけ", "窓の中の更新でも、ほかの理由があれば判定", "更新の無い同じ版", "印の残る同じ版", "ほかの版",
         "消えた写真（記録あり）", "消えた写真（記録なし）", "消して戻した写真（今も範囲にある）", "消して戻した写真（除外でない）",
-        "足されて消えた写真（今は無い）", "範囲の外に出た写真の更新（非表示など）", "消えた除外の期限（30 日）",
-        "また取れた除外（範囲にある）", "また取れた除外（範囲の外・今もある）", "足されたと消えたの両方に出て、取れない除外",
+        "足されて消えた写真（今は無い）", "消して戻した写真（範囲の外・除外でない）",
+        "範囲の外に出た写真の更新（非表示など）", "消えた除外の期限（30 日）", "また取れた除外（範囲にある）",
+        "また取れた除外（範囲の外・今もある）", "足されたと消えたの両方に出て、取れない除外",
         "時刻を外すのと判定し直しの印の重なり", "範囲の外の書き換えの並び",
     ]
 
@@ -2812,7 +2813,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("消えた写真（記録あり）", "足されて消えた写真（今は無い）"),
+            expected: Self.broken(
+                "消えた写真（記録あり）", "足されて消えた写真（今は無い）", "消して戻した写真（範囲の外・除外でない）"
+            ),
             "消えた写真を取り除かない作りでは確かめが失敗するはず"
         )
     }
@@ -2826,6 +2829,19 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
             problems,
             expected: Self.broken("消して戻した写真（除外でない）"),
             "今あるかを見ずに取り除く作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照（タスク 20.1）：今ある写真（existing）を見ずに、範囲だけで消えた写真（除外のほか）を取り除く作り
+    /// （19.2 の形）では赤になる（範囲の外にだけ戻った写真の記録を失う）
+    func testDiffPlanPositiveControlExistingIgnoredForRemovalFails() {
+        let problems = diffPlanProblems { replica in
+            replica.checksExistingForRemoval = false
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems,
+            expected: Self.broken("消して戻した写真（範囲の外・除外でない）"),
+            "範囲だけを見て取り除く作りでは確かめが失敗するはず"
         )
     }
 
@@ -2942,7 +2958,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         }
         SkyRuleTable.assertFlawCaught(
             problems,
-            expected: Self.broken("消えた写真（記録あり）", "足されて消えた写真（今は無い）"),
+            expected: Self.broken(
+                "消えた写真（記録あり）", "足されて消えた写真（今は無い）", "消して戻した写真（範囲の外・除外でない）"
+            ),
             "除外でない写真も残す作りでは確かめが失敗するはず"
         )
     }
@@ -3542,6 +3560,8 @@ private struct SkyDiffPlanReplica {
     var removesDeleted = true
     /// 取り除く前に、今ライブラリにあるかを見るか
     var checksLibraryForRemoval = true
+    /// 取り除く前に、今ある写真（existing）にあるかを見るか（タスク 20.1）
+    var checksExistingForRemoval = true
     /// 記録の無い消えた写真も取り除くか
     var removesUnrecorded = false
     /// ライブラリに無い写真の更新にも、印を立てるか（識別子の順で後ろに足す）
@@ -3746,6 +3766,7 @@ private struct SkyDiffPlanReplica {
                 return (removesUnrecorded || record != nil)
                     && !(record.map(isKeptAsExclusion) ?? false)
                     && !(checksLibraryForRemoval && inLibrary.contains(id))
+                    && !(checksExistingForRemoval && input.existing.contains(id))
             }
         } else {
             []

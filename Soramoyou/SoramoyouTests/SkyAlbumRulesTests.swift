@@ -1829,11 +1829,11 @@ enum SkyDiffPlanTable {
             ],
             judge: [2]
         ),
-        // 除外でない写真も、消して戻して今も範囲にあれば取り除かない
+        // 除外でない写真も、消して戻して今も範囲にあれば取り除かない（今ある写真に渡し忘れても、範囲にあれば残す）
         row(
             "消して戻した写真（除外でない）",
             changes: SkyDiffPlanFixture.changes(inserted: [1], deleted: [1]),
-            library: [2, 1],
+            library: [2, 1], existing: [],
             records: [SkyFixture.record(1, SkyFixture.judged(.sky), membership: .added(automatically: true))],
             judge: [2]
         ),
@@ -1843,6 +1843,18 @@ enum SkyDiffPlanTable {
             changes: SkyDiffPlanFixture.changes(inserted: [2], deleted: [2]),
             library: [1], records: [SkyFixture.record(2, .pending(.interrupted))],
             judge: [1], remove: [2]
+        ),
+        // 除外でない写真が、消して戻して範囲の外にだけある（今ある写真に出る 2・3）なら、記録を残す。
+        // 今も無い 4 だけを取り除く（タスク 20.1 で直した 19.2 の限りの穴。全件の突き合わせと同じ決め方）
+        row(
+            "消して戻した写真（範囲の外・除外でない）",
+            changes: SkyDiffPlanFixture.changes(deleted: [2, 3, 4]),
+            library: [], existing: [2, 3], records: [
+                SkyFixture.record(2, SkyFixture.judged(.sky), membership: .added(automatically: false)),
+                SkyFixture.record(3, SkyFixture.judged(.hold)),
+                SkyFixture.record(4, SkyFixture.judged(.sky)),
+            ],
+            judge: [], remove: [4]
         ),
         // 範囲の外に出た写真（非表示にした写真など）の更新は、判定せず、印も立てず、取り除きもしない
         row(

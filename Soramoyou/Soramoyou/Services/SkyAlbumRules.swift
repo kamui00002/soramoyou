@@ -383,8 +383,8 @@ enum SkyAlbumRules {
     ///   （範囲の外の写真・動画・スクリーンショット・今は無い写真）は、足されても更新されても判定しない
     /// - 印を立てる（toMark）：判定する写真のうち、今の版で判定済みで、印が無く、窓の外で更新された写真だけ。
     ///   変えるのは判定し直しの印と、書き換えた時刻（date）だけ（アルバムとの関係・確認の選択・判定は変えない・10.10）
-    /// - 取り除く（toRemove）：除外でない写真は、履歴で消えた（deleted）写真のうち、記録があり、今 library に無い写真
-    ///   （10.12・9.9）。消して戻した写真は library にあるので取り除かない。範囲の外にだけ戻った写真は見分けない（existing は見ない）
+    /// - 取り除く（toRemove）：除外でない写真は、履歴で消えた（deleted）写真のうち、記録があり、今 library にも
+    ///   existing にも無い写真（10.12・9.9）。消して戻した写真は、範囲の外にだけ戻っていても取り除かない（タスク 20.1）
     /// - 除外の写真は、消えてもすぐには取り除かず、記録を残す（9.15・9.16・R12。2026-12-25 の利用者の決定）
     ///   - 取れる（library か existing にある）か、足されたと出た（inserted）：残す。消えたと分かった時刻があれば外す（toMark）。
     ///     足された・消えたの両方に出て今は取れない写真も、どちらが後か分からないので、残し続ける側に入れる（同じ決定）
@@ -454,12 +454,13 @@ enum SkyAlbumRules {
                 toMark.append(rewritten)
             }
         }
-        // 除外でない写真：消えた写真のうち、記録があり、今 library に無い写真を取り除く（10.12・9.9）。
-        // 消して戻した写真は library にあるので残す。記録の無い写真は、取り除く物が無いので入れない
+        // 除外でない写真：消えた写真のうち、記録があり、今 library にも existing にも無い写真を取り除く（10.12・9.9）。
+        // 消して戻した写真は、範囲の中（library）でも外（existing）でも残す（全件の突き合わせと同じ決め方・タスク 20.1）。
+        // 記録の無い写真は、取り除く物が無いので入れない
         let inLibrary = Set(library)
         var toRemove = changes.deleted.filter { id in
             guard let record = records[id] else { return false }
-            return record.membership != .excluded && !inLibrary.contains(id)
+            return record.membership != .excluded && !inLibrary.contains(id) && !existing.contains(id)
         }
         // 範囲の外の除外：残す・時刻を付け外しする・30 日たったら取り除く（R12）。並びを決めるため、識別子の順に見る
         for record in excludedOutside(inLibrary, records: records) {
