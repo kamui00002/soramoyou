@@ -86,7 +86,14 @@ protocol SkyAlbumCoordinatorUnderTest: AnyObject, Sendable {
     func overviewDetails() async -> SkyOverviewDetails?
 }
 
-extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {}
+extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {
+    /// 見本の写真（p00〜p99）の全部を、確認の画面に出していたことにして確定する（今までの台本の口。タスク 20.1 の段 1）
+    ///
+    /// 本番の口は、出していた写真（shown）を必ず渡す。絞ることの確かめは SkyAlbumShownPhotosTests
+    func apply(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice? = nil) async -> SkyApplyOutcome {
+        await apply(choices, shown: Set(SkyFixture.photos(0 ... 99)), albumChoice: albumChoice)
+    }
+}
 
 /// 係を組む部品の束（タスク14.3 で、部品が増えたので束にした。タスク14.4 で出口と時刻の時計を、タスク14.5 でログの行の口を足した）
 struct SkyAlbumCoordinatorParts {

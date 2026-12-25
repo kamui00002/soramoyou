@@ -654,15 +654,19 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   表示を今に合わせる前に、アルバムに入っている写真の数を覚える（タスク15.7）
     /// - Parameters:
     ///   - choices: 確認の画面の選択（写真ごと）。候補でない写真の選択は捨てる
+    ///   - shown: 確認の画面に出していた写真（空と保留の全部）。ここに無い写真は、加えも除外もせず、選択も書かず、数えない
+    ///     （画面を開いている間に差分スキャンが空と判定した写真を、見せないまま加えないため・要件10.3・タスク20.1）
     ///   - albumChoice: 同じ名前のアルバムから選んだ結果（needsAlbumChoice を受けて呼び直すときだけ渡す。
     ///     記録にアルバムの ID があるときは見ない）
     /// - Returns: 確定の結果
-    func apply(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice? = nil) async -> SkyApplyOutcome {
+    func apply(
+        _ choices: [SkyPhotoID: SkyReviewChoice], shown: Set<SkyPhotoID>, albumChoice: SkyAlbumChoice?
+    ) async -> SkyApplyOutcome {
         guard !scanInFlight else {
             return .notApplied(nil)
         }
         return await enqueueReturning {
-            await self.applyInQueue(choices, albumChoice: albumChoice)
+            await self.applyInQueue(choices, shown: shown, albumChoice: albumChoice)
         }
     }
 
@@ -1068,7 +1072,9 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// 追加の確定の本体（列の中で呼ぶ）
     /// - Returns: 確定の結果
-    private func applyInQueue(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice?) async -> SkyApplyOutcome {
+    private func applyInQueue(
+        _ choices: [SkyPhotoID: SkyReviewChoice], shown: Set<SkyPhotoID>, albumChoice: SkyAlbumChoice?
+    ) async -> SkyApplyOutcome {
         // 0. 前の確定の結果の覚えを消す（タスク15.7。この確定が成功したときだけ入れ直す）
         lastApplied = nil
         // 1. 状態の行を読む（読めなければ渡さない・P9。利用者の操作の失敗なので送る。写真に関係しないので件数は 0）
@@ -1111,7 +1117,8 @@ final class SkyAlbumCoordinator: ObservableObject {
             fail(failure)
             return .notApplied(failure)
         }
-        let ordered = Self.inLibraryOrder(records, library: library)
+        // 確認の画面に出していた写真だけに絞る（画面を開いている間に差分スキャンが判定した写真を、見せないまま加えない・タスク20.1）
+        let ordered = Self.inLibraryOrder(records, library: library).filter { shown.contains($0.id) }
         // 4. 引数の選択を候補の記録に重ね、変わった記録だけを先に書く（書けなければ渡さない）
         let merged: [SkyPhotoRecord]
         switch await saveChoices(choices, onto: ordered) {

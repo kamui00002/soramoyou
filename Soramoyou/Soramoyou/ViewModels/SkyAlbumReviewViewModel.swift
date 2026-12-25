@@ -387,7 +387,8 @@ final class SkyAlbumReviewViewModel: ObservableObject {
         for candidate in sky + hold {
             choices[candidate.id] = candidate.choice
         }
-        let outcome = await coordinator.apply(choices, albumChoice: albumChoice)
+        // 出している写真も渡す（開いている間に差分スキャンが空と判定した写真を、見せないまま加えないため・タスク20.1）
+        let outcome = await coordinator.apply(choices, shown: Set(choices.keys), albumChoice: albumChoice)
         // 印を下ろしてから結果を写す
         endConfirming()
         await receive(outcome, count: count)
