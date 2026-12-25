@@ -3145,6 +3145,49 @@ test("U14 show（F1・控えの restoredAt が時刻として読めない）: �
   }
 });
 
+test("U14 show（F1 の表示・投稿あり）: 控えの restoredAt が読めなければ、元の場所の写真に加えて、運営だけの場所のフォルダとその URL も出す（戻した後かが控えから分からないため・Storage は読まない）。控えの state は出さない。対照: 読める restoredAt なら運営だけの場所は出さない", async () => {
+  const heldFolder = `moderation/${UID}/${POST}`;
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const world = fakeShowWorld({
+      docs: {
+        [`posts/${POST}`]: showPost({ visibility: "private" }),
+        [`moderationRecords/${POST}`]: showRecord({ restoredAt }),
+      },
+    });
+    const { lines } = await runShow(world);
+    const text = `${label}\n${lines.join("\n")}`;
+    // 元の場所の写真は今どおり投稿の文書から
+    assert.ok(lines.includes(`  - posts/${UID}/public/aaaa.jpg`), text);
+    assert.ok(lines.includes(`  - thumbnails/${UID}/public/aaaa.jpg`), text);
+    // 運営だけの場所は、写真ごとでなくフォルダ 1 つ（控えの state は restore が書き直さないので、今の場所を言わない）
+    assert.ok(lines.includes(`  - ${heldFolder}/ の下（運営だけの場所。戻した後かが控えから分からないので、こちらも見る）`), text);
+    assert.equal(lines.some((line) => line.includes("（移した（運営だけの場所））")), false, text);
+    assert.equal(lines.some((line) => line.includes("（まだ移していない記録（元の場所））")), false, text);
+    assert.deepEqual(
+      folderLinesOf(lines),
+      [
+        `  - ${showFolderUrl(`posts/${UID}/public`)}`,
+        `  - ${showFolderUrl(`thumbnails/${UID}/public`)}`,
+        `  - ${showFolderUrl(heldFolder)}`,
+      ],
+      text
+    );
+    assert.deepEqual(world.misuse, [], label);
+  }
+  // 対照: 読める restoredAt（戻した後）なら、運営だけの場所の行も URL も出さない
+  const restored = fakeShowWorld({
+    docs: {
+      [`posts/${POST}`]: showPost(),
+      [`moderationRecords/${POST}`]: showRecord({ restoredAt: jstMidnightPlus(90) }),
+    },
+  });
+  const restoredResult = await runShow(restored);
+  // （控えの文書の URL は moderationRecords を含むので、置き場所の「moderation/」とフォルダの URL の段で見る）
+  assert.equal(restoredResult.lines.some((line) => line.includes("moderation/")), false, restoredResult.lines.join("\n"));
+  assert.equal(folderLinesOf(restoredResult.lines).some((line) => line.includes("~2Fmoderation~2F")), false, restoredResult.lines.join("\n"));
+  assert.deepEqual(restored.misuse, []);
+});
+
 test("U14 show（投稿なし・控えあり・E6 の単体の分）: 控えの持ち主でアカウントを読み、写真は控えから。次は delete", async () => {
   const world = fakeShowWorld({ docs: { [`moderationRecords/${POST}`]: showRecord() } });
   const { lines, exitCode } = await runShow(world);
@@ -8036,6 +8079,25 @@ test("U18 delete（F1 の対照・投稿の文書が無い）: 控えの restore
   }
 });
 
+test("U18 delete（F1 の表示・投稿の文書が無い）: 控えの restoredAt が読めなければ、1 回目の一覧の控えの行を「戻した後」と出さず、戻した日時の形が合わないと出す（一覧と合言葉は今どおり）", async () => {
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const world = deleteHiddenWorld({
+      seedOptions: { record: { restoredAt } },
+      edit: (seed) => {
+        delete seed.docs[HIDE_POST_PATH];
+        return seed;
+      },
+    });
+    const { lines, exitCode } = await runDelete(world);
+    const text = `${label}\n${lines.join("\n")}`;
+    assert.equal(exitCode, 0, text);
+    assert.ok(lines.includes(`控え: ある（${RESTORED_AT_PROBLEM}。戻した後かは分からない）`), text);
+    assert.equal(lines.some((line) => line.includes("戻した後・後始末")), false, text);
+    assert.match(deleteWordOf(lines) ?? "", /^[0-9a-f]{8}$/, text);
+    assertDeleteReadOnly(world, label);
+  }
+});
+
 test("U18 delete（読み込みの失敗・要件 5.6 と同じ向き）: 文書・通報・stat・一覧の失敗は 0 件と読まずに投げ、main は種類だけを出して 1（一覧も合言葉も出さない）", async (t) => {
   const failure = () => Object.assign(new Error("偽の失敗"), { code: "storage/unknown" });
   const throwOn = (target) => (path) => {
@@ -9731,6 +9793,26 @@ test("U19 pending（控えだけ・要件 7.7）: 隠している投稿の全部
     ...[A, B, C, D, E].map((id) => ({ op: "get", path: `posts/${id}` })),
   ]);
   assert.deepEqual(world.misuse, []);
+});
+
+test("U19 pending（F1 の表示・控えの restoredAt が時刻として読めない）: 状態を「戻した」と出さず、隠しているか分からないと出す。投稿が private でなくても hide を案内しない（hide はこの形で断るため）", async () => {
+  const [A, B] = ["a", "b"].map(pendingId);
+  const state = `隠しているか分からない（${RESTORED_AT_PROBLEM}）`;
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const world = fakePendingWorld({
+      records: [pendingRecord(A, jstMidnightPlus(10), { restoredAt }), pendingRecord(B, jstMidnightPlus(20), { restoredAt })],
+      // A は投稿の文書があって private でない・B は文書が無い
+      posts: { [A]: showPost({ visibility: "public" }) },
+    });
+    const { lines, exitCode } = await runPending(world);
+    const text = `${label}\n${lines.join("\n")}`;
+    assert.equal(exitCode, 0, text);
+    indexOfLine(lines, pendingRecordRow(A, { state, hiddenAt: "2026-12-19 00:10（日本時間）", post: "あり" }));
+    indexOfLine(lines, pendingRecordRow(B, { state, hiddenAt: "2026-12-19 00:20（日本時間）", post: "無い" }));
+    assert.equal(lines.some((line) => line.includes("戻した（後始末が残っている")), false, text);
+    assert.equal(lines.some((line) => line.includes("hide を流し直す")), false, text);
+    assert.deepEqual(world.misuse, [], label);
+  }
 });
 
 test("U19 pending（隠している投稿の並び）: 隠した日時の古い順。読めない日時は先頭、同じ日時は投稿 ID の順（控えの読んだ順によらない）", async () => {

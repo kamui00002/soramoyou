@@ -905,9 +905,11 @@ function storageFolderConsoleUrl(projectId, bucket, folderSegments) {
  * 写真の置き場所の行と、そのフォルダのコンソールの URL の行（Storage は読まない）。
  * URL は、置き場所を出した写真のフォルダ（ファイル名を除いた段）から作り、同じフォルダは最初の 1 回だけ出す。
  * 形が合わない写真からは作らない。ファイル名だけを伏せた写真は、フォルダは形を確かめた段だけなので出す。
+ * restoredAtMalformed（控えの restoredAt があるのに時刻として読めない・F1）で投稿があるときは、元の場所の写真に加えて
+ * 運営だけの場所のフォルダ（moderation/{uid}/{postId}）も 1 行と URL で出す（戻した後かが控えから分からないため）。
  * @returns {string[]}
  */
-function photoLocationLines({ post, record, hidden, ownerId, postId, projectId, bucketName }) {
+function photoLocationLines({ post, record, hidden, restoredAtMalformed, ownerId, postId, projectId, bucketName }) {
   /** 出した置き場所のフォルダ（重なりを除き、最初に出た順） */
   const folders = new Set();
   /** 置き場所を出す形にし、そのフォルダを覚える */
@@ -938,6 +940,15 @@ function photoLocationLines({ post, record, hidden, ownerId, postId, projectId, 
     const { photos } = collectPhotos(post, { ownerId, postId, bucketName });
     if (photos.length === 0) lines.push("  （置き場所の分かる写真が無い）");
     for (const photo of photos) lines.push(`  - ${location(photo.path)}`);
+    // 控えの restoredAt が読めない（F1・2026-12-26 利用者の決定）: 戻した後かが控えから分からないので、
+    // 運営だけの場所のフォルダも出す（手順書 6 章で両方の場所を見るため）。写真ごとには出さない
+    // （控えの state は restore が書き直さないので、「移した」は今どこにあるかを言わない）。
+    // ownerId は inspectOwner が、postId は引数の読み取りが形を確かめ済み
+    if (restoredAtMalformed) {
+      const heldFolder = `moderation/${ownerId}/${postId}`;
+      folders.add(heldFolder);
+      lines.push(`  - ${heldFolder}/ の下（運営だけの場所。戻した後かが控えから分からないので、こちらも見る）`);
+    }
   }
   if (post !== null) {
     const { skipped } = collectPhotos(post, { ownerId, postId, bucketName });
@@ -1091,7 +1102,7 @@ async function cmdShow(deps, { postId }) {
   lines.push("コンソールの場所:");
   if (post !== null) lines.push(`  投稿の文書: ${firestoreConsoleUrl(projectId, ["posts", postId])}`);
   if (record !== null) lines.push(`  控え: ${firestoreConsoleUrl(projectId, ["moderationRecords", postId])}`);
-  lines.push(...photoLocationLines({ post, record, hidden, ownerId, postId, projectId, bucketName }));
+  lines.push(...photoLocationLines({ post, record, hidden, restoredAtMalformed, ownerId, postId, projectId, bucketName }));
 
   // 6. 次に流す 1 行
   lines.push("次に流す 1 行:", ...nextCommandLines({ postId, post, record, reportCount: reports.length, latest, problems }));
@@ -2872,7 +2883,11 @@ function deleteListLines(postId, { post, record, ownerId, plan }) {
   if (record === null) {
     lines.push("控え: 無い（消すときは先に、hide と同じ手で控えを作って非公開にする。写真は移さない）");
   } else {
-    lines.push(record.restoredAt === undefined ? "控え: ある（隠している）" : "控え: ある（戻した後・後始末が残っている）");
+    // restoredAt が読めない控え（F1）は「戻した後」と出さない。ここに届くのは投稿の文書が無いときだけ
+    // （文書があれば inspectDeletable が形の問題で先に断る）。消す手は今どおり（控えの restoredAt は見ない）
+    if (record.restoredAt === undefined) lines.push("控え: ある（隠している）");
+    else if (readTime(record.restoredAt) === null) lines.push(`控え: ある（${RESTORED_AT_PROBLEM}。戻した後かは分からない）`);
+    else lines.push("控え: ある（戻した後・後始末が残っている）");
     // 控えがあっても、2 回目の手順 2 は非公開にする（2026-12-25 利用者の決定・作業 8.2）。今ある行は変えずに 1 行足す
     if (post !== null && post.visibility !== "private") {
       lines.push(
@@ -3394,7 +3409,12 @@ function compareText(a, b) {
 function pendingRecordLine({ id, record, post, reports }) {
   const shownId = isPostIdArg(id) ? id : MALFORMED;
   const restored = record.restoredAt !== undefined;
-  const state = restored ? `戻した（後始末が残っている・戻した日時: ${formatTime(record.restoredAt)}）` : "隠している";
+  // restoredAt が読めない控え（F1）は「戻した」と読まない。restored のまま扱うので、投稿の文書の欄は「あり」だけ
+  // （hide を案内しない。hide はこの形で断るため）
+  let state;
+  if (!restored) state = "隠している";
+  else if (readTime(record.restoredAt) === null) state = `隠しているか分からない（${RESTORED_AT_PROBLEM}）`;
+  else state = `戻した（後始末が残っている・戻した日時: ${formatTime(record.restoredAt)}）`;
   let postText;
   if (post === null) postText = "無い";
   else if (restored) postText = "あり";
