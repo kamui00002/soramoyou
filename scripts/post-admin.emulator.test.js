@@ -2131,3 +2131,246 @@ describe("6.3 restore --accept（cmdRestore）", () => {
     assert.deepEqual(authCalls, []);
   });
 });
+
+// MARK: - 7.1 E9 review（道具の cmdReview で）
+//
+// review は、その投稿への通報の全件と控えに、同じ結果と同じ時刻（サーバーの時刻）を、1 つの batch で書く。
+// アプリが書いた 5 項目・文書の数・別の投稿の通報は変わらない。投稿の文書が無くても書ける（要件 7.3）。
+// 通報の無い隠した投稿にも保全中を付けられ、restore の判定が断る側になる（要件 7.5）。
+// ⚠️ 「書かない」は更新時刻で見ない（エミュレーターは同じ値の書き直しで更新時刻を変えない）。中身（2 項目の有無）と、
+//    batch を呼べば失敗する包みで見る。
+// ⚠️ 「半分だけ書けた状態を作らない」は、commit の直前に通報か控えを 1 つ消して、丸ごと失敗することで見る
+//    （1 件ずつ書く・batch を分ける・set(merge) で書く、のどれに壊しても赤になる形）。
+
+const { cmdReview, checkRestorable } = require("./post-admin");
+
+describe("7.1 E9 review（cmdReview）", () => {
+  const OWNER9 = `e9-owner-${RUN}`;
+  /** 投稿・控え・通報 2 件がある投稿 */
+  const BOTH9 = `e9-both-${RUN}`;
+  /** 投稿の文書が無く、通報 1 件だけがある投稿 */
+  const NOPOST9 = `e9-nopost-${RUN}`;
+  /** 隠していて、通報が 1 件も無い投稿（控えだけ） */
+  const HIDDEN9 = `e9-hidden-${RUN}`;
+  /** 投稿の文書だけがある（通報も控えも無い）投稿 */
+  const NONE9 = `e9-none-${RUN}`;
+  /** commit の前に通報が 1 件消える投稿 */
+  const LOST_REPORT9 = `e9-lostreport-${RUN}`;
+  /** commit の前に控えが消える投稿 */
+  const LOST_RECORD9 = `e9-lostrecord-${RUN}`;
+  /** 差し込む失敗（この試験の中で作った物だけ） */
+  const INJECTED = Object.assign(new Error("E9: 差し込んだ失敗"), { code: "e9-injected" });
+  /** 呼ばれてはいけない口の名前を残す */
+  const misuse = [];
+  const refuse = (name) => async () => {
+    misuse.push(name);
+    throw new Error(`E9: ${name} は review では呼ばない口`);
+  };
+  const deps = (database = db) => ({
+    db: database,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos: { stat: refuse("stat"), list: refuse("list"), copy: refuse("copy"), remove: refuse("remove") },
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => {
+      misuse.push("nowMs");
+      return 0;
+    },
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+    deleteField: refuse("deleteField"),
+  });
+  /** show で確かめるときの deps（アカウントは読むだけ） */
+  const showDeps = () => ({ ...deps(), auth: { getUser: async () => ({ disabled: false }), updateUser: refuse("updateUser") } });
+  /** batch を呼んだら記録して失敗する db（読む口は本物のまま） */
+  const noBatchDb = {
+    collection: (name) => db.collection(name),
+    batch: () => {
+      misuse.push("batch");
+      throw INJECTED;
+    },
+  };
+  /**
+   * commit の直前に beforeCommit を流す db。batch の口は本物にそのまま渡す（update・set・create・delete・commit）。
+   * 1 件ずつ書く・batch を分ける・set(merge) で書く、のどれに壊しても、本物の動きで赤になるようにするため
+   */
+  const sabotagedDb = (beforeCommit) => ({
+    collection: (name) => db.collection(name),
+    batch: () => {
+      const real = db.batch();
+      const wrapped = {};
+      for (const op of ["update", "set", "create", "delete"]) {
+        wrapped[op] = (...args) => {
+          real[op](...args);
+          return wrapped;
+        };
+      }
+      wrapped.commit = async () => {
+        await beforeCommit();
+        return real.commit();
+      };
+      return wrapped;
+    },
+  });
+  const at = (hourUtc) => Timestamp.fromMillis(Date.UTC(2026, 11, 24, hourUtc, 0, 0));
+  /** その投稿の通報（id 順） */
+  const reportsOf = async (postId) =>
+    (await db.collection("reports").where("postId", "==", postId).get()).docs.sort((a, b) => (a.id < b.id ? -1 : 1));
+  /** 中身から結果の 2 項目を外した物 */
+  const withoutReview = (data) => {
+    const { reviewResult: _result, reviewedAt: _at, ...rest } = data;
+    return rest;
+  };
+  /** 隠した投稿の中身（HIDDEN9。控えの指紋はこの中身から作る） */
+  const hiddenPost = { userId: OWNER9, visibility: "private", caption: "E9 の隠した種", createdAt: at(10), images: [] };
+  /** 種を置いた後の文書の中身 */
+  const seeded = {};
+
+  before(async () => {
+    // 下ごしらえは firebase-admin で直に置く（ルールを通らない）
+    const batch = db.batch();
+    const report = (id, postId, extra = {}) =>
+      batch.set(db.doc(`reports/${id}`), { postId, reporterId: STRANGER, reportedUserId: OWNER9, reason: "spam", ...extra });
+    for (const postId of [BOTH9, NONE9]) {
+      batch.set(db.doc(`posts/${postId}`), { userId: OWNER9, visibility: "private", caption: "E9 の種", createdAt: at(9) });
+    }
+    for (const postId of [BOTH9, LOST_REPORT9, LOST_RECORD9]) {
+      batch.set(db.doc(`moderationRecords/${postId}`), {
+        postId,
+        ownerId: OWNER9,
+        originalVisibility: "public",
+        hiddenAt: at(11),
+        fieldHashes: { caption: "E9 の指紋の種" },
+        photos: [],
+        skippedCount: 0,
+      });
+    }
+    report(`e9-both-a-${RUN}`, BOTH9, { createdAt: at(12) });
+    report(`e9-both-b-${RUN}`, BOTH9, { reason: "other" });
+    report(`e9-other-${RUN}`, `e9-otherpost-${RUN}`);
+    report(`e9-nopost-a-${RUN}`, NOPOST9);
+    report(`e9-lostreport-a-${RUN}`, LOST_REPORT9);
+    report(`e9-lostreport-b-${RUN}`, LOST_REPORT9);
+    report(`e9-lostrecord-a-${RUN}`, LOST_RECORD9);
+    batch.set(db.doc(`posts/${HIDDEN9}`), hiddenPost);
+    batch.set(db.doc(`moderationRecords/${HIDDEN9}`), {
+      postId: HIDDEN9,
+      ownerId: OWNER9,
+      originalVisibility: "public",
+      hiddenAt: at(11),
+      fieldHashes: recordFingerprints(hiddenPost),
+      photos: [],
+      skippedCount: 0,
+    });
+    await batch.commit();
+    for (const path of [
+      `posts/${BOTH9}`,
+      `moderationRecords/${BOTH9}`,
+      `reports/e9-both-a-${RUN}`,
+      `reports/e9-both-b-${RUN}`,
+      `reports/e9-other-${RUN}`,
+      `moderationRecords/${LOST_REPORT9}`,
+      `reports/e9-lostreport-a-${RUN}`,
+      `reports/e9-lostrecord-a-${RUN}`,
+    ]) {
+      seeded[path] = (await db.doc(path).get()).data();
+    }
+  });
+
+  test("7.1 E9: 通報の全件と控えに、同じ結果と同じサーバーの時刻を書く。アプリが書いた 5 項目・文書の数・投稿・別の投稿の通報は変わらない", async () => {
+    const { lines, exitCode } = await cmdReview(deps(), { postId: BOTH9, result: "violation" });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("  通報: 2 件に書いた"), lines.join("\n"));
+    assert.ok(lines.includes("  控え: 書いた"), lines.join("\n"));
+    const reports = await reportsOf(BOTH9);
+    assert.deepEqual(
+      reports.map((doc) => doc.id),
+      [`e9-both-a-${RUN}`, `e9-both-b-${RUN}`]
+    );
+    const record = (await db.doc(`moderationRecords/${BOTH9}`).get()).data();
+    const written = [...reports.map((doc) => [doc.ref.path, doc.data()]), [`moderationRecords/${BOTH9}`, record]];
+    for (const [path, data] of written) {
+      assert.equal(data.reviewResult, "violation", path);
+      assert.ok(data.reviewedAt instanceof Timestamp, `${path} の reviewedAt がサーバーの時刻でない`);
+      // 2 項目のほかは、置いたときのまま（通報はアプリが書いた 5 項目・控えは隠したときの項目）
+      assert.deepEqual(withoutReview(data), seeded[path], path);
+    }
+    // 同じ時刻（通報の全件と控えで、秒とナノ秒まで同じ）
+    for (const [path, data] of written) assert.equal(data.reviewedAt.isEqual(record.reviewedAt), true, path);
+    // 投稿と、別の投稿の通報は変わらない（中身で見る）
+    assert.deepEqual((await db.doc(`posts/${BOTH9}`).get()).data(), seeded[`posts/${BOTH9}`]);
+    assert.deepEqual((await db.doc(`reports/e9-other-${RUN}`).get()).data(), seeded[`reports/e9-other-${RUN}`]);
+    // 書いた結果は、作った後に書かれた 2 項目として、show の今の結果に数えられる
+    const shown = await cmdShow(showDeps(), { postId: BOTH9 });
+    assert.ok(shown.lines.includes(`今の結果: violation（違反・${jstText(record.reviewedAt)}）`), shown.lines.join("\n"));
+    assert.ok(shown.lines.includes("期限: 結果の無い通報は無い"), shown.lines.join("\n"));
+    assert.deepEqual(misuse, []);
+  });
+
+  test("7.1 E9（同じ結果をもう一度・2026-12-25 の決定）: 通報の全件と控えを、新しい同じ時刻で書き直す", async () => {
+    const before = (await db.doc(`moderationRecords/${BOTH9}`).get()).get("reviewedAt");
+    const { lines, exitCode } = await cmdReview(deps(), { postId: BOTH9, result: "violation" });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.some((line) => line.startsWith("書く前の今の結果: violation（違反・")), lines.join("\n"));
+    const after = (await db.doc(`moderationRecords/${BOTH9}`).get()).get("reviewedAt");
+    assert.ok(after.valueOf() > before.valueOf(), "控えの時刻が新しくなっていない");
+    for (const doc of await reportsOf(BOTH9)) assert.equal(doc.get("reviewedAt").isEqual(after), true, doc.id);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("7.1 E9（要件 7.3）: 投稿の文書が無くても、通報に結果を書ける", async () => {
+    const { lines, exitCode } = await cmdReview(deps(), { postId: NOPOST9, result: "no_violation" });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.ok(lines.includes("  控え: 無い（書いていない）"), lines.join("\n"));
+    const [report] = await reportsOf(NOPOST9);
+    assert.equal(report.get("reviewResult"), "no_violation");
+    assert.ok(report.get("reviewedAt") instanceof Timestamp);
+    // 控えは作らない
+    assert.equal((await db.doc(`moderationRecords/${NOPOST9}`).get()).exists, false);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("7.1 E9（控えだけ・要件 7.5）: 通報の無い隠した投稿に保全中を付けると restore の判定が断る側になり、別の結果を書くと進む側に戻る", async () => {
+    // 前提: 結果が無いうちは、判定は進む側
+    assert.equal((await checkRestorable(deps(), HIDDEN9)).outcome, "proceed");
+    const held = await cmdReview(deps(), { postId: HIDDEN9, result: "hold" });
+    assert.equal(held.exitCode, 0, held.lines.join("\n"));
+    assert.equal((await db.doc(`moderationRecords/${HIDDEN9}`).get()).get("reviewResult"), "hold");
+    assert.equal((await checkRestorable(deps(), HIDDEN9)).outcome, "held");
+    // 別の結果を書くと、保全中が外れる（要件 7.4）
+    const released = await cmdReview(deps(), { postId: HIDDEN9, result: "no_violation" });
+    assert.equal(released.exitCode, 0, released.lines.join("\n"));
+    assert.ok(released.lines.includes("⚠️ 保全中を外した（書く前の今の結果が保全中だった）"), released.lines.join("\n"));
+    assert.equal((await checkRestorable(deps(), HIDDEN9)).outcome, "proceed");
+    // 通報は作らない・投稿は変わらない
+    assert.equal((await reportsOf(HIDDEN9)).length, 0);
+    assert.deepEqual((await db.doc(`posts/${HIDDEN9}`).get()).data(), hiddenPost);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("7.1 E9（断る側・どちらも無い）: 通報も控えも無ければ、batch を呼べば失敗する包みでも 1 で、控えも通報も作らない。対照は 1 本目", async () => {
+    const { lines, exitCode } = await cmdReview(deps(noBatchDb), { postId: NONE9, result: "violation" });
+    assert.equal(exitCode, 1, lines.join("\n"));
+    assert.ok(lines.some((line) => line.includes("結果を書く所が無い")), lines.join("\n"));
+    assert.equal((await db.doc(`moderationRecords/${NONE9}`).get()).exists, false);
+    assert.equal((await reportsOf(NONE9)).length, 0);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("7.1 E9（半分だけ書けた状態を作らない・要件 7.1）: commit の前に通報が 1 件消えたら丸ごと失敗し、残りの通報と控えに 2 項目が無く、消えた通報も作り直されない", async () => {
+    const lost = `reports/e9-lostreport-b-${RUN}`;
+    const sabotage = sabotagedDb(() => db.doc(lost).delete());
+    await assert.rejects(cmdReview(deps(sabotage), { postId: LOST_REPORT9, result: "violation" }));
+    assert.equal((await db.doc(lost).get()).exists, false, "消えた通報が作り直された");
+    assert.deepEqual((await db.doc(`reports/e9-lostreport-a-${RUN}`).get()).data(), seeded[`reports/e9-lostreport-a-${RUN}`]);
+    assert.deepEqual((await db.doc(`moderationRecords/${LOST_REPORT9}`).get()).data(), seeded[`moderationRecords/${LOST_REPORT9}`]);
+    assert.deepEqual(misuse, []);
+  });
+
+  test("7.1 E9（半分だけ書けた状態を作らない・要件 7.1）: commit の前に控えが消えたら丸ごと失敗し、通報に 2 項目が無く、控えも作り直されない", async () => {
+    const sabotage = sabotagedDb(() => db.doc(`moderationRecords/${LOST_RECORD9}`).delete());
+    await assert.rejects(cmdReview(deps(sabotage), { postId: LOST_RECORD9, result: "hold" }));
+    assert.equal((await db.doc(`moderationRecords/${LOST_RECORD9}`).get()).exists, false, "消えた控えが作り直された");
+    assert.deepEqual((await db.doc(`reports/e9-lostrecord-a-${RUN}`).get()).data(), seeded[`reports/e9-lostrecord-a-${RUN}`]);
+    assert.deepEqual(misuse, []);
+  });
+});

@@ -11,7 +11,8 @@
  *   stop・unstop（cmdStop・cmdUnstop と、止める・戻す芯の setAccountDisabled。作業 5.1）と、
  *   hide の最初の手（控えを書くのと非公開にするのを 1 つのトランザクションで行う hideInTransaction。作業 5.2）と、
  *   hide（cmdHide と、隠した後の残りの手の finishHiding。作業 5.3）と、
- *   restore（判定の checkRestorable。作業 6.1。写真と公開範囲を戻して後始末をする cmdRestore。作業 6.2）。
+ *   restore（判定の checkRestorable。作業 6.1。写真と公開範囲を戻して後始末をする cmdRestore。作業 6.2）と、
+ *   review（通報の全件と控えに、同じ結果と日時を 1 つの batch で書く cmdReview。作業 7.1）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -348,7 +349,7 @@ const COMMANDS = Object.freeze({
   unstop: cmdUnstop,
   posts: cmdPosts,
   delete: notBuiltYet,
-  review: notBuiltYet,
+  review: cmdReview,
   pending: notBuiltYet,
 });
 
@@ -765,6 +766,17 @@ const RECORD_PHOTO_NOTES = Object.freeze({
 });
 
 /**
+ * 今の結果（latestResult の答え）の表示。show の「今の結果」と review の「書く前の今の結果」で同じ書き方にする（作業 7.1）。
+ * @param {{ result: string|null, reviewedAtMs: number|null, broken: boolean }} latest
+ * @returns {string}
+ */
+function latestResultText(latest) {
+  if (latest.broken) return "保全中として扱う（結果が食い違う・形が合わない記録がある）";
+  if (latest.result === null) return "まだ無い";
+  return `${latest.result}（${RESULT_LABELS[latest.result]}・${formatJst(latest.reviewedAtMs)}）`;
+}
+
+/**
  * 時間の長さを「H 時間 M 分」にする（分より下は切り捨て）。0 以上の安全な整数でなければ「（形が合わない）」。
  * @param {unknown} ms
  * @returns {string}
@@ -988,13 +1000,7 @@ async function cmdShow(deps, { postId }) {
     }
   }
   const latest = latestResult({ reports, record });
-  if (latest.broken) {
-    lines.push("今の結果: 保全中として扱う（結果が食い違う・形が合わない記録がある）");
-  } else if (latest.result === null) {
-    lines.push("今の結果: まだ無い");
-  } else {
-    lines.push(`今の結果: ${latest.result}（${RESULT_LABELS[latest.result]}・${formatJst(latest.reviewedAtMs)}）`);
-  }
+  lines.push(`今の結果: ${latestResultText(latest)}`);
 
   // 3. 投稿・隠しているか
   if (post === null) {
@@ -2630,6 +2636,73 @@ async function cmdRestore(deps, { postId, accept }) {
   return { lines, exitCode: pending.length === 0 ? 0 : 1 };
 }
 
+// MARK: - review（作業 7.1・design.md「post-admin」の「review の細部」・要件 5.5, 7.1〜7.6）
+//
+// その投稿への通報の全件と控えに、同じ結果と同じ日時（サーバーの時刻）を、1 つの batch（まとめて書く書き込み）で書く。
+// ⚠️ 書くのは batch の update だけ（set・merge は使わない）。読んだ後に消えた通報や控えを、2 項目だけの文書として
+//    作り直さないため。update なら、その batch は丸ごと失敗して何も書けない（半分だけ書けた状態を作らない・要件 7.1）。
+// ⚠️ 書くのは reviewResult・reviewedAt の 2 項目だけ（通報を消さない・アプリが書いた 5 項目を変えない・要件 7.6）。
+// ⚠️ 投稿の文書は読まない（文書が無くても書ける・要件 7.3）。持ち主と形も見ない（2026-12-25 利用者の決定）。
+// ⚠️ 読み込みと commit の失敗は投げる（まだ何も書けていない。main が種類だけを出して 1）。
+
+/** review の結果の引数が 3 種類のどれでもないときの文言（固定。値を入れない） */
+const REVIEW_RESULT_MESSAGE = "post-admin: review の結果は、no_violation・violation・hold のどれかにする";
+
+/**
+ * review: 結果を書く。
+ * @param {Object} deps PostAdminDeps（db・serverTimestamp だけを使う）
+ * @param {{ postId: string, result: string }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function cmdReview(deps, { postId, result }) {
+  // 3 種類のほかは、何も読まずに止める（parseArgs が通した後にしか呼ばれないが、書く口の前で要件 7.2 を守る）
+  if (!isReviewResult(result)) throw new TypeError(REVIEW_RESULT_MESSAGE);
+  const { db, serverTimestamp } = deps;
+  const cmd = (rest) => `${COMMAND_PREFIX} ${rest}`;
+
+  // 1. 読む（控え → 通報。失敗は投げる。片方を「無い」と読み替えて、残りだけに書く形にしない・要件 5.6 と同じ向き）
+  const recordRef = db.collection("moderationRecords").doc(postId);
+  const recordSnap = await recordRef.get();
+  const reportsSnap = await db.collection("reports").where("postId", "==", postId).get();
+  const record = recordSnap.exists ? recordSnap.data() : null;
+  const lines = [`投稿 ID: ${postId}`];
+
+  // 2. 書く所が無ければ断る（batch を作らない・要件 7.5 の裏）
+  if (record === null && reportsSnap.docs.length === 0) {
+    lines.push(
+      "通報も控えも無いので、結果を書く所が無い（何も書いていない。投稿 ID を確かめる）",
+      `  今の状態を見る: ${cmd(`show ${postId}`)}`
+    );
+    return { lines, exitCode: 1 };
+  }
+
+  // 3. 書く前の今の結果（show と同じ決め方。通報は ReportSnap＝中身・作成時刻・更新時刻で渡す）
+  const reports = reportsSnap.docs.map((doc) => ({ data: doc.data(), createTime: doc.createTime, updateTime: doc.updateTime }));
+  const before = latestResult({ reports, record });
+
+  // 4. 1 つの batch で、通報の全件と控えに、同じ結果と同じサーバーの時刻を書く。
+  //    もう同じ結果でも書き直す（全件の日時をそろえる・2026-12-25 利用者の決定）
+  const reviewedAt = serverTimestamp();
+  const batch = db.batch();
+  for (const doc of reportsSnap.docs) batch.update(doc.ref, { reviewResult: result, reviewedAt });
+  if (record !== null) batch.update(recordRef, { reviewResult: result, reviewedAt });
+  await batch.commit();
+
+  // 5. 出す（書いた後は読み直さない。日時はサーバーの時刻なので show で見る・2026-12-25 利用者の決定）
+  lines.push(
+    `書く前の今の結果: ${latestResultText(before)}`,
+    `結果を書いた: ${result}（${RESULT_LABELS[result]}）`,
+    `  通報: ${reportsSnap.docs.length} 件に書いた`,
+    `  控え: ${record !== null ? "書いた" : "無い（書いていない）"}`,
+    "  （通報と控えに、同じ結果と同じ日時を、1 回の書き込みで書いた）"
+  );
+  // 保全中を外したときは知らせる（要件 7.4 のとおり断らない・2026-12-25 利用者の決定）
+  if (before.result === "hold" && result !== "hold") lines.push("⚠️ 保全中を外した（書く前の今の結果が保全中だった）");
+  if (result === "hold") lines.push("保全中なので、戻す・消すは流さない（手順書の 3 章）");
+  lines.push(`確かめる（書いた日時も出る）: ${cmd(`show ${postId}`)}`);
+  return { lines, exitCode: 0 };
+}
+
 // MARK: - 本体
 
 /**
@@ -2722,5 +2795,6 @@ module.exports = {
   checkRestorable,
   restoreRefusalLines,
   cmdRestore,
+  cmdReview,
   main,
 };

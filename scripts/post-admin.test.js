@@ -936,6 +936,27 @@ const U21_SCENES = [
     argv: ["restore", POST, "--accept", WORD],
     makeDeps: () => markerRestoreWorld("restoreAcceptOffer"),
   },
+  // 作業 7.1 review。偽の世界は、ファイルの終わりの markerReviewWorld
+  {
+    label: "review（目印入りの通報と控え。保全中を外す回）",
+    argv: ["review", POST, "--result", "no_violation"],
+    makeDeps: () => markerReviewWorld("review"),
+  },
+  {
+    label: "review（控えの読み込みが目印入りのエラーで失敗）",
+    argv: ["review", POST, "--result", "violation"],
+    makeDeps: () => markerReviewWorld("reviewGetError"),
+  },
+  {
+    label: "review（通報の問い合わせが目印入りのエラーで失敗）",
+    argv: ["review", POST, "--result", "violation"],
+    makeDeps: () => markerReviewWorld("reviewQueryError"),
+  },
+  {
+    label: "review（書き込みが目印入りのエラーで失敗）",
+    argv: ["review", POST, "--result", "hold"],
+    makeDeps: () => markerReviewWorld("reviewCommitError"),
+  },
 ];
 
 for (const scene of U21_SCENES) {
@@ -6923,6 +6944,370 @@ function markerRestoreWorld(kind) {
   if (kind === "restoreReadError") restoreHooks.getError = (path) => (path === `posts/${POST}` ? markerError() : undefined);
   const world = fakeRestoreWorld({ docs, photos, reports, hooks, photoHooks, restoreHooks });
   return { deps: world.deps, reads: () => world.log.filter((entry) => entry.startsWith("get ") || entry.startsWith("reports ")).length };
+}
+
+// MARK: - U19 review（作業 7.1・design.md「post-admin」の「review の細部」・要件 5.5, 7.1〜7.6）
+//
+// 偽の世界（fakeReviewWorld）は、文書の get・通報の where の get・batch の update と commit だけを持つ。
+// ほかの口（文書の set・update・create・delete、batch の set・create・delete、トランザクション、写真、Auth、nowMs、
+// deleteField）は、呼ばれたら misuse に名前を残して投げる（どの試験でも misuse が空であることを見る）。
+// ⚠️ 試験は、書いた先と鍵・batch と commit の回数・決まった行の有無を見る。出力の行を丸ごと一致で固定しない。
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から呼ばれるため）。
+
+/** 偽の serverTimestamp が返す印（サーバーの時刻の代わり。同じ印なら同じ時刻）。最初に呼んだときに作る */
+function reviewServerTime() {
+  reviewServerTime.mark ??= Object.freeze({ fake: "serverTimestamp" });
+  return reviewServerTime.mark;
+}
+
+/** 別の投稿の投稿 ID（その通報には書かない） */
+function reviewOtherPost() {
+  return "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+}
+
+/**
+ * review の偽の世界。
+ *   - docs: { "moderationRecords/<id>": 中身 }。doc().get() はここから答える（posts の文書も置けるが、review は読まない）
+ *   - reports: [{ id, data, createTime, updateTime }]。collection("reports").where(…).get() は、等式で本当に絞って、
+ *     ref（置き場所つき）を添えて答える
+ *   - hooks: getError(path)・queryError(collection)（undefined なら差し込まない）・commitError（commit の失敗）
+ * ops には、読む口・書く口を呼んだ順に { op, path?, data? } を残す（batch → update → commit の順を見るため）。
+ */
+function fakeReviewWorld({ docs = {}, reports = [], hooks = {} } = {}) {
+  const ops = [];
+  const misuse = [];
+  const refuse =
+    (name) =>
+    (..._args) => {
+      misuse.push(name);
+      throw new Error(`偽の世界: ${name} は review では呼ばない口`);
+    };
+  const ref = (path) => ({
+    path,
+    async get() {
+      ops.push({ op: "get", path });
+      const error = hooks.getError ? hooks.getError(path) : undefined;
+      if (error !== undefined) throw error;
+      const exists = Object.hasOwn(docs, path);
+      return { exists, data: () => (exists ? docs[path] : undefined) };
+    },
+    set: refuse("set"),
+    update: refuse("update"),
+    create: refuse("create"),
+    delete: refuse("delete"),
+  });
+  const query = (collection, filters) => ({
+    where(field, operator, value) {
+      return query(collection, [...filters, { field, operator, value }]);
+    },
+    async get() {
+      ops.push({ op: "query", collection, filters });
+      const error = hooks.queryError ? hooks.queryError(collection) : undefined;
+      if (error !== undefined) throw error;
+      const source = collection === "reports" ? reports : [];
+      return {
+        docs: source
+          .filter((item) => filters.every((f) => f.operator === "==" && item.data[f.field] === f.value))
+          .map((item) => ({
+            id: item.id,
+            ref: ref(`${collection}/${item.id}`),
+            data: () => item.data,
+            createTime: item.createTime,
+            updateTime: item.updateTime,
+          })),
+      };
+    },
+    orderBy: refuse("orderBy"),
+    limit: refuse("limit"),
+    select: refuse("select"),
+    count: refuse("count"),
+  });
+  const db = {
+    collection(collection) {
+      return { ...query(collection, []), doc: (id) => ref(`${collection}/${id}`), add: refuse("add") };
+    },
+    batch() {
+      ops.push({ op: "batch" });
+      const batch = {
+        update(target, data) {
+          ops.push({ op: "batch.update", path: target.path, data });
+          return batch;
+        },
+        set: refuse("batch.set"),
+        create: refuse("batch.create"),
+        delete: refuse("batch.delete"),
+        async commit() {
+          ops.push({ op: "commit" });
+          if (hooks.commitError !== undefined) throw hooks.commitError;
+          return [];
+        },
+      };
+      return batch;
+    },
+    doc: refuse("db.doc"),
+    runTransaction: refuse("runTransaction"),
+    getAll: refuse("getAll"),
+  };
+  const deps = {
+    db,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos: {
+      stat: refuse("photos.stat"),
+      list: refuse("photos.list"),
+      copy: refuse("photos.copy"),
+      remove: refuse("photos.remove"),
+    },
+    projectId: "demo-review",
+    bucketName: "demo-review.appspot.com",
+    // 日時はサーバーの時刻だけで書く（手元の時計から作らない）
+    nowMs: refuse("nowMs"),
+    serverTimestamp: () => {
+      ops.push({ op: "serverTimestamp" });
+      return reviewServerTime();
+    },
+    deleteField: refuse("deleteField"),
+  };
+  return { deps, ops, misuse };
+}
+
+/** 通報 1 件の偽物（review 用。置き場所の ID つき）。中身と時刻は show の偽物と同じ形 */
+function reviewReport(id, overrides = {}, createTime = jstMidnightPlus(0), updateTime = createTime) {
+  return { id, ...showReport(overrides, createTime, updateTime) };
+}
+
+/** batch の update の、書いた先と中身（呼んだ順） */
+function reviewWritesOf(world) {
+  return world.ops.filter((entry) => entry.op === "batch.update").map(({ path, data }) => ({ path, data }));
+}
+
+/**
+ * 書き込みの形を見る: 書いた先が paths（順は問わない）で、どれも 2 項目だけ（結果は result・日時はサーバーの時刻の印）。
+ * batch は 1 つ・commit は 1 回で、commit は全部の update の後（半分だけ書けた状態を作らない）。
+ */
+function assertReviewWrites(world, { paths, result }) {
+  const writes = reviewWritesOf(world);
+  assert.deepEqual(writes.map(({ path }) => path).sort(), [...paths].sort());
+  for (const { path, data } of writes) {
+    assert.deepEqual(Object.keys(data).sort(), ["reviewResult", "reviewedAt"], path);
+    assert.equal(data.reviewResult, result, path);
+    assert.equal(data.reviewedAt, reviewServerTime(), `${path} の日時がサーバーの時刻でない`);
+  }
+  const names = world.ops.map((entry) => entry.op);
+  assert.equal(names.filter((name) => name === "batch").length, 1, names.join(" "));
+  assert.equal(names.filter((name) => name === "commit").length, 1, names.join(" "));
+  assert.equal(names.at(-1), "commit", names.join(" "));
+  assert.ok(names.indexOf("batch") < names.indexOf("batch.update"), names.join(" "));
+}
+
+/** 書く口（batch・update・commit・serverTimestamp）を 1 回も呼んでいないことを見る */
+function assertReviewWroteNothing(world) {
+  const names = world.ops.map((entry) => entry.op);
+  for (const name of ["batch", "batch.update", "commit", "serverTimestamp"]) {
+    assert.equal(names.includes(name), false, `${name} を呼んだ: ${names.join(" ")}`);
+  }
+}
+
+test("U19 review（通報だけ）: その投稿の通報の全件に、結果とサーバーの時刻の 2 項目だけを 1 つの batch で書いて 0。別の投稿の通報と、無い控えには書かない", async () => {
+  const world = fakeReviewWorld({
+    reports: [
+      reviewReport("report-a"),
+      reviewReport("report-b", { reason: "other" }, jstMidnightPlus(5)),
+      reviewReport("report-other", { postId: reviewOtherPost() }),
+    ],
+  });
+  const { lines, exitCode } = await admin.cmdReview(world.deps, { postId: POST, result: "violation" });
+  assert.equal(exitCode, 0, lines.join("\n"));
+  assertReviewWrites(world, { paths: ["reports/report-a", "reports/report-b"], result: "violation" });
+  assert.ok(lines.includes("結果を書いた: violation（違反）"), lines.join("\n"));
+  assert.ok(lines.includes("  通報: 2 件に書いた"), lines.join("\n"));
+  assert.ok(lines.includes("  控え: 無い（書いていない）"), lines.join("\n"));
+  assert.ok(lines.includes(`確かめる（書いた日時も出る）: ${showCommand(`show ${POST}`)}`), lines.join("\n"));
+  // 保全中を書いていない・外していないので、その 2 行は出ない
+  assert.equal(lines.some((line) => line.includes("手順書の 3 章") || line.includes("保全中を外した")), false, lines.join("\n"));
+  // 投稿の文書は読まない（文書が無くても書ける・要件 7.3）
+  assert.deepEqual(
+    world.ops.filter((entry) => entry.op === "get" && entry.path.startsWith("posts/")),
+    []
+  );
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 review（控えだけ・要件 7.5）: 通報の無い隠した投稿も、控えに 2 項目だけを書いて 0", async () => {
+  const world = fakeReviewWorld({ docs: { [`moderationRecords/${POST}`]: showRecord() } });
+  const { lines, exitCode } = await admin.cmdReview(world.deps, { postId: POST, result: "hold" });
+  assert.equal(exitCode, 0, lines.join("\n"));
+  assertReviewWrites(world, { paths: [`moderationRecords/${POST}`], result: "hold" });
+  assert.ok(lines.includes("  通報: 0 件に書いた"), lines.join("\n"));
+  assert.ok(lines.includes("  控え: 書いた"), lines.join("\n"));
+  // 保全中を書いたので、戻す・消すを流さない行が出る
+  assert.ok(lines.includes("保全中なので、戻す・消すは流さない（手順書の 3 章）"), lines.join("\n"));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 review（両方）: 通報の全件と控えを、同じ batch・同じサーバーの時刻で書いて 0", async () => {
+  const world = fakeReviewWorld({
+    docs: { [`moderationRecords/${POST}`]: showRecord() },
+    reports: [reviewReport("report-a"), reviewReport("report-b")],
+  });
+  const { lines, exitCode } = await admin.cmdReview(world.deps, { postId: POST, result: "no_violation" });
+  assert.equal(exitCode, 0, lines.join("\n"));
+  assertReviewWrites(world, {
+    paths: ["reports/report-a", "reports/report-b", `moderationRecords/${POST}`],
+    result: "no_violation",
+  });
+  assert.ok(lines.includes("  通報: 2 件に書いた"), lines.join("\n"));
+  assert.ok(lines.includes("  控え: 書いた"), lines.join("\n"));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 review（どちらも無い・断る側）: 通報も控えも無ければ、batch を作らずに 1（投稿の文書があっても書く所にしない）。対照は「通報だけ」「控えだけ」", async () => {
+  const world = fakeReviewWorld({
+    docs: { [`posts/${POST}`]: showPost() },
+    reports: [reviewReport("report-other", { postId: reviewOtherPost() })],
+  });
+  const { lines, exitCode } = await admin.cmdReview(world.deps, { postId: POST, result: "violation" });
+  assert.equal(exitCode, 1);
+  assert.ok(lines.some((line) => line.includes("結果を書く所が無い")), lines.join("\n"));
+  assertReviewWroteNothing(world);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 review（読み込みの失敗）: 控えか通報が読めなければ投げ、何も書かない（片方を「無い」と読み替えて残りだけに書かない）", async () => {
+  const injected = Object.assign(new Error("偽の失敗"), { code: "unavailable" });
+  const cases = [
+    ["控えの get", { getError: (path) => (path === `moderationRecords/${POST}` ? injected : undefined) }],
+    ["通報の問い合わせ", { queryError: (collection) => (collection === "reports" ? injected : undefined) }],
+  ];
+  for (const [label, hooks] of cases) {
+    const world = fakeReviewWorld({
+      docs: { [`moderationRecords/${POST}`]: showRecord() },
+      reports: [reviewReport("report-a")],
+      hooks,
+    });
+    await assert.rejects(admin.cmdReview(world.deps, { postId: POST, result: "violation" }), (err) => err === injected, label);
+    assertReviewWroteNothing(world);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U19 review（書き込みの失敗）: commit が失敗したら投げる（main が種類だけを出して 1。同じ 1 行をもう一度流せばよい）", async () => {
+  const injected = Object.assign(new Error("偽の失敗"), { code: "aborted" });
+  const world = fakeReviewWorld({ reports: [reviewReport("report-a")], hooks: { commitError: injected } });
+  await assert.rejects(admin.cmdReview(world.deps, { postId: POST, result: "violation" }), (err) => err === injected);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 review（結果の形・要件 7.2）: 3 種類のほかは、何も読まずに TypeError。対照は「通報だけ」", async () => {
+  for (const result of ["pending", "HOLD", "", undefined, null]) {
+    const world = fakeReviewWorld({ reports: [reviewReport("report-a")] });
+    await assert.rejects(admin.cmdReview(world.deps, { postId: POST, result }), TypeError, String(result));
+    assert.deepEqual(world.ops, [], String(result));
+    assert.deepEqual(world.misuse, [], String(result));
+  }
+});
+
+test("U19 review（保全中を外す・要件 7.4）: 書く前の今の結果が保全中でも断らずに書き、「保全中を外した」を出す（壊れた結果を保全中として扱う場合も）", async () => {
+  const scenes = [
+    ["控えの保全中", { docs: { [`moderationRecords/${POST}`]: showRecord({ reviewResult: "hold", reviewedAt: jstMidnightPlus(60) }) } }, "hold（保全中・2026-12-19 01:00（日本時間））"],
+    [
+      "作った後に書かれた、片方だけの結果（壊れた値）",
+      { reports: [reviewReport("report-a", { reviewResult: "violation" }, jstMidnightPlus(0), jstMidnightPlus(10))] },
+      "保全中として扱う（結果が食い違う・形が合わない記録がある）",
+    ],
+  ];
+  for (const [label, seed, beforeText] of scenes) {
+    const world = fakeReviewWorld(seed);
+    const { lines, exitCode } = await admin.cmdReview(world.deps, { postId: POST, result: "no_violation" });
+    assert.equal(exitCode, 0, label);
+    assert.equal(reviewWritesOf(world).length, 1, label);
+    assert.ok(lines.includes(`書く前の今の結果: ${beforeText}`), `${label}\n${lines.join("\n")}`);
+    assert.ok(lines.includes("⚠️ 保全中を外した（書く前の今の結果が保全中だった）"), `${label}\n${lines.join("\n")}`);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U19 review（保全中を外す・対照）: 書く前が保全中でない・保全中に保全中を書く、では「保全中を外した」を出さない", async () => {
+  const scenes = [
+    ["違反 → 違反なし", showReviewedReport("violation", jstMidnightPlus(60)), "no_violation", "violation（違反・2026-12-19 01:00（日本時間））"],
+    ["保全中 → 保全中", showReviewedReport("hold", jstMidnightPlus(60)), "hold", "hold（保全中・2026-12-19 01:00（日本時間））"],
+    ["まだ無い → 違反", showReport(), "violation", "まだ無い"],
+  ];
+  for (const [label, report, result, beforeText] of scenes) {
+    const world = fakeReviewWorld({ reports: [{ id: "report-a", ...report }] });
+    const { lines, exitCode } = await admin.cmdReview(world.deps, { postId: POST, result });
+    assert.equal(exitCode, 0, label);
+    assert.ok(lines.includes(`書く前の今の結果: ${beforeText}`), `${label}\n${lines.join("\n")}`);
+    assert.equal(lines.some((line) => line.includes("保全中を外した")), false, `${label}\n${lines.join("\n")}`);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U19 review（同じ結果をもう一度・2026-12-25 の決定）: もう同じ結果でも、通報の全件と控えを新しい日時で書き直す", async () => {
+  const world = fakeReviewWorld({
+    docs: { [`moderationRecords/${POST}`]: showRecord({ reviewResult: "violation", reviewedAt: jstMidnightPlus(60) }) },
+    reports: [{ id: "report-a", ...showReviewedReport("violation", jstMidnightPlus(60)) }],
+  });
+  const { lines, exitCode } = await admin.cmdReview(world.deps, { postId: POST, result: "violation" });
+  assert.equal(exitCode, 0, lines.join("\n"));
+  assertReviewWrites(world, { paths: ["reports/report-a", `moderationRecords/${POST}`], result: "violation" });
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 review（形は見ない・2026-12-25 の決定）: 控えの持ち主の形が合わない・戻した後（restoredAt あり）の控えにも書く", async () => {
+  const world = fakeReviewWorld({
+    docs: {
+      [`posts/${POST}`]: showPost({ userId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbb" }),
+      [`moderationRecords/${POST}`]: showRecord({ ownerId: "形 が/合わない", restoredAt: jstMidnightPlus(90), photos: "壊れた一覧" }),
+    },
+    reports: [reviewReport("report-a")],
+  });
+  const { lines, exitCode } = await admin.cmdReview(world.deps, { postId: POST, result: "violation" });
+  assert.equal(exitCode, 0, lines.join("\n"));
+  assertReviewWrites(world, { paths: ["reports/report-a", `moderationRecords/${POST}`], result: "violation" });
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 review: コマンドの表の review は cmdReview", () => {
+  assert.equal(admin.COMMANDS.review, admin.cmdReview);
+});
+
+/**
+ * U21 の review の場面の世界。通報（書いた人・書かれた投稿者・知らない項目）と控え（持ち主・知らない項目・写真の置き場所）に
+ * 目印を入れる。控えには保全中の結果がある（書く前の今の結果と「保全中を外した」の行も出る回にするため）。
+ *   - review: そのまま書く
+ *   - reviewGetError: 控えの get が目印入りのエラーで失敗する
+ *   - reviewQueryError: 通報の問い合わせが目印入りのエラーで失敗する
+ *   - reviewCommitError: commit が目印入りのエラーで失敗する
+ * @param {"review"|"reviewGetError"|"reviewQueryError"|"reviewCommitError"} kind
+ */
+function markerReviewWorld(kind) {
+  const record = {
+    ...showRecord({
+      ownerId: MARKERS.displayName,
+      photos: [{ path: `posts/${UID}/public/${MARKERS.caption}.jpg`, state: "moved" }, { path: MARKERS.photoUrl, state: "planned" }],
+      reviewResult: "hold",
+      reviewedAt: jstMidnightPlus(30),
+    }),
+    caption: MARKERS.caption,
+    [MARKERS.city]: MARKERS.landmark,
+  };
+  const reports = [
+    reviewReport(`marker-${MARKERS.token}`, {
+      reporterId: MARKERS.displayName,
+      reportedUserId: MARKERS.email,
+      details: MARKERS.caption,
+      photoUrl: MARKERS.photoUrl,
+    }),
+  ];
+  const hooks = {};
+  if (kind === "reviewGetError") hooks.getError = (path) => (path === `moderationRecords/${POST}` ? markerError() : undefined);
+  if (kind === "reviewQueryError") hooks.queryError = () => markerError();
+  if (kind === "reviewCommitError") hooks.commitError = markerError();
+  const world = fakeReviewWorld({ docs: { [`moderationRecords/${POST}`]: record }, reports, hooks });
+  return {
+    deps: world.deps,
+    reads: () => world.ops.filter((entry) => entry.op === "get" || entry.op === "query").length,
+  };
 }
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）
