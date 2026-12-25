@@ -150,8 +150,8 @@ enum SkyDiffFlowTable {
     /// - 1 回の流れ：保存した印より後の件を読む → 畳む → 計画を決める（履歴が使えなければ全件の突き合わせ）→
     ///   toMark を記録へ・toRemove を記録から外す・印を保存（20.1 では 1 回の保存）→ toJudge を、台本の答えで記録に合わせる。
     ///   合わせるのは、印を書いた後の記録（印を立てる前の記録で合わせると、未処理が返ったときに印が消えるため）
-    /// - 全件の突き合わせの回は、保存する印を進めない（全件の突き合わせの後にどの印を保存するかは 20.1 の決め事なので、
-    ///   ここでは新しい前提を足さない。進めなければ、次の回もまた全件の突き合わせに回る）
+    /// - 全件の突き合わせの回も、保存する印を列の最後の件の印まで進める（20.1 は、写真の並びを読む前に読んだ今の印を保存する。
+    ///   台本では、その間に何も届かないので同じ印になる。進めるので、次の回は差分に戻る。2026-12-25 に利用者が期待の変更を承認した）
     /// - 日時は回ごと・段ごとに違える（印を立てる時刻と合わせる時刻）。同じだと、判定し直しを 1 回多くしても
     ///   最後の記録が変わらず、赤にならないため
     static func run(_ scene: SkyDiffFlowScene, _ rules: SkyDiffFlowRules) -> SkyDiffFlowResult {
@@ -172,7 +172,7 @@ enum SkyDiffFlowTable {
             }
             let plan: SkyDiffPlan
             let resynced: Bool
-            // 次に保存する印（全件の突き合わせの回は nil＝進めない）
+            // 次に保存する印（全件の突き合わせの回は、列の最後の件の印＝今の印の代わり）
             let latest: SkyChangeToken?
             // 記録の写真のうち、今もライブラリにある写真（差分でも全件の突き合わせでも、同じ読み方で渡す）
             let existing = Set(records.keys).intersection(scene.present)
@@ -189,7 +189,7 @@ enum SkyDiffFlowTable {
                     scene.library, existing, records, SkyFixture.currentVersion, markDate(number)
                 )
                 resynced = true
-                latest = nil
+                latest = history.last?.token
             } catch {
                 observed.append(SkyDiffFlowObserved(resynced: false, judged: [], marked: [], broken: "履歴が使えない以外のエラー"))
                 continue
@@ -545,7 +545,7 @@ enum SkyDiffFlowTable {
     }
 
     /// (e) 印が残ったまま履歴が使えなくなる（詳細なしの件）。全件の突き合わせへ回っても、印の残る写真は判定され、
-    /// 関係は変わらず印が下りる。次の回も全件の突き合わせ（印を進めない）で、何も判定しない
+    /// 関係は変わらず印が下りる。印を進めるので、次の回は差分に戻り、何も判定しない
     private static var resync: SkyDiffFlowScene {
         SkyDiffFlowScene(
             label: Label.resync,
@@ -576,8 +576,8 @@ enum SkyDiffFlowTable {
                 ),
                 // 詳細なしの件が届き、履歴が使えなくなる
                 round(arriving: [detailless(2)], resynced: true, judged: ids(1)),
-                // 列に何も足さない。印を進めていないので、また全件の突き合わせ
-                round(resynced: true, judged: []),
+                // 列に何も足さない。印を進めたので、詳細なしの件はもう読まず、差分に戻る
+                round(judged: []),
             ],
             finalRecords: [
                 SkyFixture.record(

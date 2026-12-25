@@ -606,7 +606,24 @@ final class SkyAlbumCoordinator: ObservableObject {
     @discardableResult
     func refreshOnOpen() -> Task<Void, Never> {
         schedule {
-            await self.compareOnOpen()
+            _ = await self.compareOnOpen()
+        }
+    }
+
+    // MARK: - 差分スキャン（タスク20.1）
+
+    /// 差分スキャンを列に並べる（要件9.6・10.1・10.9・10.12・6.5）。すぐ戻る。アプリの引き金（起動・復帰）はまだつないでいない（タスク20.1 の段 4）
+    ///
+    /// - 重ねて呼ばれても捨てずに並べる（前の回が背面で止まった後の復帰を落とさないため）。表示を scanning にせず、最後の回と確定の結果の覚えも変えない
+    /// - 呼んだときの世代を写し、await のたびに見る。止める知らせ（OFF・中断・背面）が来ていたら、そこから先は書かない
+    /// - 置き場が無い端末では、置き場を開かず off にする
+    /// - 列の中では、まず画面を開いたときと同じ比較をする。比較が続けてよいと返し、低電力でも高温でもないときだけ、差分へ進む
+    /// - Returns: 並べた操作の Task（本番は待たない。テストはこれで終わりを待つ）
+    @discardableResult
+    func startDiffScan() -> Task<Void, Never> {
+        let generation = stopGeneration
+        return schedule {
+            await self.runDiffScan(generation: generation)
         }
     }
 
@@ -836,13 +853,16 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     // MARK: - Private Methods
 
-    /// 画面を開いたときの本体（列の中で呼ぶ）
-    private func compareOnOpen() async {
+    /// 画面を開いたときの本体（列の中で呼ぶ）。差分スキャンも、始めにこれを呼ぶ（タスク20.1）
+    /// - Returns: 差分スキャンへ続けてよいときだけ、読んだ状態の行（比べた・記録に ID が無い・アルバムが消えた）。
+    ///   続けないとき（置き場なし・OFF・全写真でない・初回の前・読めない・書けない・許可の不足）は nil。
+    ///   表示（state）からは見分けられないので、値で返す
+    private func compareOnOpen() async -> SkyAlbumStoreState? {
         // 使ったことのない端末では開かない（読むだけでも置き場ができるため。説明を見ただけの端末に置き場を作らない・
         // タスク15.1 の問7 で利用者が決めた。復帰の確かめ直しと同じ決め方）
         guard await store.storeExists() else {
             state = .off
-            return
+            return nil
         }
         let stored: SkyAlbumStoreState
         switch await readState() {
@@ -851,18 +871,18 @@ final class SkyAlbumCoordinator: ObservableObject {
         case let .failure(error):
             // 読めない記録では比べない（P9）。読み直しと同じく計測は送らない
             state = .storeUnavailable(error)
-            return
+            return nil
         }
         // ON・全写真・初回スキャン済み・記録に ID があるときだけ比べる（ID が無いときに準備を呼ぶと、開くたびに名前で探すため）
         guard stored.settings.isEnabled, permission.currentStatus() == .authorized, stored.initialScanCompleted else {
             await refresh(stored: .success(stored))
-            return
+            return nil
         }
         guard let recordedID = stored.albumID else {
             // 比べないが、件数を出すので、取れない除外だけを調べる（タスク18.2）
             await rememberUnreachableExclusions()
             await refresh(stored: .success(stored))
-            return
+            return stored
         }
         let snapshot: SkyAlbumSnapshot
         switch await exit.prepare() {
@@ -878,7 +898,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             // 比べないが、件数を出すので、取れない除外だけを調べる（タスク18.2）
             await rememberUnreachableExclusions()
             await refresh(stored: .success(stored))
-            return
+            return stored
         case let .unavailable(error):
             if case .permissionInsufficient = error {
                 // 許可が足りずに読めないのは「消えた」ではない（4.14・9.13）。比べず、表示を今の許可に合わせる
@@ -887,16 +907,17 @@ final class SkyAlbumCoordinator: ObservableObject {
                 // 出口の中の記録の読みの失敗など。読み直しと同じく計測は送らない
                 state = .storeUnavailable(error)
             }
-            return
+            return nil
         case .ready, .needsCreation, .conflict:
             // 記録と違う ID のアルバム・ID が無いときの結果：比べない（記録に ID があるときだけ準備を呼ぶので、来ない見込み）
             await refresh(stored: .success(stored))
-            return
+            return nil
         }
         // 読めた時点で覚えを外し、名前を写す（後の読みや保存が失敗しても、アルバムがあるのに「消えた」へ戻さないため）
         missingAlbumID = nil
         albumTitle = snapshot.title
-        await compare(snapshot, stored: stored)
+        // 比較は状態の行を書かないので、読んだ行のまま返す
+        return await compare(snapshot, stored: stored) ? stored : nil
     }
 
     /// 比べない回（アルバムが消えた・記録に ID が無い）に、除外だけを読んで、取れない除外を覚える（列の中で呼ぶ・9.15・タスク18.2）
@@ -919,14 +940,15 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - Parameters:
     ///   - snapshot: 記録と同じ ID で読めた専用アルバム
     ///   - stored: 列の中で読んだ状態の行（表示を合わせるのに使う）
-    private func compare(_ snapshot: SkyAlbumSnapshot, stored: SkyAlbumStoreState) async {
+    /// - Returns: 比べ終えたら true（書く物や比べる写真が無かった回も）。読めない・書けないときは false（タスク20.1）
+    private func compare(_ snapshot: SkyAlbumSnapshot, stored: SkyAlbumStoreState) async -> Bool {
         let records: [SkyPhotoRecord]
         do {
             records = try await store.records(.all)
         } catch {
             // 読めない記録では比べず、書かない（P9）。計測は送らない
             state = .storeUnavailable(Self.featureError(error, otherwise: .storeUnreadable))
-            return
+            return false
         }
         var added: Set<SkyPhotoID> = []
         var excluded: Set<SkyPhotoID> = []
@@ -945,7 +967,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !watched.isEmpty else {
             unreachableExclusions = []
             await refresh(stored: .success(stored))
-            return
+            return true
         }
         let existing: Set<SkyPhotoID>
         do {
@@ -955,7 +977,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         } catch {
             // 投げたら比べず、書かない（空の集合を渡すと全部消えたに見える）。取れない除外の覚えも前のまま。表示は今の許可に合わせる
             await refresh(stored: .success(stored))
-            return
+            return false
         }
         // 新しい除外（写真アプリで外した・9.7）と、消えた追加済み（9.9）は規則で出す
         let result = SkyAlbumRules.reconcile(added: added, album: .present(snapshot), existing: existing)
@@ -987,7 +1009,7 @@ final class SkyAlbumCoordinator: ObservableObject {
                 try await store.commit(SkyRecordBatch(upserts: upserts, removals: removals))
             } catch {
                 fail(Self.featureError(error, otherwise: .saveFailed))
-                return
+                return false
             }
             if !result.newlyExcluded.isEmpty {
                 // 写真アプリで外した写真の数だけを送る（ライブラリから消えて取り除いた写真は数えない）
@@ -1000,6 +1022,148 @@ final class SkyAlbumCoordinator: ObservableObject {
             }
         }
         await refresh(stored: .success(stored))
+        return true
+    }
+
+    // MARK: - 差分スキャンの本体（タスク20.1）
+
+    /// 差分スキャンの本体（列の中で呼ぶ）。比較 → 計画 → 保存。await のたびに世代を見る（最後の保存の後は、することが表示だけなので見ない）
+    ///
+    /// - 判定する写真（計画の toJudge）は、まだ使わない（次の段）。印を立てた写真と記録の無い写真は、次の回の計画にも出るので取りこぼさない
+    /// - 計画の shouldReconcile は使わない（比較は毎回する・要件9.6）
+    /// - 計測（sky_album_error）を送るのは、保存の失敗だけ
+    /// - Parameter generation: startDiffScan が呼ばれたときの世代
+    private func runDiffScan(generation: Int) async {
+        // 世代を見るより先に置き場を見る（止まったときの読み直しは状態の行を読むので、逆だと使ったことのない端末に置き場を作る）
+        guard await store.storeExists() else {
+            state = .off
+            return
+        }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        // 比較が続けてよいと返さなければ終わる（世代より先に見る。逆だと、比較の失敗で出した表示を、止まったときの読み直しが上書きする）
+        guard let stored = await compareOnOpen() else {
+            return
+        }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        // 低電力か高温なら比較だけで終わる（12.4・12.6）。印を進めないので、変更は次の回に読める
+        guard !conditions.isLowPowerMode, conditions.thermal != .high else {
+            return
+        }
+        // 判定を組めなければ何も書かない（計測も送らず、最後の回にも残さない。受け身の回なので、利用者が始めた回と分ける）
+        let versionRead = await Self.attempt { try await self.scanner.classifierVersion() }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        guard case let .success(version) = versionRead else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        // 変更履歴は、写真の並びより先に読む（並びを読んだ後の変更を、次の回に残すため）
+        let read = await readHistory(stored: stored)
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        guard let read else {
+            await refresh(stored: .success(stored))
+            return
+        }
+        let libraryRead = await Self.attempt { try await self.reader.scanTargets(scope: self.scope) }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        guard case let .success(library) = libraryRead else {
+            // 許可が下がった：空の並びと読まず、書かない
+            await refresh(stored: .success(stored))
+            return
+        }
+        // 記録は比較の後で読み直す（比較で除外にした写真を、前の記録で書き戻さないため）
+        let recordsRead = await Self.attempt { try await self.store.records(.all) }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        let records: [SkyPhotoRecord]
+        switch recordsRead {
+        case let .success(value):
+            records = value
+        case let .failure(error):
+            // 受け身の読みなので、計測は送らない（P9）
+            state = .storeUnavailable(Self.featureError(error, otherwise: .storeUnreadable))
+            return
+        }
+        let existingRead = await Self.attempt { try await self.reader.existingIDs(among: Set(records.map(\.id))) }
+        if await abandonIfStopped(since: generation) {
+            return
+        }
+        guard case let .success(existing) = existingRead else {
+            // 空の集合を渡すと「全部消えた」になるので、読めなければ書かない
+            await refresh(stored: .success(stored))
+            return
+        }
+
+        let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
+        let plan: SkyDiffPlan
+        let latestToken: SkyChangeToken
+        switch read {
+        case let .changes(changes):
+            plan = SkyAlbumRules.diffPlan(
+                changes, library: library, existing: existing, records: index, version: version, at: now()
+            )
+            latestToken = changes.latestToken
+        case let .fullResync(token):
+            plan = SkyAlbumRules.fullResyncPlan(
+                library: library, existing: existing, records: index, version: version, at: now()
+            )
+            latestToken = token
+        }
+        var batch = SkyRecordBatch(upserts: plan.toMark, removals: plan.toRemove)
+        if latestToken != stored.changeToken {
+            // 印を進めたら、それより前の書き込みの窓はもう要らない
+            var changed = stored
+            changed.changeToken = latestToken
+            changed.pendingSelfWrites = []
+            batch.state = changed
+        }
+        guard batch.state != nil || !batch.upserts.isEmpty || !batch.removals.isEmpty else {
+            return
+        }
+        do {
+            // 印と書き換えと取り除きを 1 回で書く（印だけが進むと、判定し直す写真を取りこぼすため・要件5.7）
+            try await store.commit(batch)
+        } catch {
+            fail(Self.featureError(error, otherwise: .saveFailed))
+            return
+        }
+        await refresh(stored: .success(batch.state ?? stored))
+    }
+
+    /// 差分スキャンで読んだ変更履歴
+    private enum DiffHistory {
+        /// 保存した印から後の差分
+        case changes(SkyLibraryChanges)
+        /// 履歴が使えない：全件の突き合わせに回る（次に保存する印）
+        case fullResync(SkyChangeToken)
+    }
+
+    /// 保存した印から後の変更を読む。印が無いか、履歴が使えなければ、今の印を読んで全件の突き合わせに回す（6.5）
+    /// - Returns: 許可の不足と、今の印も読めないときは nil（何も書かない）
+    private func readHistory(stored: SkyAlbumStoreState) async -> DiffHistory? {
+        if let token = stored.changeToken {
+            do {
+                return try await .changes(history.changes(since: token, selfWrites: stored.pendingSelfWrites))
+            } catch SkyAlbumError.historyUnavailable {
+                // 期限切れ・詳細なし・戻せない印：下で今の印を読む
+            } catch {
+                return nil
+            }
+        }
+        guard let token = try? await history.currentToken() else {
+            return nil
+        }
+        return .fullResync(token)
     }
 
     /// 作り直しの本体（列の中で呼ぶ）

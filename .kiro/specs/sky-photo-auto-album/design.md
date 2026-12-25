@@ -244,6 +244,8 @@ flowchart TD
 ```
 
 - 段階1では、画面を開いたときに中身の比較だけを行う（9.6）。段階2で、起動・復帰の差分を足す。差分は、起動の画面を出した後に裏で遅らせて始める（10.16）。
+- 差分の順（2026-12-25に利用者が承認した・タスク20.1）: 図では比較を後ろに描いたが、作るのは比較が先。門→中身の比較（毎回）→低電力か高温ならここで終わり（印も進めない）→判定の版→変更履歴→写真の並び→記録の全部→今もある写真→規則→書き換え・取り除き・新しい印・窓の掃除を1回で保存→判定。変更履歴を写真の並びより先に読むのは、並びを読んだ後の変更を次の回に残すため。履歴が使えないときと印が無いときは、写真の並びの前に今の印を読み、全件の突き合わせの結果と一緒に保存する。
+- 比較の後に差分へ続けるのは、比べ終えたとき（書く物が無いときも）・記録にアルバムのIDが無いとき・アルバムが消えたときだけ。読めない・書けない・許可が足りないときは続けない。どの読みの後でも、止める知らせ（OFF・中断・背面）が来ていたら何も書かない。1つでも読めなければ、空と読まずに、何も書かない。
 - 本機能の最初の画面を出したまま、アプリが裏から戻ったときも、開いたときと同じ比較をもう1回する（2026-12-18の画面の直し・利用者が選んだ）。写真アプリでアルバムを消して戻ったときに、開き直さずにアルバムが消えた画面を出すため。確認の画面・一覧の画面へ進んでいる間と、裏へ回らずに戻ったとき（コントロールセンターなど）と、開いたときの読みが終わる前は比べない。比べている間は件数の画面のボタンを出さない。アプリ全体の復帰の処理（許可の確かめ直しだけ）は変えない。
 - **書き込みの窓**: 本機能が書く直前と直後の印を残す。その間に出た、本機能が書いた写真の「更新」は、判定し直す理由に数えない（10.11）。タスク5.2の実機（1.23）では、本機能が書いた写真の変更が履歴に出て、直後の印も列の中で見つかった。ただし外すときと1回目のもう一度の追加では、直後の印の後にも変更が1件出た。窓は広げず、その1件は判定し直す側に数える（1回の判定し直しを許す・2026-12-24の利用者の決定）。
 - 全件の突き合わせで分かるのは、足された写真と消えた写真だけ。期限切れの間に編集された写真は判定し直さない（既知の制約）。未処理の写真と、今の版で判定し直しの印が残る写真は、履歴によらず判定する（タスク19.3）。
@@ -585,7 +587,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     @discardableResult func startScan(_ kind: SkyScanKind) -> Task<Void, Never>   // すぐ戻る。列の操作を待つだけのTaskを返す（取り消しても止まらない・5.11）
     func pauseScan() async; @discardableResult func handleEnteredBackground() -> Task<Void, Never>   // 背面＝D11
     func needsLowPowerNotice(before kind: SkyScanKind) -> Bool          // 12.5（初回と再スキャンの前だけ）
-    @discardableResult func handleBecameActive() -> Task<Void, Never>   // すぐ戻る。並べた確かめ直しを返す（テストが待つ）。4.11、段階2で差分（10.1）
+    @discardableResult func handleBecameActive() -> Task<Void, Never>   // すぐ戻る。並べた確かめ直しを返す（テストが待つ）。4.11（段階2の差分は、別の口startDiffScanで始める）
+    @discardableResult func startDiffScan() -> Task<Void, Never>        // すぐ戻る。並べた差分スキャンを返す（テストが待つ）。重ねて呼ばれても捨てずに並べる。9.6・10.1・10.9・10.12・6.5（タスク20.1）。置き場が無ければ開かない
     @discardableResult func refreshOnOpen() -> Task<Void, Never>      // すぐ戻る。並べた比べる操作を返す（テストが待つ）。9.6・9.9・8.8（タスク14.4）。置き場が無ければ開かない（タスク15.1の問7）
     func recreateAlbum() async -> SkyAlbumError?                       // 作り直しを確定したとき。画面が出す失敗を返す。8.9・8.10・8.22（タスク14.4）
     func apply(_ choices: [SkyPhotoID: SkyReviewChoice], shown: Set<SkyPhotoID>, albumChoice: SkyAlbumChoice?) async -> SkyApplyOutcome   // 追加の確定（タスク14.5）。確認の画面に出していた写真（shown）だけを扱う（画面を開いている間に差分が空と判定した写真を、見せずに加えないため・10.3・タスク20.1）。確認の画面と同じ写真・並び（スキャンの対象の並びで記録を引き直す・タスク15.7）
@@ -636,7 +639,7 @@ protocol SkyDeviceConditionsProviding: Sendable {
 }
 ```
 
-- `handleBecameActive`はすぐに戻り、許可の確かめ直し（段階2では差分も）を係の列に並べて裏で行う（10.16）。列に並べるまでを同期で済ませ、並べた`Task`を返す（本番は待たない。テストはこれで待つ）。
+- `handleBecameActive`はすぐに戻り、許可の確かめ直しを係の列に並べて裏で行う（10.16。段階2の差分は、別の口`startDiffScan`で並べる・タスク20.1）。列に並べるまでを同期で済ませ、並べた`Task`を返す（本番は待たない。テストはこれで待つ）。
 - OFFのときはスキャンを止め、自動追加もしない（3.6）。アルバムと記録は消さない（3.7）。
 - スキャンは係が持つので、画面を離れても記録は失われない（5.11）。アプリが前面の間は続け、背面に回ったら止める（D11）。背面に回ったことは、スキャンの間だけ、係が自分でOSの知らせを受けて知る。前面に戻っても、自動で続けない（どちらも利用者の決定・タスク14.3）。
 - タスク14.1で作ったのは、`SkyAlbumFeatureState`（7つの場合分けを全部置き、出すのは`off`・`needsPermission`・`readyForInitialScan`・`idle`・`storeUnavailable`の5つ）・`state`・`reloadState`・`setEnabled`まで。`init`は許可の口・記録・スキャン・計測を送る口を受け取り、何も読まない（10.16）。出口・設定の値・端末の状態は、使うタスクで足す。`shared`は、本番の組み立てを作るタスク15.1で足す（14.5の案の問1で利用者が決めた。判定の部品は作るときにVisionのラベル一覧を読んで投げうるので、判定を初めてのスキャンまで遅らせる作りと、設定の名前で出口を作る確かめも15.1でまとめて作る）。
@@ -877,7 +880,7 @@ enum SkyAlbumCopy {
 | `Soramoyou.xcodeproj/project.pbxproj:631`・`:680` | 1 | `NSPhotoLibraryUsageDescription`を、投稿の写真選びと空の写真の解析・整理を含む文にする（4.16・4.17） |
 | `Info.plist` | 1 | `PHPhotoLibraryPreventAutomaticLimitedAccessAlert`を`true`で足す（4.19） |
 | `Views/SettingsView.swift:49-66` | 0・1 | 段階0は`#if DEBUG`の試作の入口。段階1は本機能の区画（3.1）。区画は通知の次に挟み、`SkyAlbumSettingsEntry()`の呼び出しを足すだけにした（今の6つの並びと中身は変えない。置き場は問5で利用者が決め、形は案で利用者が承認した。タスク15.1） |
-| `SoramoyouApp.swift:113-125` | 1 | `.active`で`SkyAlbumCoordinator.shared.handleBecameActive()`を呼ぶ（4.11・10.1） |
+| `SoramoyouApp.swift:113-125` | 1 | `.active`で`SkyAlbumCoordinator.shared.handleBecameActive()`を呼ぶ（4.11）。段階2の差分は、別の口`startDiffScan()`で始める（10.1・タスク20.1の段4でつなぐ） |
 | `ViewModels/SettingsViewModel.swift:263-266`・`:305-308`（と、口の宣言・初期化の引数） | 1 | 退会で本機能の記録を消し、OFFに戻す（D5・3.12）。呼ぶのは差し替えのできる口で、既定は本番の係の`eraseRecords`（既存の退会のテストが本物の記録を消さないため。案で利用者が承認した・タスク14.6） |
 | `Services/WhatsNewContent.swift` | 1 | 新機能の案内（`docs/pre-release-checklist.md`の§4） |
 | `Views/OnboardingView.swift` | 1 | 新規の利用者への案内が要るかを判断し、要るときだけ足す（同§4） |
