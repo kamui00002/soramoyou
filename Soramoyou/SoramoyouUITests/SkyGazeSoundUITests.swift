@@ -21,6 +21,7 @@
 //  9. コメントのシートを開いて閉じても、鳴り続けている（要件 8.4）
 //  10. 詳細を全面で開くと止まり、閉じただけでは鳴らず、次へ払うと鳴る（要件 9.8・9.9）
 //  11. 詳細を開いたまま後ろのページが移っても鳴らず、閉じても鳴らず、次に払うと鳴る（要件 9.8・9.9）
+//  12. 詳細が閉じる動きの途中で後ろのページが移っても鳴らず、次に払うと鳴る（要件 9.9）
 //
 //  前後のページも木に載るので、識別子は投稿ごとに分かれている。
 //  「変わらない」は、変わるのを待って時間切れになることで見る（鳴り出すまでの待ちは 0.3 秒なので、2 秒待つ）。
@@ -254,6 +255,8 @@ final class SkyGazeSoundUITests: XCTestCase {
         app.swipeUp()
         try waitForLabel(element(Self.soundCurrentID), Self.secondPostID)
         try waitForLabel(element(Self.playerID), "playing:\(Self.secondTrackID)")
+        // 頼んだ音声の一覧は足されるだけなので、外す・戻すの間に一度でも鳴らそうとしていれば、曲 1 がもう 1 つ残っている
+        XCTAssertEqual(element(Self.audioRequestedID).label, "\(Self.firstTrackID),\(Self.secondTrackID)")
     }
 
     // MARK: - 9. コメントのシートでは止まらない
@@ -300,6 +303,8 @@ final class SkyGazeSoundUITests: XCTestCase {
         app.swipeUp()
         try waitForLabel(element(Self.photoCurrentID), Self.nightPostID)
         try waitForLabel(element(Self.playerID), "playing:\(Self.secondTrackID)")
+        // 詳細の開け閉めの間に一度でも鳴らそうとしていれば、曲 1 がもう 1 つ残っている（8 本目と同じ見方）
+        XCTAssertEqual(element(Self.audioRequestedID).label, "\(Self.firstTrackID),\(Self.secondTrackID)")
     }
 
     // MARK: - 11. 全面の画面の後ろでページが移っても鳴らない
@@ -337,6 +342,43 @@ final class SkyGazeSoundUITests: XCTestCase {
         XCTAssertEqual(element(Self.soundOnID).label, "on", "詳細を開いただけで音オフになった")
 
         // 音オンは保っているので、払えば鳴る。夜の次は写真の無いページ（曲なし）なので、前の白い雲（曲 1）へ払う
+        app.swipeDown()
+        try waitForLabel(element(Self.photoCurrentID), Self.whiteCloudPostID)
+        try waitForLabel(buttonElement(Self.whiteCloudPostID), Self.stopLabel)
+        try waitForLabel(element(Self.playerID), "playing:\(Self.firstTrackID)")
+        XCTAssertEqual(element(Self.audioRequestedID).label, "\(Self.firstTrackID),\(Self.firstTrackID)")
+    }
+
+    // MARK: - 12. 全面の画面が閉じる動きの途中でページが移っても鳴らない
+
+    func testPageMovedWhileTheDetailIsClosingStaysSilentUntilTheNextMove() throws {
+        try launchPhotoSample()
+        try turnOnFirstTrack(postID: Self.whiteCloudPostID)
+
+        element("SkyGazeOverlay.menuButton.\(Self.whiteCloudPostID)").tap()
+        let detail = app.buttons["詳しく見る"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 5), "「詳しく見る」が無い")
+        detail.tap()
+        let board = element("SkyGazeSampleDetail.board")
+        XCTAssertTrue(board.waitForExistence(timeout: 10), "詳細の板が出ない")
+
+        // 板を閉じ始め、約 0.1 秒後（閉じる動きの途中）に、後ろの今のページを次（夜・曲 2）へ移す。
+        // 詳細の中でブロックすると、閉じ始めた後にページが移るのと同じ順（待ちは見本のボタンの側にある）
+        let dismissThenAdvance = element("SkyGazeSampleDetail.dismissThenAdvanceButton")
+        XCTAssertTrue(dismissThenAdvance.waitForExistence(timeout: 5), "「閉じて、少し後に後ろを次の空へ」が無い")
+        dismissThenAdvance.tap()
+        try waitForGone(board, name: "詳細の板")
+
+        // 前提: ページは本当に移っている（移っていなければ、鳴らないのは当たり前）
+        try waitForLabel(element(Self.photoCurrentID), Self.nightPostID)
+        // 開いたときに止まったまま、鳴り出すまでの待ち（0.3 秒）より十分長く置いても鳴り出さない
+        assertLabelStays(element(Self.playerID), "idle", after: "閉じる動きの途中でページが移った")
+        // 頼んだ音声の一覧は足されるだけなので、一度でも鳴らそうとしていれば、曲 2 が残っている
+        XCTAssertEqual(element(Self.audioRequestedID).label, Self.firstTrackID, "詳細を閉じただけで次の曲の音声を頼んだ")
+        try waitForLabel(buttonElement(Self.nightPostID), Self.playLabel)
+        XCTAssertEqual(element(Self.soundOnID).label, "on", "詳細を開いただけで音オフになった")
+
+        // 閉じ終わったら覆われた扱いは終わるので、払えば鳴る。夜の次は写真の無いページ（曲なし）なので、前の白い雲（曲 1）へ払う
         app.swipeDown()
         try waitForLabel(element(Self.photoCurrentID), Self.whiteCloudPostID)
         try waitForLabel(buttonElement(Self.whiteCloudPostID), Self.stopLabel)

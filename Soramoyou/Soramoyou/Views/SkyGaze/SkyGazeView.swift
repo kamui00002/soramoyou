@@ -89,6 +89,12 @@ struct SkyGazeView: View {
     /// 全画面で開いている撮った人のプロフィール（撮った人の uid。nil なら開いていない）
     @State private var profileUserId: String?
 
+    /// 全面の画面（プロフィール・詳しく見る）が閉じ終わった回数（sky-gaze 7.3）
+    ///
+    /// 開いている物を持つ状態（`profileUserId`・`postMenuState.detailPost`）は、閉じる動きの始まりで nil になる。
+    /// 動きの終わりは `onDismiss` でしか分からないので、ここでは数えて音の配線（`SkyGazeSoundWiring`）へ渡すだけにする。
+    @State private var coverDismissCount = 0
+
     /// コメントのシートで開いている投稿（nil なら閉じている。sky-gaze 6.3）
     ///
     /// プロフィールと同じく、ページの中でなくこの画面が持つ（ページの入れ物は縦の払いで作り直されるため）。
@@ -172,7 +178,10 @@ struct SkyGazeView: View {
         .fullScreenCover(item: Binding<IdentifiableString?>(
             get: { profileUserId.map(IdentifiableString.init) },
             set: { profileUserId = $0?.id }
-        )) { wrapper in
+        ), onDismiss: {
+            // 閉じる動きが終わった（音の配線が、覆われている扱いをここまで保つ。7.3）
+            coverDismissCount += 1
+        }) { wrapper in
             profileView(userId: wrapper.id)
         }
         // コメントのシート（要件 8）。プロフィールと同じく、ページの中でなくこの画面に付ける。
@@ -214,6 +223,7 @@ struct SkyGazeView: View {
                 post: { page in viewModel.post(for: page) }
             ),
             isCovered: profileUserId != nil || postMenuState.detailPost != nil,
+            coverDismissCount: coverDismissCount,
             trackId: { [viewModel] page in viewModel.post(for: page)?.musicTrackId }
         )
     }
@@ -439,6 +449,10 @@ struct SkyGazeView: View {
             onDetailClosed: { [viewModel] postID in
                 // 読み直しの Task は待たない（無ければページを抜き、あれば差し替える）
                 Task { await viewModel.refreshPost(id: postID) }
+            },
+            onDetailDismissed: {
+                // 閉じる動きが終わった（プロフィールと同じ回数に足す。7.3）
+                coverDismissCount += 1
             }
         )
     }

@@ -332,6 +332,8 @@ struct SkyGazePostMenuPresenter<Detail: View>: ViewModifier {
     private let makeDetail: (Post) -> Detail
     /// 詳細画面を閉じたとき（投稿の ID）。持ち主が、その投稿を 1 回読み直す
     private let onDetailClosed: (String) -> Void
+    /// 詳細画面の閉じる動きが終わったとき（7.3。`onDetailClosed` は読み直す ID があるときだけなので、必ず呼ばれる口を別に持つ）
+    private let onDetailDismissed: () -> Void
 
     /// 初期化
     /// - Parameters:
@@ -339,17 +341,20 @@ struct SkyGazePostMenuPresenter<Detail: View>: ViewModifier {
     ///   - makeViewModel: 送り手を作る（画面が出ている間に 1 回だけ呼ぶ。本番は `PostDetailViewModel()`）
     ///   - makeDetail: 詳細画面の中身を作る
     ///   - onDetailClosed: 詳細画面を閉じたとき
+    ///   - onDetailDismissed: 詳細画面の閉じる動きが終わったとき（閉じるたびに必ず 1 回。音の配線へ「閉じ終わった」を伝えるため）
     init(
         state: Binding<SkyGazePostMenuState>,
         makeViewModel: @escaping @MainActor () -> PostDetailViewModel,
         makeDetail: @escaping (Post) -> Detail,
-        onDetailClosed: @escaping (String) -> Void
+        onDetailClosed: @escaping (String) -> Void,
+        onDetailDismissed: @escaping () -> Void
     ) {
         _state = state
         // 自動の閉包なので、作るのは最初の 1 回だけ
         _owner = StateObject(wrappedValue: SkyGazePostActionOwner(viewModel: makeViewModel()))
         self.makeDetail = makeDetail
         self.onDetailClosed = onDetailClosed
+        self.onDetailDismissed = onDetailDismissed
     }
 
     func body(content: Content) -> some View {
@@ -369,6 +374,8 @@ struct SkyGazePostMenuPresenter<Detail: View>: ViewModifier {
                     if let id = closed.refreshPostID {
                         onDetailClosed(id)
                     }
+                    // 読み直す ID の有無に関わらず、閉じ終わったことを必ず伝える
+                    onDetailDismissed()
                 },
                 content: { post in
                     makeDetail(post)

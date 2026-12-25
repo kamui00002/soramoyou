@@ -473,6 +473,8 @@
         let currentPage: SkyGazePage?
         /// 詳細の板を全面で重ねているか
         let isCovered: Bool
+        /// 詳細の板が閉じ終わった回数（本番の画面と同じく、数えて配線へ渡すだけ）
+        let coverDismissCount: Int
         let post: (SkyGazePage) -> Post?
 
         @ViewBuilder
@@ -483,6 +485,7 @@
                     currentPage: currentPage,
                     nearbyTrackIds: SkyGazeSoundPlan.nearbyTrackIds(pages: pages, currentPage: currentPage, post: post),
                     isCovered: isCovered,
+                    coverDismissCount: coverDismissCount,
                     trackId: { page in post(page)?.musicTrackId }
                 ))
             } else {

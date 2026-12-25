@@ -49,7 +49,8 @@
 //    silent は音を出さない（UI テスト用）・audible はその場で作った短い音を本物の再生の部品で鳴らす（7.4 の実機用）。
 //    曲が付くのは multi-10（曲 1）・multi-fail（一覧に無い ID）・white-cloud（曲 1）・night（曲 2）。部品は SkyGazeSoundSampleView.swift
 //    この引数があるときだけ、「詳しく見る」の板に「後ろを次の空へ」のボタンが出る（板を開いたまま、後ろの今のページを次へ移す。
-//    本番で、詳細の中でブロックすると後ろのページが移るのと同じ道。覆われている間に移っても鳴らないことを見る）
+//    本番で、詳細の中でブロックすると後ろのページが移るのと同じ道。覆われている間に移っても鳴らないことを見る）。
+//    同じときに「閉じて、少し後に後ろを次の空へ」のボタンも出る（閉じる動きの途中で後ろのページを移す。それでも鳴らないことを見る）
 //
 //  左上の小さい文字が計測。UI テスト（SkyGazePhotoUITests）は、ここを識別子（SkyGazePhotoSample.*）で読む。
 //  - current: 今のページ（`onSettle` で変わる）
@@ -85,6 +86,9 @@
         /// モデルの @Published に持たせると、ダイアログを閉じるときに SwiftUI が画面の更新の中で書き込み、
         /// 「Publishing changes from within view updates」の警告が出た（12/24 に 4 件）。本番と同じ持ち方にそろえる。
         @State private var postMenuState = SkyGazePostMenuState()
+
+        /// 詳細の板が閉じ終わった回数（7.3。本番の SkyGazeView と同じく、数えて音の配線へ渡すだけ）
+        @State private var coverDismissCount = 0
 
         /// ゲストに出している「ログインが必要です」の案内（6.5。本番の SkyGazeView と同じく画面の @State で、ほかの状態とは別に持つ）
         ///
@@ -129,7 +133,9 @@
                                         onAdvance: model.sound == nil ? nil : { @MainActor in model.advanceCurrentPage() }
                                     )
                                 },
-                                onDetailClosed: { [model] postID in model.recordDetailClosed(postID: postID) }
+                                onDetailClosed: { [model] postID in model.recordDetailClosed(postID: postID) },
+                                // 閉じる動きが終わった（7.3。本番と同じ口）
+                                onDetailDismissed: { coverDismissCount += 1 }
                             ))
                             // ゲストへの案内（6.5）: 本番の SkyGazeView と同じ部品で付ける。見る人がゲストのときだけ入る
                             .modifier(SkyGazeGuestNoticePresenter(notice: $guestNotice))
@@ -139,6 +145,7 @@
                                 pages: model.pages,
                                 currentPage: model.currentPage,
                                 isCovered: postMenuState.detailPost != nil,
+                                coverDismissCount: coverDismissCount,
                                 post: { [model] page in model.post(for: page) }
                             ))
                     } else {
@@ -1223,6 +1230,8 @@
                     boardText
                     Button("後ろを次の空へ") { onAdvance() }
                         .accessibilityIdentifier(Self.advanceButtonIdentifier)
+                    Button("閉じて、少し後に後ろを次の空へ") { dismissThenAdvance(onAdvance) }
+                        .accessibilityIdentifier(Self.dismissThenAdvanceButtonIdentifier)
                 }
             } else {
                 boardText
@@ -1235,10 +1244,32 @@
                 .accessibilityIdentifier(Self.boardIdentifier)
         }
 
+        /// 板を閉じ始め、少し待ってから、後ろの今のページを次へ移す（7.3）
+        ///
+        /// 本番で、詳細の中のブロックの後に「閉じ始める → 後の Task でページが移る」となる順を真似る。
+        /// 約 0.1 秒の待ちを入れるのは、閉じる動きの途中（始まりより後・終わりより前）でページが移る形を必ず作るため。
+        /// 本番は待ちなしの Task の 1 跳びで、閉じ始めるのと同じ画面更新にまとまるかは未確認。
+        /// - Parameter onAdvance: 後ろの今のページを次へ移す口
+        private func dismissThenAdvance(_ onAdvance: @escaping @MainActor () -> Void) {
+            dismiss()
+            // 板が消えても取り消されない Task にする（`.task` だと、板と一緒に取り消されてページが移らないため）
+            Task { @MainActor in
+                do {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                } catch {
+                    // この Task を取り消す所は無いので、ここには来ない見込み。来たら移さない（UI テストの前提の確かめで分かる）
+                    return
+                }
+                onAdvance()
+            }
+        }
+
         /// 板の文字の識別子（UI テストが読む）
         static let boardIdentifier = "SkyGazeSampleDetail.board"
         /// 「後ろを次の空へ」のボタンの識別子（UI テストが押す。7.3）
         static let advanceButtonIdentifier = "SkyGazeSampleDetail.advanceButton"
+        /// 「閉じて、少し後に後ろを次の空へ」のボタンの識別子（UI テストが押す。7.3）
+        static let dismissThenAdvanceButtonIdentifier = "SkyGazeSampleDetail.dismissThenAdvanceButton"
     }
 
     // MARK: - 絵を描く

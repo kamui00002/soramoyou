@@ -262,7 +262,7 @@ enum SkyGazeSoundGate {
         let page: SkyGazePage?
         /// 画面に出ているか（`onAppear` から `onDisappear` までの間）
         let isVisible: Bool
-        /// 全面の画面（プロフィール・詳しく見る）を重ねているか
+        /// 全面の画面（プロフィール・詳しく見る）を重ねているか（閉じる動きが終わるまでは、重ねている扱い）
         let isCovered: Bool
         /// アプリがバックグラウンドにいるか（通知センターなどを覗いた `.inactive` は含めない）
         let isBackground: Bool
@@ -284,6 +284,19 @@ enum SkyGazeSoundGate {
     static func shouldSignalSettle(from old: Situation?, to new: Situation) -> Bool {
         guard let old else { return false }
         return old.canPlay && new.canPlay && old.page != new.page
+    }
+
+    /// 合図は送らずに、自分が鳴らしている曲だけ止めるか
+    ///
+    /// 前の状況を知らないと、ページが変わったかどうかが分からない。例えば「裏から戻る → 音のボタンを押す → 払う」で、
+    /// 戻ったことが配線に届いていなければ、払ったときに初めて状況が届く。合図を送らないだけだと、払ったのに前の曲が鳴り続ける（要件 9.5）。
+    /// 次の曲を鳴らすのではなく止めるだけにするのは、戻っただけのときと見分けられないため（要件 9.9。黙る側にしか働かない）
+    /// - Parameters:
+    ///   - old: 前の状況（出た直後など、知らないときは nil）
+    ///   - new: 新しい状況
+    /// - Returns: 前の状況を知らないまま、鳴らしてよい状況になったときだけ true
+    static func shouldStopOwnPlayback(from old: Situation?, to new: Situation) -> Bool {
+        old == nil && new.canPlay
     }
 }
 
@@ -316,8 +329,12 @@ struct SkyGazeSoundWiring: ViewModifier {
     /// 曲名を引いておく曲の ID（`SkyGazeSoundPlan.nearbyTrackIds` の結果）
     let nearbyTrackIds: [String]
     /// 全面の画面（プロフィール・詳しく見る）を重ねているか。
-    /// 全面で重ねても下の `onDisappear` は呼ばれない（2026-12-10 の実測）ので、画面の側から受け取る
+    /// 全面で重ねても下の `onDisappear` は呼ばれない（2026-12-10 の実測）ので、画面の側から受け取る。
+    /// 画面の側は、開いている物を持つ束縛が nil でないか、で決める（閉じる動きの終わりは下の `coverDismissCount` で知らせる）
     let isCovered: Bool
+    /// 全面の画面が閉じ終わった（`onDismiss` が呼ばれた）回数。画面の側は数えて渡すだけで、使い方はこの配線が決める。
+    /// 既定の値は付けない（渡し忘れると組めない）
+    let coverDismissCount: Int
     /// ページから、投稿の曲の ID を引く口（投稿でないページ・曲なしは nil）
     ///
     /// 値でなく口で受け取る。iOS 16 の形の `onChange` では、変わる前に作ったクロージャが動くことがあり、
@@ -334,13 +351,27 @@ struct SkyGazeSoundWiring: ViewModifier {
     /// 前の状況は、`onChange` のクロージャが捕まえた値でなく、ここから読む。iOS 16 の形の `onChange` では
     /// 変わる前に作ったクロージャが動くことがあり、捕まえた値だと、それが前の物か後の物かをあてにできないため
     @State private var lastSituation: SkyGazeSoundGate.Situation?
+    /// 全面の画面を重ねてから、閉じ終わるまでの印
+    ///
+    /// 渡される `isCovered` は、閉じる動きの「始まり」で false になる（束縛がそこで nil になるため）。
+    /// 詳細の中で投稿者をブロックすると、閉じ始めた後の Task で今のページが次へ移る。`isCovered` だけで見ると、
+    /// それを「見えている間の変化」と取り違え、戻っただけで次の曲が鳴り出すおそれがある（要件 9.9）。
+    /// そこで、閉じる動きが終わる（`coverDismissCount` が変わる）まで、覆われている扱いを延ばす。
+    /// 延ばすだけなので、合図を減らす（黙る）側にしか働かない。
+    /// 本番の画面と見本に同じ理屈を 2 回書かないよう、ここ 1 か所に置く（UI テストは、見本を通してこの理屈を見張る）
+    @State private var isCoverLatched = false
+
+    /// 全面の画面で覆われている扱いか（重ねている間と、閉じる動きが終わるまで）
+    private var isCoveredUntilDismissed: Bool {
+        isCovered || isCoverLatched
+    }
 
     /// 今の画面の状況
     private var situation: SkyGazeSoundGate.Situation {
         SkyGazeSoundGate.Situation(
             page: currentPage,
             isVisible: isVisible,
-            isCovered: isCovered,
+            isCovered: isCoveredUntilDismissed,
             isBackground: scenePhase == .background
         )
     }
@@ -364,11 +395,24 @@ struct SkyGazeSoundWiring: ViewModifier {
                 // 判定に使うのは、引数の新しい値と @State だけ（`situation` や `currentPage` をここで読み直さない）
                 let previous = lastSituation
                 lastSituation = newSituation
+                // 前の状況を知らないまま鳴らしてよい状況になったら、止めるだけにする（払ったのに前の曲が鳴り続けないため）。
+                // 最初に画面に出たときにもここを通るが、自分の曲がまだ無いので何も止まらない
+                if SkyGazeSoundGate.shouldStopOwnPlayback(from: previous, to: newSituation) {
+                    sound.suspend()
+                }
                 guard SkyGazeSoundGate.shouldSignalSettle(from: previous, to: newSituation) else { return }
                 sound.pageDidSettle(trackId: newSituation.page.flatMap(trackId))
             }
             .onChange(of: isCovered) { covered in
-                if covered { sound.suspend() }
+                if covered {
+                    // 閉じる動きが終わるまで、覆われている扱いを保つ（下ろすのは、すぐ下の「閉じ終わった」と `onDisappear`）
+                    isCoverLatched = true
+                    sound.suspend()
+                }
+            }
+            .onChange(of: coverDismissCount) { _ in
+                // 全面の画面が閉じ終わった
+                isCoverLatched = false
             }
             .onChange(of: scenePhase) { newPhase in
                 // 通知センターやアプリの切り替えを覗いた `.inactive` では止めない
@@ -382,6 +426,9 @@ struct SkyGazeSoundWiring: ViewModifier {
                 // 前の状況を忘れる。画面がタブの裏に残っている間は、上の `onChange` が動かないことがある。
                 // 覚えたままだと、裏で移ったページを、戻った直後に「見えている間の変化」と取り違えるため
                 lastSituation = nil
+                // 画面ごと消えると「閉じ終わった」が来ないおそれがある。印が立ったままだと、戻っても次の曲が二度と鳴らなくなるので、
+                // ここでも下ろす（全面の画面がまだ開いていれば、渡される `isCovered` の側で覆われた扱いは続く）
+                isCoverLatched = false
                 // 繰り返しで鳴らすので、ここで止めないと、画面が消えた後も鳴り続ける
                 sound.suspend()
             }
@@ -393,7 +440,7 @@ struct SkyGazeSoundWiring: ViewModifier {
     ///
     /// 重ね表示の中でなくここで伝えるのは、前後のページも木に載っていて、同じ曲の付いた投稿が隣にあると二重に読むため
     private func announceIfFailed(_ state: MusicPlayer.State) {
-        guard !isCovered,
+        guard !isCoveredUntilDismissed,
               case let .failed(failedTrackId) = state,
               failedTrackId == currentPage.flatMap(trackId)
         else { return }

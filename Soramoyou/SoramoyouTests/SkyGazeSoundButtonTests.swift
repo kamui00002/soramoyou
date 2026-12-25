@@ -11,6 +11,8 @@
 //  3. 曲名を引く範囲: 今のページと前後 1 枚ずつ。曲なし・投稿でないページは飛ばし、同じ曲は 1 回だけ
 //  4. 鳴らす合図を送ってよいか（これも純関数）: 画面に出ていて、覆われておらず、バックグラウンドでない間に起きたページの変化だけ送る。
 //     配線（SkyGazeSoundWiring）がこの決まりを正しく使っているかは、ここでは見ない（SkyGazeSoundUITests が見る）
+//  5. 合図は送らずに自分の曲だけ止めるか（これも純関数）: 前の状況を知らないまま、鳴らしてよい状況になったときだけ止める。
+//     配線がこの決まりを呼んでいるかを見る試験は無い（tasks.md の 7.3「見張りが無い所」）
 //
 //  期待の値は、ここに直接書く。通信・Firebase には触らず、音も出さない。
 //
@@ -197,5 +199,25 @@ final class SkyGazeSoundButtonTests: XCTestCase {
         let new = situation("b", isBackground: false)
         XCTAssertTrue(new.canPlay)
         XCTAssertTrue(signals(from: old, to: new))
+    }
+
+    // MARK: - 5. 前の状況を知らないときに、自分の曲だけ止めるか
+
+    /// 前の状況を知らないまま鳴らしてよい状況になったら、止める（裏から戻る → 音のボタン → 払う、で前の曲を残さないため）
+    func test前の状況が無いまま鳴らしてよい状況になったら止める() {
+        XCTAssertTrue(SkyGazeSoundGate.shouldStopOwnPlayback(from: nil, to: situation("a")))
+    }
+
+    /// 前の状況を知らなくても、鳴らしてはいけない状況なら、ここでは止めない（消えた・覆った・閉じたときの止める道が別にある）
+    func test前の状況が無くても鳴らしてはいけない状況なら止めない() {
+        XCTAssertFalse(SkyGazeSoundGate.shouldStopOwnPlayback(from: nil, to: situation("a", isVisible: false)), "画面に出ていない")
+        XCTAssertFalse(SkyGazeSoundGate.shouldStopOwnPlayback(from: nil, to: situation("a", isCovered: true)), "覆われている")
+        XCTAssertFalse(SkyGazeSoundGate.shouldStopOwnPlayback(from: nil, to: situation("a", isBackground: true)), "バックグラウンド")
+    }
+
+    /// 前の状況を知っていれば止めない（ページの変化は合図の側が扱い、戻っただけなら止める物が無い）
+    func test前の状況があれば止めない() {
+        XCTAssertFalse(SkyGazeSoundGate.shouldStopOwnPlayback(from: situation("a"), to: situation("b")), "見えている間の変化")
+        XCTAssertFalse(SkyGazeSoundGate.shouldStopOwnPlayback(from: situation("a", isVisible: false), to: situation("a")), "画面に出ただけ")
     }
 }
