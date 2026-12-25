@@ -952,6 +952,12 @@ const U21_SCENES = [
     argv: ["delete", POST],
     makeDeps: () => markerDeleteWorld("deleteListError"),
   },
+  // 作業 8.2 delete の 2 回目（合言葉が合う回は、出力から合言葉を取る別の試験「U21 delete --confirm（合言葉が合う・目印入り）」）
+  {
+    label: "delete --confirm（合言葉が合わない・目印入りの投稿と写真・控えの写真に無い目印のファイル名の物）",
+    argv: ["delete", POST, "--confirm", WORD],
+    makeDeps: () => markerDeleteWorld("deleteConfirm"),
+  },
   // 作業 7.1 review。偽の世界は、ファイルの終わりの markerReviewWorld
   {
     label: "review（目印入りの通報と控え。保全中を外す回）",
@@ -7044,19 +7050,22 @@ function assertDeleteReadOnly(world, label = "") {
   assert.deepEqual(world.misuse, [], label);
 }
 
-/** 隠していない投稿の世界（hide の種＝写真 3 枚は元の場所・公開。控えなし。結果の無い通報 1 件） */
-function deleteUnhiddenWorld({ post, photos, reports = [showReport()], photoHooks = {}, restoreHooks = {} } = {}) {
+/**
+ * 隠していない投稿の世界（hide の種＝写真 3 枚は元の場所・公開。控えなし。結果の無い通報 1 件）。
+ * hooks は fakeRestoreWorld の hooks（トランザクション・数え直しの失敗。作業 8.2 で通せるようにした）
+ */
+function deleteUnhiddenWorld({ post, photos, reports = [showReport()], hooks = {}, photoHooks = {}, restoreHooks = {} } = {}) {
   const seed = hideCommandSeed(post === undefined ? {} : { post });
-  return fakeRestoreWorld({ docs: seed.docs, photos: photos ?? seed.photos, reports, photoHooks, restoreHooks });
+  return fakeRestoreWorld({ docs: seed.docs, photos: photos ?? seed.photos, reports, hooks, photoHooks, restoreHooks });
 }
 
 /**
  * 隠した後の世界（restore の種＝投稿は private・控えは moved・写真 3 枚は運営だけの場所・結果の無い通報 1 件）。
- * edit は種を受け取って返す（書き換えてよい。種は毎回作り直す）
+ * edit は種を受け取って返す（書き換えてよい。種は毎回作り直す）。hooks は deleteUnhiddenWorld と同じ
  */
-function deleteHiddenWorld({ seedOptions = {}, edit = (seed) => seed, reports, photoHooks = {}, restoreHooks = {} } = {}) {
+function deleteHiddenWorld({ seedOptions = {}, edit = (seed) => seed, reports, hooks = {}, photoHooks = {}, restoreHooks = {} } = {}) {
   const seed = edit(restoreCommandSeed(seedOptions));
-  return fakeRestoreWorld({ docs: seed.docs, photos: seed.photos, reports: reports ?? seed.reports, photoHooks, restoreHooks });
+  return fakeRestoreWorld({ docs: seed.docs, photos: seed.photos, reports: reports ?? seed.reports, hooks, photoHooks, restoreHooks });
 }
 
 /** 出力の合言葉だけを取る */
@@ -7361,15 +7370,13 @@ test("U18 delete（断る側・形の問題）: 持ち主の形・持ち主の�
   assertDeleteReadOnly(legacy);
 });
 
-test("U18 delete --confirm（8.2 まで）: deps に触れずに「まだ作っていない」で 1。--leave-skipped つきも同じ", async () => {
-  for (const leaveSkipped of [false, true]) {
-    const touched = [];
-    const deps = new Proxy({}, { get: (_target, key) => touched.push(String(key)) });
-    const result = await admin.cmdDelete(deps, { postId: POST, confirm: WORD, leaveSkipped });
-    assert.equal(result.exitCode, 1);
-    assert.ok(result.lines[0].startsWith("delete --confirm: まだ作っていない（何も読み書きしていない"), result.lines.join("\n"));
-    assert.deepEqual(touched, [], String(leaveSkipped));
-  }
+test("U18 delete --leave-skipped: deps に触れずに「まだ作っていない」で 1（何も読み書きしない）", async () => {
+  const touched = [];
+  const deps = new Proxy({}, { get: (_target, key) => touched.push(String(key)) });
+  const result = await admin.cmdDelete(deps, { postId: POST, confirm: WORD, leaveSkipped: true });
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.lines[0].startsWith("delete --leave-skipped: まだ作っていない（何も読み書きしていない"), result.lines.join("\n"));
+  assert.deepEqual(touched, []);
 });
 
 test("U18 delete（読み込みの失敗・要件 5.6 と同じ向き）: 文書・通報・stat・一覧の失敗は 0 件と読まずに投げ、main は種類だけを出して 1（一覧も合言葉も出さない）", async (t) => {
@@ -7409,17 +7416,32 @@ test("U21 delete（目印入り）の場面は、空振りでなく一覧と合�
  *     別のバケット（形が合わない写真の位置として出る）・控えの 3 枚目は URL の形（形が合わない写真）
  *   - deleteStatError: 運営だけの場所の、目印のファイル名の写真の stat が、目印入りのエラーで失敗する
  *   - deleteListError: 運営だけの場所の一覧が、目印入りのエラーで失敗する
- * @param {"delete"|"deleteStatError"|"deleteListError"} kind
+ *   作業 8.2（2 回目）の場面は、形が合わない写真を置かない（置くと、2 回目は手順 1 で断って消す所まで進まないため）:
+ *   - deleteConfirm: 投稿の写真は置き場所だけ・控えの写真は 2 枚。運営だけの場所の 3 件（控えに無い目印のファイル名の物を含む）を消して 0
+ *   - deleteConfirmRemoveError: 控えに無い目印のファイル名の物を消す口が、目印入りのエラーで失敗する
+ *   - deleteConfirmCountError: 投稿数の数え直しが、目印入りのエラーで失敗する
+ *   - deleteConfirmFinalErrors: 控えを消すトランザクション（2 回目の 3 回目のトランザクション）と、最後の読み直しの一覧
+ *     （世界の 4 回目の一覧）が、目印入りのエラーで失敗する
+ *   - deleteConfirmTxError: 隠すトランザクション（世界の 1 回目のトランザクション）が、目印入りのエラーで失敗する
+ * @param {"delete"|"deleteStatError"|"deleteListError"|"deleteConfirm"|"deleteConfirmRemoveError"|"deleteConfirmCountError"
+ *   |"deleteConfirmFinalErrors"|"deleteConfirmTxError"} kind
  */
 function markerDeleteWorld(kind) {
   const markedPath = `posts/${UID}/public/目印の空.jpg`;
   const plainPath = `posts/${UID}/public/aaaa.jpg`;
+  const confirmKind = kind.startsWith("deleteConfirm");
+  const extraHeld = `moderation/${UID}/${POST}/posts/public/目印の別の空.jpg`;
   const post = markerPostData({
     visibility: "private",
-    images: [
-      { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
-      { storagePath: plainPath, width: 1, height: 1, order: 1 },
-    ],
+    images: confirmKind
+      ? [
+          { storagePath: markedPath, width: 1, height: 1, order: 0 },
+          { storagePath: plainPath, width: 1, height: 1, order: 1 },
+        ]
+      : [
+          { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
+          { storagePath: plainPath, width: 1, height: 1, order: 1 },
+        ],
   });
   const docs = {
     [`posts/${POST}`]: post,
@@ -7432,9 +7454,9 @@ function markerDeleteWorld(kind) {
       photos: [
         { path: markedPath, state: "moved" },
         { path: plainPath, state: "moved" },
-        { path: MARKERS.photoUrl, state: "moved" },
+        ...(confirmKind ? [] : [{ path: MARKERS.photoUrl, state: "moved" }]),
       ],
-      skippedCount: 2,
+      skippedCount: confirmKind ? 0 : 2,
       note: MARKERS.bio,
     },
     [`users/${UID}`]: markerUserData(),
@@ -7443,12 +7465,13 @@ function markerDeleteWorld(kind) {
   const photos = [
     heldPhoto(hideHeldPath(markedPath), { custom: { heldDownloadTokens: MARKERS.token, note: MARKERS.caption }, headers: markedHeaders }),
     heldPhoto(hideHeldPath(plainPath), { custom: { heldDownloadTokens: MARKERS.token } }),
-    heldPhoto(`moderation/${UID}/${POST}/posts/public/目印の別の空.jpg`, { custom: { note: MARKERS.caption }, headers: markedHeaders }),
+    heldPhoto(extraHeld, { custom: { note: MARKERS.caption }, headers: markedHeaders }),
   ];
   const reports = [
     showReport({ reason: MARKERS.caption, reportedUserId: MARKERS.email, detail: MARKERS.landmark }),
     showReport({ reason: "spam" }),
   ];
+  const hooks = {};
   const photoHooks = {};
   const restoreHooks = {};
   if (kind === "deleteStatError") {
@@ -7458,9 +7481,667 @@ function markerDeleteWorld(kind) {
     };
   }
   if (kind === "deleteListError") restoreHooks.listError = () => markerError();
-  const world = fakeRestoreWorld({ docs, photos, reports, photoHooks, restoreHooks });
+  if (kind === "deleteConfirmRemoveError") {
+    photoHooks.remove = (path) => {
+      if (path === extraHeld) throw markerError();
+      return undefined;
+    };
+  }
+  if (kind === "deleteConfirmCountError") hooks.countError = () => markerError();
+  if (kind === "deleteConfirmFinalErrors") {
+    hooks.txError = (n) => (n === 3 ? markerError() : undefined);
+    restoreHooks.listError = (n) => (n === 4 ? markerError() : undefined);
+  }
+  if (kind === "deleteConfirmTxError") hooks.txError = (n) => (n === 1 ? markerError() : undefined);
+  const world = fakeRestoreWorld({ docs, photos, reports, hooks, photoHooks, restoreHooks });
   return { deps: world.deps, reads: () => world.log.filter((entry) => entry.startsWith("get ") || entry.startsWith("reports ")).length };
 }
+
+// MARK: - U18 delete の 2 回目（作業 8.2・design.md「delete」の手順 1〜8 と「2 回目の細部」・要件 3.8, 4.7, 5.3, 6.2〜6.6, 6.8, 11.4, 11.8）
+//
+// 偽の世界は 1 回目と同じ fakeRestoreWorld（トランザクション・写真の消す口・数え直し・文書の get がそろっている）。
+// ⚠️ 出す行は狙った行の有無で見る（全文一致にしない。8.3 で行が足される）。合言葉は値で固定せず、1 回目の出力から取る。
+// ⚠️ 口の順は、2 回目を流す前の log の長さから後ろだけを見る（1 回目の読む口を混ぜない）。
+// ⚠️ 写真の消す口の偽物は、hooks.remove が undefined を返すと、ふつうに消す（hooks の中で世界を書き換えて、途中の変化を作る）。
+
+/** 2 回目を流す */
+async function runConfirm(world, word) {
+  return admin.cmdDelete(world.deps, { postId: POST, confirm: word, leaveSkipped: false });
+}
+
+/**
+ * 1 回目で合言葉を取り、その合言葉で 2 回目を流す。ops は 2 回目に呼ばれた口だけ。
+ * @returns {Promise<{ lines: string[], exitCode: number, word: string, listed: Object, ops: string[] }>}
+ */
+async function listThenConfirm(world) {
+  const listed = await runDelete(world);
+  const word = deleteWordOf(listed.lines);
+  assert.match(word ?? "", /^[0-9a-f]{8}$/, listed.lines.join("\n"));
+  const start = world.log.length;
+  const result = await runConfirm(world, word);
+  return { ...result, word, listed, ops: world.log.slice(start) };
+}
+
+/** 2 回目の最後の 2 行（posts --uid と unstop --uid） */
+function deleteAfterLines() {
+  return [
+    `  同じ人のほかの投稿を見る: ${showCommand(`posts --uid ${UID}`)}`,
+    `  アカウントを戻すとき（delete はアカウントを変えない）: ${showCommand(`unstop --uid ${UID}`)}`,
+  ];
+}
+
+/** 「まだ」があるときの続きからの 2 行 */
+function deleteRetryLines() {
+  return [`  続きから（一覧と新しい合言葉を出す）: ${showCommand(`delete ${POST}`)}`, `  今の状態を見る: ${showCommand(`show ${POST}`)}`];
+}
+
+/** 最後の読み直しが全部 0 のときの行 */
+const DELETE_FINAL_CLEAN =
+  "読み直した結果（元の場所・運営だけの場所・投稿の文書・控えを、もう一度読んだ）: " +
+  "元の場所に残っている 0 枚・運営だけの場所に残っている 0 枚・投稿の文書: 無い・控え: 無い";
+
+/** 手順 5 の読み直しの行 */
+function deleteRecheckLine(originals, held) {
+  return `読み直した結果（元の場所と運営だけの場所を、もう一度読んだ）: 元の場所に残っている ${originals} 枚・運営だけの場所に残っている ${held} 枚`;
+}
+
+/** 元の場所の 3 枚を読む口（文書の順） */
+function deleteOriginalStatOps() {
+  return [`stat ${HIDE_MAIN}`, `stat ${HIDE_THUMB}`, `stat ${HIDE_ORIGINAL}`];
+}
+
+/** 2 回目の口のうち、書く口・消す口（トランザクション・消す口・数え直しの update） */
+function deleteWriteOps(ops) {
+  return ops.filter((entry) => entry === "tx" || entry.startsWith("remove ") || entry.startsWith("update ") || entry.startsWith("copy "));
+}
+
+/** 済んで 0 になったこと（文書・控え・写真が無く、「まだ」が無い・最後の 2 行がある・続きからの行が無い） */
+function assertDeleteFinished(world, { lines, exitCode }, label = "") {
+  assert.equal(exitCode, 0, `${label}\n${lines.join("\n")}`);
+  assertHasLines(lines, ["まだのこと: 無い", DELETE_FINAL_CLEAN, ...deleteAfterLines()], label);
+  assert.equal(lines.some((line) => line.startsWith("  続きから")), false, `${label}\n${lines.join("\n")}`);
+  assert.equal(world.store.has(HIDE_POST_PATH), false, label);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), false, label);
+  assert.deepEqual([...world.photoWorld.store.keys()], [], label);
+  assert.deepEqual(world.misuse, [], label);
+}
+
+test("U18 delete（2 回目・隠していない投稿・要件 6.4〜6.6・「確認が無い」の対照）: 1 回目の合言葉で、非公開にして控えを作る → 写真 3 枚を消す → 読み直す → 文書 → 数え直す → 控えの順に消して 0", async () => {
+  let atFirstRemove = null;
+  const world = deleteUnhiddenWorld({
+    photoHooks: {
+      remove: () => {
+        if (atFirstRemove === null) {
+          atFirstRemove = { post: world.store.get(HIDE_POST_PATH), record: world.store.get(HIDE_RECORD_PATH) };
+        }
+        return undefined;
+      },
+    },
+  });
+  const result = await listThenConfirm(world);
+  assertDeleteFinished(world, result);
+  // 手順 2: 写真を消す前に、非公開にして控えを作っていた
+  assert.equal(atFirstRemove.post.visibility, "private");
+  assert.equal(atFirstRemove.record.ownerId, UID);
+  assert.deepEqual(result.ops, [
+    ...restoreGateOps(),
+    ...deleteOriginalStatOps(),
+    restoreListOp(),
+    "tx",
+    `remove ${HIDE_MAIN}`,
+    `remove ${HIDE_THUMB}`,
+    `remove ${HIDE_ORIGINAL}`,
+    ...deleteOriginalStatOps(),
+    restoreListOp(),
+    "tx",
+    ...hideRecountOps(),
+    "tx",
+    ...deleteOriginalStatOps(),
+    restoreListOp(),
+    `get ${HIDE_POST_PATH}`,
+    `get ${HIDE_RECORD_PATH}`,
+  ]);
+  assertHasLines(result.lines, [
+    `持ち主（uid）: ${UID}`,
+    "  - 公開範囲: private にした",
+    "  - 控え: 作った",
+    "  - 元の場所の写真: 一覧の 3 枚のうち、消した 3 枚・もう無かった 0 枚",
+    "  - 運営だけの場所の写真: 一覧に無い（消すものは無い）",
+    "  - 投稿の文書: 消した",
+    "  - 投稿数: users は数え直した・publicProfiles は数え直した",
+    "  - 控え: 消した",
+  ]);
+  // 消すのは一覧のときの世代を条件に
+  const removes = world.photoWorld.calls.filter((call) => call.op === "remove");
+  assert.deepEqual(removes.map(({ generation }) => generation), ["111", "111", "111"]);
+  // 数え直しは、消した後の数（同じ持ち主の公開の投稿 1 件だけ）
+  assert.equal(world.store.get(`users/${UID}`).postsCount, 1);
+  assert.equal(world.store.get(`publicProfiles/${UID}`).postsCount, 1);
+});
+
+test("U18 delete（2 回目・隠した後・2026-12-25 の決定）: 運営だけの場所の、控えの写真に無い物も含めて全部を消して 0。控えは書き換えず、公開範囲にも書かない", async () => {
+  const extra = `moderation/${UID}/${POST}/posts/public/extra.jpg`;
+  const world = deleteHiddenWorld({ edit: (seed) => ({ ...seed, photos: [...seed.photos, heldPhoto(extra, { generation: "700" })] }) });
+  const result = await listThenConfirm(world);
+  assertDeleteFinished(world, result);
+  // 1 回目: もう private なので「非公開にする」の行は出ない
+  assert.equal(result.listed.lines.some((line) => line.startsWith("公開範囲: private でない")), false, result.listed.lines.join("\n"));
+  assertHasLines(result.lines, [
+    "  - 公開範囲: もう private だった（書いていない）",
+    "  - 控え: もうあった（最初の控えは書き換えていない）",
+    "  - 元の場所の写真: 一覧に無い（消すものは無い）",
+    "  - 運営だけの場所の写真: 一覧の 4 枚のうち、消した 4 枚・もう無かった 0 枚",
+  ]);
+  // 隠すトランザクションは読むだけ（書く口を呼んでいない）
+  const hideTxWrites = world.hideCalls.filter((call) => call.op !== "get" && call.op !== "delete");
+  assert.deepEqual(hideTxWrites, []);
+});
+
+test("U18 delete（2 回目・控えがあって公開・2026-12-25 の決定）: 戻した後も、控えがあるのに公開範囲が private でない投稿も、写真を消す前に非公開にする。1 回目はそのことを 1 行で知らせる", async () => {
+  const cases = [
+    [
+      "戻した後",
+      { record: { restoredAt: jstMidnightPlus(100) }, held: [], originals: [HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL] },
+      "公開範囲: private でない（消すときは先に、hide と同じ手で控えを隠したものとして書き直し、非公開にする。写真は移さない）",
+      "  - 控え: 戻した後だったので、新しく隠すものとして書き直した",
+    ],
+    [
+      "隠している控えで、公開範囲が private でない",
+      {},
+      "公開範囲: private でない（消すときは先に、hide と同じ手で非公開にする。写真は移さない）",
+      "  - 控え: もうあった（最初の控えは書き換えていない）",
+    ],
+  ];
+  for (const [label, seedOptions, listLine, recordLine] of cases) {
+    let atFirstRemove = null;
+    const world = deleteHiddenWorld({
+      seedOptions,
+      edit: (seed) => {
+        seed.docs[HIDE_POST_PATH] = { ...seed.docs[HIDE_POST_PATH], visibility: "public" };
+        return seed;
+      },
+      photoHooks: {
+        remove: () => {
+          if (atFirstRemove === null) {
+            atFirstRemove = { post: world.store.get(HIDE_POST_PATH), record: world.store.get(HIDE_RECORD_PATH) };
+          }
+          return undefined;
+        },
+      },
+    });
+    const result = await listThenConfirm(world);
+    assertHasLines(result.listed.lines, [listLine], label);
+    assertDeleteFinished(world, result, label);
+    assert.equal(atFirstRemove.post.visibility, "private", label);
+    assert.equal(atFirstRemove.record.restoredAt, undefined, label);
+    assertHasLines(result.lines, ["  - 公開範囲: private にした", recordLine], label);
+  }
+});
+
+test("U18 delete（2 回目・文書が無く控えだけ・2026-12-25 の決定）: 隠すトランザクションも文書のトランザクションも流さず、運営だけの場所 → 数え直す → 控えの順に消して 0", async () => {
+  const world = deleteHiddenWorld({
+    edit: (seed) => {
+      delete seed.docs[HIDE_POST_PATH];
+      return seed;
+    },
+  });
+  const result = await listThenConfirm(world);
+  assertDeleteFinished(world, result);
+  const heldPaths = [HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL].map(hideHeldPath).sort();
+  assert.deepEqual(result.ops, [
+    ...restoreGateOps(),
+    ...deleteOriginalStatOps(),
+    restoreListOp(),
+    ...heldPaths.map((path) => `stat ${path}`),
+    ...heldPaths.map((path) => `remove ${path}`),
+    ...deleteOriginalStatOps(),
+    restoreListOp(),
+    ...hideRecountOps(),
+    "tx",
+    ...deleteOriginalStatOps(),
+    restoreListOp(),
+    `get ${HIDE_POST_PATH}`,
+    `get ${HIDE_RECORD_PATH}`,
+  ]);
+  assertHasLines(result.lines, [
+    "  - 公開範囲・控え: 投稿の文書が一覧のときから無いので、隠すトランザクションは流していない",
+    "  - 運営だけの場所の写真: 一覧の 3 枚のうち、消した 3 枚・もう無かった 0 枚",
+    "  - 投稿の文書: 一覧のときから無い",
+    "  - 控え: 消した",
+  ]);
+});
+
+test("U18 delete（2 回目・断る・合言葉が違う・要件 6.3, 11.8）: 何も書かず・消さずに、新しい一覧と今の合言葉を出して 1。対照は 1 本目（合言葉が合えば消える）", async () => {
+  const expected = await deleteWordFor(deleteUnhiddenWorld());
+  assert.notEqual(expected, WORD, "作り物の合言葉が、たまたま今の合言葉と同じ");
+  const world = deleteUnhiddenWorld();
+  const { lines, exitCode } = await runConfirm(world, WORD);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, [
+    "渡された合言葉が、今の一覧に合わないので、消さない（何も消していない・何も書いていない）",
+    ...deleteCountLines({ posts: 1, thumbnails: 1, originals: 1 }),
+    deleteConfirmLine(expected),
+  ]);
+  assert.equal(deleteWordOf(lines), expected);
+  assertDeleteReadOnly(world);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), false);
+  assert.equal(world.store.get(HIDE_POST_PATH).visibility, "public");
+  assert.equal(world.photoWorld.store.size, 3);
+});
+
+test("U18 delete（2 回目・断る・対象が変わった・要件 6.3, 11.8）: 一覧の後に写真の世代・キャプションが変われば、何も書かずに新しい合言葉で 1。対照: いいねの数・公開範囲だけなら消えて 0", async () => {
+  const changes = [
+    ["写真の世代", (world) => world.photoWorld.store.set(HIDE_THUMB, appPhoto(HIDE_THUMB, { generation: "112" }))],
+    ["キャプション", (world) => world.store.set(HIDE_POST_PATH, { ...world.store.get(HIDE_POST_PATH), caption: "書き換えた" })],
+  ];
+  for (const [label, change] of changes) {
+    const world = deleteUnhiddenWorld();
+    const old = await deleteWordFor(world);
+    change(world);
+    const { lines, exitCode } = await runConfirm(world, old);
+    assert.equal(exitCode, 1, `${label}\n${lines.join("\n")}`);
+    assertHasLines(lines, ["渡された合言葉が、今の一覧に合わないので、消さない（何も消していない・何も書いていない）"], label);
+    const fresh = deleteWordOf(lines);
+    assert.match(fresh ?? "", /^[0-9a-f]{8}$/, label);
+    assert.notEqual(fresh, old, label);
+    assertDeleteReadOnly(world, label);
+    assert.equal(world.store.has(HIDE_RECORD_PATH), false, label);
+  }
+  const sameWord = [
+    ["いいね・コメントの数", { likesCount: 99, commentsCount: 7 }],
+    ["公開範囲", { visibility: "followers" }],
+  ];
+  for (const [label, edit] of sameWord) {
+    const world = deleteUnhiddenWorld();
+    const old = await deleteWordFor(world);
+    world.store.set(HIDE_POST_PATH, { ...world.store.get(HIDE_POST_PATH), ...edit });
+    const result = await runConfirm(world, old);
+    assertDeleteFinished(world, result, label);
+  }
+});
+
+test("U18 delete（2 回目・合言葉の用途・6.3 からの申し送り）: restore --accept の合言葉を delete --confirm に渡しても、書く口・消す口に触れずに 1", async () => {
+  const makeWorld = () => {
+    const seed = acceptSeed();
+    return fakeRestoreWorld({ docs: seed.docs, photos: seed.photos, reports: seed.reports });
+  };
+  const offered = await admin.cmdRestore(makeWorld().deps, { postId: POST, accept: null });
+  const acceptWord = acceptWordOf(offered.lines);
+  assert.match(acceptWord ?? "", /^[0-9a-f]{8}$/, offered.lines.join("\n"));
+  const world = makeWorld();
+  const { lines, exitCode } = await runConfirm(world, acceptWord);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, ["渡された合言葉が、今の一覧に合わないので、消さない（何も消していない・何も書いていない）"]);
+  assert.notEqual(deleteWordOf(lines), acceptWord);
+  assertDeleteReadOnly(world);
+});
+
+test("U18 delete（2 回目・断る・保全中・要件 6.7, 7.5, 11.8）: 合言葉が合っていても、通報か控えに hold があれば Storage を読まずに 1。対照: 後から no_violation を書けば消えて 0", async () => {
+  // 合言葉は通報を含まないので、通報の無い同じ世界で取る
+  const word = await deleteWordFor(deleteHiddenWorld({ reports: [] }));
+  const heldWorlds = [
+    ["通報", deleteHiddenWorld({ reports: [showReviewedReport("hold", jstMidnightPlus(90))] })],
+    ["控えだけ", deleteHiddenWorld({ reports: [], seedOptions: { record: { reviewResult: "hold", reviewedAt: jstMidnightPlus(90) } } })],
+  ];
+  for (const [label, world] of heldWorlds) {
+    const { lines, exitCode } = await runConfirm(world, word);
+    assert.equal(exitCode, 1, `${label}\n${lines.join("\n")}`);
+    assertHasLines(lines, ["今の結果が保全中なので、消さない（一覧も合言葉も出さない）", "  保全中は、戻す・消すを流さない（手順書の 3 章）"], label);
+    assert.deepEqual(world.log, restoreGateOps(), label);
+    assertDeleteReadOnly(world, label);
+  }
+  const later = deleteHiddenWorld({
+    reports: [showReviewedReport("hold", jstMidnightPlus(90)), showReviewedReport("no_violation", jstMidnightPlus(120))],
+  });
+  assertDeleteFinished(later, await runConfirm(later, word));
+});
+
+test("U18 delete（2 回目・断る・形が合わない写真・要件 6.4, 11.8）: 合言葉が合っていても、何も消さず・書かずに、件数と位置と一覧を出して 1（--leave-skipped は 8.3）", async () => {
+  const otherPost = `posts/${OTHER_UID}/public/bbbb.jpg`;
+  const world = deleteHiddenWorld({
+    edit: (seed) => {
+      const post = seed.docs[HIDE_POST_PATH];
+      seed.docs[HIDE_POST_PATH] = { ...post, images: [...post.images, { storagePath: otherPost }] };
+      return seed;
+    },
+  });
+  const listed = await runDelete(world);
+  const word = deleteWordOf(listed.lines);
+  const { lines, exitCode } = await runConfirm(world, word);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, [
+    "形が合わない写真があるので、--confirm だけでは消さない（何も消していない・何も書いていない）",
+    "⚠️ 形が合わない写真: 1 件（位置: images[1].storagePath）。--confirm だけでは何も消さない",
+    deleteLeaveSkippedLine(word),
+  ]);
+  assertDeleteReadOnly(world);
+  assert.equal(world.photoWorld.store.size, 3);
+});
+
+test("U18 delete（2 回目・途中の失敗・要件 6.4, 6.5）: 写真 1 枚を消せなければ、ほかは消して読み直し、文書を消さずに 1。delete からやり直せば 0", async () => {
+  let failed = false;
+  const failure = Object.assign(new Error("偽の失敗"), { code: "storage/unknown" });
+  const world = deleteUnhiddenWorld({
+    photoHooks: {
+      remove: (path) => {
+        if (path === HIDE_THUMB && !failed) {
+          failed = true;
+          throw failure;
+        }
+        return undefined;
+      },
+    },
+  });
+  const first = await listThenConfirm(world);
+  assert.equal(first.exitCode, 1, first.lines.join("\n"));
+  assertHasLines(first.lines, [
+    "  - 元の場所の写真: 一覧の 3 枚のうち、消した 2 枚・もう無かった 0 枚",
+    "  - 元の場所の写真: 消す途中で失敗した 1 枚（storage/unknown）",
+    "  - 読み直したら、写真が残っていた（元の場所 1 枚・運営だけの場所 0 枚。文書は消していない）",
+    deleteRecheckLine(1, 0),
+    ...deleteRetryLines(),
+    ...deleteAfterLines(),
+  ]);
+  // 文書は消さず（private のまま）、数え直しにも控えにも進まない
+  assert.deepEqual(deleteWriteOps(first.ops), ["tx", `remove ${HIDE_MAIN}`, `remove ${HIDE_THUMB}`, `remove ${HIDE_ORIGINAL}`]);
+  assert.equal(world.store.get(HIDE_POST_PATH).visibility, "private");
+  assert.equal(world.store.has(HIDE_RECORD_PATH), true);
+  // 続きから
+  assertDeleteFinished(world, await listThenConfirm(world));
+});
+
+test("U18 delete（2 回目・途中の失敗）: 消す口の答えが changed（世代が変わっていた）でも、文書を消さずに 1", async () => {
+  const world = deleteUnhiddenWorld({ photoHooks: { remove: (path) => (path === HIDE_MAIN ? "changed" : undefined) } });
+  const { lines, exitCode, ops } = await listThenConfirm(world);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, [
+    "  - 元の場所の写真: まだ消せていない 1 枚（一覧の後に置き直されたか、答えが知らない語だった）",
+    "  - 読み直したら、写真が残っていた（元の場所 1 枚・運営だけの場所 0 枚。文書は消していない）",
+  ]);
+  assert.equal(ops.filter((entry) => entry === "tx").length, 1);
+  assert.equal(world.store.has(HIDE_POST_PATH), true);
+});
+
+test("U18 delete（2 回目・読み直し・要件 6.4）: 一覧の後に、一覧のとき無かった元の場所の写真や運営だけの場所の物が置かれたら、それを数えて文書を消さずに 1", async () => {
+  const placements = [
+    ["元の場所（一覧のときは無かった元の写真）", (photoWorld) => photoWorld.store.set(HIDE_ORIGINAL, appPhoto(HIDE_ORIGINAL, { generation: "222" })), [1, 0]],
+    [
+      "運営だけの場所",
+      (photoWorld) => photoWorld.store.set(hideHeldPath(HIDE_MAIN), heldPhoto(hideHeldPath(HIDE_MAIN), { generation: "333" })),
+      [0, 1],
+    ],
+  ];
+  for (const [label, place, [originals, held]] of placements) {
+    const world = deleteUnhiddenWorld({
+      photos: [appPhoto(HIDE_MAIN), appPhoto(HIDE_THUMB)],
+      photoHooks: {
+        remove: (path, _generation, photoWorld) => {
+          if (path === HIDE_THUMB) place(photoWorld);
+          return undefined;
+        },
+      },
+    });
+    const { lines, exitCode, ops } = await listThenConfirm(world);
+    assert.equal(exitCode, 1, `${label}\n${lines.join("\n")}`);
+    assertHasLines(
+      lines,
+      [`  - 読み直したら、写真が残っていた（元の場所 ${originals} 枚・運営だけの場所 ${held} 枚。文書は消していない）`],
+      label
+    );
+    assert.equal(ops.filter((entry) => entry === "tx").length, 1, label);
+    assert.equal(world.store.has(HIDE_POST_PATH), true, label);
+  }
+});
+
+test("U18 delete（2 回目・読み直せない・要件 5.6 と同じ向き）: 手順 5 の読み直しが読めなければ、0 件と読まずに文書を消さずに 1", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: "storage/unknown" });
+  // 元の写真の stat は、1 回目・2 回目の一覧・手順 5 の順に 3 回目
+  const world = deleteUnhiddenWorld({
+    photoHooks: {
+      stat: (path, n) => {
+        if (path === HIDE_MAIN && n === 3) throw failure;
+        return undefined;
+      },
+    },
+  });
+  const { lines, exitCode, ops } = await listThenConfirm(world);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, [
+    "  - 写真の読み直し: 読めなかった（storage/unknown。文書は消していない）",
+    "読み直した結果（元の場所と運営だけの場所を、もう一度読んだ）: 写真は読み直せなかった（storage/unknown）",
+  ]);
+  assert.equal(ops.filter((entry) => entry === "tx").length, 1);
+  assert.equal(world.store.has(HIDE_POST_PATH), true);
+});
+
+test("U18 delete（2 回目・手順 6・要件 6.3）: 消す直前に文書の中身が変わっていたら消さずに 1。対照: いいねの数・公開範囲だけなら消して 0", async () => {
+  const atLastRemove = (edit) => (path) => {
+    if (path === HIDE_ORIGINAL) edit();
+    return undefined;
+  };
+  let world = null;
+  const editPost = (patch) => () => world.store.set(HIDE_POST_PATH, { ...world.store.get(HIDE_POST_PATH), ...patch });
+  world = deleteUnhiddenWorld({ photoHooks: { remove: atLastRemove(editPost({ caption: "書き換えた" })) } });
+  const changed = await listThenConfirm(world);
+  assert.equal(changed.exitCode, 1, changed.lines.join("\n"));
+  assertHasLines(changed.lines, [
+    "  - 投稿の文書: 消す直前に比べ直したら、一覧のときと違ったので、消していない（一覧と新しい合言葉からやり直す）。違う項目: caption",
+    ...deleteRetryLines(),
+  ]);
+  // 文書は残り、数え直しと控えには進まない
+  assert.equal(world.store.has(HIDE_POST_PATH), true);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), true);
+  assert.equal(changed.ops.includes("count"), false);
+  // 知らない項目が足されても消さない（指紋のまとめた 1 つで拾う）。名前は出さない
+  world = deleteUnhiddenWorld({ photoHooks: { remove: atLastRemove(editPost({ e82UnknownField: "足した" })) } });
+  const unknown = await listThenConfirm(world);
+  assert.equal(unknown.exitCode, 1, unknown.lines.join("\n"));
+  assertHasLines(unknown.lines, [
+    "  - 投稿の文書: 消す直前に比べ直したら、一覧のときと違ったので、消していない（一覧と新しい合言葉からやり直す）。違う項目: 知らない項目（名前は出さない）",
+  ]);
+  assert.equal(unknown.lines.some((line) => line.includes("e82UnknownField")), false, unknown.lines.join("\n"));
+  assert.equal(world.store.has(HIDE_POST_PATH), true);
+  for (const [label, patch] of [
+    ["いいね・コメントの数", { likesCount: 99, commentsCount: 7 }],
+    ["公開範囲（手順 2 の後に private でなくなった）", { visibility: "public" }],
+  ]) {
+    world = deleteUnhiddenWorld({ photoHooks: { remove: atLastRemove(editPost(patch)) } });
+    assertDeleteFinished(world, await listThenConfirm(world), label);
+  }
+});
+
+test("U18 delete（2 回目・手順 6）: 消す直前に文書が無くなっていたら、消さずに 1（数え直しと控えに進まない）。delete からやり直せば 0", async () => {
+  let world = null;
+  world = deleteUnhiddenWorld({
+    photoHooks: {
+      remove: (path) => {
+        if (path === HIDE_ORIGINAL) world.store.delete(HIDE_POST_PATH);
+        return undefined;
+      },
+    },
+  });
+  const first = await listThenConfirm(world);
+  assert.equal(first.exitCode, 1, first.lines.join("\n"));
+  assertHasLines(first.lines, ["  - 投稿の文書: 一覧の後に無くなっていた（消していない。一覧と新しい合言葉からやり直す）", ...deleteRetryLines()]);
+  assert.equal(first.ops.includes("count"), false);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), true);
+  assertDeleteFinished(world, await listThenConfirm(world));
+});
+
+test("U18 delete（2 回目・手順 7・2026-12-25 の決定）: 数え直しに失敗したら控えを残して 1。続きは、文書が無く控えだけ・消す写真が 0 件の --confirm で 0", async () => {
+  let failed = false;
+  const failure = Object.assign(new Error("偽の失敗"), { code: "unavailable" });
+  const world = deleteUnhiddenWorld({
+    hooks: {
+      countError: () => {
+        if (failed) return undefined;
+        failed = true;
+        return failure;
+      },
+    },
+  });
+  const first = await listThenConfirm(world);
+  assert.equal(first.exitCode, 1, first.lines.join("\n"));
+  assertHasLines(first.lines, ["  - 投稿の文書: 消した", "  - 投稿数: 数え直せなかった（unavailable。控えは残した）", ...deleteRetryLines()]);
+  assert.equal(world.store.has(HIDE_POST_PATH), false);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), true);
+  // 続き: 1 回目は、文書 0 件・写真 0 枚の一覧と合言葉を出す
+  const second = await listThenConfirm(world);
+  assertHasLines(second.listed.lines, deleteCountLines({ doc: false }));
+  assertDeleteFinished(world, second);
+  assert.deepEqual(deleteWriteOps(second.ops), [...hideRecountOps().filter((op) => op.startsWith("update ")), "tx"]);
+  assertHasLines(second.lines, [
+    "  - 公開範囲・控え: 投稿の文書が一覧のときから無いので、隠すトランザクションは流していない",
+    "  - 元の場所の写真: 一覧に無い（消すものは無い）",
+    "  - 運営だけの場所の写真: 一覧に無い（消すものは無い）",
+    "  - 投稿の文書: 一覧のときから無い",
+    "  - 控え: 消した",
+  ]);
+});
+
+test("U18 delete（2 回目・手順 8）: 控えを消すトランザクションに失敗したら、読み直しに控えが「ある」と出して 1。delete からやり直せば 0", async () => {
+  const failure = Object.assign(new Error("偽の失敗"), { code: "aborted" });
+  // 2 回目のトランザクションは、隠す → 文書 → 控え の順（1 回目はトランザクションを使わない）
+  const world = deleteUnhiddenWorld({ hooks: { txError: (n) => (n === 3 ? failure : undefined) } });
+  const first = await listThenConfirm(world);
+  assert.equal(first.exitCode, 1, first.lines.join("\n"));
+  assertHasLines(first.lines, [
+    "  - 控え: 消せなかった（aborted）",
+    "読み直した結果（元の場所・運営だけの場所・投稿の文書・控えを、もう一度読んだ）: 元の場所に残っている 0 枚・運営だけの場所に残っている 0 枚・投稿の文書: 無い・控え: ある",
+    ...deleteRetryLines(),
+  ]);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), true);
+  assertDeleteFinished(world, await listThenConfirm(world));
+});
+
+test("U18 delete（2 回目・手順 8）: 控えを消す直前に控えの持ち主が変わっていたら、控えを消さずに 1", async () => {
+  let world = null;
+  world = deleteUnhiddenWorld({
+    hooks: {
+      // 数え直し（手順 7）の間に、控えの持ち主を書き換える（undefined を返せば数え直しは続く）
+      countError: () => {
+        world.store.set(HIDE_RECORD_PATH, { ...world.store.get(HIDE_RECORD_PATH), ownerId: OTHER_UID });
+        return undefined;
+      },
+    },
+  });
+  const { lines, exitCode } = await listThenConfirm(world);
+  assert.equal(exitCode, 1, lines.join("\n"));
+  assertHasLines(lines, ["  - 投稿の文書: 消した", "  - 控え: 消さなかった（消す直前に読んだら、持ち主が違っていた）", ...deleteRetryLines()]);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), true);
+});
+
+test("U18 delete（2 回目・最後の読み直し・要件 6.6）: 一覧か文書が読めなければ、0 件・「無い」と読まずに 1", async () => {
+  const failure = () => Object.assign(new Error("偽の失敗"), { code: "storage/unknown" });
+  const cases = [
+    // 一覧は、1 回目・2 回目の一覧・手順 5・最後の順に 4 回目
+    ["写真", { listError: (n) => (n === 4 ? failure() : undefined) }, "写真は読み直せなかった（storage/unknown）・投稿の文書: 無い・控え: 無い"],
+    // 投稿の get は、1 回目・2 回目の判定・最後の順に 3 回目
+    [
+      "文書",
+      { getError: (path, n) => (path === HIDE_POST_PATH && n === 3 ? failure() : undefined) },
+      "元の場所に残っている 0 枚・運営だけの場所に残っている 0 枚・投稿の文書と控え: 読めなかった（storage/unknown）",
+    ],
+  ];
+  for (const [label, restoreHooks, tail] of cases) {
+    const world = deleteUnhiddenWorld({ restoreHooks });
+    const { lines, exitCode } = await listThenConfirm(world);
+    assert.equal(exitCode, 1, `${label}\n${lines.join("\n")}`);
+    assertHasLines(
+      lines,
+      [
+        "  - 控え: 消した",
+        "  - 読み直したら、写真・文書・控えのどれかが残っていた（か、読めなかった）",
+        `読み直した結果（元の場所・運営だけの場所・投稿の文書・控えを、もう一度読んだ）: ${tail}`,
+      ],
+      label
+    );
+  }
+});
+
+test("U18 delete（2 回目・手順 2 が断る）: 一覧の後に文書が無くなった・形が壊れた・持ち主が変わった、なら写真を消さずに 1。隠すトランザクションの失敗は投げ、main は種類だけを出して 1", async (t) => {
+  // 隠すトランザクションの中で文書を読む直前に、世界を書き換える（hooks.getError は undefined を返せば読み進む）
+  const duringHide = (mutate) => {
+    let done = false;
+    return (path) => {
+      if (path === HIDE_POST_PATH && !done) {
+        done = true;
+        mutate();
+      }
+      return undefined;
+    };
+  };
+  let world = null;
+  world = deleteUnhiddenWorld({ hooks: { getError: duringHide(() => world.store.delete(HIDE_POST_PATH)) } });
+  const gone = await listThenConfirm(world);
+  assert.equal(gone.exitCode, 1, gone.lines.join("\n"));
+  assertHasLines(gone.lines, [
+    "一覧の後に投稿の文書が無くなったので、何も消さない（何も書いていない）",
+    `  一覧と新しい合言葉を出す: ${showCommand(`delete ${POST}`)}`,
+  ]);
+  assert.deepEqual(deleteWriteOps(gone.ops), ["tx"]);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), false);
+  assert.equal(world.photoWorld.store.size, 3);
+
+  world = deleteUnhiddenWorld({
+    hooks: { getError: duringHide(() => world.store.set(HIDE_POST_PATH, { ...world.store.get(HIDE_POST_PATH), userId: OTHER_UID })) },
+  });
+  const moved = await listThenConfirm(world);
+  assert.equal(moved.exitCode, 1, moved.lines.join("\n"));
+  assertHasLines(moved.lines, ["⚠️ 投稿の文書の持ち主が、一覧のときと違う", "写真も文書も消していない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる"]);
+  assert.equal(moved.ops.some((entry) => entry.startsWith("remove ")), false);
+  assert.equal(world.photoWorld.store.size, 3);
+
+  world = deleteUnhiddenWorld({
+    hooks: { getError: duringHide(() => world.store.set(HIDE_POST_PATH, { ...world.store.get(HIDE_POST_PATH), visibility: "secret" })) },
+  });
+  const broken = await listThenConfirm(world);
+  assert.equal(broken.exitCode, 1, broken.lines.join("\n"));
+  assertHasLines(broken.lines, [
+    "⚠️ 投稿の公開範囲（visibility）の形が合わない",
+    "消さない（何も書いていない）。手順書の 6 章（コンソールで行うとき）で、文書を確かめる",
+  ]);
+  assert.deepEqual(deleteWriteOps(broken.ops), ["tx"]);
+  assert.equal(world.store.has(HIDE_RECORD_PATH), false);
+  assert.equal(world.photoWorld.store.size, 3);
+
+  const failure = Object.assign(new Error("偽の失敗"), { code: "aborted" });
+  world = deleteUnhiddenWorld({ hooks: { txError: (n) => (n === 1 ? failure : undefined) } });
+  const word = await deleteWordFor(world);
+  await assert.rejects(runConfirm(world, word), (err) => err.code === "aborted");
+  const viaMain = deleteUnhiddenWorld({ hooks: { txError: (n) => (n === 1 ? failure : undefined) } });
+  const { exitCode, err } = await runMain(t, ["delete", POST, "--confirm", word], { env: {}, loadDeps: () => viaMain.deps });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(err, ["❌ 失敗しました: aborted"]);
+  for (const target of [world, viaMain]) {
+    assert.equal(target.log.some((entry) => entry.startsWith("remove ")), false);
+    assert.equal(target.store.has(HIDE_RECORD_PATH), false);
+  }
+});
+
+test("U21 delete --confirm（合言葉が合う・目印入り）: 消し終えた回・途中で失敗した回の出力にも、目印が 1 度も出ない", async (t) => {
+  const cases = [
+    ["deleteConfirm", 0, "  - 控え: 消した"],
+    ["deleteConfirmRemoveError", 1, "  - 運営だけの場所の写真: 消す途中で失敗した 1 枚（Error）"],
+    ["deleteConfirmCountError", 1, "  - 投稿の文書: 消した"],
+    ["deleteConfirmFinalErrors", 1, "  - 投稿数: users は数え直した・publicProfiles は記録が無いので数えない（作らない）"],
+    ["deleteConfirmTxError", 1, null],
+  ];
+  for (const [kind, expectedExit, proof] of cases) {
+    const { deps } = markerDeleteWorld(kind);
+    // 合言葉を出す回は cmdDelete で（出す行は main がそのまま console.log に渡す）。--confirm の回は main を通す
+    const listed = await admin.cmdDelete(deps, { postId: POST, confirm: null, leaveSkipped: false });
+    assert.equal(listed.exitCode, 0, `${kind}\n${listed.lines.join("\n")}`);
+    const word = deleteWordOf(listed.lines);
+    assert.match(word ?? "", /^[0-9a-f]{8}$/, kind);
+    const { out, err, other, exitCode } = await runMain(t, ["delete", POST, "--confirm", word], { env: {}, loadDeps: () => deps });
+    assert.equal(exitCode, expectedExit, `${kind}\n${[...out, ...err].join("\n")}`);
+    // 空振りでないこと: 消す所まで進んだ回である（隠すトランザクションの失敗は、種類の 1 行）
+    if (proof === null) assert.deepEqual(err, ["❌ 失敗しました: Error"], kind);
+    else assert.ok(out.includes(proof), `${kind}\n${out.join("\n")}`);
+    assert.deepEqual(findMarkers([...listed.lines, ...out, ...err, ...other]), [], kind);
+  }
+});
 
 // MARK: - U19 review（作業 7.1・design.md「post-admin」の「review の細部」・要件 5.5, 7.1〜7.6）
 //

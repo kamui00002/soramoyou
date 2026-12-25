@@ -14,7 +14,9 @@
  *   restore（判定の checkRestorable。作業 6.1。写真と公開範囲を戻して後始末をする cmdRestore。作業 6.2）と、
  *   review（通報の全件と控えに、同じ結果と日時を 1 つの batch で書く cmdReview。作業 7.1）と、
  *   pending（隠している投稿の全部と、結果の無い通報を期限の早い順に並べる cmdPending。作業 7.2）と、
- *   delete の 1 回目（消すものの一覧と合言葉を出すだけの cmdDelete と、一覧と合言葉を作る planDelete。作業 8.1）。
+ *   delete の 1 回目（消すものの一覧と合言葉を出すだけの cmdDelete と、一覧と合言葉を作る planDelete。作業 8.1）と、
+ *   delete の 2 回目（--confirm で、隠す → 写真を消す → 読み直す → 文書を消す → 数え直す → 控えを消す confirmDelete。作業 8.2。
+ *   --leave-skipped つきは 8.3 まで「まだ作っていない」）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -2662,7 +2664,7 @@ const DELETE_KIND_LABELS = Object.freeze({ posts: "写真", thumbnails: "サム�
  *   - 投稿も控えも無い → nothing（通報も Storage も読まない）
  *   - 今の結果が保全中（控えだけに付いた場合・壊れた値・食い違いを含む）→ held
  *   - 持ち主の形・投稿と控えの持ち主が違う・投稿の公開範囲の形・控えの写真の一覧の形が合わない → malformed
- *     （公開範囲の形も見るのは、控えが無いときに 8.2 の手順 2 の隠すトランザクションが同じ形で断るため。show と同じ）
+ *     （公開範囲の形も見るのは、8.2 の手順 2 の隠すトランザクション＝文書があれば控えの有無によらず流す、が同じ形で断るため。show と同じ）
  *   - どれでもない → ready
  * 答えには、読んだ投稿・控えと、形を確かめた持ち主を添える（planDelete が、同じ回に読んだ物で一覧を作るため。読み直さない）。
  * ⚠️ 投稿と控えは、判定の答え（gate）に入れない（答えは出力の材料にもなるので、閉じた語・知っている名前・数だけにする）。
@@ -2812,6 +2814,14 @@ function deleteListLines(postId, { post, record, ownerId, plan }) {
     lines.push("控え: 無い（消すときは先に、hide と同じ手で控えを作って非公開にする。写真は移さない）");
   } else {
     lines.push(record.restoredAt === undefined ? "控え: ある（隠している）" : "控え: ある（戻した後・後始末が残っている）");
+    // 控えがあっても、2 回目の手順 2 は非公開にする（2026-12-25 利用者の決定・作業 8.2）。今ある行は変えずに 1 行足す
+    if (post !== null && post.visibility !== "private") {
+      lines.push(
+        record.restoredAt === undefined
+          ? "公開範囲: private でない（消すときは先に、hide と同じ手で非公開にする。写真は移さない）"
+          : "公開範囲: private でない（消すときは先に、hide と同じ手で控えを隠したものとして書き直し、非公開にする。写真は移さない）"
+      );
+    }
   }
   lines.push("消すものの一覧（まだ何も消していない・何も書いていない）:");
   for (const [kind, label] of Object.entries(DELETE_KIND_LABELS)) {
@@ -2846,21 +2856,23 @@ function deleteListLines(postId, { post, record, ownerId, plan }) {
 /**
  * delete: 消すもの（写真・サムネイル・元の写真・運営だけの場所の写真・投稿の文書・形が合わない写真）の件数と合言葉を出す
  * （作業 8.1。読むだけ。何も消さず、何も書かない。控えも作らない・要件 6.1, 6.2）。
- *   - --confirm（--leave-skipped つきも）→ 8.2 まで、deps に触れずに「まだ作っていない」で 1
+ *   - --leave-skipped つき → 8.3 まで、deps に触れずに「まだ作っていない」で 1
+ *   - --confirm → 2 回目（confirmDelete・作業 8.2）
  *   - 投稿も控えも無い・保全中・形の問題 → 一覧も合言葉も出さずに 1（Storage を読まない）
  *   - どれでもない → 一覧と合言葉を出して 0（形が合わない写真があっても 0。⚠️ と --leave-skipped の 1 行で知らせる）
- * @param {Object} deps PostAdminDeps（db・photos・bucketName を使う。書く口・写す口・消す口・auth・nowMs は使わない）
- * @param {{ postId: string, confirm: string|null }} parsed
+ * @param {Object} deps PostAdminDeps（1 回目は db・photos・bucketName を使う。書く口・写す口・消す口・auth・nowMs は使わない）
+ * @param {{ postId: string, confirm: string|null, leaveSkipped?: boolean }} parsed
  * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
  */
-async function cmdDelete(deps, { postId, confirm }) {
-  // 2 回目（--confirm）は 8.2 で作る。それまでは deps に触れずに断る（何も読み書きしない）
-  if (confirm !== null) {
+async function cmdDelete(deps, { postId, confirm, leaveSkipped = false }) {
+  // 形が合わない写真を残すと決めたうえで消す回は 8.3 で作る。それまでは deps に触れずに断る（何も読み書きしない）
+  if (leaveSkipped) {
     return {
-      lines: ["delete --confirm: まだ作っていない（何も読み書きしていない。--confirm なしの delete（一覧と合言葉）は使える）"],
+      lines: ["delete --leave-skipped: まだ作っていない（何も読み書きしていない。--leave-skipped なしの delete --confirm は使える）"],
       exitCode: 1,
     };
   }
+  if (confirm !== null) return confirmDelete(deps, { postId, confirm });
   const lines = [`投稿 ID: ${postId}`];
   // 1. 判定（読み込みの失敗は投げる）
   const { gate, post, record, ownerId } = await inspectDeletable(deps, postId);
@@ -2869,6 +2881,319 @@ async function cmdDelete(deps, { postId, confirm }) {
   // 2. 一覧と合言葉（Storage の読み込みの失敗は投げる）
   const plan = await planDelete(deps, { postId, post, record, ownerId });
   return { lines: [...lines, ...deleteListLines(postId, { post, record, ownerId, plan })], exitCode: 0 };
+}
+
+// MARK: - delete の 2 回目（作業 8.2・design.md「delete」の手順 1〜8 と「2 回目の細部」・要件 3.8, 4.7, 5.3, 6.2〜6.6, 6.8, 11.4, 11.8）
+//
+// 順番: 判定と一覧を作り直す（手順 1）→ 隠すトランザクション（2・一覧のときに文書があるときだけ）→ 元の場所の写真を消す（3）
+//   → 運営だけの場所の写真を消す（4）→ 読み直す（5）→ 文書を比べて消す（6・一覧のときに文書があるときだけ）
+//   → 投稿数を数え直す（7）→ 控えを消して、全部を読み直す（8）。
+// ⚠️ 合言葉が合うまで何も書かない（控えも作らない・守る境界）。合言葉が違う・形が合わない写真がある、は手順 2 より前で断る。
+// ⚠️ 隠すトランザクションの失敗は投げる（まだ何も書けていない）。通った後は投げない（main は投げられると行を捨てるので、
+//    済んだことと「まだ」を出せなくなる）。どの手の失敗も「まだ」に入れ、「まだ」があれば次の手へ進まない。
+// ⚠️ 写真が 1 枚でも残れば、文書を消さない（要件 6.4）。読み直しは planDelete をもう一度流して数える
+//    （消した物だけを読み直すと、一覧の後に置かれた写真を見落とすため）。
+// ⚠️ 出すのは、決まった語・数・失敗の種類だけ。置き場所は出さない（一覧から取った名前は形を確かめていないため。1 回目とそろえる）。
+
+/**
+ * 一覧の写真を、一覧のときの世代を条件にして 1 枚ずつ消す（手順 3・4）。1 枚が失敗しても残りを続け、投げない。
+ * @param {Object} photos PostPhotoGateway
+ * @param {Array<{ path: string, generation: string }>} objects planDelete の originals か held
+ * @returns {Promise<{ total: number, deleted: number, gone: number, changed: number, failed: number, kinds: string[] }>}
+ *   gone は「もう無かった」、changed は世代が変わっていた（か答えが知らない語）、kinds は失敗の種類（重なりは 1 つ）
+ */
+async function removeListed(photos, objects) {
+  const tally = { total: objects.length, deleted: 0, gone: 0, changed: 0, failed: 0, kinds: [] };
+  for (const { path, generation } of objects) {
+    try {
+      const answer = await photos.remove(path, generation);
+      if (answer === "deleted") tally.deleted += 1;
+      else if (answer === "absent") tally.gone += 1;
+      // "changed" と知らない語は、消せていない側に倒す
+      else tally.changed += 1;
+    } catch (err) {
+      tally.failed += 1;
+      const kind = errorKind(err);
+      if (!tally.kinds.includes(kind)) tally.kinds.push(kind);
+    }
+  }
+  return tally;
+}
+
+/**
+ * 消した結果の「済んだこと」の 1 行と、「まだ」の行（手順 3・4）。
+ * @param {string} label 場所の名前
+ * @param {Object} tally removeListed の答え
+ * @returns {{ done: string, pending: string[] }}
+ */
+function removedLines(label, tally) {
+  const done =
+    tally.total === 0
+      ? `${label}: 一覧に無い（消すものは無い）`
+      : `${label}: 一覧の ${tally.total} 枚のうち、消した ${tally.deleted} 枚・もう無かった ${tally.gone} 枚`;
+  const pending = [];
+  if (tally.changed > 0) {
+    pending.push(`${label}: まだ消せていない ${tally.changed} 枚（一覧の後に置き直されたか、答えが知らない語だった）`);
+  }
+  if (tally.failed > 0) pending.push(`${label}: 消す途中で失敗した ${tally.failed} 枚（${tally.kinds.join("・")}）`);
+  return { done, pending };
+}
+
+/**
+ * 手順 1 と同じ投稿・控えで planDelete をもう一度流し、元の場所と運営だけの場所に残っている件数を数える（手順 5・8）。
+ * 読めなければ件数を null にして、種類を返す（0 件と読まない）。投げない。
+ * @param {Object} deps PostAdminDeps
+ * @param {{ postId: string, post: Object|null, record: Object|null, ownerId: string }} target 手順 1 で読んだ物
+ * @returns {Promise<{ originals: number, held: number, failure: null } | { originals: null, held: null, failure: string }>}
+ */
+async function remainingTargets(deps, target) {
+  try {
+    const again = await planDelete(deps, target);
+    return { originals: again.originals.length, held: again.held.length, failure: null };
+  } catch (err) {
+    return { originals: null, held: null, failure: errorKind(err) };
+  }
+}
+
+/**
+ * 投稿の文書を、一覧のときの中身と比べてから消す（手順 6）。公開範囲は比べない（手順 2 で private にするため。
+ * 公開範囲も比べる compareWithRecord は使わない）。トランザクションの失敗は投げる（呼ぶ側が受ける）。
+ *   - 文書が無い → 消さずに { outcome: "absent" }（一覧の後に無くなった）
+ *   - 指紋（recordFingerprints）が一覧のときと違う・持ち主が違う → 消さずに { outcome: "changed", names, othersDiffer, ownerDiffers }
+ *   - 同じ → 消して { outcome: "deleted" }
+ * @param {Object} db
+ * @param {{ postId: string, ownerId: string, fieldHashes: Record<string, string> }} options fieldHashes は一覧のときの指紋
+ * @returns {Promise<{ outcome: "absent" } | { outcome: "deleted" }
+ *   | { outcome: "changed", names: string[], othersDiffer: boolean, ownerDiffers: boolean }>}
+ */
+async function deletePostInTransaction(db, { postId, ownerId, fieldHashes }) {
+  const postRef = db.collection("posts").doc(postId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(postRef);
+    if (!snap.exists) return { outcome: "absent" };
+    const post = snap.data();
+    const { names, otherCount } = diffFields(fieldHashes, recordFingerprints(post));
+    const ownerDiffers = post.userId !== ownerId;
+    if (names.length > 0 || otherCount > 0 || ownerDiffers) {
+      return { outcome: "changed", names, othersDiffer: otherCount > 0, ownerDiffers };
+    }
+    tx.delete(postRef);
+    return { outcome: "deleted" };
+  });
+}
+
+/**
+ * 手順 6 で文書を消さなかったときの「まだ」の行（deletePostInTransaction の changed）。
+ * @param {{ names: string[], othersDiffer: boolean, ownerDiffers: boolean }} written
+ * @returns {string}
+ */
+function deleteChangedText(written) {
+  const head = "投稿の文書: 消す直前に比べ直したら、一覧のときと違ったので、消していない（一覧と新しい合言葉からやり直す）";
+  const parts = [...written.names];
+  // 知らない項目は、名前に値が入っていることがあるので、名前を出さない（restoreChangedText と同じ）
+  if (written.othersDiffer) parts.push("知らない項目（名前は出さない）");
+  if (written.ownerDiffers && !parts.includes("userId")) parts.push("持ち主");
+  return parts.length === 0 ? head : `${head}。違う項目: ${parts.join("・")}`;
+}
+
+/**
+ * 控えを、読み直すトランザクションの中で消す（手順 8・delete 用）。restore の deleteRecordInTransaction と違い、
+ * restoredAt は見ない（delete の手順 2 は控えを隠したものにするので、restoredAt は無い）。
+ *   - 控えが無い → "absent"
+ *   - 持ち主が違う → 消さずに "changed"
+ *   - それ以外 → 消して "deleted"
+ * トランザクションの失敗は投げる（呼ぶ側が受ける）。
+ * @param {Object} db
+ * @param {{ postId: string, ownerId: string }} options
+ * @returns {Promise<"deleted"|"absent"|"changed">}
+ */
+async function deleteRecordForDelete(db, { postId, ownerId }) {
+  const recordRef = db.collection("moderationRecords").doc(postId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(recordRef);
+    if (!snap.exists) return "absent";
+    if (snap.data().ownerId !== ownerId) return "changed";
+    tx.delete(recordRef);
+    return "deleted";
+  });
+}
+
+/**
+ * 写真の読み直しの行の中身（手順 5・8）。
+ * @param {Object} left remainingTargets の答え
+ * @returns {string}
+ */
+function remainingText(left) {
+  if (left.failure !== null) return `写真は読み直せなかった（${left.failure}）`;
+  return `元の場所に残っている ${left.originals} 枚・運営だけの場所に残っている ${left.held} 枚`;
+}
+
+/**
+ * delete の 2 回目（--confirm）。順番は上の MARK のとおり。
+ *   - 判定で断る・合言葉が違う・形が合わない写真がある → 何も書かずに 1（合言葉が違う・形が合わないときは、一覧と新しい合言葉）
+ *   - 隠すトランザクションが断った（文書が無くなった・形）・持ち主が一覧のときと違う → 写真を消さずに 1
+ *   - 済んだこと・まだのこと・読み直しを出す。「まだ」が無く、最後の読み直しが全部 0 のときだけ 0
+ * @param {Object} deps PostAdminDeps（db・photos・bucketName・serverTimestamp を使う。auth・nowMs は使わない）
+ * @param {{ postId: string, confirm: string }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function confirmDelete(deps, { postId, confirm }) {
+  const { db } = deps;
+  const lines = [`投稿 ID: ${postId}`];
+  const cmd = (rest) => `${COMMAND_PREFIX} ${rest}`;
+
+  // 1. 判定と一覧を作り直す（1 回目と同じ。読み込みの失敗は投げる。まだ何もしていない）
+  const { gate, post, record, ownerId } = await inspectDeletable(deps, postId);
+  const refused = deleteRefusalLines(postId, gate);
+  if (refused !== null) return { lines: [...lines, ...refused], exitCode: 1 };
+  const plan = await planDelete(deps, { postId, post, record, ownerId });
+  const listLines = () => deleteListLines(postId, { post, record, ownerId, plan });
+  if (plan.word !== confirm) {
+    return {
+      lines: [...lines, "渡された合言葉が、今の一覧に合わないので、消さない（何も消していない・何も書いていない）", ...listLines()],
+      exitCode: 1,
+    };
+  }
+  if (plan.skipped.length > 0) {
+    return {
+      lines: [...lines, "形が合わない写真があるので、--confirm だけでは消さない（何も消していない・何も書いていない）", ...listLines()],
+      exitCode: 1,
+    };
+  }
+
+  // 2. 隠すトランザクション（一覧のときに文書があるときだけ。失敗は投げる＝まだ何も書けていない）
+  const done = [];
+  if (post !== null) {
+    const hidden = await hideInTransaction(deps, postId);
+    if (hidden.outcome === "no_post") {
+      return {
+        lines: [
+          ...lines,
+          "一覧の後に投稿の文書が無くなったので、何も消さない（何も書いていない）",
+          `  一覧と新しい合言葉を出す: ${cmd(`delete ${postId}`)}`,
+        ],
+        exitCode: 1,
+      };
+    }
+    if (hidden.outcome === "malformed") {
+      return {
+        lines: [...lines, ...hidden.problems.map((problem) => `⚠️ ${problem}`), `消さない（何も書いていない）。${CONSOLE_CHAPTER_GUIDE}`],
+        exitCode: 1,
+      };
+    }
+    if (hidden.ownerId !== ownerId) {
+      return {
+        lines: [
+          ...lines,
+          "⚠️ 投稿の文書の持ち主が、一覧のときと違う",
+          ...hiddenDoneLines(hidden).map((line) => `  ${line}`),
+          `写真も文書も消していない。${CONSOLE_CHAPTER_GUIDE}`,
+        ],
+        exitCode: 1,
+      };
+    }
+    done.push(...hiddenDoneLines(hidden));
+  } else {
+    done.push("公開範囲・控え: 投稿の文書が一覧のときから無いので、隠すトランザクションは流していない");
+  }
+  lines.push(`持ち主（uid）: ${ownerId}`);
+
+  // ここから後は投げない（済んだことと「まだ」を出すため）
+  const pending = [];
+
+  // 3・4. 元の場所 → 運営だけの場所の写真を、一覧のときの世代を条件に消す
+  for (const [label, objects] of [
+    ["元の場所の写真", plan.originals],
+    ["運営だけの場所の写真", plan.held],
+  ]) {
+    const removed = removedLines(label, await removeListed(deps.photos, objects));
+    done.push(removed.done);
+    pending.push(...removed.pending);
+  }
+
+  // 5. 読み直す（1 枚でも残っていれば、文書を消さない・要件 6.4）
+  const target = { postId, post, record, ownerId };
+  const afterPhotos = await remainingTargets(deps, target);
+  let recheckLine = `読み直した結果（元の場所と運営だけの場所を、もう一度読んだ）: ${remainingText(afterPhotos)}`;
+  if (afterPhotos.failure !== null) {
+    pending.push(`写真の読み直し: 読めなかった（${afterPhotos.failure}。文書は消していない）`);
+  } else if (afterPhotos.originals + afterPhotos.held > 0) {
+    pending.push(
+      `読み直したら、写真が残っていた（元の場所 ${afterPhotos.originals} 枚・運営だけの場所 ${afterPhotos.held} 枚。文書は消していない）`
+    );
+  }
+
+  // 6. 文書を、一覧のときの中身と比べて消す（一覧のときに文書があるときだけ）
+  if (pending.length === 0) {
+    if (post === null) {
+      done.push("投稿の文書: 一覧のときから無い");
+    } else {
+      try {
+        const written = await deletePostInTransaction(db, { postId, ownerId, fieldHashes: plan.fieldHashes });
+        if (written.outcome === "deleted") done.push("投稿の文書: 消した");
+        else if (written.outcome === "absent") {
+          pending.push("投稿の文書: 一覧の後に無くなっていた（消していない。一覧と新しい合言葉からやり直す）");
+        } else pending.push(deleteChangedText(written));
+      } catch (err) {
+        pending.push(`投稿の文書: 消せなかった（${errorKind(err)}）`);
+      }
+    }
+  }
+
+  // 7. 投稿数を数え直す（失敗したら控えを残す）
+  if (pending.length === 0) {
+    try {
+      const counted = await recountPosts(db, ownerId);
+      done.push(`投稿数: users は${POSTS_COUNT_LABELS[counted.users]}・publicProfiles は${POSTS_COUNT_LABELS[counted.publicProfiles]}`);
+    } catch (err) {
+      pending.push(`投稿数: 数え直せなかった（${errorKind(err)}。控えは残した）`);
+    }
+  }
+
+  // 8. 控えを消して、写真・運営だけの場所・文書・控えを読み直す
+  if (pending.length === 0) {
+    try {
+      const deleted = await deleteRecordForDelete(db, { postId, ownerId });
+      if (deleted === "deleted") done.push("控え: 消した");
+      else if (deleted === "absent") done.push("控え: もう無かった");
+      else pending.push("控え: 消さなかった（消す直前に読んだら、持ち主が違っていた）");
+    } catch (err) {
+      pending.push(`控え: 消せなかった（${errorKind(err)}）`);
+    }
+    const final = await remainingTargets(deps, target);
+    let docsText;
+    let docsLeft;
+    try {
+      const again = await readPostAndRecord(db, postId);
+      docsText = `投稿の文書: ${again.post === null ? "無い" : "ある"}・控え: ${again.record === null ? "無い" : "ある"}`;
+      docsLeft = again.post !== null || again.record !== null;
+    } catch (err) {
+      // 読めなかったのに「無い」と出さない
+      docsText = `投稿の文書と控え: 読めなかった（${errorKind(err)}）`;
+      docsLeft = true;
+    }
+    recheckLine = `読み直した結果（元の場所・運営だけの場所・投稿の文書・控えを、もう一度読んだ）: ${remainingText(final)}・${docsText}`;
+    const photosLeft = final.failure !== null || final.originals + final.held > 0;
+    if (pending.length === 0 && (photosLeft || docsLeft)) {
+      pending.push("読み直したら、写真・文書・控えのどれかが残っていた（か、読めなかった）");
+    }
+  }
+
+  // 出す（済んだこと・まだのこと・読み直し・次に流す 1 行）
+  lines.push("済んだこと:", ...done.map((line) => `  - ${line}`));
+  lines.push(pending.length === 0 ? "まだのこと: 無い" : "まだのこと:", ...pending.map((line) => `  - ${line}`));
+  lines.push(recheckLine, "次に流す 1 行:");
+  if (pending.length > 0) {
+    lines.push(`  続きから（一覧と新しい合言葉を出す）: ${cmd(`delete ${postId}`)}`, `  今の状態を見る: ${cmd(`show ${postId}`)}`);
+  }
+  // 投稿と控えが無くなった後の入口（要件 3.8, 5.3）。uid が引数として渡せて、出してよい形のときだけ
+  if (isUidArg(ownerId) && isPrintableId(ownerId)) {
+    lines.push(
+      `  同じ人のほかの投稿を見る: ${cmd(`posts --uid ${ownerId}`)}`,
+      `  アカウントを戻すとき（delete はアカウントを変えない）: ${cmd(`unstop --uid ${ownerId}`)}`
+    );
+  }
+  return { lines, exitCode: pending.length === 0 ? 0 : 1 };
 }
 
 // MARK: - review（作業 7.1・design.md「post-admin」の「review の細部」・要件 5.5, 7.1〜7.6）

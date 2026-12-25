@@ -2752,3 +2752,278 @@ describe("8.1 delete の 1 回目（cmdDelete）", () => {
     assert.equal(wordOf((await listOnly(HIDDEN_D)).lines), after);
   });
 });
+
+// MARK: - 8.2 E5 delete の 2 回目（道具の cmdDelete --confirm で）
+//
+// 本物の Firestore と Storage で、1 回目の合言葉を付けて消す。2 回流し・途中で失敗させて続きから・数え直しの失敗の後の
+// 「文書が無く控えだけ」・戻した後（公開）の 4 つと、断る側（対象が変わった）。場面ごとに持ち主を分ける（投稿数の答えを
+// ほかの場面に左右させないため）。
+// ⚠️ 断る側の「書かない」は、書く口・写す口・消す口を失敗させる包みで見る（エミュレーターは、同じ値を書き直しても
+//    更新時刻が変わらないので、更新時刻では測れない）。文書の中身・控えが無いこと・写真の世代も読み直す。
+
+describe("8.2 E5 delete の 2 回目（cmdDelete --confirm）", () => {
+  const INJECTED = Object.assign(new Error("8.2: 差し込んだ失敗"), { code: "e82-injected" });
+  const gateway = createPostPhotoGateway({ bucket });
+  /** 場面ごとの持ち主と投稿 */
+  const SCENES = {
+    open: { owner: `e82-o-open-${RUN}`, post: `e82-open-${RUN}` },
+    photo: { owner: `e82-o-photo-${RUN}`, post: `e82-photo-${RUN}` },
+    count: { owner: `e82-o-count-${RUN}`, post: `e82-count-${RUN}` },
+    restored: { owner: `e82-o-restored-${RUN}`, post: `e82-restored-${RUN}` },
+  };
+  /** open の持ち主の、もう 1 件の公開の投稿（数え直しの数を、消す投稿だけで決まらないようにする） */
+  const OPEN_OTHER = `e82-open-other-${RUN}`;
+  const pathsOf = ({ owner, post }) => ["posts", "thumbnails", "originals"].map((kind) => `${kind}/${owner}/public/${post}.jpg`);
+  const heldOf = ({ owner, post }, path) => `moderation/${owner}/${post}/${path.replace(`/${owner}/`, "/")}`;
+  /** 呼んだら記録して失敗する Auth（delete は Auth に触れない） */
+  const authCalls = [];
+  const noAuth = {
+    async getUser(uid) {
+      authCalls.push(`getUser ${uid}`);
+      throw INJECTED;
+    },
+    async updateUser(uid) {
+      authCalls.push(`updateUser ${uid}`);
+      throw INJECTED;
+    },
+  };
+  const deps = ({ database = db, photos = gateway } = {}) => ({
+    db: database,
+    auth: noAuth,
+    photos,
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => Date.UTC(2026, 11, 25, 3, 0, 0),
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+    deleteField: () => FieldValue.delete(),
+  });
+  const list = (postId, options) => cmdDelete(deps(options), { postId, confirm: null, leaveSkipped: false });
+  const confirm = (postId, word, options) => cmdDelete(deps(options), { postId, confirm: word, leaveSkipped: false });
+  const wordOf = (lines) => {
+    const line = lines.find((text) => text.startsWith("合言葉: "));
+    return line === undefined ? null : line.slice("合言葉: ".length, "合言葉: ".length + 8);
+  };
+  /** 1 回目の合言葉 */
+  const listedWord = async (postId) => {
+    const listed = await list(postId);
+    assert.equal(listed.exitCode, 0, listed.lines.join("\n"));
+    const word = wordOf(listed.lines);
+    assert.match(word ?? "", /^[0-9a-f]{8}$/, listed.lines.join("\n"));
+    return { word, lines: listed.lines };
+  };
+  const exists = async (path) => (await bucket.file(path).exists())[0];
+  const generationOf = async (path) => (await bucket.file(path).getMetadata())[0].generation;
+  const heldCount = async ({ owner, post }) => (await bucket.getFiles({ prefix: `moderation/${owner}/${post}/` }))[0].length;
+  const docExists = async (path) => (await db.doc(path).get()).exists;
+  /** 写真 3 枚・文書・控え・運営だけの場所が、どれも 0 */
+  const assertGone = async (scene, label = "") => {
+    for (const path of pathsOf(scene)) assert.equal(await exists(path), false, `${label} ${path}`);
+    assert.equal(await heldCount(scene), 0, label);
+    assert.equal(await docExists(`posts/${scene.post}`), false, label);
+    assert.equal(await docExists(`moderationRecords/${scene.post}`), false, label);
+  };
+  /** 済んで 0 になった出力 */
+  const assertFinished = ({ lines, exitCode }, label = "") => {
+    assert.equal(exitCode, 0, `${label}\n${lines.join("\n")}`);
+    for (const line of [
+      "まだのこと: 無い",
+      "読み直した結果（元の場所・運営だけの場所・投稿の文書・控えを、もう一度読んだ）: 元の場所に残っている 0 枚・運営だけの場所に残っている 0 枚・投稿の文書: 無い・控え: 無い",
+    ]) {
+      assert.ok(lines.includes(line), `${label} 無い行: ${line}\n${lines.join("\n")}`);
+    }
+  };
+  /** 消す口の最初の呼び出しの直前に、投稿と控えを読んでおくゲートウェイ（手順 2 が先に済んでいるかを見る） */
+  const watchingGateway = (scene, seen) => ({
+    stat: (path) => gateway.stat(path),
+    list: (prefix) => gateway.list(prefix),
+    copy: () => Promise.reject(INJECTED),
+    async remove(path, generation) {
+      if (seen.post === undefined) {
+        seen.post = (await db.doc(`posts/${scene.post}`).get()).data();
+        seen.record = (await db.doc(`moderationRecords/${scene.post}`).get()).data();
+      }
+      return gateway.remove(path, generation);
+    },
+  });
+  const seedPost = ({ owner, post }, extra = {}) => {
+    const [main, thumb, original] = pathsOf({ owner, post });
+    return {
+      userId: owner,
+      visibility: "public",
+      caption: "8.2 の種",
+      createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 14, 0, 0)),
+      updatedAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 15, 30, 0)),
+      likesCount: 3,
+      images: [{ storagePath: main, thumbnailStoragePath: thumb }],
+      originalImages: [{ storagePath: original }],
+      ...extra,
+    };
+  };
+
+  before(async () => {
+    for (const scene of Object.values(SCENES)) {
+      for (const path of pathsOf(scene)) {
+        await bucket.file(path).save(JPEG, {
+          resumable: false,
+          contentType: "image/jpeg",
+          metadata: { metadata: { firebaseStorageDownloadTokens: TOKEN } },
+        });
+      }
+    }
+    // 戻した後（restoredAt のある控え・公開）で、後始末が残っている投稿: 写真は元の場所・運営だけの場所に控えに無い物が 1 件
+    const restored = SCENES.restored;
+    await bucket.file(heldOf(restored, `posts/${restored.owner}/public/e82-leftover.jpg`)).save(JPEG, { resumable: false, contentType: "image/jpeg" });
+    const restoredPost = seedPost(restored);
+    const batch = db.batch();
+    for (const [name, scene] of Object.entries(SCENES)) {
+      batch.set(db.doc(`posts/${scene.post}`), name === "restored" ? restoredPost : seedPost(scene));
+      batch.set(db.doc(`users/${scene.owner}`), { postsCount: 40, bio: "8.2 の種" });
+      batch.set(db.doc(`publicProfiles/${scene.owner}`), { postsCount: 41, displayName: "8.2 の種" });
+    }
+    batch.set(db.doc(`posts/${OPEN_OTHER}`), { userId: SCENES.open.owner, visibility: "public", createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 20)) });
+    batch.set(db.doc(`moderationRecords/${restored.post}`), {
+      postId: restored.post,
+      ownerId: restored.owner,
+      originalVisibility: "public",
+      hiddenAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 16, 0, 0)),
+      fieldHashes: recordFingerprints(restoredPost),
+      photos: pathsOf(restored).map((path) => ({ path, state: "moved" })),
+      skippedCount: 0,
+      restoredAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 17, 0, 0)),
+    });
+    batch.set(db.doc(`reports/e82-report-${RUN}`), { postId: SCENES.open.post, reportedUserId: SCENES.open.owner, reason: "spam" });
+    await batch.commit();
+  });
+
+  test("8.2 E5（2 回流し・要件 6.2〜6.6）: 1 回目の合言葉で、写真 3 枚・文書・控えを消して 0。写真を消す前に、投稿は private で控えがあった。一覧の後にいいねの数だけ変えても消える。投稿数は消した後の数", async () => {
+    const scene = SCENES.open;
+    const { word } = await listedWord(scene.post);
+    await db.doc(`posts/${scene.post}`).update({ likesCount: FieldValue.increment(1) });
+    const seen = {};
+    const result = await confirm(scene.post, word, { photos: watchingGateway(scene, seen) });
+    assertFinished(result);
+    assert.equal(seen.post.visibility, "private");
+    assert.equal(seen.record.ownerId, scene.owner);
+    await assertGone(scene);
+    // 数え直しは、消した後の数（同じ持ち主の公開の投稿 1 件だけ）。ほかの項目は変わらない
+    assert.deepEqual((await db.doc(`users/${scene.owner}`).get()).data(), { postsCount: 1, bio: "8.2 の種" });
+    assert.deepEqual((await db.doc(`publicProfiles/${scene.owner}`).get()).data(), { postsCount: 1, displayName: "8.2 の種" });
+    // 通報の文書は消さない（要件 7.6）
+    assert.equal(await docExists(`reports/e82-report-${RUN}`), true);
+    assert.deepEqual(authCalls, []);
+  });
+
+  test("8.2 E5（断る・対象が変わった・要件 6.3, 11.8）: 一覧の後に写真を置き直すと、書く口・写す口・消す口を失敗させる包みでも、新しい合言葉を出して 1。文書・控え・写真は変わらない", async () => {
+    const scene = SCENES.photo;
+    const { word: old } = await listedWord(scene.post);
+    const [, thumb] = pathsOf(scene);
+    await bucket.file(thumb).save(JPEG, { resumable: false, contentType: "image/jpeg" });
+    const postBefore = (await db.doc(`posts/${scene.post}`).get()).data();
+    const generationsBefore = await Promise.all(pathsOf(scene).map(generationOf));
+    const failWrites = (fn) =>
+      db.runTransaction((tx) => {
+        const fail = () => {
+          throw INJECTED;
+        };
+        return fn({ get: (ref) => tx.get(ref), create: fail, set: fail, update: fail, delete: fail });
+      });
+    const writeFailDb = {
+      collection: (name) => {
+        const base = db.collection(name);
+        return {
+          doc: (id) => {
+            const ref = base.doc(id);
+            return { get: () => ref.get(), update: () => Promise.reject(INJECTED), set: () => Promise.reject(INJECTED), delete: () => Promise.reject(INJECTED) };
+          },
+          where: (...args) => base.where(...args),
+        };
+      },
+      runTransaction: failWrites,
+      batch: () => {
+        throw INJECTED;
+      },
+    };
+    const readOnlyGateway = { stat: (path) => gateway.stat(path), list: (prefix) => gateway.list(prefix), copy: () => Promise.reject(INJECTED), remove: () => Promise.reject(INJECTED) };
+    const { lines, exitCode } = await confirm(scene.post, old, { database: writeFailDb, photos: readOnlyGateway });
+    assert.equal(exitCode, 1, lines.join("\n"));
+    assert.ok(lines.includes("渡された合言葉が、今の一覧に合わないので、消さない（何も消していない・何も書いていない）"), lines.join("\n"));
+    const fresh = wordOf(lines);
+    assert.match(fresh ?? "", /^[0-9a-f]{8}$/);
+    assert.notEqual(fresh, old);
+    assert.deepEqual((await db.doc(`posts/${scene.post}`).get()).data(), postBefore);
+    assert.equal(await docExists(`moderationRecords/${scene.post}`), false);
+    assert.deepEqual(await Promise.all(pathsOf(scene).map(generationOf)), generationsBefore);
+  });
+
+  test("8.2 E5（途中で失敗させて続きから・要件 6.4, 6.5）: 写真 1 枚の消す口を失敗させると、ほかを消して文書を消さずに 1（投稿は private・控えあり）。delete からやり直せば 0", async () => {
+    const scene = SCENES.photo;
+    const [, thumb] = pathsOf(scene);
+    const { word } = await listedWord(scene.post);
+    const failingGateway = {
+      stat: (path) => gateway.stat(path),
+      list: (prefix) => gateway.list(prefix),
+      copy: () => Promise.reject(INJECTED),
+      remove: (path, generation) => (path === thumb ? Promise.reject(INJECTED) : gateway.remove(path, generation)),
+    };
+    const first = await confirm(scene.post, word, { photos: failingGateway });
+    assert.equal(first.exitCode, 1, first.lines.join("\n"));
+    for (const line of [
+      "  - 元の場所の写真: 消す途中で失敗した 1 枚（e82-injected）",
+      "  - 読み直したら、写真が残っていた（元の場所 1 枚・運営だけの場所 0 枚。文書は消していない）",
+      `  続きから（一覧と新しい合言葉を出す）: node scripts/post-admin.js delete ${scene.post}`,
+    ]) {
+      assert.ok(first.lines.includes(line), `無い行: ${line}\n${first.lines.join("\n")}`);
+    }
+    assert.equal((await db.doc(`posts/${scene.post}`).get()).data().visibility, "private");
+    assert.equal(await docExists(`moderationRecords/${scene.post}`), true);
+    assert.deepEqual(await Promise.all(pathsOf(scene).map(exists)), [false, true, false]);
+    // 続きから（包みを外す）
+    const again = await listedWord(scene.post);
+    assertFinished(await confirm(scene.post, again.word));
+    await assertGone(scene);
+  });
+
+  test("8.2 E5（数え直しの失敗 → 文書が無く控えだけから続き・2026-12-25 の決定）: 数え直しに失敗すると文書を消して控えを残して 1。次の 1 回目は文書 0 件で、その合言葉で控えを消して 0", async () => {
+    const scene = SCENES.count;
+    const { word } = await listedWord(scene.post);
+    const countFailDb = {
+      collection: (name) => (name === "users" ? { doc: () => ({ update: () => Promise.reject(INJECTED) }) } : db.collection(name)),
+      runTransaction: (fn) => db.runTransaction(fn),
+      batch: () => {
+        throw INJECTED;
+      },
+    };
+    const first = await confirm(scene.post, word, { database: countFailDb });
+    assert.equal(first.exitCode, 1, first.lines.join("\n"));
+    assert.ok(first.lines.includes("  - 投稿数: 数え直せなかった（e82-injected。控えは残した）"), first.lines.join("\n"));
+    assert.equal(await docExists(`posts/${scene.post}`), false);
+    assert.equal(await docExists(`moderationRecords/${scene.post}`), true);
+    assert.equal((await db.doc(`users/${scene.owner}`).get()).data().postsCount, 40);
+    const again = await listedWord(scene.post);
+    assert.ok(again.lines.includes("  - 投稿の文書: 0 件（もう無い）"), again.lines.join("\n"));
+    const second = await confirm(scene.post, again.word);
+    assertFinished(second);
+    assert.ok(second.lines.includes("  - 公開範囲・控え: 投稿の文書が一覧のときから無いので、隠すトランザクションは流していない"), second.lines.join("\n"));
+    await assertGone(scene);
+    assert.equal((await db.doc(`users/${scene.owner}`).get()).data().postsCount, 0);
+    assert.equal((await db.doc(`publicProfiles/${scene.owner}`).get()).data().postsCount, 0);
+  });
+
+  test("8.2 E5（戻した後・公開・2026-12-25 の決定）: 写真を消す前に、控えを隠したものとして書き直して private にし、運営だけの場所の控えに無い物も含めて全部を消して 0", async () => {
+    const scene = SCENES.restored;
+    const { word, lines } = await listedWord(scene.post);
+    assert.ok(
+      lines.includes("公開範囲: private でない（消すときは先に、hide と同じ手で控えを隠したものとして書き直し、非公開にする。写真は移さない）"),
+      lines.join("\n")
+    );
+    const seen = {};
+    const result = await confirm(scene.post, word, { photos: watchingGateway(scene, seen) });
+    assertFinished(result);
+    assert.ok(result.lines.includes("  - 控え: 戻した後だったので、新しく隠すものとして書き直した"), result.lines.join("\n"));
+    assert.ok(result.lines.includes("  - 運営だけの場所の写真: 一覧の 1 枚のうち、消した 1 枚・もう無かった 0 枚"), result.lines.join("\n"));
+    assert.equal(seen.post.visibility, "private");
+    assert.equal(seen.record.restoredAt, undefined);
+    await assertGone(scene);
+    assert.deepEqual(authCalls, []);
+  });
+});
