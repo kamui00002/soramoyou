@@ -281,11 +281,15 @@
   - 結果（U21）: 10 個のコマンドの全部に、済んだ・失敗した場面がある。断った場面は、道具の `exitCode: 1` で返る所と照らし、目印入りの記録を読んでから断る道ごとに 28 場面（`hide`・`takedown` の「済んで 0」の 2 場面を含む）と、引数の形・エミュレーターの設定で断る 2 本を足した。目印入りの記録を 1 つも読まずに断る道（`show` の全部無い・`posts` と `unstop` の相手が分からない・`delete` の消すものが見つからない・`review` の書く所が無い）と、断る道の無い `pending` には、出しようが無いので場面を置いていない。足した 30 本は、その道に目印入りの記録や値を出す壊し方（19 通り）で、どれも 1 度は赤になった
   - 結果（全体）: 単体の `post-admin` は 441 本、functions の `npm test` は 1187 本が緑・lint が通る（2026-12-25）。壊した写しは単体 48 通り（決めた試験がどれも赤）・エミュレーター 4 通り。エミュレーターは 5.2・5.2a・8.3 の節だけを流した（全体は 9.2）。期待を変えた試験は無い
   - _Requirements: 8.5, 8.6, 8.7, 11.7, 11.8_
-- [ ] 9.2 今ある機能を変えていないことを確かめる
+- [x] 9.2 今ある機能を変えていないことを確かめる
   - `functions` の `npm run lint`・`npm test`・`npm run test:emulator` が、今ある試験の期待を変えずに通る
   - 変わったファイルが、`design.md` の「Architecture」の表の、PR 1 の分だけであることを見る
   - Rules・複合インデックス・今日のおすすめ・そらとも・退会・アプリのコードに差が無い。通報で自動に隠す処理も入っていない
   - 道具が、通報の知らせの変更に頼っていない
+  - 結果（変わったファイル）: 手元の origin/main（最後に取り込んだ時点の `0d9b09f2`）との分かれ目 `2e0d7e85` からの差は 14 本。表の PR 1 の分が 9 本（`scripts/` の道具 3 本と試験 4 本・`functions/package.json`・`functions/reportDiscord.js`）、表の外が `.kiro/specs/post-moderation/` の 5 本（仕様書。ほかの仕様も main に入っている）。作業 10 の文書 3 本（手順書・退会の手順書・スキーマ）はまだ無い（作業 10 で足す）。PR 2（公開の文）と PR 3（知らせの 1 行）の分は入っていない。`reportDiscord.js` の差は `POST_ID_PATTERN` の export の 1 行だけ。`package.json` は、main の `lint`・`test`・`test:emulator` の文字を前に保ったまま、後ろに足しただけ（`deploy`・`logs` も同じ。node で比べた）。依存は差に出ない（`package.json` の差は scripts の 3 行だけ）。分かれ目から origin/main までの側でも、`functions/`・`scripts/`・Rules・インデックス・`firebase.json`・`.firebaserc`・`.github` は変わっていない（2026-12-25）
+  - 結果（差が無い）: Rules の 2 本・複合インデックス・`firebase.json`・`.firebaserc`・`.github`・アプリ（iOS の `Soramoyou/`。Android は別のリポジトリ）・公開ページ（`hosting/`）に差が無い。今日のおすすめ（`functions/dailyPick*.js`）・そらとも（`functions/soratomo*.js`・`scripts/soratomo-admin.js`）・退会・Functions の入口（`functions/index.js`）も差の一覧に無い。`reports` の文書に付く起動口は `functions/index.js` の 1 つだけで（`soratomoReports` はそらともの別の集まり）、Discord へ知らせるだけ・投稿を読まず書かない。ほかに `reports` を読むのは今日のおすすめで、通報された投稿の ID を読むだけ。どれもこの枝では変えていない（要件 11.6）（2026-12-25）
+  - 結果（知らせへの依存）: 道具が知らせから借りるのは、main にもうある `REPORT_REASON_LABELS`・`firestoreConsoleUrl` と、PR 1 で export だけ足した `POST_ID_PATTERN` の 3 つ。PR 3 で変える知らせの組み立て（`buildReportPayload`）は、道具からも試験からも呼んでいない。`reportDiscord.test.js` が差に無い枝で、道具の試験が全部通る（要件 10.5）（2026-12-25）
+  - 結果（試験）: `npm run lint` が通る。`npm test` は 1187 本が緑（fail・cancelled・skipped・todo が 0）。`npm run test:emulator` は、package.json の並びのまま、ポートだけ専用の設定に替えて流し（`--` の後ろに `--config`）、756 本が緑（同じく 0・EXIT=0）。756 本は、道具の 1 ファイルが 156 本（節 19 個がどれもログに 1 回ずつ出る・8.3 で単独に流した数と同じ）と、今ある 20 ファイルが 600 本。今ある試験のファイルはどれも差に無く、道具の試験は並びの最後なので、今ある試験が見る世界は前と同じ。今ある試験はポートを直書きせず、環境変数から読む（流す前に確かめた）。9.2 で足した試験は無い（陽性対照は 9.1 まで）。期待を変えた試験も無い。流した形は、手元の台本の 9.2 に残した（2026-12-25）
   - _Requirements: 10.5, 11.1, 11.2, 11.3, 11.5, 11.6_
 
 - [ ] 10. 手順書と、関わる文書を書く
