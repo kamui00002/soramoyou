@@ -246,6 +246,24 @@ flowchart TD
 - 段階1では、画面を開いたときに中身の比較だけを行う（9.6）。段階2で、起動・復帰の差分を足す。差分は、起動の画面を出した後に裏で遅らせて始める（10.16）。
 - 差分の順（2026-12-25に利用者が承認した・タスク20.1）: 図では比較を後ろに描いたが、作るのは比較が先。門→中身の比較（毎回）→低電力か高温ならここで終わり（印も進めない）→判定の版→変更履歴→写真の並び→記録の全部→今もある写真→規則→書き換え・取り除き・新しい印・窓の掃除を1回で保存→判定。変更履歴を写真の並びより先に読むのは、並びを読んだ後の変更を次の回に残すため。履歴が使えないときと印が無いときは、写真の並びの前に今の印を読み、全件の突き合わせの結果と一緒に保存する。
 - 比較の後に差分へ続けるのは、比べ終えたとき（書く物が無いときも）・記録にアルバムのIDが無いとき・アルバムが消えたときだけ。読めない・書けない・許可が足りないときは続けない。どの読みの後でも、止める知らせ（OFF・中断・背面）が来ていたら何も書かない。1つでも読めなければ、空と読まずに、何も書かない。
+- 差分の判定（2026-12-25に利用者が承認した・タスク20.1の段3）: 保存の後に、止まれ・譲れ・低電力・高温を見直し、どれも無くて判定する写真があるときだけ始める。計画で書く物が無くても、未処理の写真があれば判定する。空と保留は確認待ちに置くだけで、アルバムへは加えない（自動追加はタスク21.3）。表示は「スキャン中」にせず、最後の回と確定の結果の覚えも変えない。途中で高温になったら、冷めるのを待たずに止める（待つと係の列がふさがるため）。判定の部品は、起動の後に組むことがある（タスク15.1の「初めてのスキャンまで組まない」を、差分でも緩める）。
+- 差分が譲る操作（同じ承認）: 利用者の操作が来たら、並んでいる差分は始めず、判定中の差分は止める。残りは次の回に出る。譲る番号は止める世代と分ける（同じにすると、並んでいる利用者のスキャンまで消える）。差分は、自分あての止める知らせが届き終わるのを待ってから列を空ける（遅れて届くと、次の利用者のスキャンを止めるため）。背面に回った知らせの受け取りは、差分の間も付け、利用者のスキャンも差分も残っていないときだけ外す（D11）。
+
+  | 操作 | 譲る | 並べ直す |
+  |---|---|---|
+  | `startScan`・`apply`・`removeFromAlbum`・`restoreExclusion`・`recreateAlbum`・`reviewCandidates`・`recordReviewChoice`・`manageLists` | する（スキャン中に断る口は、断らなかったときだけ） | しない（次の復帰） |
+  | `refreshOnOpen`・`overviewDetails` | する | する（すぐ後ろに。譲らせた差分があったときだけ。返る`Task`と値は、並べ直した差分を待たない） |
+  | `setEnabled(false)`・`eraseRecords`・`pauseScan`・背面 | 止める世代で止める | しない |
+  | `handleBecameActive`・`setEnabled(true)`・`requestPermissionFromExplanation`・`reloadState`・`thumbnail` | しない | — |
+
+- 差分の計測（`kind`は`diff`・同じ承認）
+
+  | 終わり方 | `sky_album_scan_started` | `sky_album_scan_finished`の`result` | `sky_album_error` |
+  |---|---|---|---|
+  | 回し終えた | 送る | `completed` | 送らない |
+  | 譲った・背面・OFF・高温・メモリの警告 | 送る | `stopped` | 送らない |
+  | 許可の低下・判定の保存や記録の読みの失敗 | 送る | `stopped` | 送る |
+  | 始める前に止めた・判定する写真が無い | 送らない | 送らない | 送らない |
 - 本機能の最初の画面を出したまま、アプリが裏から戻ったときも、開いたときと同じ比較をもう1回する（2026-12-18の画面の直し・利用者が選んだ）。写真アプリでアルバムを消して戻ったときに、開き直さずにアルバムが消えた画面を出すため。確認の画面・一覧の画面へ進んでいる間と、裏へ回らずに戻ったとき（コントロールセンターなど）と、開いたときの読みが終わる前は比べない。比べている間は件数の画面のボタンを出さない。アプリ全体の復帰の処理（許可の確かめ直しだけ）は変えない。
 - **書き込みの窓**: 本機能が書く直前と直後の印を残す。その間に出た、本機能が書いた写真の「更新」は、判定し直す理由に数えない（10.11）。タスク5.2の実機（1.23）では、本機能が書いた写真の変更が履歴に出て、直後の印も列の中で見つかった。ただし外すときと1回目のもう一度の追加では、直後の印の後にも変更が1件出た。窓は広げず、その1件は判定し直す側に数える（1回の判定し直しを許す・2026-12-24の利用者の決定）。
 - 全件の突き合わせで分かるのは、足された写真と消えた写真だけ。期限切れの間に編集された写真は判定し直さない（既知の制約）。未処理の写真と、今の版で判定し直しの印が残る写真は、履歴によらず判定する（タスク19.3）。
@@ -588,8 +606,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     func pauseScan() async; @discardableResult func handleEnteredBackground() -> Task<Void, Never>   // 背面＝D11
     func needsLowPowerNotice(before kind: SkyScanKind) -> Bool          // 12.5（初回と再スキャンの前だけ）
     @discardableResult func handleBecameActive() -> Task<Void, Never>   // すぐ戻る。並べた確かめ直しを返す（テストが待つ）。4.11（段階2の差分は、別の口startDiffScanで始める）
-    @discardableResult func startDiffScan() -> Task<Void, Never>        // すぐ戻る。並べた差分スキャンを返す（テストが待つ）。重ねて呼ばれても捨てずに並べる。9.6・10.1・10.9・10.12・6.5（タスク20.1）。置き場が無ければ開かない
-    @discardableResult func refreshOnOpen() -> Task<Void, Never>      // すぐ戻る。並べた比べる操作を返す（テストが待つ）。9.6・9.9・8.8（タスク14.4）。置き場が無ければ開かない（タスク15.1の問7）
+    @discardableResult func startDiffScan() -> Task<Void, Never>        // すぐ戻る。並べた差分スキャンを返す（テストが待つ）。重ねて呼ばれても捨てずに並べる。9.6・10.1・10.9・10.12・6.5（タスク20.1）。置き場が無ければ開かない。保存の後に続けて判定し、利用者の操作に譲る（返すのは、列の操作を待つだけのTask）
+    @discardableResult func refreshOnOpen() -> Task<Void, Never>      // すぐ戻る。並べた比べる操作を返す（テストが待つ）。9.6・9.9・8.8（タスク14.4）。置き場が無ければ開かない（タスク15.1の問7）。差分に譲らせたら、すぐ後ろに並べ直す（タスク20.1）
     func recreateAlbum() async -> SkyAlbumError?                       // 作り直しを確定したとき。画面が出す失敗を返す。8.9・8.10・8.22（タスク14.4）
     func apply(_ choices: [SkyPhotoID: SkyReviewChoice], shown: Set<SkyPhotoID>, albumChoice: SkyAlbumChoice?) async -> SkyApplyOutcome   // 追加の確定（タスク14.5）。確認の画面に出していた写真（shown）だけを扱う（画面を開いている間に差分が空と判定した写真を、見せずに加えないため・10.3・タスク20.1）。確認の画面と同じ写真・並び（スキャンの対象の並びで記録を引き直す・タスク15.7）
     func removeFromAlbum(_ id: SkyPhotoID) async -> SkyAlbumError?      // アルバムから外す（9.2・9.3）。画面が出す失敗を返す（タスク14.5）
@@ -599,7 +617,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     func recordReviewChoice(_ choice: SkyReviewChoice, for id: SkyPhotoID) async -> SkyReviewChoiceOutcome   // 押すたびに 1 枚の選択を書く（7.2〜7.4・7.8）。候補だけ・許可は見ない（タスク15.6）
     func thumbnail(for id: SkyPhotoID, pixelSize: CGSize) async -> UIImage?   // 縮小画像（7.1・7.11）。読む口をそのまま呼ぶ・列に並べない（タスク15.6）
     func manageLists() async -> SkyManageReadOutcome                     // 追加済み（手でも自動でも）と除外の一覧の画面に出す写真（9.1・9.11）。reviewCandidates と同じ読み方・並び。何も書かず、読めなくても送らない（タスク15.8）
-    func overviewDetails() async -> SkyOverviewDetails?                  // 件数の画面の添え物（記録の大きさ＝12.9・ほかの版で判定した写真があるか＝10.7）。列に並べ、書かず・送らず・状態を変えない。初回スキャンの前などは nil（タスク15.5）
+    func overviewDetails() async -> SkyOverviewDetails?                  // 件数の画面の添え物（記録の大きさ＝12.9・ほかの版で判定した写真があるか＝10.7）。列に並べ、書かず・送らず・状態を変えない。初回スキャンの前などは nil（タスク15.5）。差分に譲らせたら、すぐ後ろに並べ直す（タスク20.1）
 }
 enum SkyManageReadOutcome: Equatable, Sendable {                         // 一覧を読んだ結果（タスク15.8）
     case read(added: [SkyPhotoID], excluded: [SkyPhotoID])   // 読めた（どちらも新しい順）

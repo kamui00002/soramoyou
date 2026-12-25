@@ -399,8 +399,25 @@ final class SkyAlbumCoordinator: ObservableObject {
     private var lastStopRequest: StopRequest = .stop
     /// スキャンを並べてから走り終えるまで立てる印（2 回目の startScan を列に並べずに捨てる）
     private var scanInFlight = false
-    /// 背面に回った知らせの受け取り（startScan から走り終わりまでだけ付ける）
+    /// 背面に回った知らせの受け取り（startScan・startDiffScan から走り終わりまでだけ付ける）
     private var backgroundObserver: NSObjectProtocol?
+    /// 利用者の操作に譲る番号（タスク20.1 の段 3）。差分だけが見る。stopGeneration と分けるのは、並んでいる利用者のスキャンまで消さないため
+    private var yieldGeneration = 0
+    /// まだ終わっていない差分スキャンの札（並んでいる物と走っている物）。譲らせた差分があるかと、受け取りを外す時機に使う
+    private var diffTickets: [DiffTicket] = []
+    /// 次の札の番号
+    private var nextDiffNumber = 0
+    /// 差分がスキャンを使っている間だけ立てる印（この間に譲るときだけ、スキャンに止める知らせを送る）
+    private var isJudgingDiff = false
+    /// 差分あての止める知らせの配達。差分は、これが終わるのを待ってから列を空ける（遅れて届くと、次に始まった利用者のスキャンを止めるため）
+    private var yieldDelivery: Task<Void, Never>?
+
+    /// 差分スキャン 1 回の札（呼ばれたときの 2 つの番号を持つ）
+    private struct DiffTicket {
+        let number: Int
+        let stopGeneration: Int
+        let yieldGeneration: Int
+    }
 
     /// 止める知らせの種類（中断か、止める〔OFF・背面〕か）
     private enum StopRequest {
@@ -532,6 +549,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !scanInFlight else {
             return Task {}
         }
+        yieldDiff()
         scanInFlight = true
         let generation = stopGeneration
         observeBackground()
@@ -602,12 +620,19 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   保存できて新しい除外が 1 枚以上なら sky_album_removed（source=photos_app）を送る。
     ///   保存できて新しい除外か消えた追加済みが 1 枚以上なら、確定の結果の覚え（lastApplied）も消す（時刻を外しただけなら残す）。
     ///   保存に失敗したら storeUnavailable にし、sky_album_error を送る
-    /// - Returns: 並べた比べる操作の Task（本番は待たない。テストはこれで終わりを待つ）
+    /// - 差分スキャンには譲ってもらい、譲らせた差分があったときだけ、比べる操作のすぐ後ろに並べ直す（タスク20.1 の段 3）
+    /// - Returns: 並べた比べる操作の Task（本番は待たない。テストはこれで終わりを待つ）。並べ直した差分は待たない
+    ///   （待たせると、判定の間ずっと最初の画面のボタンが出ないため）
     @discardableResult
     func refreshOnOpen() -> Task<Void, Never> {
-        schedule {
+        let resumesDiff = yieldDiff()
+        let comparison = schedule {
             _ = await self.compareOnOpen()
         }
+        if resumesDiff {
+            startDiffScan()
+        }
+        return comparison
     }
 
     // MARK: - 差分スキャン（タスク20.1）
@@ -618,12 +643,24 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - 呼んだときの世代を写し、await のたびに見る。止める知らせ（OFF・中断・背面）が来ていたら、そこから先は書かない
     /// - 置き場が無い端末では、置き場を開かず off にする
     /// - 列の中では、まず画面を開いたときと同じ比較をする。比較が続けてよいと返し、低電力でも高温でもないときだけ、差分へ進む
-    /// - Returns: 並べた操作の Task（本番は待たない。テストはこれで終わりを待つ）
+    /// - 計画を保存した後、続けて判定する（空と保留は確認待ちに置くだけで、アルバムへは加えない・要件10.3・10.4）
+    /// - 利用者の操作が来たら譲る：並んでいれば始めず、判定中なら止めて列を空ける。残りは次の回に出る。並べ直すのは
+    ///   refreshOnOpen と overviewDetails だけ（ほかは次の復帰）
+    /// - 呼んでから終わるまで、背面に回った知らせを受け取る（D11）
+    /// - Returns: 列の操作を待つだけの別の Task（本番は待たない。テストはこれで終わりを待つ）。取り消しても差分は止まらない（startScan と同じ）
     @discardableResult
     func startDiffScan() -> Task<Void, Never> {
-        let generation = stopGeneration
-        return schedule {
-            await self.runDiffScan(generation: generation)
+        let ticket = DiffTicket(number: nextDiffNumber, stopGeneration: stopGeneration, yieldGeneration: yieldGeneration)
+        nextDiffNumber += 1
+        diffTickets.append(ticket)
+        observeBackground()
+        let operation = schedule {
+            await self.runDiffScan(ticket)
+            self.diffTickets.removeAll { $0.number == ticket.number }
+            self.stopObservingBackgroundIfIdle()
+        }
+        return Task {
+            await operation.value
         }
     }
 
@@ -641,7 +678,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   storeUnavailable にし、sky_album_error を送る
     /// - Returns: 画面が失敗を出すためのエラー（nil＝作れた・もうあった・OFF で何もしなかった。OFF のときは作り直しのボタンが無い前提）
     func recreateAlbum() async -> SkyAlbumError? {
-        await enqueueReturning {
+        yieldDiff()
+        return await enqueueReturning {
             await self.recreateInQueue()
         }
     }
@@ -682,6 +720,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !scanInFlight else {
             return .notApplied(nil)
         }
+        yieldDiff()
         return await enqueueReturning {
             await self.applyInQueue(choices, shown: shown, albumChoice: albumChoice)
         }
@@ -704,6 +743,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !scanInFlight else {
             return nil
         }
+        yieldDiff()
         return await enqueueReturning {
             await self.removeInQueue(id)
         }
@@ -725,6 +765,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !scanInFlight else {
             return nil
         }
+        yieldDiff()
         return await enqueueReturning {
             await self.restoreInQueue(id)
         }
@@ -768,6 +809,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !scanInFlight else {
             return .notRead(nil)
         }
+        yieldDiff()
         return await enqueueReturning {
             await self.readReviewInQueue()
         }
@@ -789,6 +831,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !scanInFlight else {
             return .skipped
         }
+        yieldDiff()
         return await enqueueReturning {
             await self.recordChoiceInQueue(choice, for: id)
         }
@@ -823,6 +866,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !scanInFlight else {
             return .notRead(nil)
         }
+        yieldDiff()
         return await enqueueReturning {
             await self.readManageInQueue()
         }
@@ -844,11 +888,19 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - 判定を組めない・記録や写真の並びが読めないときは「ほかの版なし」にし、大きさだけを返す
     /// - 受け身の読みなので、何も書かず、読めなくても送らない。状態も最後の回も変えない（件数の画面が呼ぶ口なので、
     ///   状態を流すと、画面がまた読む）
+    /// - 差分スキャンには譲ってもらい、譲らせた差分があったときだけ、この読みのすぐ後ろに並べ直す（件数の画面は、これが返るまで
+    ///   ボタンを出さないため。タスク20.1 の段 3・2026-12-25 に利用者が承認した）
     /// - Returns: 添え物（読まなかったときは nil）
     func overviewDetails() async -> SkyOverviewDetails? {
-        await enqueueReturning {
+        let resumesDiff = yieldDiff()
+        let details = scheduleReturning {
             await self.readDetailsInQueue()
         }
+        // 待つ前に並べ直す（待った後だと、間に来た操作と順が入れ替わる）
+        if resumesDiff {
+            startDiffScan()
+        }
+        return await details.value
     }
 
     // MARK: - Private Methods
@@ -1027,26 +1079,26 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     // MARK: - 差分スキャンの本体（タスク20.1）
 
-    /// 差分スキャンの本体（列の中で呼ぶ）。比較 → 計画 → 保存。await のたびに世代を見る（最後の保存の後は、することが表示だけなので見ない）
+    /// 差分スキャンの本体（列の中で呼ぶ）。比較 → 計画 → 保存 → 判定。await のたびに、止まれと譲れが来ていないかを札で見る
     ///
-    /// - 判定する写真（計画の toJudge）は、まだ使わない（次の段）。印を立てた写真と記録の無い写真は、次の回の計画にも出るので取りこぼさない
+    /// - 判定の前に止まっても、印を立てた写真と記録の無い写真は次の回の計画にも出るので、取りこぼさない
     /// - 計画の shouldReconcile は使わない（比較は毎回する・要件9.6）
-    /// - 計測（sky_album_error）を送るのは、保存の失敗だけ
-    /// - Parameter generation: startDiffScan が呼ばれたときの世代
-    private func runDiffScan(generation: Int) async {
-        // 世代を見るより先に置き場を見る（止まったときの読み直しは状態の行を読むので、逆だと使ったことのない端末に置き場を作る）
+    /// - 計測を送るのは、計画の保存の失敗と、判定を始めた回だけ
+    /// - Parameter ticket: startDiffScan が呼ばれたときの札
+    private func runDiffScan(_ ticket: DiffTicket) async {
+        // 札を見るより先に置き場を見る（止まったときの読み直しは状態の行を読むので、逆だと使ったことのない端末に置き場を作る）
         guard await store.storeExists() else {
             state = .off
             return
         }
-        if await abandonIfStopped(since: generation) {
+        if await abandonDiff(ticket) {
             return
         }
-        // 比較が続けてよいと返さなければ終わる（世代より先に見る。逆だと、比較の失敗で出した表示を、止まったときの読み直しが上書きする）
+        // 比較が続けてよいと返さなければ終わる（札より先に見る。逆だと、比較の失敗で出した表示を、止まったときの読み直しが上書きする）
         guard let stored = await compareOnOpen() else {
             return
         }
-        if await abandonIfStopped(since: generation) {
+        if await abandonDiff(ticket) {
             return
         }
         // 低電力か高温なら比較だけで終わる（12.4・12.6）。印を進めないので、変更は次の回に読める
@@ -1055,7 +1107,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         // 判定を組めなければ何も書かない（計測も送らず、最後の回にも残さない。受け身の回なので、利用者が始めた回と分ける）
         let versionRead = await Self.attempt { try await self.scanner.classifierVersion() }
-        if await abandonIfStopped(since: generation) {
+        if await abandonDiff(ticket) {
             return
         }
         guard case let .success(version) = versionRead else {
@@ -1064,7 +1116,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         // 変更履歴は、写真の並びより先に読む（並びを読んだ後の変更を、次の回に残すため）
         let read = await readHistory(stored: stored)
-        if await abandonIfStopped(since: generation) {
+        if await abandonDiff(ticket) {
             return
         }
         guard let read else {
@@ -1072,7 +1124,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             return
         }
         let libraryRead = await Self.attempt { try await self.reader.scanTargets(scope: self.scope) }
-        if await abandonIfStopped(since: generation) {
+        if await abandonDiff(ticket) {
             return
         }
         guard case let .success(library) = libraryRead else {
@@ -1082,7 +1134,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         // 記録は比較の後で読み直す（比較で除外にした写真を、前の記録で書き戻さないため）
         let recordsRead = await Self.attempt { try await self.store.records(.all) }
-        if await abandonIfStopped(since: generation) {
+        if await abandonDiff(ticket) {
             return
         }
         let records: [SkyPhotoRecord]
@@ -1095,7 +1147,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             return
         }
         let existingRead = await Self.attempt { try await self.reader.existingIDs(among: Set(records.map(\.id))) }
-        if await abandonIfStopped(since: generation) {
+        if await abandonDiff(ticket) {
             return
         }
         guard case let .success(existing) = existingRead else {
@@ -1127,17 +1179,102 @@ final class SkyAlbumCoordinator: ObservableObject {
             changed.pendingSelfWrites = []
             batch.state = changed
         }
-        guard batch.state != nil || !batch.upserts.isEmpty || !batch.removals.isEmpty else {
+        // 書く物が無くても、判定へは進む（変更が無くても、未処理の写真は判定するため）
+        if batch.state != nil || !batch.upserts.isEmpty || !batch.removals.isEmpty {
+            do {
+                // 印と書き換えと取り除きを 1 回で書く（印だけが進むと、判定し直す写真を取りこぼすため・要件5.7）
+                try await store.commit(batch)
+            } catch {
+                fail(Self.featureError(error, otherwise: .saveFailed))
+                return
+            }
+            await refresh(stored: .success(batch.state ?? stored))
+        }
+        // 保存の間に来た止まれ・譲れ・低電力・高温を、判定の前に見直す（判定し直しの印は記録に残っているので、次の回に出る）
+        if await abandonDiff(ticket) {
             return
         }
-        do {
-            // 印と書き換えと取り除きを 1 回で書く（印だけが進むと、判定し直す写真を取りこぼすため・要件5.7）
-            try await store.commit(batch)
-        } catch {
-            fail(Self.featureError(error, otherwise: .saveFailed))
+        guard !conditions.isLowPowerMode, conditions.thermal != .high, !plan.toJudge.isEmpty else {
             return
         }
-        await refresh(stored: .success(batch.state ?? stored))
+        await judgeDiff(plan.toJudge, stored: batch.state ?? stored, ticket: ticket)
+    }
+
+    /// 差分で見つけた写真を判定する（列の中で呼ぶ・タスク20.1 の段 3）
+    ///
+    /// - 表示を scanning にせず、最後の回（lastScan）と確定の結果の覚え（lastApplied）も変えない（利用者が始めた回ではないため）
+    /// - 途中で高温になったら、冷めるのを待たずに止める（待つと列がふさがるため。2026-12-25 に利用者が承認した）。残りは次の回に出る
+    /// - Parameters:
+    ///   - targets: 判定する写真（計画の toJudge・新しい順）
+    ///   - stored: 今の状態の行（表示を合わせるのに使う）
+    ///   - ticket: この差分の札
+    private func judgeDiff(_ targets: [SkyPhotoID], stored: SkyAlbumStoreState, ticket: DiffTicket) async {
+        // start を待つ間に譲る操作が来ても止める知らせを送れるように、始める前に立てる
+        isJudgingDiff = true
+        let startedAt = uptime()
+        let stream = await scanner.start(kind: .diff, targets: targets)
+        guard isCurrent(ticket) else {
+            // 走り出す前に届いた止める知らせは空振りしているので、出し直して、閉じるまで読み捨てる（計測は送らない）
+            await scanner.stop()
+            for await _ in stream {}
+            await endJudgingDiff()
+            await refresh(stored: readState())
+            return
+        }
+        logEvent(.scanStarted(kind: .diff, totalCount: targets.count))
+        // 何も流さずに閉じたら、件数 0 で止まったとして送る（始めたと終わったを必ず組にする）
+        var final = SkyScanProgress(
+            kind: .diff, total: targets.count, judged: 0, sky: 0, hold: 0, nonSky: 0, pending: [:], phase: .stopped(nil)
+        )
+        for await progress in stream {
+            final = progress
+            if progress.phase == .pausedThermal {
+                await scanner.stop()
+            }
+        }
+        sendScanFinished(final, elapsed: uptime() - startedAt)
+        await endJudgingDiff()
+        await refresh(stored: .success(stored))
+    }
+
+    /// 差分がスキャンを使い終えた。印を下ろし、出した止める知らせが届き終わるのを待つ（次に始まる利用者のスキャンに届かせないため）
+    private func endJudgingDiff() async {
+        isJudgingDiff = false
+        await yieldDelivery?.value
+        yieldDelivery = nil
+    }
+
+    /// 差分スキャンに譲ってもらう（利用者の操作の口が、列に並べる前に同期で呼ぶ・タスク20.1 の段 3）
+    ///
+    /// 番号を進めるので、並んでいる差分は始めずに終わる。判定中なら、スキャンに止める知らせも送る（ここでは待たない）
+    /// - Returns: 譲らせた差分があったら true（もう譲った差分と、止める知らせで止まる差分は数えない＝並べ直さない）
+    @discardableResult
+    private func yieldDiff() -> Bool {
+        let hadCurrent = diffTickets.contains { isCurrent($0) }
+        yieldGeneration += 1
+        if isJudgingDiff {
+            let scanner = scanner
+            let previous = yieldDelivery
+            yieldDelivery = Task {
+                await previous?.value
+                await scanner.stop()
+            }
+        }
+        return hadCurrent
+    }
+
+    /// この差分に、止まれも譲れも来ていないか
+    private func isCurrent(_ ticket: DiffTicket) -> Bool {
+        ticket.stopGeneration == stopGeneration && ticket.yieldGeneration == yieldGeneration
+    }
+
+    /// 止まれか譲れが来ていたら、状態の行を読み直して表示を今に合わせ、true を返す（abandonIfStopped の差分の形）
+    private func abandonDiff(_ ticket: DiffTicket) async -> Bool {
+        guard !isCurrent(ticket) else {
+            return false
+        }
+        await refresh(stored: readState())
+        return true
     }
 
     /// 差分スキャンで読んだ変更履歴
@@ -2094,11 +2231,20 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
     }
 
-    /// 走り終えた回の計測を送り、最後の回に入れる
+    /// 走り終えた利用者の回の計測を送り、最後の回に入れる
     /// - Parameters:
     ///   - final: 最後の進み具合
     ///   - elapsed: 始めてから閉じるまでの経過（秒。温度の一時停止の時間も入る）
     private func finishScan(_ final: SkyScanProgress, elapsed: TimeInterval) {
+        sendScanFinished(final, elapsed: elapsed)
+        lastScan = final
+    }
+
+    /// 走り終えた回の計測を送る（利用者のスキャンと差分の両方。最後の回には触れない）
+    /// - Parameters:
+    ///   - final: 最後の進み具合
+    ///   - elapsed: 始めてから閉じるまでの経過（秒）
+    private func sendScanFinished(_ final: SkyScanProgress, elapsed: TimeInterval) {
         let result: SkyAlbumScanResult = switch final.phase {
         case .completed:
             .completed
@@ -2125,7 +2271,6 @@ final class SkyAlbumCoordinator: ObservableObject {
         if case let .stopped(error?) = final.phase {
             sendError(error)
         }
-        lastScan = final
     }
 
     /// 判定を組めずに始めなかった（タスク15.1）
@@ -2212,13 +2357,20 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
     }
 
-    /// 「始めている」の印を下ろし、背面の知らせの受け取りを外す
+    /// 「始めている」の印を下ろし、ほかに使う物が無ければ背面の知らせの受け取りを外す
     private func endScanAttempt() {
         scanInFlight = false
-        if let observer = backgroundObserver {
-            notificationCenter.removeObserver(observer)
-            backgroundObserver = nil
+        stopObservingBackgroundIfIdle()
+    }
+
+    /// 利用者のスキャンも差分も残っていなければ、背面の知らせの受け取りを外す
+    /// （片方の終わりだけで外すと、後ろに並んだもう一方が背面で止まらなくなる・D11）
+    private func stopObservingBackgroundIfIdle() {
+        guard !scanInFlight, diffTickets.isEmpty, let observer = backgroundObserver else {
+            return
         }
+        notificationCenter.removeObserver(observer)
+        backgroundObserver = nil
     }
 
     /// この種類のスキャンを、今の状態の行で始めてよいか
@@ -2291,6 +2443,11 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///
     /// 並べ方は schedule と同じ（前の操作を待ってから流す）。次の操作が待つのは、この操作の終わり
     private func enqueueReturning<Value: Sendable>(_ operation: @escaping @MainActor () async -> Value) async -> Value {
+        await scheduleReturning(operation).value
+    }
+
+    /// 結果を返す操作を列に並べ、並べた Task を返す（待たない）。待つ前に次の操作を並べたいときに使う（タスク20.1 の段 3）
+    private func scheduleReturning<Value: Sendable>(_ operation: @escaping @MainActor () async -> Value) -> Task<Value, Never> {
         let previous = lastOperation
         let task = Task<Value, Never> { @MainActor in
             await previous?.value
@@ -2299,7 +2456,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         lastOperation = Task { @MainActor in
             _ = await task.value
         }
-        return await task.value
+        return task
     }
 
     /// 操作を列に並べ、並べた Task を返す（待たない）。並べるまでを同期で済ませるので、呼んだ順が列の順になる

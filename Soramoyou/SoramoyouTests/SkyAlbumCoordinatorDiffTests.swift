@@ -3,6 +3,7 @@
 //  SoramoyouTests
 //
 //  空写真の自動アルバムの係の、差分スキャンの「比較・計画・保存」のテスト（Kiro sky-photo-auto-album タスク20.1 の段 2）
+//  段 3 で、保存の後の判定まで期待に入れた（偽物の判定は、どの写真も空と答える）。判定・背面・譲る動きは SkyAlbumCoordinatorDiffJudgeTests
 //
 //  - 偽物の写真ライブラリ・偽物の記録・本物の出口・本物の規則で場面を組み、係の startDiffScan を呼ぶ。
 //    見る項目は 5 つ：状態／記録／呼び出し／計測／最後の回
@@ -16,7 +17,7 @@
 //      （N8・N9・S1〜S3）・比較の失敗の後も続ける作り（N11・N12）・判定を組めないのに続ける作り（N14）・
 //      今の印も読めないのに書く作り（H3）・重ねた呼び出しを捨てる作り（O4 の 2 回目）
 //    - 偽物の changes は呼び出しの前の処理を呼ばないので、「changes の直前に許可が下がる」「changes の直前に背面」は見ていない
-//    - 判定（toJudge）・背面の知らせの受け取り・計測・アプリの引き金は、次の段から
+//    - アプリの引き金は、次の段から
 //
 
 import Foundation
@@ -33,6 +34,10 @@ enum SkyAlbumDiffItem: String {
     case calls = "呼び出し"
     case events = "計測"
     case lastScan = "最後の回"
+    /// 返った順（判定のテストだけで見る・段 3）
+    case notes = "順"
+    /// 場面の後に残った、背面の知らせの受け取りの数（判定のテストだけで見る・段 3）
+    case observers = "受け取り"
 }
 
 /// 場面の 1 手
@@ -98,7 +103,7 @@ struct SkyAlbumDiffOutcome {
     let record: SkyAlbumCoordinatorRecordTrace
     let calls: [FakeSkyLibraryCall]
     var events: [SkyAlbumEvent] = []
-    /// 最後の回（差分スキャンは、この段では触らない＝いつも nil）
+    /// 最後の回（差分スキャンは触らない＝利用者のスキャンの無い場面では、いつも nil）
     var lastScan: SkyScanProgress?
 }
 
@@ -160,7 +165,7 @@ enum SkyAlbumDiffScript {
     }
 
     /// 印（番号。nil は印なし）と窓を入れた状態の行
-    private static func state(
+    static func state(
         _ token: Int?, _ base: SkyAlbumStoreState = on, windows: [SkySelfWriteWindow] = []
     ) -> SkyAlbumStoreState {
         var state = base
@@ -169,17 +174,31 @@ enum SkyAlbumDiffScript {
         return state
     }
 
-    /// 判定し直しの印を立てた、確認待ちの空
-    private static func marked(_ number: Int) -> SkyPhotoRecord {
+    /// 判定し直しの印を立てたまま、判定していない、確認待ちの空
+    static func marked(_ number: Int) -> SkyPhotoRecord {
         SkyFixture.record(number, SkyFixture.judged(.sky), needsRejudge: true, updatedAt: Script.openClock)
     }
 
-    /// 比較で除外にした後、判定し直しの印を立てた空
-    private static func excludedAndMarked(_ number: Int) -> SkyPhotoRecord {
+    /// 比較で除外にした後、判定し直した空（除外と選択は残り、印は外れ、時刻はスキャンの時計）
+    private static func excludedAndRejudged(_ number: Int) -> SkyPhotoRecord {
         SkyFixture.record(
-            number, SkyFixture.judged(.sky), membership: .excluded, reviewChoice: .adopted, needsRejudge: true,
-            updatedAt: Script.openClock
+            number, SkyFixture.judged(.sky), membership: .excluded, reviewChoice: .adopted, updatedAt: Script.clock
         )
+    }
+
+    /// 判定を回し終えた計測（どの写真も空。1 回の走りは 200 ミリ秒）
+    private static func judgedEvents(_ count: Int) -> [SkyAlbumEvent] {
+        [
+            .scanStarted(kind: .diff, totalCount: count),
+            SkyAlbumCoordinatorScanScript.finished(
+                .diff, .completed, sky: count, ms: SkyAlbumMsPerPhoto(elapsedMilliseconds: 200, judgedCount: count)
+            ),
+        ]
+    }
+
+    /// 判定用の画像の取り出しの呼び出し
+    private static func fetch(_ number: Int) -> FakeSkyLibraryCall {
+        SkyAlbumCoordinatorScanScript.fetch(number)
     }
 
     /// 消えたと分かった時刻を、差分スキャンが付けた除外
@@ -204,7 +223,7 @@ enum SkyAlbumDiffScript {
     private static let excludedCounts = OpenScript.counts(sky: 2, awaitingReview: 1, excluded: 1)
 
     /// 記録の様子の期待
-    private static func trace(
+    static func trace(
         _ written: [SkyAlbumStoreState?] = [], attempts: Int? = nil, state: SkyAlbumStoreState,
         records: [SkyPhotoRecord] = records, exists: Bool = true
     ) -> SkyAlbumCoordinatorRecordTrace {
@@ -214,7 +233,7 @@ enum SkyAlbumDiffScript {
     /// 比較の呼び出し（追加済みの 1 だけを見る場面）
     private static let compareCalls = [Apply.albumCall(1), Apply.existingCall(1)]
 
-    private static func changes(_ token: Int, _ windows: SkySelfWriteWindow...) -> FakeSkyLibraryCall {
+    static func changes(_ token: Int, _ windows: SkySelfWriteWindow...) -> FakeSkyLibraryCall {
         .changes(since: Apply.token(token), selfWrites: windows)
     }
 
@@ -313,19 +332,22 @@ enum SkyAlbumDiffScript {
             label: "W0 編集",
             expected: SkyAlbumDiffOutcome(
                 state: .idle(baseCounts),
-                record: trace([state(2)], state: state(2), records: [Apply.added(1), marked(2)]),
-                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2)]
+                record: trace([state(2), nil], state: state(2), records: [Apply.added(1), OpenScript.scanned(2)]),
+                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2), fetch(2)],
+                events: judgedEvents(1)
             )
         ),
-        // 本機能の書き込みの窓の中の 4 は印を立てず、窓の外の 2 だけに立てる。印を進めたら窓は空にする
+        // 本機能の書き込みの窓の中の 4 は判定し直さず、窓の外の 2 だけを判定し直す。印を進めたら窓は空にする
         SkyAlbumDiffScene(
             label: "W1 窓の中と外の編集", windows: [Apply.window(1, 2, 4)],
             records: [Apply.added(1), Apply.plain(2), Apply.plain(4)], photos: [4, 2, 1],
             steps: [.edit([4]), .edit([2]), .diff],
             expected: SkyAlbumDiffOutcome(
                 state: .idle(OpenScript.counts(sky: 3, awaitingReview: 2, added: 1)),
-                record: trace([state(3)], state: state(3), records: [Apply.added(1), marked(2), Apply.plain(4)]),
-                calls: compareCalls + [changes(1, Apply.window(1, 2, 4)), Apply.targetsCall, Apply.existingCall(1, 2, 4)]
+                record: trace([state(3), nil], state: state(3), records: [Apply.added(1), OpenScript.scanned(2), Apply.plain(4)]),
+                calls: compareCalls
+                    + [changes(1, Apply.window(1, 2, 4)), Apply.targetsCall, Apply.existingCall(1, 2, 4), fetch(2)],
+                events: judgedEvents(1)
             )
         ),
         // 消えた写真は取り除き、消えた除外は残して時刻を付ける（件数には出さない）
@@ -347,12 +369,14 @@ enum SkyAlbumDiffScript {
                 calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2)]
             )
         ),
-        // 新しい写真の記録は、この段では作らない（記録が無いままなので、判定の段で拾える）
+        // 新しい写真は、判定して記録を作り、確認待ちに置く（印は判定より先に進む）
         SkyAlbumDiffScene(
             label: "W4 新しい写真", steps: [.insert([4]), .diff],
             expected: SkyAlbumDiffOutcome(
-                state: .idle(baseCounts), record: trace([state(2)], state: state(2)),
-                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2)]
+                state: .idle(OpenScript.counts(sky: 3, awaitingReview: 2, added: 1)),
+                record: trace([state(2), nil], state: state(2), records: records + [OpenScript.scanned(4)]),
+                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2), fetch(4)],
+                events: judgedEvents(1)
             )
         ),
         // 書く物も新しい印も無ければ保存しない（窓も残る）
@@ -363,21 +387,22 @@ enum SkyAlbumDiffScript {
                 calls: compareCalls + [changes(1, Apply.window(1, 1, 2)), Apply.targetsCall, Apply.existingCall(1, 2)]
             )
         ),
-        // まだ確定していない端末：比べないが、差分は進める
+        // まだ確定していない端末：比べないが、差分は進める（写真は 2 だけ。1 も置くと、記録の無い新しい写真として判定される）
         SkyAlbumDiffScene(
-            label: "W6 アルバムの ID なし", base: noAlbum, records: [Apply.plain(2)], albums: [],
+            label: "W6 アルバムの ID なし", base: noAlbum, records: [Apply.plain(2)], photos: [2], albums: [],
             expected: SkyAlbumDiffOutcome(
                 state: .idle(OpenScript.counts(sky: 1, awaitingReview: 1)),
-                record: trace([state(1, noAlbum)], state: state(1, noAlbum), records: [marked(2)]),
-                calls: [changes(0), Apply.targetsCall, Apply.existingCall(2)]
+                record: trace([state(1, noAlbum), nil], state: state(1, noAlbum), records: [OpenScript.scanned(2)]),
+                calls: [changes(0), Apply.targetsCall, Apply.existingCall(2), fetch(2)], events: judgedEvents(1)
             )
         ),
         SkyAlbumDiffScene(
             label: "W7 アルバムが消えた", albums: [.deleted],
             expected: SkyAlbumDiffOutcome(
                 state: .albumMissing(baseCounts),
-                record: trace([state(3)], state: state(3), records: [Apply.added(1), marked(2)]),
-                calls: [Apply.albumCall(1), changes(2), Apply.targetsCall, Apply.existingCall(1, 2)]
+                record: trace([state(3), nil], state: state(3), records: [Apply.added(1), OpenScript.scanned(2)]),
+                calls: [Apply.albumCall(1), changes(2), Apply.targetsCall, Apply.existingCall(1, 2), fetch(2)],
+                events: judgedEvents(1)
             )
         ),
         // 比較で書いた後の記録を読み直して計画する（前の記録で書くと、除外が追加済みに戻る）
@@ -385,9 +410,9 @@ enum SkyAlbumDiffScript {
             label: "W8 外した写真の編集", albums: [album()], steps: [.edit([1]), .diff],
             expected: SkyAlbumDiffOutcome(
                 state: .idle(excludedCounts),
-                record: trace([nil, state(2)], state: state(2), records: [excludedAndMarked(1), Apply.plain(2)]),
-                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2)],
-                events: [OpenScript.removed(1)]
+                record: trace([nil, state(2), nil], state: state(2), records: [excludedAndRejudged(1), Apply.plain(2)]),
+                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2), fetch(1)],
+                events: [OpenScript.removed(1)] + judgedEvents(1)
             )
         ),
         // 印が変わらない回でも、30 日たった除外は取り除く（状態の行は書かない）
@@ -411,10 +436,11 @@ enum SkyAlbumDiffScript {
             records: records + [Apply.plain(9)], steps: [.edit([2]), .diff, .edit([2]), .diff],
             expected: SkyAlbumDiffOutcome(
                 state: .idle(baseCounts),
-                record: trace([state(2), state(3)], state: state(3), records: [Apply.added(1), marked(2)]),
+                record: trace([state(2), state(3), nil], state: state(3), records: [Apply.added(1), OpenScript.scanned(2)]),
                 calls: compareCalls
                     + [changes(99, Apply.window(1, 2, 2)), .currentToken, Apply.targetsCall, Apply.existingCall(1, 2, 9)]
-                    + compareCalls + [changes(2), Apply.targetsCall, Apply.existingCall(1, 2)]
+                    + compareCalls + [changes(2), Apply.targetsCall, Apply.existingCall(1, 2), fetch(2)],
+                events: judgedEvents(1)
             )
         ),
         SkyAlbumDiffScene(
@@ -509,28 +535,38 @@ enum SkyAlbumDiffScript {
             label: "O1 印の後に消えた（1 回目）", action: SkyAlbumDiffCallAction(kind: .scanTargets, effect: .delete([2])),
             steps: [.insert([4]), .diff],
             expected: SkyAlbumDiffOutcome(
-                state: .idle(baseCounts), record: trace([state(2)], state: state(2)),
-                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2)]
+                state: .idle(OpenScript.counts(sky: 3, awaitingReview: 2, added: 1)),
+                record: trace([state(2), nil], state: state(2), records: records + [OpenScript.scanned(4)]),
+                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2), fetch(4)],
+                events: judgedEvents(1)
             )
         ),
         SkyAlbumDiffScene(
             label: "O2 印の後に消えた（2 回目）", action: SkyAlbumDiffCallAction(kind: .scanTargets, effect: .delete([2])),
             steps: [.insert([4]), .diff, .diff],
             expected: SkyAlbumDiffOutcome(
-                state: .idle(OpenScript.counts(sky: 1, added: 1)),
-                record: trace([state(2), state(3)], state: state(3), records: [Apply.added(1)]),
-                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2)]
-                    + compareCalls + [changes(2), Apply.targetsCall, Apply.existingCall(1, 2)]
+                state: .idle(baseCounts),
+                record: trace(
+                    [state(2), nil, state(3)], state: state(3), records: [Apply.added(1), OpenScript.scanned(4)]
+                ),
+                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2), fetch(4)]
+                    + compareCalls + [changes(2), Apply.targetsCall, Apply.existingCall(1, 2, 4)],
+                events: judgedEvents(1)
             )
         ),
-        // 印を読んだ後に撮った 6 も、次の回の履歴に出る（1 回目の印が t2 で止まる）
+        // 印を読んだ後に撮った 6 は、並びに出るのでその回で判定する。次の回の履歴にも出る（1 回目の印が t2 で止まる）が、
+        // 記録があるので判定し直さない
         SkyAlbumDiffScene(
             label: "O3 印の後に撮った", action: SkyAlbumDiffCallAction(kind: .scanTargets, effect: .insert([6])),
             steps: [.insert([4]), .diff, .diff],
             expected: SkyAlbumDiffOutcome(
-                state: .idle(baseCounts), record: trace([state(2), state(3)], state: state(3)),
-                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2)]
-                    + compareCalls + [changes(2), Apply.targetsCall, Apply.existingCall(1, 2)]
+                state: .idle(OpenScript.counts(sky: 4, awaitingReview: 3, added: 1)),
+                record: trace(
+                    [state(2), nil, state(3)], state: state(3), records: records + [OpenScript.scanned(4), OpenScript.scanned(6)]
+                ),
+                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2), fetch(6), fetch(4)]
+                    + compareCalls + [changes(2), Apply.targetsCall, Apply.existingCall(1, 2, 4, 6)],
+                events: judgedEvents(2)
             )
         ),
         // 重ねて呼んでも捨てない（2 回目も読む。書く物は無い）
@@ -538,9 +574,10 @@ enum SkyAlbumDiffScript {
             label: "O4 続けて 2 回", steps: [.edit([2]), .diffTwice],
             expected: SkyAlbumDiffOutcome(
                 state: .idle(baseCounts),
-                record: trace([state(2)], state: state(2), records: [Apply.added(1), marked(2)]),
-                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2)]
-                    + compareCalls + [changes(2), Apply.targetsCall, Apply.existingCall(1, 2)]
+                record: trace([state(2), nil], state: state(2), records: [Apply.added(1), OpenScript.scanned(2)]),
+                calls: compareCalls + [changes(1), Apply.targetsCall, Apply.existingCall(1, 2), fetch(2)]
+                    + compareCalls + [changes(2), Apply.targetsCall, Apply.existingCall(1, 2)],
+                events: judgedEvents(1)
             )
         ),
     ]
@@ -592,6 +629,7 @@ enum SkyAlbumDiffScript {
         store.errors = scene.errors
         let conditions = FakeSkyDeviceConditions(thermal: scene.thermal, isLowPowerMode: scene.isLowPowerMode)
         let classifier = FakeSkyClassifier(library: library)
+        classifier.fallback = SkyClassification(verdict: .sky, isHighConfidence: false)
         let fails = scene.classifierFails
         // 止まった時計。@Sendable の中では値を写して使う
         let stoppedClock = Script.clock
@@ -693,7 +731,7 @@ private struct SkyAlbumDiffLyingConditions: SkyDeviceConditionsProviding {
 }
 
 /// 状態の行を書く保存（差分の保存）だけ、中身を書き換える。状態の行を渡さない保存（比較）はそのまま
-private struct SkyAlbumDiffFlawedStore: SkyAlbumRecordStoring {
+struct SkyAlbumDiffFlawedStore: SkyAlbumRecordStoring {
     let base: any SkyAlbumRecordStoring
     /// 書く中身と、書く前の状態の行を受け取り、書き換える
     let change: @Sendable (inout SkyRecordBatch, SkyAlbumStoreState) -> Void
@@ -752,16 +790,17 @@ private struct SkyAlbumDiffEmptyOnFailureReader: SkyPhotoLibraryReading {
     }
 }
 
-private extension SkyAlbumCoordinatorParts {
-    /// 渡した部品だけを差し替えた束
+extension SkyAlbumCoordinatorParts {
+    /// 渡した部品だけを差し替えた束（判定のテストも使う）
     func replacing(
         store: (any SkyAlbumRecordStoring)? = nil, reader: (any SkyPhotoLibraryReading)? = nil,
-        conditions: (any SkyDeviceConditionsProviding)? = nil
+        conditions: (any SkyDeviceConditionsProviding)? = nil, notificationCenter: NotificationCenter? = nil
     ) -> SkyAlbumCoordinatorParts {
         SkyAlbumCoordinatorParts(
             permission: permission, store: store ?? self.store, scanner: scanner, reader: reader ?? self.reader,
             history: history, scope: scope, conditions: conditions ?? self.conditions, exit: exit,
-            notificationCenter: notificationCenter, uptime: uptime, now: now, logEvent: logEvent, recordError: recordError
+            notificationCenter: notificationCenter ?? self.notificationCenter, uptime: uptime, now: now, logEvent: logEvent,
+            recordError: recordError
         )
     }
 }
@@ -806,16 +845,16 @@ final class SkyAlbumCoordinatorDiffTests: XCTestCase {
 
     // MARK: 陽性対照
 
-    /// 低電力を見ない作り
+    /// 低電力を見ない作り（判定まで進む）
     func testDiffScanPositiveControlLowPowerIgnoredFails() async {
-        await assertCaught([("N6 低電力", [.record, .calls])], "低電力を見ない作りでは確かめが失敗するはず") {
+        await assertCaught([("N6 低電力", [.record, .calls, .events])], "低電力を見ない作りでは確かめが失敗するはず") {
             $0.replacing(conditions: SkyAlbumDiffLyingConditions(base: $0.conditions, hidesLowPower: true))
         }
     }
 
-    /// 高温を見ない作り
+    /// 高温を見ない作り（判定を始めるが、スキャンは本物の温度を見て 1 枚も取り出さず、係が止める）
     func testDiffScanPositiveControlHeatIgnoredFails() async {
-        await assertCaught([("N7 高温", [.record, .calls])], "高温を見ない作りでは確かめが失敗するはず") {
+        await assertCaught([("N7 高温", [.record, .calls, .events])], "高温を見ない作りでは確かめが失敗するはず") {
             $0.replacing(conditions: SkyAlbumDiffLyingConditions(base: $0.conditions, hidesHeat: true))
         }
     }
@@ -826,9 +865,9 @@ final class SkyAlbumCoordinatorDiffTests: XCTestCase {
             ("W0 編集", [.record]), ("W1 窓の中と外の編集", [.record]), ("W2 消えた写真と消えた除外", [.record]),
             ("W3 印だけ進む", [.record]), ("W4 新しい写真", [.record]), ("W6 アルバムの ID なし", [.record]),
             ("W7 アルバムが消えた", [.record]), ("W8 外した写真の編集", [.record]),
-            ("H1 使えない印から差分へ戻る", [.record, .calls]), ("H2 印なし", [.record]),
+            ("H1 使えない印から差分へ戻る", [.record, .calls, .events]), ("H2 印なし", [.record]),
             ("O1 印の後に消えた（1 回目）", [.record]), ("O2 印の後に消えた（2 回目）", [.record, .calls]),
-            ("O3 印の後に撮った", [.record, .calls]), ("O4 続けて 2 回", [.record, .calls]),
+            ("O3 印の後に撮った", [.record, .calls]), ("O4 続けて 2 回", [.record, .calls, .events]),
         ], "印を進めない作りでは確かめが失敗するはず") {
             $0.replacing(store: SkyAlbumDiffFlawedStore(base: $0.store) { $0.state?.changeToken = $1.changeToken })
         }
@@ -843,13 +882,11 @@ final class SkyAlbumCoordinatorDiffTests: XCTestCase {
         }
     }
 
-    /// 書き換え（判定し直しの印・消えた時刻）を落として、印だけを進める作り
+    /// 書き換え（判定し直しの印・消えた時刻）を落として、印だけを進める作り。
+    /// 判定し直しの印は、すぐ判定する場面では落としても結果が同じになる。印を立てて判定の前に止まる場面は、
+    /// SkyAlbumCoordinatorDiffJudgeTests の同じ名前の陽性対照で見る
     func testDiffScanPositiveControlMarksDroppedFails() async {
-        await assertCaught([
-            ("W0 編集", [.record]), ("W1 窓の中と外の編集", [.record]), ("W2 消えた写真と消えた除外", [.record]),
-            ("W6 アルバムの ID なし", [.record]), ("W7 アルバムが消えた", [.record]), ("W8 外した写真の編集", [.record]),
-            ("H1 使えない印から差分へ戻る", [.record]), ("O4 続けて 2 回", [.record]),
-        ], "書き換えを落とす作りでは確かめが失敗するはず") {
+        await assertCaught([("W2 消えた写真と消えた除外", [.record])], "書き換えを落とす作りでは確かめが失敗するはず") {
             $0.replacing(store: SkyAlbumDiffFlawedStore(base: $0.store) { batch, _ in batch.upserts = [] })
         }
     }
@@ -870,7 +907,7 @@ final class SkyAlbumCoordinatorDiffTests: XCTestCase {
         await assertCaught([
             ("N10 比較の途中で許可が下がる", [.calls]),
             ("F1 写真の並びの直前に許可が下がる", [.record, .calls]),
-            ("F2 今もある写真の直前に許可が下がる", [.record]),
+            ("F2 今もある写真の直前に許可が下がる", [.record, .calls, .events]),
         ], "読めないときに空と読む作りでは確かめが失敗するはず") {
             $0.replacing(reader: SkyAlbumDiffEmptyOnFailureReader(base: $0.reader))
         }
