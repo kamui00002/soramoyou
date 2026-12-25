@@ -69,9 +69,9 @@
 
 ### Storage: ソフト削除
 
-- **Sources Consulted**: [Soft delete](https://docs.cloud.google.com/storage/docs/soft-delete)
-- **Findings**: 公式の既定は 7 日。消した物はふつうの読み取りでは読めず、運営だけが復元できる。
-- **まだ確かめていないこと**: 本番のバケットの設定（要確認 6）。判断 B は、設定を見てから決める。
+- **Sources Consulted**: [Soft delete](https://docs.cloud.google.com/storage/docs/soft-delete)・[Use soft delete](https://docs.cloud.google.com/storage/docs/use-soft-delete)・[Pause hard deletions](https://docs.cloud.google.com/storage/docs/pause-hard-deletions)
+- **Findings**: 公式の既定は 7 日。消した物はふつうの読み取りでは読めず、運営だけが復元できる。保持期間が過ぎると完全に消える（hard deletion）。完全な削除を一時停止すると、期間を過ぎても無期限に残る。
+- **確かめたこと（2026-12-26・作業 12.1・要確認 6）**: 本番のバケットは、ソフト削除がオン・保持期間 7 日。完全な削除は一時停止していない（コンソールの日本語の表示「削除（復元不可）が有効」。上の Pause hard deletions の手順の文から、英語の画面の Hard delete enabled に当たる。日本語の公式訳は見ていない）。版の保存はオフ。判断 B は（ア）で書くと決まった（`design.md`「利用者が決めたこと」）。
 
 ## Architecture Pattern Evaluation
 
