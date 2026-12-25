@@ -631,6 +631,16 @@ class AppContainer(context: Context) {
             currentUid = currentUid,
         )
 
+    /** フォローの状態を全画面で共有する。アプリ全体で 1 つ。作った時点で sessionManager へ登録し、ログアウトで捨てる。 */
+    val followStateStore: com.yoshidometoru.soramoyou.data.repository.FollowStateStore =
+        com.yoshidometoru.soramoyou.data.repository.DefaultFollowStateStore(
+            repository = followRepository,
+            currentUid = currentUid,
+            blockedUsers = blockedUsers,
+            sessionManager = sessionManager,
+            scope = appScope,
+        )
+
     /** 握りつぶした失敗を Logcat の警告に出す（各部品の reportFailure。[where] は「送信先.操作」の名前で、値を含まない）。 */
     private fun logFailure(where: String, error: Exception) {
         Log.w(LOG_TAG, "失敗を握りつぶした: $where", error)
