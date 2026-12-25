@@ -53,6 +53,15 @@ class UserProfileViewModelTest {
     }
 
     @Test
+    fun `公開プロフィールのフォロワーとフォロー中の人数を見出しに載せる`() {
+        val vm = viewModel()
+        repository.publicProfiles.completeLast(AppResult.Ok(profile().copy(followersCount = 56, followingCount = 78)))
+
+        val header = assertIs<ProfileHeaderState.Shown>(vm.header.value)
+        assertEquals(56L to 78L, header.followersCount to header.followingCount)
+    }
+
+    @Test
     fun `公開プロフィールが無い（代替表示）ときは「ユーザー」を出し、失敗として記録しない`() {
         val vm = viewModel()
         repository.publicProfiles.completeLast(AppResult.Ok(PublicProfileView.fallback(target)))

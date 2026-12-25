@@ -223,6 +223,62 @@ class ProfileRepositoryTest {
         assertEquals(emptyList(), reader.gets)
     }
 
+    // --- フォロワーとフォロー中の人数 ---
+
+    @Test
+    fun `自分のユーザー文書と公開プロフィールから、フォロワーとフォロー中の人数を読む`() = runBlocking {
+        val reader = FakeFirestoreReader(
+            documents = mapOf("publicProfiles/u2" to AppResult.Ok(publicProfile("u2", "followersCount" to 56L, "followingCount" to 78L))),
+            streams = mapOf("users/me" to flowOf(AppResult.Ok(RawDocument("me", mapOf("followersCount" to 12L, "followingCount" to 34L))))),
+        )
+
+        val own = assertIs<AppResult.Ok<OwnProfile>>(repository(reader).observeOwn().toList().single()).value
+        val other = assertIs<AppResult.Ok<PublicProfileView>>(repository(reader).fetchPublic(Uid("u2"))).value
+
+        assertEquals(12L to 34L, own.followersCount to own.followingCount)
+        assertEquals(56L to 78L, other.followersCount to other.followingCount)
+    }
+
+    @Test
+    fun `人数の項目が無い・数でない・0未満なら、その項目だけを0にする`() = runBlocking {
+        // 壊すのは片方だけにして、もう片方は0でない値のまま読めることも見る
+        val cases = listOf<Pair<Map<String, Any?>, Pair<Long, Long>>>(
+            mapOf("followingCount" to 7L) to (0L to 7L),
+            mapOf("followersCount" to 7L) to (7L to 0L),
+            mapOf("followersCount" to "5", "followingCount" to 7L) to (0L to 7L),
+            mapOf("followersCount" to 7L, "followingCount" to "5") to (7L to 0L),
+            mapOf("followersCount" to -1L, "followingCount" to 7L) to (0L to 7L),
+            mapOf("followersCount" to 7L, "followingCount" to -1L) to (7L to 0L),
+        )
+
+        for ((fields, expected) in cases) {
+            val reader = FakeFirestoreReader(
+                documents = mapOf("publicProfiles/u2" to AppResult.Ok(RawDocument("u2", fields + ("id" to "u2")))),
+                streams = mapOf("users/me" to flowOf(AppResult.Ok(RawDocument("me", fields)))),
+            )
+
+            val own = assertIs<AppResult.Ok<OwnProfile>>(repository(reader).observeOwn().toList().single()).value
+            val other = assertIs<AppResult.Ok<PublicProfileView>>(repository(reader).fetchPublic(Uid("u2"))).value
+
+            assertEquals(expected, own.followersCount to own.followingCount, "users $fields")
+            assertEquals(expected, other.followersCount to other.followingCount, "publicProfiles $fields")
+        }
+    }
+
+    @Test
+    fun `自分のユーザー文書の監視は、人数だけが変わっても新しい値を流す`() = runBlocking {
+        fun document(followers: Long, following: Long) = AppResult.Ok(
+            RawDocument("me", mapOf("displayName" to "そら", "postsCount" to 5L, "followersCount" to followers, "followingCount" to following)),
+        )
+        val reader = FakeFirestoreReader(streams = mapOf("users/me" to flowOf(document(3L, 8L), document(4L, 8L), document(4L, 9L))))
+
+        val counts = repository(reader).observeOwn().toList()
+            .map { assertIs<AppResult.Ok<OwnProfile>>(it).value }
+            .map { it.followersCount to it.followingCount }
+
+        assertEquals(listOf(3L to 8L, 4L to 8L, 4L to 9L), counts)
+    }
+
     // --- 自分のユーザー文書の監視 ---
 
     @Test

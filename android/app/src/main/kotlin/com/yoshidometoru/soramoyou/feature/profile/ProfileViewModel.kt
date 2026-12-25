@@ -41,7 +41,13 @@ sealed interface ProfileHeaderState {
      * 表示する見出し。名前が無いときは [AuthorDisplay.Fallback]（「ユーザー」）で、uid などを名前に使わない（要件 10.3）。
      * @property bio 自己紹介。無いか空白だけなら画面は出さない。
      */
-    data class Shown(val author: AuthorDisplay, val bio: String?, val postsCount: Long) : ProfileHeaderState
+    data class Shown(
+        val author: AuthorDisplay,
+        val bio: String?,
+        val postsCount: Long,
+        val followersCount: Long = 0,
+        val followingCount: Long = 0,
+    ) : ProfileHeaderState
 
     /**
      * 取得自体の失敗（通信断・権限など）。再試行を出す。
@@ -52,11 +58,11 @@ sealed interface ProfileHeaderState {
 
 /** 自分のユーザー文書の見出し。表示名の代替表示は [OwnProfile.display] に任せる。 */
 internal fun headerOf(profile: OwnProfile): ProfileHeaderState.Shown =
-    ProfileHeaderState.Shown(profile.display, profile.bio, profile.postsCount)
+    ProfileHeaderState.Shown(profile.display, profile.bio, profile.postsCount, profile.followersCount, profile.followingCount)
 
 /** 他人の公開プロフィールの見出し（無い・id 不一致の代替表示も、ProfileRepository が作った形のまま出す）。 */
 internal fun headerOf(profile: PublicProfileView): ProfileHeaderState.Shown =
-    ProfileHeaderState.Shown(profile.author, profile.bio, profile.postsCount)
+    ProfileHeaderState.Shown(profile.author, profile.bio, profile.postsCount, profile.followersCount, profile.followingCount)
 
 /** 自分のユーザー文書が無いときの見出し（補完で作られるまで・補完できないビルド）。名前は「ユーザー」、投稿数は 0。 */
 internal val MISSING_OWN_HEADER = ProfileHeaderState.Shown(AuthorDisplay.Fallback(null), bio = null, postsCount = 0L)

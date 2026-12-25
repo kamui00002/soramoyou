@@ -4,6 +4,7 @@ package com.yoshidometoru.soramoyou.data.remote.read
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
+import com.yoshidometoru.soramoyou.data.model.FollowListKind
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
 import java.time.Instant
 
@@ -185,6 +186,24 @@ sealed interface QuerySpec {
             const val LIMIT: Int = 1000
         }
     }
+
+    /**
+     * ある人のフォロワー・フォロー中の一覧：`follows` を、[kind] が FOLLOWERS なら `followeeId == owner`、FOLLOWING なら
+     * `followerId == owner` で絞り、`createdAt` の新しい順に [PAGE_SIZE] 件（要件 3.1・3.15）。
+     * iOS の同じ形は FollowRepository.swift の fetchFollowers・fetchFollowing。
+     * インデックスは複合 `followeeId+createdAt`・`followerId+createdAt`（2 つともある）。
+     *
+     * **取得元は常にサーバー**（通信が切れたときにキャッシュを読んで「0 件で成功」にしないため）。
+     *
+     * @property owner 一覧の持ち主の uid。
+     * @property after 続きの起点。null なら先頭から。
+     */
+    data class Follows(val kind: FollowListKind, val owner: Uid, val after: RawCursor?) : QuerySpec {
+        companion object {
+            /** 1 ページの件数。follows の list の上限（50 件）以内。 */
+            const val PAGE_SIZE: Int = 30
+        }
+    }
 }
 
 /**
@@ -267,7 +286,7 @@ sealed interface CountSpec {
 
 /**
  * 読み取りの取得元（設計書 :689）。SERVER はキャッシュを使わない（退会の取得などで、キャッシュの一部を全件と誤認しないため）。
- * 退会の取得（[QuerySpec.DrainByField]・[QuerySpec.AllOwned]）は、ここで何を渡しても SERVER で読む。
+ * 退会の取得（[QuerySpec.DrainByField]・[QuerySpec.AllOwned]）とフォローの一覧（[QuerySpec.Follows]）は、ここで何を渡しても SERVER で読む。
  */
 enum class ReadSource { DEFAULT, SERVER }
 

@@ -21,6 +21,7 @@ interface FirestoreReader {
      * [spec] の形のクエリを実行し、変換前の生のドキュメントの列と、最後の 1 件を起点とするカーソルを返す。
      * 退会の取得（[QuerySpec.DrainByField]・[QuerySpec.AllOwned]）は、[source] によらず**常にサーバー**で読む
      * （通信が切れたときにキャッシュの一部を「全件」と誤認させないため。通信が切れたら `Err` になる）。
+     * フォローの一覧（[QuerySpec.Follows]）も常にサーバーで読む（キャッシュを読んで「0 件で成功」にしないため）。
      */
     suspend fun query(spec: QuerySpec, source: ReadSource = ReadSource.DEFAULT): AppResult<RawPage>
 
