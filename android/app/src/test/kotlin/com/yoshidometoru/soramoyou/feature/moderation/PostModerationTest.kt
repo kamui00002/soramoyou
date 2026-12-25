@@ -235,6 +235,118 @@ class PostModerationTest {
         assertEquals(emptyList(), notified)
     }
 
+    // ── 投稿なしのブロック（プロフィールから。android-follow 要件 7.1〜7.6・7.9・7.10）──
+
+    private val alice = Uid("alice")
+
+    @Test
+    fun `投稿なしのブロックは、BLOCKが有効でログイン中の、空でない他人だけに出す`() {
+        assertTrue(moderation().canBlockUser(alice))
+        gate = FakeWriteGate(setOf(WriteCapability.BLOCK))
+        assertTrue(moderation().canBlockUser(alice), "通報が無効でもブロックは出す")
+
+        assertFalse(moderation().canBlockUser(Uid("me")), "自分")
+        assertFalse(moderation().canBlockUser(Uid("")), "空")
+        assertFalse(moderation().canBlockUser(Uid("  ")), "空白だけ")
+        gate = FakeWriteGate(setOf(WriteCapability.REPORT))
+        assertFalse(moderation().canBlockUser(alice), "BLOCK が無効")
+        gate = FakeWriteGate(setOf(WriteCapability.BLOCK))
+        signedIn = null
+        assertFalse(moderation().canBlockUser(alice), "未ログイン")
+    }
+
+    @Test
+    fun `出さない相手とオフラインでは、投稿なしのブロックを求めても確認を出さない`() {
+        val m = moderation()
+        m.requestBlockUser(Uid("me"))
+        m.requestBlockUser(Uid(""))
+        online.value = false
+        m.requestBlockUser(alice)
+        m.confirmBlock()
+
+        assertEquals(ModerationUiState(), m.state.value)
+        assertEquals(emptyList(), repository.blockCalls)
+    }
+
+    @Test
+    fun `投稿なしのブロックも、確認を経てからその人を1回だけ送り、成功したら知らせる`() {
+        val m = moderation()
+        m.requestBlockUser(alice)
+        assertEquals(ModerationUiState(blockUserTarget = alice), m.state.value)
+        assertTrue(m.state.value.confirmingBlock)
+        assertEquals(emptyList(), repository.blockCalls)
+
+        m.confirmBlock()
+        m.confirmBlock()
+        assertFalse(m.state.value.confirmingBlock)
+        assertEquals(R.string.block_sending, moderationSendingNoticeRes(m.state.value))
+        assertEquals(listOf(alice), repository.blockCalls)
+        assertEquals(emptyList(), notified)
+
+        repository.completeLast(AppResult.Ok(Unit))
+        assertEquals(ModerationUiState(blockedAuthor = alice), m.state.value)
+        assertEquals(listOf(alice), notified)
+    }
+
+    @Test
+    fun `投稿なしのブロックの確認を閉じたら、何も送らない`() {
+        val m = moderation()
+        m.requestBlockUser(alice)
+        m.cancelBlock()
+        m.confirmBlock()
+
+        assertEquals(ModerationUiState(), m.state.value)
+        assertEquals(emptyList(), repository.blockCalls)
+    }
+
+    @Test
+    fun `投稿なしのブロックに失敗したら失敗を出して知らせず、閉じたらまた求められる`() {
+        val m = moderation()
+        m.requestBlockUser(alice)
+        m.confirmBlock()
+        repository.completeLast(AppResult.Err(AppError.Network))
+        val failed = ModerationUiState(failure = ModerationFailure(ModerationAction.BLOCK, AppError.Network))
+        assertEquals(failed, m.state.value)
+        assertEquals(emptyList(), notified)
+
+        m.requestBlockUser(alice)
+        assertEquals(failed, m.state.value, "失敗を出している間に、確認が重なった")
+        m.dismissFailure()
+        m.requestBlockUser(alice)
+        assertEquals(alice, m.state.value.blockUserTarget)
+    }
+
+    @Test
+    fun `確認か送信中の間は、投稿からもプロフィールからも、もう1つ始められない`() {
+        val fromProfile = moderation()
+        fromProfile.requestBlockUser(alice)
+        fromProfile.requestBlock(post("p6", author = "bob"))
+        fromProfile.requestReport(others)
+        assertEquals(ModerationUiState(blockUserTarget = alice), fromProfile.state.value)
+        fromProfile.confirmBlock()
+        fromProfile.requestBlock(post("p6", author = "bob"))
+        fromProfile.requestBlockUser(Uid("bob"))
+        assertEquals(ModerationUiState(sendingAction = ModerationAction.BLOCK), fromProfile.state.value)
+
+        val fromPost = moderation()
+        fromPost.requestBlock(others)
+        fromPost.requestBlockUser(Uid("bob"))
+        assertEquals(ModerationUiState(blockTarget = others), fromPost.state.value)
+        assertEquals(listOf(alice), repository.blockCalls)
+    }
+
+    @Test
+    fun `投稿なしのブロックの送信中に画面を離れても、届いたら知らせる`() {
+        val owner = immediateScope()
+        val m = PostModeration(repository, gate, online, { signedIn }, blockedUsers, owner)
+        m.requestBlockUser(alice)
+        m.confirmBlock()
+        owner.cancel()
+
+        repository.completeLast(AppResult.Ok(Unit))
+        assertEquals(listOf(alice), notified)
+    }
+
     // ── 二重の送信・オフライン ──
 
     @Test

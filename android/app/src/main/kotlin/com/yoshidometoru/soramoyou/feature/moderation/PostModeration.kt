@@ -33,12 +33,15 @@ enum class ModerationAction { REPORT, BLOCK }
  * フィードと投稿詳細の両方が、[PostModeration.actionsFor] を通してこの 1 か所で決める（画面ごとに判定を書かない）。
  */
 fun moderationActionsFor(post: PostView, ownUid: Uid?, canReport: Boolean, canBlock: Boolean): Set<ModerationAction> {
-    if (ownUid == null || post.userId == ownUid || post.userId.value.isBlank()) return emptySet()
+    if (!isOtherUser(post.userId, ownUid)) return emptySet()
     return buildSet {
         if (canReport) add(ModerationAction.REPORT)
         if (canBlock) add(ModerationAction.BLOCK)
     }
 }
+
+/** ログイン中（[ownUid]）で、[uid] が空でない他人か。投稿からの操作と、投稿なしのブロック（[PostModeration.canBlockUser]）で同じ判定を使う。 */
+private fun isOtherUser(uid: Uid, ownUid: Uid?): Boolean = ownUid != null && uid != ownUid && uid.value.isNotBlank()
 
 /**
  * 通報・ブロックの失敗（要件 11.6）。
@@ -52,7 +55,8 @@ data class ModerationFailure(val action: ModerationAction, val error: AppError)
  * 通報・ブロックの操作の状態。ダイアログは同時に 1 つだけ出る（理由の選択・ブロックの確認・「通報しました」・失敗）。
  *
  * @property reportTarget 通報の理由を選ばせている投稿（null なら選択を出していない）。
- * @property blockTarget ブロックの確認を出している投稿。
+ * @property blockTarget ブロックの確認を出している投稿（投稿の「…」から）。
+ * @property blockUserTarget ブロックの確認を出している相手（投稿が無くても使えるプロフィールの「…」から）。[blockTarget] とは同時に入らない。
  * @property sendingAction 送っている操作（通報かブロック。送っていなければ null）。送っている間は画面に「通報しています」
  *   「ブロックしています」を出す（要件 16.2：moderationSendingNoticeRes）。どちらを送っているかで文言を変えるので、真偽でなく操作で持つ。
  * @property reported 通報が届いた（「通報しました」を出す。iOS と同じ）。閉じたら false。
@@ -62,6 +66,7 @@ data class ModerationFailure(val action: ModerationAction, val error: AppError)
 data class ModerationUiState(
     val reportTarget: PostView? = null,
     val blockTarget: PostView? = null,
+    val blockUserTarget: Uid? = null,
     val sendingAction: ModerationAction? = null,
     val reported: Boolean = false,
     val blockedAuthor: Uid? = null,
@@ -71,9 +76,13 @@ data class ModerationUiState(
     val sending: Boolean
         get() = sendingAction != null
 
+    /** ブロックの確認を出しているか（投稿からでも、プロフィールからでも同じ確認を出す）。 */
+    val confirmingBlock: Boolean
+        get() = blockTarget != null || blockUserTarget != null
+
     /** ダイアログ（理由の選択・ブロックの確認・完了・失敗）のどれかを出しているか。 */
     internal val showingDialog: Boolean
-        get() = reportTarget != null || blockTarget != null || reported || failure != null
+        get() = reportTarget != null || confirmingBlock || reported || failure != null
 }
 
 /**
@@ -94,6 +103,7 @@ data class ModerationHandlers(
  * 投稿の通報とブロックの操作の状態を持つ部品（設計書の ModerationRepository を画面から使う側。ViewModel ではない）。
  * フィード（FeedViewModel）と投稿詳細（PostDetailViewModel）が 1 つずつ持ち、自分の viewModelScope を渡す
  * （ProfilePostsLoader と同じく、2 つの画面で同じ振る舞いを 1 か所に書くため）。
+ * 他人のプロフィールは投稿が 0 件でもブロックできるよう、uid から始める [canBlockUser]・[requestBlockUser] を使う（android-follow 要件 7）。
  *
  * - 操作を出す投稿は [actionsFor]（[moderationActionsFor]）で決める。出さない投稿の通報・ブロックを求められても何もしない
  * - 通報は iOS と同じく、理由を選ばせてから送り（選んだら確認せずに送る）、届いたら「通報しました」を出す（要件 11.2・11.3）
@@ -147,9 +157,12 @@ class PostModeration(
     /** 投稿 [post] に出す操作。 */
     fun actionsFor(post: PostView): Set<ModerationAction> = moderationActionsFor(post, currentUid(), canReport, canBlock)
 
+    /** 投稿なしで [uid] をブロックできるか。プロフィールの「…」を出すかどうかに使う（自分・未ログイン・空の uid・BLOCK が無効なビルドでは false）。 */
+    fun canBlockUser(uid: Uid): Boolean = canBlock && isOtherUser(uid, currentUid())
+
     /** 「この投稿を通報」を押した。理由の選択を出す。 */
     fun requestReport(post: PostView) {
-        open(post, ModerationAction.REPORT) { it.copy(reportTarget = post) }
+        open(ModerationAction.REPORT in actionsFor(post)) { it.copy(reportTarget = post) }
     }
 
     /** 理由の選択を閉じた（キャンセル・外を押した・戻る操作）。 */
@@ -185,26 +198,35 @@ class PostModeration(
 
     /** 「このユーザーをブロック」を押した。ブロックの確認を出す。 */
     fun requestBlock(post: PostView) {
-        open(post, ModerationAction.BLOCK) { it.copy(blockTarget = post) }
+        open(ModerationAction.BLOCK in actionsFor(post)) { it.copy(blockTarget = post) }
+    }
+
+    /** プロフィールの「このユーザーをブロック」を押した。投稿からと同じ確認を出す。続き（[confirmBlock]・[cancelBlock]）も同じ。 */
+    fun requestBlockUser(uid: Uid) {
+        open(canBlockUser(uid)) { it.copy(blockUserTarget = uid) }
     }
 
     /** ブロックの確認を閉じた（キャンセル・外を押した・戻る操作）。 */
     fun cancelBlock() {
-        mutableState.update { it.copy(blockTarget = null) }
+        mutableState.update { it.copy(blockTarget = null, blockUserTarget = null) }
     }
 
     /**
-     * ブロックの確認で「ブロック」を押した。確認を閉じて投稿者のブロックを送る。確認を出していなければ何もしない。
+     * ブロックの確認で「ブロック」を押した。確認を閉じて、投稿者（プロフィールからなら、その人）のブロックを送る。確認を出していなければ何もしない。
      * 届いたら [BlockedUsers] に知らせ、[ModerationUiState.blockedAuthor] に投稿者を入れる。
      * 送った後に持ち主の画面を離れて scope が取り消されても、届くまで待って知らせる（知らせだけは失わない）。
      */
     fun confirmBlock() {
-        var target: PostView? = null
+        var target: Uid? = null
         mutableState.update { state ->
-            target = state.blockTarget?.takeIf { !state.sending }
-            if (target != null) state.copy(blockTarget = null, sendingAction = ModerationAction.BLOCK) else state
+            target = (state.blockTarget?.userId ?: state.blockUserTarget)?.takeIf { !state.sending }
+            if (target != null) {
+                state.copy(blockTarget = null, blockUserTarget = null, sendingAction = ModerationAction.BLOCK)
+            } else {
+                state
+            }
         }
-        val author = target?.userId ?: return
+        val author = target ?: return
         scope.launch {
             // 書き込みの待ちと知らせは取り消さない。投稿詳細はブロックを送った後に戻る操作で離れられ、そのとき持ち主の scope は
             // 取り消される。待ちが取り消しで抜けると知らせを流せないのに、書き込みは Firestore が後で確定させるので、戻った先の
@@ -233,10 +255,10 @@ class PostModeration(
     }
 
     /**
-     * [post] に [action] を出していて、オンラインで、送信中でもダイアログを出している最中でもなければ、[show] で選択か確認を出す。
+     * その操作を出してよく（[allowed]）、オンラインで、送信中でもダイアログを出している最中でもなければ、[show] で選択か確認を出す。
      */
-    private inline fun open(post: PostView, action: ModerationAction, show: (ModerationUiState) -> ModerationUiState) {
-        if (action !in actionsFor(post) || !isOnline.value) return
+    private inline fun open(allowed: Boolean, show: (ModerationUiState) -> ModerationUiState) {
+        if (!allowed || !isOnline.value) return
         mutableState.update { state -> if (state.sending || state.showingDialog) state else show(state) }
     }
 }
