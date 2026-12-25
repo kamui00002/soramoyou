@@ -1170,6 +1170,311 @@ test("U21（目印の形）: 目印の鍵と URL は、作り物と分かる形�
   }
 });
 
+// MARK: - U21 の断る道（作業 9.1・要件 8.5〜8.7, 11.8）
+//
+// 上の U21_SCENES の後に、目印入りの記録を読んでから断る道を、断る理由ごとに足す（2026-12-25 利用者の決定）。
+// hide・takedown は、形が合わない写真が無く 0 で済む回もここで見る（上の場面は、別のバケットの URL があるので 1）。
+// 断る理由のうち、目印入りの記録を 1 つも読まずに断る道は、出しようが無いので場面を置かない:
+//   show の「全部無い」・posts と unstop の「相手が分からない」（投稿も控えも無い）・delete の「消すものが見つからない」・
+//   review の「書く所が無い」（通報も控えも無い）。pending には断る道が無い。
+// ⚠️ 狙った道まで来たことは、終了コードと、出力のどこかの行に狙った文が入っていることだけで見る（丸ごと一致にしない）。
+
+/**
+ * 断る道と「済んで 0」の場面。
+ *   - argv: main に渡す引数。関数なら、deps と「先に出た行」の配列を受けて引数を返す
+ *     （合言葉を 1 回目の出力から取るとき。1 回目の出力も走査する）
+ *   - exitCode・proof: 狙った道まで来たことの確かめ（proof は、出力のどれかの行に入っている文）
+ * @type {Array<{ label: string, argv: string[]|((deps: Object, before: string[]) => Promise<string[]>),
+ *   makeDeps: () => { deps: Object, reads: () => number }, exitCode: number, proof: string }>}
+ */
+const U21_REFUSAL_SCENES = [
+  {
+    label: "stop（投稿が無い・目印入りの控えと通報とアカウント）",
+    argv: ["stop", POST],
+    makeDeps: () => markerStopWorld("stopNoPost"),
+    exitCode: 1,
+    proof: "投稿の文書が無いので、何も止めない",
+  },
+  {
+    label: "unstop（投稿の持ち主の欄が目印の文字）",
+    argv: ["unstop", POST],
+    makeDeps: () => markerStopWorld("stopOwner"),
+    exitCode: 1,
+    proof: "戻さない。手順書の 6 章",
+  },
+  {
+    label: "unstop（アカウントが無い・「無い」の答えのエラーに目印）",
+    argv: ["unstop", POST],
+    makeDeps: () => markerStopWorld("unstopMissing"),
+    exitCode: 1,
+    proof: "アカウント: 無いので、戻すアカウントが無い",
+  },
+  {
+    label: "hide（投稿が無い・目印入りの控え）",
+    argv: ["hide", POST],
+    makeDeps: () => markerHideWorld("hideNoPost"),
+    exitCode: 1,
+    proof: "投稿の文書が無いので、何も隠さない",
+  },
+  {
+    label: "hide（形が合わない写真が無く、隠し終えて 0）",
+    argv: ["hide", POST],
+    makeDeps: () => markerHideWorld("hideClean"),
+    exitCode: 0,
+    proof: "まだのこと: 無い",
+  },
+  {
+    label: "takedown（投稿が無い・目印入りの控えと通報とアカウント）",
+    argv: ["takedown", POST],
+    makeDeps: () => markerTakedownWorld("takedownNoPost"),
+    exitCode: 1,
+    proof: "投稿の文書が無いので、何も隠さず、何も止めない",
+  },
+  {
+    label: "takedown（形が合わない写真が無く、止めて隠し終えて 0）",
+    argv: ["takedown", POST],
+    makeDeps: () => markerTakedownWorld("takedownClean"),
+    exitCode: 0,
+    proof: "まだのこと: 無い",
+  },
+  {
+    label: "restore（保全中・通報の最後の結果）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreHeld"),
+    exitCode: 1,
+    proof: "今の結果が保全中なので、戻さない",
+  },
+  {
+    label: "restore（保全中・控えだけ）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreHeldRecord"),
+    exitCode: 1,
+    proof: "今の結果が保全中なので、戻さない",
+  },
+  {
+    label: "restore（隠した後に投稿の文書が消された）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restorePostMissing"),
+    exitCode: 1,
+    proof: "投稿の文書が無い（隠した後に消された）ので、戻さない",
+  },
+  {
+    label: "restore --accept（要らない・中身が隠したときと同じ）",
+    argv: ["restore", POST, "--accept", WORD],
+    makeDeps: () => markerRestoreWorld("restore"),
+    exitCode: 1,
+    proof: "--accept は要らない（投稿の中身が、隠したときと同じ）",
+  },
+  {
+    label: "restore（中身が変わった・足された写真の段が private）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreAcceptPrivatePath"),
+    exitCode: 1,
+    proof: "の置き場所の公開範囲が、戻す公開範囲（public）と違う",
+  },
+  {
+    label: "restore（中身が変わった・公開範囲が public）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreAcceptPublic"),
+    exitCode: 1,
+    proof: "公開範囲が private でない",
+  },
+  {
+    label: "restore（中身が変わった・別の人の目印のファイル名の写真の参照）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreAcceptForeign"),
+    exitCode: 1,
+    proof: "形が合わない写真の参照が 1 件",
+  },
+  {
+    label: "delete（保全中・通報の最後の結果）",
+    argv: ["delete", POST],
+    makeDeps: () => markerDeleteWorld("deleteHeld"),
+    exitCode: 1,
+    proof: "今の結果が保全中なので、消さない",
+  },
+  {
+    label: "delete（保全中・控えだけ）",
+    argv: ["delete", POST],
+    makeDeps: () => markerDeleteWorld("deleteHeldRecord"),
+    exitCode: 1,
+    proof: "今の結果が保全中なので、消さない",
+  },
+  {
+    label: "delete（投稿の持ち主の欄が目印の文字）",
+    argv: ["delete", POST],
+    makeDeps: () => markerDeleteWorld("deleteOwner"),
+    exitCode: 1,
+    // DELETE_MALFORMED_TAIL はこの表より後で定義する定数なので、文の頭を直に書く
+    proof: "消さない（一覧も合言葉も出さない）。手順書の 6 章",
+  },
+  {
+    label: "delete --confirm（合言葉は合う・形が合わない写真があり --leave-skipped が無い）",
+    argv: async (deps, before) => ["delete", POST, "--confirm", await u21DeleteWord(deps, before)],
+    makeDeps: () => markerDeleteWorld("delete"),
+    exitCode: 1,
+    proof: "形が合わない写真があるので、--confirm だけでは消さない",
+  },
+  {
+    label: "delete --confirm --leave-skipped（合言葉は合う・形が合わない写真が無いので要らない）",
+    argv: async (deps, before) => ["delete", POST, "--confirm", await u21DeleteWord(deps, before), "--leave-skipped"],
+    makeDeps: () => markerDeleteWorld("deleteConfirm"),
+    exitCode: 1,
+    proof: "--leave-skipped は要らない（形が合わない写真が無い）",
+  },
+  {
+    label: "delete --confirm（合言葉は合う・隠すトランザクションの中で持ち主が変わり、手順 2 が断る）",
+    argv: async (deps, before) => ["delete", POST, "--confirm", await u21DeleteWord(deps, before)],
+    makeDeps: () => markerDeleteWorld("deleteConfirmOwnerMoved"),
+    exitCode: 1,
+    proof: "消さない（何も書いていない）。手順書の 6 章",
+  },
+  {
+    label: "delete --confirm（合言葉は合う・隠すトランザクションの中で投稿の文書が無くなる）",
+    argv: async (deps, before) => ["delete", POST, "--confirm", await u21DeleteWord(deps, before)],
+    makeDeps: () => markerDeleteWorld("deleteConfirmPostGone"),
+    exitCode: 1,
+    proof: "一覧の後に投稿の文書が無くなったので、何も消さない",
+  },
+  {
+    label: "delete --confirm（合言葉は合う・隠していない投稿で、隠した後に持ち主が一覧のときと違う）",
+    argv: async (deps, before) => ["delete", POST, "--confirm", await u21DeleteWord(deps, before)],
+    makeDeps: () => markerDeleteWorld("deleteConfirmUnhiddenOwnerMoved"),
+    exitCode: 1,
+    proof: "投稿の文書の持ち主が、一覧のときと違う",
+  },
+  {
+    label: "delete --confirm（合言葉は合う・写真を消す間に、キャプションと名前が目印の項目が変わる）",
+    argv: async (deps, before) => ["delete", POST, "--confirm", await u21DeleteWord(deps, before)],
+    makeDeps: () => markerDeleteWorld("deleteConfirmChangedAtDocDelete"),
+    exitCode: 1,
+    proof: "投稿の文書: 消す直前に比べ直したら、一覧のときと違ったので",
+  },
+  {
+    label: "delete --confirm（合言葉は合う・数え直しの間に控えの持ち主が変わる）",
+    argv: async (deps, before) => ["delete", POST, "--confirm", await u21DeleteWord(deps, before)],
+    makeDeps: () => markerDeleteWorld("deleteConfirmRecordOwnerMoved"),
+    exitCode: 1,
+    proof: "控え: 消さなかった（消す直前に読んだら、持ち主が違っていた）",
+  },
+  {
+    label: "restore（壊れた結果・結果の値が目印の文字）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreHeldBroken"),
+    exitCode: 1,
+    proof: "今の結果を保全中として扱う",
+  },
+  {
+    label: "restore --accept（要らない・戻した後）",
+    argv: ["restore", POST, "--accept", WORD],
+    // 戻した後の世界（後始末の失敗の口は、--accept の「要らない」で断るので呼ばれない）
+    makeDeps: () => markerRestoreWorld("restoreCleanupErrors"),
+    exitCode: 1,
+    proof: "--accept は要らない（公開範囲はもう戻してあり",
+  },
+  {
+    label: "restore（写真を写すときに、キャプションと名前が目印の項目が変わる・書く直前の比べ直し）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreChangedAtWrite"),
+    exitCode: 1,
+    proof: "公開範囲: 書く直前に比べ直したら、判定のときと違ったので",
+  },
+  {
+    label: "restore（戻した後の後始末の間に、控えが書き直される）",
+    argv: ["restore", POST],
+    makeDeps: () => markerRestoreWorld("restoreRecordRewritten"),
+    exitCode: 1,
+    proof: "控え: 消さなかった（後始末の間に控えが変わっていた",
+  },
+];
+
+/**
+ * delete の 1 回目を流して合言葉を取る（出た行は before に足す＝走査の対象にする）。
+ * @param {Object} deps
+ * @param {string[]} before
+ * @returns {Promise<string>}
+ */
+async function u21DeleteWord(deps, before) {
+  const listed = await admin.cmdDelete(deps, { postId: POST, confirm: null, leaveSkipped: false });
+  before.push(...listed.lines);
+  const word = deleteWordOf(listed.lines);
+  assert.match(word ?? "", /^[0-9a-f]{8}$/, listed.lines.join("\n"));
+  return word;
+}
+
+for (const scene of U21_REFUSAL_SCENES) {
+  test(`U21（断る道・作業 9.1）: ${scene.label} の出力に、目印が 1 度も出ない`, async (t) => {
+    const { deps, reads } = scene.makeDeps();
+    const before = [];
+    const argv = typeof scene.argv === "function" ? await scene.argv(deps, before) : scene.argv;
+    const { out, err, other, exitCode } = await runMain(t, argv, { env: {}, loadDeps: () => deps });
+    const all = [...before, ...out, ...err, ...other];
+    assert.ok(reads() > 0, "目印入りの記録を 1 度も読んでいない（空振り）");
+    // 空振りでないこと: 狙った道まで来た回である
+    assert.equal(exitCode, scene.exitCode, all.join("\n"));
+    assert.ok(out.some((line) => line.includes(scene.proof)), `狙った文が無い: ${scene.proof}\n${all.join("\n")}`);
+    assert.deepEqual(findMarkers(all), [], scene.label);
+  });
+}
+
+test("U21（断る道・作業 9.1）: 引数の形で断るとき、目印入りの引数は使い方の出力に出ない（loadDeps もコマンドも 0 回で 2）", async (t) => {
+  const cases = [
+    ["show", MARKERS.caption],
+    ["hide", MARKERS.photoUrl],
+    ["unstop", "--uid", MARKERS.photoUrl],
+    ["review", POST, "--result", MARKERS.landmark],
+    ["delete", POST, "--confirm", MARKERS.token],
+    ["restore", POST, "--accept", MARKERS.email],
+    [MARKERS.displayName, POST],
+    ["pending", MARKERS.city],
+  ];
+  for (const argv of cases) {
+    const load = fakeLoadDeps();
+    const commands = fakeCommands();
+    const { exitCode, out, err, other } = await runMain(t, argv, { env: {}, loadDeps: load.fn, commands: commands.table });
+    assert.equal(exitCode, 2, argv.join(" "));
+    assert.equal(load.calls.length, 0, argv.join(" "));
+    assert.equal(commands.calls.length, 0, argv.join(" "));
+    assert.ok(err.some((line) => line.startsWith("使い方")), argv.join(" "));
+    assert.deepEqual(findMarkers([...out, ...err, ...other]), [], argv.join(" "));
+  }
+});
+
+test("U21（断る道・作業 9.1）: エミュレーターの変数の値が目印でも、出るのは変数の名前だけ（loadDeps もコマンドも 0 回で 1）", async (t) => {
+  const envs = [
+    { FIRESTORE_EMULATOR_HOST: MARKERS.photoUrl },
+    { FIREBASE_STORAGE_EMULATOR_HOST: MARKERS.email, STORAGE_EMULATOR_HOST: MARKERS.errorText },
+  ];
+  for (const env of envs) {
+    const load = fakeLoadDeps();
+    const commands = fakeCommands();
+    const { exitCode, out, err, other } = await runMain(t, ["show", POST], { env, loadDeps: load.fn, commands: commands.table });
+    assert.equal(exitCode, 1, Object.keys(env).join(" "));
+    assert.equal(load.calls.length, 0);
+    assert.equal(commands.calls.length, 0);
+    for (const name of Object.keys(env)) assert.ok(err.some((line) => line.includes(name)), name);
+    assert.deepEqual(findMarkers([...out, ...err, ...other]), [], Object.keys(env).join(" "));
+  }
+});
+
+test("main（断る側・引数の形・余る・作業 9.1）: 引数が余れば、使い方を出して 2。loadDeps もコマンドも 0 回（対照は「main（対照・引数の形）」）", async (t) => {
+  const cases = [
+    ["show", POST, POST],
+    ["pending", POST],
+    ["delete", POST, "--confirm", WORD, "--leave-skipped", POST],
+    ["review", POST, "--result", "hold", "hold"],
+  ];
+  for (const argv of cases) {
+    const load = fakeLoadDeps();
+    const commands = fakeCommands();
+    const { exitCode, err } = await runMain(t, argv, { env: {}, loadDeps: load.fn, commands: commands.table });
+    assert.equal(exitCode, 2, argv.join(" "));
+    assert.equal(load.calls.length, 0, argv.join(" "));
+    assert.equal(commands.calls.length, 0, argv.join(" "));
+    assert.ok(err.some((line) => line.startsWith("使い方")), argv.join(" "));
+  }
+});
+
 // MARK: - 写真 1 枚を移す・戻す（作業 3.3・状態の表の手順・U9 の残り・E3）
 
 /** 作り物の写真の組（元の場所と運営だけの場所）。今の形（公開範囲の段あり） */
@@ -3297,15 +3602,28 @@ function updateUserRead(disabled, uid = UID) {
  *   - unstop: 止めている目印入りのアカウントを戻す
  *   - unstopEmail: --uid に目印のメールアドレスを渡す（そのアカウントは止めてある）
  *   - unstopReadError: アカウントが目印入りのエラーで読めない
+ *   - stopNoPost: 投稿の文書が無く、目印入りの控えだけがある（作業 9.1 の断る道）
+ *   - unstopMissing: アカウントが無い（「無い」の答えのエラーにも目印。作業 9.1 の断る道）
  */
 function markerStopWorld(kind) {
   const docs = { [`posts/${POST}`]: markerPostData(kind === "stopOwner" ? { userId: MARKERS.displayName } : {}) };
+  // 作業 9.1 の断る道: stopNoPost は投稿の文書が無く、目印入りの控えだけが残っている（控えの持ち主へ落ちれば目印の世界が動く）
+  if (kind === "stopNoPost") {
+    delete docs[`posts/${POST}`];
+    docs[`moderationRecords/${POST}`] = showRecord({
+      photos: [{ path: `posts/${UID}/public/${MARKERS.caption}.jpg`, state: "moved" }, { path: MARKERS.photoUrl, state: "moved" }],
+      note: MARKERS.bio,
+    });
+  }
   const reports = [
     showReport({ reason: MARKERS.caption, reportedUserId: MARKERS.email, detail: MARKERS.landmark }),
     showReport({ reason: "spam" }),
   ];
   let account = { user: { ...markerAuthUser(), disabled: kind.startsWith("unstop") } };
   if (kind === "unstopReadError") account = { error: markerError() };
+  // 作業 9.1 の断る道: unstopMissing はアカウントが無い（目印入りの投稿は読んでから、前提に合わないで 1）。
+  // 「無い」の答えは、本文などに目印を入れたエラーに、無いことを表す code だけを付けたもの
+  if (kind === "unstopMissing") account = { error: Object.assign(markerError(), { code: "auth/user-not-found" }) };
   const hooks = {};
   if (kind === "stopQueryError") hooks.queryError = (collection) => (collection === "reports" ? markerError() : undefined);
   if (kind === "stopUpdateError") hooks.updateError = markerError();
@@ -4862,14 +5180,18 @@ test("U15 hide: コマンドの表の hide は cmdHide・takedown は cmdTakedow
  *   - hideErrors: 写真を写す・状態を書く・数え直す、がどれも目印入りのエラーで失敗する
  *   - hideOwner: 投稿の持ち主の欄が目印の文字
  *   - hideTxError: 隠すトランザクションが、目印入りのエラーで失敗する
- * @param {"hide"|"hideErrors"|"hideOwner"|"hideTxError"} kind
+ *   - hideNoPost: 投稿の文書が無く、目印入りの控えだけがある（作業 9.1 の断る道）
+ *   - hideClean: 別のバケットの URL を外した投稿（形が合わない写真が無く、隠し終えて 0。作業 9.1 の「済んだ」）
+ * @param {"hide"|"hideErrors"|"hideOwner"|"hideTxError"|"hideNoPost"|"hideClean"} kind
  */
 function markerHideWorld(kind) {
   const markedPath = `posts/${UID}/public/目印の空.jpg`;
   const plainPath = `posts/${UID}/public/aaaa.jpg`;
   const post = markerPostData({
     images: [
-      { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
+      kind === "hideClean"
+        ? { storagePath: markedPath, width: 1, height: 1, order: 0 }
+        : { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
       { storagePath: plainPath, width: 1, height: 1, order: 1 },
     ],
     ...(kind === "hideOwner" ? { userId: MARKERS.displayName } : {}),
@@ -4879,6 +5201,10 @@ function markerHideWorld(kind) {
     [`users/${UID}`]: markerUserData(),
     [`publicProfiles/${UID}`]: { displayName: MARKERS.displayName, photoURL: MARKERS.profilePhotoUrl, postsCount: 1 },
   };
+  if (kind === "hideNoPost") {
+    delete docs[`posts/${POST}`];
+    docs[HIDE_RECORD_PATH] = hideRecordData({ photos: [{ path: markedPath, state: "moved" }, { path: MARKERS.photoUrl, state: "moved" }], note: MARKERS.bio });
+  }
   const photos = [
     appPhoto(markedPath, {
       custom: { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption },
@@ -5375,14 +5701,18 @@ test("U15 takedown（通報が読めない・利用者の決定）: 止めた行
  *   - takedownReadError: アカウントが目印入りのエラーで読めない
  *   - takedownOwner: 投稿の持ち主の欄が目印の文字
  *   - takedownTxError: 隠すトランザクションが、目印入りのエラーで失敗する
- * @param {"takedown"|"takedownErrors"|"takedownReadError"|"takedownOwner"|"takedownTxError"} kind
+ *   - takedownNoPost: 投稿の文書が無く、目印入りの控えだけがある（作業 9.1 の断る道）
+ *   - takedownClean: 別のバケットの URL を外した投稿（形が合わない写真が無く、止めて隠し終えて 0。作業 9.1 の「済んだ」）
+ * @param {"takedown"|"takedownErrors"|"takedownReadError"|"takedownOwner"|"takedownTxError"|"takedownNoPost"|"takedownClean"} kind
  */
 function markerTakedownWorld(kind) {
   const markedPath = `posts/${UID}/public/目印の空.jpg`;
   const plainPath = `posts/${UID}/public/aaaa.jpg`;
   const post = markerPostData({
     images: [
-      { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
+      kind === "takedownClean"
+        ? { storagePath: markedPath, width: 1, height: 1, order: 0 }
+        : { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
       { storagePath: plainPath, width: 1, height: 1, order: 1 },
     ],
     ...(kind === "takedownOwner" ? { userId: MARKERS.displayName } : {}),
@@ -5392,6 +5722,10 @@ function markerTakedownWorld(kind) {
     [`users/${UID}`]: markerUserData(),
     [`publicProfiles/${UID}`]: { displayName: MARKERS.displayName, photoURL: MARKERS.profilePhotoUrl, postsCount: 1 },
   };
+  if (kind === "takedownNoPost") {
+    delete docs[`posts/${POST}`];
+    docs[HIDE_RECORD_PATH] = hideRecordData({ photos: [{ path: markedPath, state: "moved" }, { path: MARKERS.photoUrl, state: "moved" }], note: MARKERS.bio });
+  }
   const photos = [
     appPhoto(markedPath, {
       custom: { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption },
@@ -6895,27 +7229,41 @@ test("U21 restore --accept（合言葉が合う・目印入り）: 今の中身�
  *   - restoreReadError: 判定で投稿を読むときに、目印入りのエラーで失敗する
  *   - restoreAcceptOffer: 隠した後に中身が変わった（キャプションが目印・本体は控えの目印の写真・2 枚目は隠した後に足された
  *     目印のファイル名の写真・控えのふつうの写真は使われなくなった）。合言葉を出す回と、合言葉で戻す回に使う（作業 6.3）
- * @param {"restore"|"restorePhotoErrors"|"restoreTxError"|"restoreCleanupErrors"|"restoreFinalErrors"|"restoreOwner"|"restoreReadError"|"restoreAcceptOffer"} kind
+ *   作業 9.1 の断る道（どれも目印入りの記録を読んでから断る）:
+ *   - restoreHeld: 通報の最後の結果が保全中／restoreHeldRecord: 控えだけに保全中
+ *   - restorePostMissing: 隠した後に投稿の文書が消された
+ *   - restoreAcceptPrivatePath・restoreAcceptPublic・restoreAcceptForeign: restoreAcceptOffer と同じ中身の変化に、
+ *     足された写真の段が private・公開範囲が public・別の人の目印のファイル名の写真の参照、を足したもの（合言葉を出さずに断る）
+ *   - restoreHeldBroken: 通報の結果の値が目印の文字（壊れた結果を保全中として扱って断る）
+ *   - restoreChangedAtWrite: 写真を写すときに投稿が変わる（書く直前の比べ直しで断る）
+ *   - restoreRecordRewritten: 戻した後の後始末の間に控えが書き直される（控えを消さずに 1）
+ * @param {"restore"|"restorePhotoErrors"|"restoreTxError"|"restoreCleanupErrors"|"restoreFinalErrors"|"restoreOwner"|"restoreReadError"|"restoreAcceptOffer"|"restoreHeld"|"restoreHeldRecord"|"restorePostMissing"|"restoreAcceptPrivatePath"|"restoreAcceptPublic"|"restoreAcceptForeign"|"restoreHeldBroken"|"restoreChangedAtWrite"|"restoreRecordRewritten"} kind
  */
 function markerRestoreWorld(kind) {
   const markedPath = `posts/${UID}/public/目印の空.jpg`;
   const plainPath = `posts/${UID}/public/aaaa.jpg`;
-  const addedMarkedPath = `posts/${UID}/public/目印の新しい空.jpg`;
+  const addedMarkedPath = `posts/${UID}/${kind === "restoreAcceptPrivatePath" ? "private" : "public"}/目印の新しい空.jpg`;
+  /** 中身が変わった投稿の種類（作業 6.3 の合言葉を出す回と、作業 9.1 の --accept の断る道） */
+  const offerKind = ["restoreAcceptOffer", "restoreAcceptPrivatePath", "restoreAcceptPublic", "restoreAcceptForeign"].includes(kind);
   const before = markerPostData({
     images: [
       { storagePath: markedPath, url: MARKERS.photoUrl, thumbnail: MARKERS.thumbnailUrl, width: 1, height: 1, order: 0 },
       { storagePath: plainPath, width: 1, height: 1, order: 1 },
     ],
   });
-  const restored = kind === "restoreCleanupErrors" || kind === "restoreFinalErrors";
+  const restored = kind === "restoreCleanupErrors" || kind === "restoreFinalErrors" || kind === "restoreRecordRewritten";
   const post = { ...before, visibility: restored ? "public" : "private" };
   if (kind === "restoreOwner") post.userId = MARKERS.displayName;
-  if (kind === "restoreAcceptOffer") {
+  if (offerKind) {
     post.caption = MARKERS.bio;
     post.images = [
       { storagePath: markedPath, width: 1, height: 1, order: 0 },
       { storagePath: addedMarkedPath, width: 1, height: 1, order: 1 },
     ];
+  }
+  if (kind === "restoreAcceptPublic") post.visibility = "public";
+  if (kind === "restoreAcceptForeign") {
+    post.images.push({ storagePath: `posts/dddddddddddddddddddddddddddd/public/${MARKERS.caption}.jpg`, width: 1, height: 1, order: 2 });
   }
   const recordPhotos = [
     { path: markedPath, state: "moved" },
@@ -6949,7 +7297,7 @@ function markerRestoreWorld(kind) {
       appPhoto(plainPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token } })
     );
   }
-  if (kind === "restoreAcceptOffer") {
+  if (offerKind) {
     photos.push(
       appPhoto(addedMarkedPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption }, headers: markedHeaders })
     );
@@ -6958,6 +7306,13 @@ function markerRestoreWorld(kind) {
     showReport({ reason: MARKERS.caption, reportedUserId: MARKERS.email, detail: MARKERS.landmark }),
     showReport({ reason: "spam" }),
   ];
+  if (kind === "restoreHeld") reports.push(showReviewedReport("hold", jstMidnightPlus(90)));
+  // 壊れた結果（値そのものが目印の文字）は、保全中として扱って断る
+  if (kind === "restoreHeldBroken") {
+    reports.push(showReport({ reviewResult: MARKERS.caption, reviewedAt: jstMidnightPlus(90) }, jstMidnightPlus(0), jstMidnightPlus(90)));
+  }
+  if (kind === "restoreHeldRecord") Object.assign(docs[`moderationRecords/${POST}`], { reviewResult: "hold", reviewedAt: jstMidnightPlus(90) });
+  if (kind === "restorePostMissing") delete docs[`posts/${POST}`];
   const hooks = {};
   const photoHooks = {};
   const restoreHooks = {};
@@ -6985,6 +7340,29 @@ function markerRestoreWorld(kind) {
     restoreHooks.listError = (n) => (n === 2 ? markerError() : undefined);
   }
   if (kind === "restoreReadError") restoreHooks.getError = (path) => (path === `posts/${POST}` ? markerError() : undefined);
+  // 作業 9.1 の断る道: 1 枚目を写すとき（判定の後・公開範囲のトランザクションの前）に、キャプションを目印にし、
+  // 名前が目印の知らない項目を足す（書く直前の比べ直しで断る）
+  if (kind === "restoreChangedAtWrite") {
+    let edited = false;
+    photoHooks.copy = () => {
+      if (!edited) {
+        edited = true;
+        world.store.set(`posts/${POST}`, { ...world.store.get(`posts/${POST}`), caption: MARKERS.city, [MARKERS.hashtag]: MARKERS.landmark });
+      }
+      return undefined;
+    };
+  }
+  // 作業 9.1 の断る道: 戻した後の後始末で、数え直すとき（控えを消す前）に、隠し直されたのに見立てて控えを書き直す
+  if (kind === "restoreRecordRewritten") {
+    let rewritten = false;
+    hooks.countError = () => {
+      if (!rewritten) {
+        rewritten = true;
+        world.store.set(`moderationRecords/${POST}`, { ...omitKey(world.store.get(`moderationRecords/${POST}`), "restoredAt"), note: MARKERS.city });
+      }
+      return undefined;
+    };
+  }
   const world = fakeRestoreWorld({ docs, photos, reports, hooks, photoHooks, restoreHooks });
   return { deps: world.deps, reads: () => world.log.filter((entry) => entry.startsWith("get ") || entry.startsWith("reports ")).length };
 }
@@ -7414,8 +7792,16 @@ test("U21 delete（目印入り）の場面は、空振りでなく一覧と合�
  *   - deleteConfirmFinalErrors: 控えを消すトランザクション（2 回目の 3 回目のトランザクション）と、最後の読み直しの一覧
  *     （世界の 4 回目の一覧）が、目印入りのエラーで失敗する
  *   - deleteConfirmTxError: 隠すトランザクション（世界の 1 回目のトランザクション）が、目印入りのエラーで失敗する
+ *   作業 9.1 の断る道（どれも目印入りの記録を読んでから断る）:
+ *   - deleteHeld: 通報の最後の結果が保全中／deleteHeldRecord: 控えだけに保全中／deleteOwner: 投稿の持ち主の欄が目印の文字
+ *   - deleteConfirmOwnerMoved: 2 回目の隠すトランザクションの中で、投稿の持ち主が別の人に変わる（手順 2 が形の問題で断る）
+ *   - deleteConfirmPostGone: 2 回目の隠すトランザクションの中で、投稿の文書が無くなる（手順 2 が断る）
+ *   - deleteConfirmUnhiddenOwnerMoved: 隠していない投稿で、2 回目の隠すトランザクションの中で持ち主が変わる（隠した後に断る）
+ *   - deleteConfirmChangedAtDocDelete: 写真を消す間に投稿の中身が変わる（手順 6 が文書を消さずに 1）
+ *   - deleteConfirmRecordOwnerMoved: 数え直しの間に控えの持ち主が変わる（控えを消さずに 1）
  * @param {"delete"|"deleteStatError"|"deleteListError"|"deleteConfirm"|"deleteConfirmRemoveError"|"deleteConfirmCountError"
- *   |"deleteConfirmFinalErrors"|"deleteConfirmTxError"} kind
+ *   |"deleteConfirmFinalErrors"|"deleteConfirmTxError"|"deleteHeld"|"deleteHeldRecord"|"deleteOwner"|"deleteConfirmOwnerMoved"
+ *   |"deleteConfirmPostGone"|"deleteConfirmUnhiddenOwnerMoved"|"deleteConfirmChangedAtDocDelete"|"deleteConfirmRecordOwnerMoved"} kind
  */
 function markerDeleteWorld(kind) {
   const markedPath = `posts/${UID}/public/目印の空.jpg`;
@@ -7462,9 +7848,73 @@ function markerDeleteWorld(kind) {
     showReport({ reason: MARKERS.caption, reportedUserId: MARKERS.email, detail: MARKERS.landmark }),
     showReport({ reason: "spam" }),
   ];
+  // 作業 9.1 の断る道（どれも目印入りの記録を読んでから断る）
+  if (kind === "deleteHeld") reports.push(showReviewedReport("hold", jstMidnightPlus(90)));
+  if (kind === "deleteHeldRecord") Object.assign(docs[`moderationRecords/${POST}`], { reviewResult: "hold", reviewedAt: jstMidnightPlus(90) });
+  if (kind === "deleteOwner") post.userId = MARKERS.displayName;
+  // 隠していない投稿（控えが無く、写真は元の場所・公開）。2 回目の手順 2 で持ち主が変わると、隠した後に「一覧のときと違う」で断る
+  if (kind === "deleteConfirmUnhiddenOwnerMoved") {
+    delete docs[`moderationRecords/${POST}`];
+    post.visibility = "public";
+    photos.splice(
+      0,
+      photos.length,
+      appPhoto(markedPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token, note: MARKERS.caption }, headers: markedHeaders }),
+      appPhoto(plainPath, { custom: { firebaseStorageDownloadTokens: MARKERS.token } })
+    );
+  }
   const hooks = {};
   const photoHooks = {};
   const restoreHooks = {};
+  // 2 回目の隠すトランザクションの中で投稿を読む直前に、世界を変える（手順 2 が断る）
+  const duringHide = (mutate) => {
+    let done = false;
+    return (path) => {
+      if (path === `posts/${POST}` && !done) {
+        done = true;
+        mutate(path);
+      }
+      return undefined;
+    };
+  };
+  if (kind === "deleteConfirmPostGone") hooks.getError = duringHide((path) => world.store.delete(path));
+  if (kind === "deleteConfirmUnhiddenOwnerMoved") {
+    hooks.getError = duringHide((path) => world.store.set(path, { ...world.store.get(path), userId: OTHER_UID }));
+  }
+  // 運営だけの場所の、控えに無い目印のファイル名の物を消すとき（手順 4）に、投稿のキャプションを目印にし、
+  // 名前が目印の知らない項目を足す（手順 6 の比べ直しで、文書を消さずに 1）
+  if (kind === "deleteConfirmChangedAtDocDelete") {
+    let edited = false;
+    photoHooks.remove = (path) => {
+      if (path === extraHeld && !edited) {
+        edited = true;
+        world.store.set(`posts/${POST}`, { ...world.store.get(`posts/${POST}`), caption: MARKERS.city, [MARKERS.hashtag]: MARKERS.landmark });
+      }
+      return undefined;
+    };
+  }
+  // 数え直すとき（控えを消す前）に、控えの持ち主を別の人にする（控えを消さずに 1）
+  if (kind === "deleteConfirmRecordOwnerMoved") {
+    let moved = false;
+    hooks.countError = () => {
+      if (!moved) {
+        moved = true;
+        world.store.set(`moderationRecords/${POST}`, { ...world.store.get(`moderationRecords/${POST}`), ownerId: OTHER_UID, note: MARKERS.city });
+      }
+      return undefined;
+    };
+  }
+  if (kind === "deleteConfirmOwnerMoved") {
+    // 2 回目の隠すトランザクションの中で投稿を読む直前に、持ち主を別の人に書き換える（手順 2 が断る）
+    let moved = false;
+    hooks.getError = (path) => {
+      if (path === `posts/${POST}` && !moved) {
+        moved = true;
+        world.store.set(path, { ...world.store.get(path), userId: OTHER_UID });
+      }
+      return undefined;
+    };
+  }
   if (kind === "deleteStatError") {
     photoHooks.stat = (path) => {
       if (path === hideHeldPath(markedPath)) throw markerError();
