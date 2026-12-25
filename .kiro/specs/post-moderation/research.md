@@ -69,8 +69,9 @@
 
 ### Storage: ソフト削除
 
-- **Sources Consulted**: [Soft delete](https://docs.cloud.google.com/storage/docs/soft-delete)・[Use soft delete](https://docs.cloud.google.com/storage/docs/use-soft-delete)・[Pause hard deletions](https://docs.cloud.google.com/storage/docs/pause-hard-deletions)
-- **Findings**: 公式の既定は 7 日。消した物はふつうの読み取りでは読めず、運営だけが復元できる。保持期間が過ぎると完全に消える（hard deletion）。完全な削除を一時停止すると、期間を過ぎても無期限に残る。
+- **Sources Consulted**: [Soft delete](https://docs.cloud.google.com/storage/docs/soft-delete)・[Use soft delete](https://docs.cloud.google.com/storage/docs/use-soft-delete)・[Use soft-deleted objects](https://docs.cloud.google.com/storage/docs/use-soft-deleted-objects)・[Pause hard deletions](https://docs.cloud.google.com/storage/docs/pause-hard-deletions)
+- **Findings**: 公式の既定は 7 日。消した物は読む・書き換えるができず、一覧と復元だけができる。復元には `storage.objects.restore` などの権限が要る（Use soft-deleted objects が挙げる既定の役割は Storage Admin）。保持期間が過ぎると完全に消える（hard deletion）。期間が切れるまでは完全には消せない（「up to」や、切れてから消えるまでの遅れの記述は無い）。上書きで置き換わった物も同じく残る。保持期間を変えると、変えた後に消した物から新しい期間になる。完全な削除を一時停止すると、期間を過ぎても無期限に残る。
+- **「運営だけが戻せる」の根拠**: 公式は、アプリの利用者が戻せるかを書いていない。復元の権限の事実と、利用者がその権限を持たず、アプリにも戻す機能が無いことからの推論（2026-12-26・作業 12.2 の確かめ）。公開の文では「開発者だけが元に戻せます」と書き、期間は「最大」でなく「削除から7日間」と書いた（`design.md`「公開の文の直し」）。
 - **確かめたこと（2026-12-26・作業 12.1・要確認 6）**: 本番のバケットは、ソフト削除がオン・保持期間 7 日。完全な削除は一時停止していない（コンソールの日本語の表示「削除（復元不可）が有効」。上の Pause hard deletions の手順の文から、英語の画面の Hard delete enabled に当たる。日本語の公式訳は見ていない）。版の保存はオフ。判断 B は（ア）で書くと決まった（`design.md`「利用者が決めたこと」）。
 
 ## Architecture Pattern Evaluation
