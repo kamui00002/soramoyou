@@ -122,6 +122,12 @@ const ORIGINAL_VISIBILITY_ABSENT = "absent";
 /** 控えの写真の state の 3 種類（design.md「Data Models」の控え） */
 const RECORD_PHOTO_STATES = Object.freeze(["planned", "moved", "missing"]);
 
+/**
+ * 控えの restoredAt があるのに時刻として読めない（Core の readTime が null）ときの問題の語
+ * （作業 11.1 の F1・2026-12-26 利用者の決定。コンソールで書き間違えた値を「戻した後」と読まないため）
+ */
+const RESTORED_AT_PROBLEM = "控えの戻した日時（restoredAt）の形が合わない";
+
 /** エラーの種類として出してよい形（code は英数字と「/」「.」「_」「-」、名前は英字だけ） */
 const ERROR_CODE_PATTERN = /^[A-Za-z0-9_./-]{1,64}$/;
 const ERROR_NAME_PATTERN = /^[A-Za-z]{1,64}$/;
@@ -1009,6 +1015,10 @@ async function cmdShow(deps, { postId }) {
     return { lines, exitCode: 1 };
   }
   const { ownerId, problems } = inspectOwner(post, record);
+  // 控えの restoredAt があるのに時刻として読めない（F1）。「戻した後」とは読まない。
+  // 形の問題に足すのは投稿の文書があるときだけ（無ければ delete の 1 回目もこの形を見ないので、次は今どおり delete）
+  const restoredAtMalformed = record !== null && record.restoredAt !== undefined && readTime(record.restoredAt) === null;
+  if (post !== null && restoredAtMalformed) problems.push(RESTORED_AT_PROBLEM);
   const hidden = record !== null && record.restoredAt === undefined;
   let exitCode = problems.length > 0 ? 1 : 0;
 
@@ -1057,6 +1067,8 @@ async function cmdShow(deps, { postId }) {
         `${originalVisibilityText(record.originalVisibility)}）`
     );
     if (post !== null && post.visibility !== "private") lines.push("  ⚠️ 控えがあるのに、公開範囲が private でない");
+  } else if (restoredAtMalformed) {
+    lines.push(`隠しているか: 分からない（${RESTORED_AT_PROBLEM}）`);
   } else {
     lines.push(`隠しているか: 戻した（後始末が残っている・戻した日時: ${formatTime(record.restoredAt)}）`);
   }
@@ -1339,12 +1351,13 @@ function isRecordPhotoList(photos) {
 /**
  * 隠す最初の手: 控えを書くのと、投稿の公開範囲を private にするのを、1 つのトランザクションで行う。
  *   - 投稿が無い → 書かずに { outcome: "no_post", hasRecord }
- *   - 持ち主か公開範囲の形が合わない・投稿と控えの持ち主が違う・控えの写真の一覧の形が合わない
- *     → 書かずに { outcome: "malformed", problems }（公開範囲の欄が無いのは問題にしない）
+ *   - 持ち主か公開範囲の形が合わない・投稿と控えの持ち主が違う・控えの写真の一覧の形が合わない・
+ *     控えの restoredAt があるのに時刻として読めない（Core の readTime が null。F1）
+ *     → 書かずに { outcome: "malformed", problems }（公開範囲の欄が無いのは問題にしない。serverTimestamp も呼ばない）
  *   - 控えが無い → 控えを作る（record: "created"）。visibility の欄が無い古い投稿は、元の公開範囲を absent にする
  *   - 控えがあり restoredAt が無い → 最初の 3 項目（originalVisibility・hiddenAt・fieldHashes）は書かない。
  *     控えに無い写真を planned で後ろに足し、skippedCount を今の数にする。変わるものが無ければ書かない（record: "kept"）
- *   - 控えがあり restoredAt がある → 新しく隠すものとして書き直す。写真は前の一覧を残して足し、
+ *   - 控えがあり restoredAt が時刻として読める → 新しく隠すものとして書き直す。写真は前の一覧を残して足し、
  *     結果の 2 項目は引き継ぐ（record: "rewritten"）
  *   - 投稿は、公開範囲が private でなければ visibility だけを private にする（madePrivate）
  * トランザクションの失敗は投げる（呼ぶ側は、止める・移すへ進まない）。
@@ -1371,6 +1384,11 @@ async function hideInTransaction(deps, postId) {
     const { ownerId, problems } = inspectOwner(post, record);
     if (record !== null && !isRecordPhotoList(record.photos)) {
       problems.push("控えの写真の一覧（photos）の形が合わない");
+    }
+    // restoredAt があるのに時刻として読めない控えを「戻した後」と読んで書き直すと、元の公開範囲が今の private で
+    // 上書きされるので、書かずに断る（F1）。この後に restoredAt を見る所へ来るのは、欄が無いか読める値だけ
+    if (record !== null && record.restoredAt !== undefined && readTime(record.restoredAt) === null) {
+      problems.push(RESTORED_AT_PROBLEM);
     }
     if (problems.length > 0) return { outcome: "malformed", problems };
 
@@ -1909,7 +1927,9 @@ function compareWithRecord(post, fieldHashes) {
  *   - 今の結果が保全中（控えだけに付いた場合・壊れた値・食い違いを含む）→ held
  *   - 持ち主の形・投稿と控えの持ち主が違う・控えの写真の一覧や指紋や元の公開範囲の形が合わない → malformed
  *     （元の公開範囲の形は作業 6.2 で足した。写真を元の場所へ出す前に断るため）
- *   - restoredAt がある → cleanup（中身は比べずに後始末へ・6.2）
+ *   - restoredAt があるのに時刻として読めない（Core の readTime が null）→ malformed（F1。「戻した後」と読んで
+ *     後始末へ進み、運営だけの場所の写真と控えを消さないため）
+ *   - restoredAt があって時刻として読める → cleanup（中身は比べずに後始末へ・6.2）
  *   - 投稿が無い → post_missing。公開範囲が private でない・指紋が違う → changed（上書きしない）
  *   - どれでもない → proceed（6.2 が写真を戻す）
  * cleanup・proceed には、控えの写真の一覧（置き場所と state だけ）を添える（6.2 が戻す・消すのに使う）。
@@ -1953,6 +1973,8 @@ async function inspectRestorable(deps, postId) {
   if (!isRecordPhotoList(record.photos)) problems.push("控えの写真の一覧（photos）の形が合わない");
   if (!isFieldHashes(record.fieldHashes)) problems.push("控えの指紋（fieldHashes）の形が合わない");
   if (!isOriginalVisibility(record.originalVisibility)) problems.push("控えの元の公開範囲（originalVisibility）の形が合わない");
+  // restoredAt があるのに時刻として読めない控えを「戻した後」と読んで後始末へ進むと、運営だけの場所の写真と控えを消すので断る（F1）
+  if (record.restoredAt !== undefined && readTime(record.restoredAt) === null) problems.push(RESTORED_AT_PROBLEM);
   if (problems.length > 0) return answer({ outcome: "malformed", problems });
   // 控えの写真の一覧（置き場所と state だけを写す。6.2 が戻す・消すのに使う）
   const photos = record.photos.map(({ path, state }) => ({ path, state }));
@@ -2215,7 +2237,8 @@ async function countObjects(photos, prefix) {
  * 控えを、読み直すトランザクションの中で消す（後始末の最後の手）。
  *   - 控えが無い → 消さずに "absent"
  *   - restoredAt が無い・持ち主が違う → 消さずに "changed"（後始末の間に hide が書き直した、など）
- *   - それ以外 → 消して "deleted"
+ *   - restoredAt があるのに時刻として読めない（Core の readTime が null）→ 消さずに "changed"（F1）
+ *   - それ以外（restoredAt が時刻として読めて、持ち主が同じ）→ 消して "deleted"
  * トランザクションの失敗は投げる（呼ぶ側が受ける）。
  * @param {Object} db
  * @param {{ postId: string, ownerId: string }} options
@@ -2228,6 +2251,8 @@ async function deleteRecordInTransaction(db, { postId, ownerId }) {
     if (!snap.exists) return "absent";
     const record = snap.data();
     if (record.restoredAt === undefined || record.ownerId !== ownerId) return "changed";
+    // 判定の後に restoredAt が時刻として読めない値に書き換えられていたら、消さない（F1）
+    if (record.restoredAt !== undefined && readTime(record.restoredAt) === null) return "changed";
     tx.delete(recordRef);
     return "deleted";
   });
@@ -2691,6 +2716,9 @@ const DELETE_KIND_LABELS = Object.freeze({ posts: "写真", thumbnails: "サム�
  *   - 今の結果が保全中（控えだけに付いた場合・壊れた値・食い違いを含む）→ held
  *   - 持ち主の形・投稿と控えの持ち主が違う・投稿の公開範囲の形・控えの写真の一覧の形が合わない → malformed
  *     （公開範囲の形も見るのは、8.2 の手順 2 の隠すトランザクション＝文書があれば控えの有無によらず流す、が同じ形で断るため。show と同じ）
+ *   - 投稿の文書があり、控えの restoredAt があるのに時刻として読めない（Core の readTime が null）→ malformed
+ *     （F1。手順 2 の隠すトランザクションが同じ形で断るので、合言葉を出してから 2 回目で断る出方にしない。
+ *     文書が無ければ手順 2 を通らないので見ない）
  *   - どれでもない → ready
  * 答えには、読んだ投稿・控えと、形を確かめた持ち主を添える（planDelete が、同じ回に読んだ物で一覧を作るため。読み直さない）。
  * ⚠️ 投稿と控えは、判定の答え（gate）に入れない（答えは出力の材料にもなるので、閉じた語・知っている名前・数だけにする）。
@@ -2714,6 +2742,11 @@ async function inspectDeletable(deps, postId) {
   // 3. 形（持ち主・公開範囲・控えの写真の一覧）
   const { ownerId, problems } = inspectOwner(post, record);
   if (record !== null && !isRecordPhotoList(record.photos)) problems.push("控えの写真の一覧（photos）の形が合わない");
+  // 投稿の文書があるときだけ、restoredAt が時刻として読めない控えも断る（F1。手順 2 の隠すトランザクションが同じ形で断るため。
+  // 文書が無ければ手順 2 を通らないので見ない）
+  if (post !== null && record !== null && record.restoredAt !== undefined && readTime(record.restoredAt) === null) {
+    problems.push(RESTORED_AT_PROBLEM);
+  }
   if (problems.length > 0) return answer({ outcome: "malformed", problems });
   return answer({ outcome: "ready" }, ownerId);
 }

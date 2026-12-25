@@ -3105,6 +3105,46 @@ test("U14 show（戻した後）: 戻した日時を出し、写真は元の場�
   assert.deepEqual(world.misuse, []);
 });
 
+/**
+ * 時刻として読めない restoredAt（作業 11.1 の F1・2026-12-26 利用者の決定）。コンソールで書き間違えた値に見立てる。
+ * [説明, 値]。ふつうの map は、seconds・nanoseconds が整数でも時刻ではない（Core の readTime が null）
+ */
+const BAD_RESTORED_AT_CASES = [
+  ["null", null],
+  ["文字列", "2026-12-19 01:30"],
+  ["ふつうの map", { seconds: 1, nanoseconds: 0 }],
+];
+/** 読めない restoredAt の問題の語 */
+const RESTORED_AT_PROBLEM = "控えの戻した日時（restoredAt）の形が合わない";
+
+test("U14 show（F1・控えの restoredAt が時刻として読めない）: 投稿があれば ⚠️ を出して 6 章だけで 1（restore・delete を出さない）。投稿が無ければ ⚠️ は出さず次は delete。「隠しているか」はどちらも「戻した」と読まない", async () => {
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const withPost = fakeShowWorld({
+      docs: {
+        [`posts/${POST}`]: showPost({ visibility: "private" }),
+        [`moderationRecords/${POST}`]: showRecord({ restoredAt }),
+      },
+    });
+    const { lines, exitCode } = await runShow(withPost);
+    assert.equal(exitCode, 1, `${label}\n${lines.join("\n")}`);
+    assert.ok(lines.includes(`⚠️ ${RESTORED_AT_PROBLEM}`), label);
+    assert.ok(lines.includes(`隠しているか: 分からない（${RESTORED_AT_PROBLEM}）`), `${label}\n${lines.join("\n")}`);
+    assert.equal(lines.some((line) => line.startsWith("隠しているか: 戻した（")), false, label);
+    assert.deepEqual(nextLinesOf(lines), ["  手順書の 6 章（コンソールで行うとき）で、文書を確かめる"], label);
+    assert.deepEqual(withPost.misuse, [], label);
+
+    // 投稿が無いとき: 形の問題に足さない（delete の 1 回目も文書が無ければ見ないため）。次は今どおり delete
+    const noPost = fakeShowWorld({ docs: { [`moderationRecords/${POST}`]: showRecord({ restoredAt }) } });
+    const result = await runShow(noPost);
+    assert.equal(result.exitCode, 0, `${label}\n${result.lines.join("\n")}`);
+    assert.equal(result.lines.includes(`⚠️ ${RESTORED_AT_PROBLEM}`), false, label);
+    assert.ok(result.lines.includes(`隠しているか: 分からない（${RESTORED_AT_PROBLEM}）`), label);
+    assert.equal(result.lines.some((line) => line.startsWith("隠しているか: 戻した（")), false, label);
+    assert.deepEqual(nextLinesOf(result.lines), [`  消す（控えと運営だけの場所が残っている）: ${showCommand(`delete ${POST}`)}`], label);
+    assert.deepEqual(noPost.misuse, [], label);
+  }
+});
+
 test("U14 show（投稿なし・控えあり・E6 の単体の分）: 控えの持ち主でアカウントを読み、写真は控えから。次は delete", async () => {
   const world = fakeShowWorld({ docs: { [`moderationRecords/${POST}`]: showRecord() } });
   const { lines, exitCode } = await runShow(world);
@@ -4065,8 +4105,27 @@ test("U16 setAccountDisabled（断る側）: disabled が真偽値でない・ui
 
 const { recordFingerprints: coreRecordFingerprints, OTHER_FIELDS_KEY } = require("./postModerationCore");
 
-/** 偽のサーバーの時刻（serverTimestamp が返す印） */
-const HIDE_SERVER_TIME = Object.freeze({ fake: "serverTimestamp" });
+/**
+ * 偽のサーバーの時刻の形（serverTimestamp が返す印の 1 個だけを作る）。
+ * 本物の Firestore は、書いた後に時刻として読めるので、Core の readTime で読める形にする（seconds・nanoseconds が整数・
+ * toMillis を持つ・ふつうのオブジェクトでない）。作業 11.1 の F1 で、読めない restoredAt を形の問題にしたため（2026-12-26 利用者の承認）。
+ * 列挙される目印の欄 fake を残すのは、ほかの時刻と strict で比べたときに取り違えないため
+ * （HandmadeTimestamp は値を private に持つので、違う時刻どうしでも同じと読まれる）。
+ */
+class FakeServerTime {
+  constructor(seconds, nanoseconds) {
+    this.fake = "serverTimestamp";
+    this.seconds = seconds;
+    this.nanoseconds = nanoseconds;
+  }
+
+  toMillis() {
+    return this.seconds * 1000 + Math.floor(this.nanoseconds / 1000000);
+  }
+}
+
+/** 偽のサーバーの時刻（serverTimestamp が返す印。日本時間の 12/19 2:00 として読める） */
+const HIDE_SERVER_TIME = Object.freeze(new FakeServerTime(MIDNIGHT_JST_SECONDS + 2 * 60 * 60, 0));
 /** 偽の「欄を消す」印（deleteField が返す印。作業 6.2 の restore で足した） */
 const FAKE_DELETE_FIELD = Object.freeze({ fake: "deleteField" });
 
@@ -4492,7 +4551,7 @@ test("U15 hideInTransaction（断る側: 形が合わない）: 持ち主・公�
     ]),
     [
       "restoredAt のある控えの写真の一覧",
-      { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ photos: "x", restoredAt: 1 }) },
+      { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ photos: "x", restoredAt: jstMidnightPlus(120) }) },
       "控えの写真の一覧（photos）の形が合わない",
     ],
   ];
@@ -4514,6 +4573,24 @@ test("U15 hideInTransaction（断る側: 形が合わない）: 持ち主・公�
     assert.equal((await admin.hideInTransaction(control.deps, POST)).outcome, "hidden");
     assert.ok(hideWritesOf(control).length > 0);
   }
+});
+
+test("U15 hideInTransaction（F1・控えの restoredAt が時刻として読めない）: 「戻した後」と読んで書き直さずに malformed。書く口・serverTimestamp は 0 回。対照: 読める restoredAt なら書き直す", async () => {
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const world = fakeHideWorld({ docs: { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ restoredAt }) } });
+    const result = await admin.hideInTransaction(world.deps, POST);
+    assert.equal(result.outcome, "malformed", label);
+    assert.ok(result.problems.includes(RESTORED_AT_PROBLEM), label);
+    assert.deepEqual(world.calls, HIDE_READS, label);
+    assert.equal(world.serverCalls(), 0, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+  const control = fakeHideWorld({
+    docs: { [HIDE_POST_PATH]: hidePostData(), [HIDE_RECORD_PATH]: hideRecordData({ restoredAt: jstMidnightPlus(120) }) },
+  });
+  const controlResult = await admin.hideInTransaction(control.deps, POST);
+  assert.equal(controlResult.outcome, "hidden");
+  assert.equal(controlResult.record, "rewritten");
 });
 
 test("U15 hideInTransaction（失敗・要件 3.2）: 読めない・書く口が失敗・当てる前に失敗のどれも、同じ失敗を投げて、投稿も控えも変わらない", async () => {
@@ -5158,6 +5235,24 @@ test("U15 hide（restoredAt のある控え＝戻した後・後始末の前）:
   assert.deepEqual(world.misuse, []);
 });
 
+test("U15 hide（F4・restore が写真を元の場所へ戻した後、公開範囲のトランザクションの前で止まった控え）: 元の場所の写真を消して運営だけの場所を残し、控えの state は変えずに 0", async () => {
+  // restoredAt なし・state は moved・投稿はまだ private。写真は元の場所（鍵は前の名前へ戻った形）と運営だけの場所の両方に同じ中身
+  const record = hideRecordData({ originalVisibility: "public", photos: hideRecordPhotos(["moved", "moved", "moved"]) });
+  const seed = hideCommandSeed({ post: hidePostData({ visibility: "private" }), record });
+  seed.photos.push(...HIDE_PLANNED.map(({ path }) => heldPhoto(hideHeldPath(path))));
+  const world = fakeHideCommandWorld(seed);
+  const { lines, exitCode } = await admin.cmdHide(world.deps, { postId: POST });
+  assert.equal(exitCode, 0, lines.join("\n"));
+  for (const { path } of HIDE_PLANNED) {
+    assert.equal(world.photoWorld.store.has(path), false, path);
+    assert.equal(world.photoWorld.store.has(hideHeldPath(path)), true, hideHeldPath(path));
+  }
+  const after = world.store.get(HIDE_RECORD_PATH);
+  assert.equal(Object.hasOwn(after, "restoredAt"), false);
+  assert.deepEqual(after.photos, hideRecordPhotos(["moved", "moved", "moved"]));
+  assert.deepEqual(world.misuse, []);
+});
+
 test("U15 hide（控えあり・写真が増えた）: 控えに無い写真を足した枚数を出し、足した写真も移して 0", async () => {
   const record = hideRecordData({ originalVisibility: "public", photos: [{ path: HIDE_MAIN, state: "moved" }] });
   const seed = hideCommandSeed({ post: hidePostData({ visibility: "private" }), record });
@@ -5576,6 +5671,27 @@ test("U15 takedown（断る側・形・Error Handling）: 持ち主の形・公�
     assert.deepEqual(
       lines,
       [`投稿 ID: ${POST}`, problem, "隠さない・止めない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる"],
+      label
+    );
+    assert.deepEqual(world.log, ["tx"], label);
+    assert.deepEqual(
+      world.hideCalls.map(({ op }) => op),
+      ["get", "get"],
+      label
+    );
+    assert.equal(world.account().user.disabled, false, label);
+    assert.deepEqual(world.misuse, [], label);
+  }
+});
+
+test("U15 takedown（F1・控えの restoredAt が時刻として読めない）: 止めず移さずに ⚠️ 問題の語と 6 章を案内して 1", async () => {
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const world = fakeTakedownWorld(hideCommandSeed({ record: hideRecordData({ restoredAt }) }));
+    const { lines, exitCode } = await admin.cmdTakedown(world.deps, { postId: POST });
+    assert.equal(exitCode, 1, label);
+    assert.deepEqual(
+      lines,
+      [`投稿 ID: ${POST}`, `⚠️ ${RESTORED_AT_PROBLEM}`, "隠さない・止めない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる"],
       label
     );
     assert.deepEqual(world.log, ["tx"], label);
@@ -6029,6 +6145,30 @@ test("U17 restore の判定（戻した後）: restoredAt があれば、中身�
   const held = restoreWorld({ record: restoreRecord({ restoredAt }), reports: [showReviewedReport("hold", jstMidnightPlus(90))] });
   assertGate(await admin.checkRestorable(held.deps, POST), { outcome: "held", broken: false });
   assert.deepEqual([...cleanup.misuse, ...held.misuse], []);
+});
+
+test("U17 restore（F1・控えの restoredAt が時刻として読めない）: 後始末へ進まずに malformed で 6 章。判定だけ読んで、書く口・写す口・消す口に触れずに 1（運営だけの場所の写真も控えも残る）", async () => {
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const gateWorld = restoreWorld({ record: restoreRecord({ restoredAt }) });
+    const gate = await admin.checkRestorable(gateWorld.deps, POST);
+    assert.equal(gate.outcome, "malformed", label);
+    assert.ok(gate.problems.includes(RESTORED_AT_PROBLEM), label);
+    assert.deepEqual(gateWorld.misuse, [], label);
+
+    const seed = restoreCommandSeed({ record: { restoredAt } });
+    const world = fakeRestoreWorld(seed);
+    const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: null });
+    assert.equal(exitCode, 1, `${label}\n${lines.join("\n")}`);
+    assert.ok(lines.includes(`⚠️ ${RESTORED_AT_PROBLEM}`), `${label}\n${lines.join("\n")}`);
+    assert.equal(lines.at(-1), "戻さない。手順書の 6 章（コンソールで行うとき）で、文書を確かめる", label);
+    assert.deepEqual(world.log, restoreGateOps(), label);
+    assert.deepEqual(restoreWritesOf(world), [], label);
+    assert.equal(world.store.get(HIDE_RECORD_PATH).restoredAt, restoredAt, label);
+    for (const path of [HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL]) {
+      assert.equal(world.photoWorld.store.has(hideHeldPath(path)), true, `${label} ${path}`);
+    }
+    assert.deepEqual(world.misuse, [], label);
+  }
 });
 
 test("U17 restore の判定（読めない）: 文書・通報の読み込みの失敗は、同じ失敗を投げる（0 件・「無い」と読み替えない）", async () => {
@@ -6748,6 +6888,41 @@ test("U17 restore（控えを消す直前に読み直す）: 後始末の間に�
   assert.equal(world.store.has(HIDE_RECORD_PATH), true);
   assert.deepEqual(restoreWritesOf(world), []);
   assert.deepEqual(world.misuse, []);
+});
+
+test("U17 restore（F1・控えを消す直前に読み直す）: 判定の後・控えを消すトランザクションの前に restoredAt が読めない値に書き換えられたら、控えを消さずに 1", async () => {
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    let world;
+    let broken = false;
+    // 判定は読める restoredAt で通し（cleanup）、数え直しのとき（控えを消す前）に読めない値へ書き換える
+    const seed = restoreCommandSeed({ record: { restoredAt: jstMidnightPlus(100) }, originals: [HIDE_MAIN, HIDE_THUMB, HIDE_ORIGINAL] });
+    seed.docs[HIDE_POST_PATH] = seed.before;
+    world = fakeRestoreWorld({
+      ...seed,
+      hooks: {
+        countError: () => {
+          if (!broken) {
+            broken = true;
+            world.store.set(HIDE_RECORD_PATH, { ...world.store.get(HIDE_RECORD_PATH), restoredAt });
+          }
+          return undefined;
+        },
+      },
+    });
+    const { lines, exitCode } = await admin.cmdRestore(world.deps, { postId: POST, accept: null });
+    assert.ok(broken, `${label}: 書き換える所まで進まなかった（空振り）`);
+    assert.equal(exitCode, 1, `${label}\n${lines.join("\n")}`);
+    assert.ok(
+      restorePendingOf(lines).includes(
+        `  - 控え: 消さなかった（後始末の間に控えが変わっていた。${showCommand(`show ${POST}`)} で確かめる）`
+      ),
+      `${label}\n${lines.join("\n")}`
+    );
+    assert.equal(world.store.has(HIDE_RECORD_PATH), true, label);
+    assert.equal(world.store.get(HIDE_RECORD_PATH).restoredAt, restoredAt, label);
+    assert.deepEqual(restoreWritesOf(world), [], label);
+    assert.deepEqual(world.misuse, [], label);
+  }
 });
 
 test("U17 restore（断る側・コマンドの段・要件 3.6, 3.7, 7.5, 11.8）: 保全中（通報・控えだけ）・中身が違う・元の公開範囲の形は、判定だけ読んで（中身が違うときは合言葉のために写真を読むだけで）書く口・写す口・消す口に触れずに 1。対照は通す試験", async () => {
@@ -7818,6 +7993,47 @@ test("U18 delete（断る側・形の問題）: 持ち主の形・持ち主の�
   assert.equal(listed.exitCode, 0, listed.lines.join("\n"));
   assert.match(deleteWordOf(listed.lines) ?? "", /^[0-9a-f]{8}$/);
   assertDeleteReadOnly(legacy);
+});
+
+test("U18 delete（F1・控えの restoredAt が時刻として読めない・投稿あり）: 1 回目は Storage を読まずに一覧も合言葉も出さずに 6 章で 1。--confirm の 2 回目も手順 1 の判定で断る（トランザクション・写真の口は 0 回）", async () => {
+  // 合言葉は restoredAt を含まないので、読める restoredAt の同じ世界で取る
+  const word = await deleteWordFor(deleteHiddenWorld({ seedOptions: { record: { restoredAt: jstMidnightPlus(100) } } }));
+  assert.match(word ?? "", /^[0-9a-f]{8}$/);
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const first = deleteHiddenWorld({ seedOptions: { record: { restoredAt } } });
+    const listed = await runDelete(first);
+    assert.equal(listed.exitCode, 1, `${label}\n${listed.lines.join("\n")}`);
+    assertHasLines(listed.lines, [`⚠️ ${RESTORED_AT_PROBLEM}`, DELETE_MALFORMED_TAIL], label);
+    assert.equal(deleteWordOf(listed.lines), null, label);
+    assert.deepEqual(first.log, restoreGateOps(), label);
+    assertDeleteReadOnly(first, label);
+
+    const second = deleteHiddenWorld({ seedOptions: { record: { restoredAt } } });
+    const confirmed = await runConfirm(second, word);
+    assert.equal(confirmed.exitCode, 1, `${label}\n${confirmed.lines.join("\n")}`);
+    assertHasLines(confirmed.lines, [`⚠️ ${RESTORED_AT_PROBLEM}`, DELETE_MALFORMED_TAIL], label);
+    assert.equal(deleteWordOf(confirmed.lines), null, label);
+    assert.deepEqual(second.log, restoreGateOps(), label);
+    assertDeleteReadOnly(second, label);
+    assert.equal(second.store.get(HIDE_RECORD_PATH).restoredAt, restoredAt, label);
+  }
+});
+
+test("U18 delete（F1 の対照・投稿の文書が無い）: 控えの restoredAt が読めなくても形の問題にせず、1 回目は一覧と合言葉を出して 0（手順 2 を通らないため）", async () => {
+  for (const [label, restoredAt] of BAD_RESTORED_AT_CASES) {
+    const world = deleteHiddenWorld({
+      seedOptions: { record: { restoredAt } },
+      edit: (seed) => {
+        delete seed.docs[HIDE_POST_PATH];
+        return seed;
+      },
+    });
+    const { lines, exitCode } = await runDelete(world);
+    assert.equal(exitCode, 0, `${label}\n${lines.join("\n")}`);
+    assert.equal(lines.includes(`⚠️ ${RESTORED_AT_PROBLEM}`), false, label);
+    assert.match(deleteWordOf(lines) ?? "", /^[0-9a-f]{8}$/, label);
+    assertDeleteReadOnly(world, label);
+  }
 });
 
 test("U18 delete（読み込みの失敗・要件 5.6 と同じ向き）: 文書・通報・stat・一覧の失敗は 0 件と読まずに投げ、main は種類だけを出して 1（一覧も合言葉も出さない）", async (t) => {
