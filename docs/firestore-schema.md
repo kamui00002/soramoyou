@@ -187,7 +187,7 @@
 ```
 - 書き込み: `FirestoreService.reportPost`（ホーム・ギャラリー詳細の通報メニュー）。
 - セキュリティ: 作成は認証済みユーザーが自分のIDでのみ（rules `hasAll(['postId','reporterId','reportedUserId','reason','createdAt'])`）。**読み取り・更新・削除は不可**（管理者が Firebase コンソールで閲覧）。
-- 確認の結果（`reviewResult`・`reviewedAt`）: 書くのは運営の道具 `scripts/post-admin.js` の `review` だけ（Admin SDK なので Rules を通らない。アプリは書かない）。その投稿への通報の全件と控え（下の `moderationRecords`）に、1 つの batch・同じサーバーの時刻で書く。アプリが書いた 5 項目（`postId`・`reporterId`・`reportedUserId`・`reason`・`createdAt`）は書き換えず、通報の文書は消さない。
+- 確認の結果（`reviewResult`・`reviewedAt`）: 書くのは運営の道具 `scripts/post-admin.js` の `review` だけ（Admin SDK なので Rules を通らない。アプリは書かない）。その投稿への通報の全件と控え（下の `moderationRecords`）に、1 つの batch・同じサーバーの時刻で書く。アプリが書いた 5 項目（`postId`・`reporterId`・`reportedUserId`・`reason`・`createdAt`）は書き換えず、通報の文書は消さない。道具が使えないときは、運営が Firebase のコンソールで同じ 2 項目を手で書く（`docs/post-moderation-manual.md` の 6 章「結果を書く」）。
   - 値は `no_violation`（違反なし）・`violation`（違反）・`hold`（保全中）の 3 種類。項目の名前はそらともの `soratomoReports` と同じ。
   - **今の結果**＝通報と控えのうち、`reviewedAt` がいちばん新しいもの（細部は `.kiro/specs/post-moderation/design.md` の「Data Models」と「postModerationCore」の「結果の数え方」）。
   - ⚠️ プライバシーポリシーに 2 項目を書き足すのは別の作業（post-moderation の PR 2）。本番で `review` を使い始めるのは、その反映の後。
@@ -210,6 +210,7 @@
 }
 ```
 - だれが書くか: 運営の道具 `scripts/post-admin.js` だけ。控えを作るのは `hide`・`takedown` と、`delete` の 2 回目（`--confirm`）の手順 2。`review` が結果の 2 項目を書く。アプリは読み書きしない。
+- 「書き換えない」の例外: 戻した後（`restoredAt` のある控え）に `hide`（`takedown`・`delete` の手順 2 を含む）を流すと、新しく隠すものとして控えを書き直す。`postId`・`ownerId`・`originalVisibility`・`hiddenAt`・`fieldHashes`・`skippedCount` は今の文書から作り直し、`restoredAt` は無くなる。`photos` は前の置き場所を残して `state` を `planned` に戻し、結果の 2 項目は引き継ぐ（細部は design.md の「Data Models」）。
 - いつ消えるか: `restore` の後始末と、`delete` の最後だけ。だから控えがある間は「対応が終わっていない」と読める。保全中（今の結果が `hold`）の間は、専門の窓口の案内が出るまで残す。
 - セキュリティ: Rules に書いていないので、既定で拒否される（エミュレーターで測った）。写真を移す運営だけの場所 `moderation/{uid}/{postId}/`（Storage）も同じ。
 - 投稿の文書には印を足さない（「隠しているか」の正本はこの控え）。運営の道具が投稿の文書で書き換えるのは `visibility` だけ。

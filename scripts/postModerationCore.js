@@ -5,7 +5,7 @@
 // 判断の部品。仕様は .kiro/specs/post-moderation/（design.md の「postModerationCore（純関数）」と
 // 「写真 1 枚の移し方・戻し方」）。
 //
-// 今あるのは作業 2.1・2.2・2.3 の分（写真の集め方・置き場所の名前の行き来・続きからの判定・鍵の付け替え・中身の指紋・
+// 主な部品は次のとおり（写真の集め方・置き場所の名前の行き来・続きからの判定・鍵の付け替え・中身の指紋・
 // 今の結果・24 時間の期限・合言葉）。
 //   - collectPhotos(postData, { ownerId, postId, bucketName })
 //       投稿の文書から、その投稿者の写真の置き場所を集める。形が合わない物は、位置の名前だけを skipped に入れる。
@@ -21,7 +21,7 @@
 //       写真 1 枚の状態の表。元の場所と運営だけの場所に実在するかで、次にすることを決める。
 //   - heldCustom(custom) / restoredCustom(custom)（作業 2.2）
 //       移す・戻すときのカスタム属性（読み取り用の鍵を別名に持ちかえる・元に戻す）。
-//   - latestResult(entries)（作業 2.3）
+//   - latestResult({ reports, record })（作業 2.3・4.1a）
 //       通報と控えのうち、最後に書いた結果（今の結果）。同じ時刻で食い違う・値が壊れているときは hold（保全中）。
 //   - deadlineOf(reports)（作業 2.3）
 //       結果の無い通報のうち、いちばん早いものの 24 時間の期限（ミリ秒）。無ければ null。
@@ -38,7 +38,7 @@
 //
 // 試験: node --test scripts/postModerationCore.test.js（リポジトリの直下で。ネットに出ない。
 //   U3 と、作業 2.3 の U5・U6・U7 の一部は、functions の firebase-admin/firestore の型を借りる。通信はしない）。
-//   functions/package.json の lint と test への登録は、作業 2.5 でまとめて行う（それまでは直に流す）。
+//   functions/package.json の lint と test にも登録してある（functions の npm test でも流れる）。
 //
 
 "use strict";
@@ -749,7 +749,7 @@ function recordFingerprints(postData) {
 }
 
 /**
- * 指紋 2 つ（fingerprintFields の答え）を比べて、違う項目を返す（要件 3.6）。
+ * 指紋 2 つ（recordFingerprints の答え）を比べて、違う項目を返す（要件 3.6）。
  * 違う項目＝片方にしかないキー、または値が === で違うキー。
  *   - names: 違う項目のうち、知っている名前（KNOWN_POST_FIELDS）だけ。文字の順。
  *   - otherCount: それ以外の違う項目の数。知らない名前は、返り値に 1 文字も入れない
@@ -1186,7 +1186,7 @@ function compareStrings(a, b) {
  *
  * @param {"delete"|"accept"} purpose 用途
  * @param {{ objects: Array<{ path: string, generation: string }>, fieldHashes: Record<string, string>|null }} target
- *   objects: 対象の写真（置き場所と世代）。fieldHashes: 文書の指紋（fingerprintFields の答え）。文書が無いときは null
+ *   objects: 対象の写真（置き場所と世代）。fieldHashes: 文書の指紋（recordFingerprints の答え）。文書が無いときは null
  * @returns {string} 16 進の小文字 8 桁
  * @throws {TypeError} purpose が 2 つ以外・2 つ目の引数がオブジェクトでない・objects が配列でない・要素の path か
  *   generation が空でない文字列でない・fieldHashes が null でも、値が全部文字列の配列でないオブジェクトでもない（文言は固定）

@@ -1932,7 +1932,7 @@ function compareWithRecord(post, fieldHashes) {
  *   - restoredAt があって時刻として読める → cleanup（中身は比べずに後始末へ・6.2）
  *   - 投稿が無い → post_missing。公開範囲が private でない・指紋が違う → changed（上書きしない）
  *   - どれでもない → proceed（6.2 が写真を戻す）
- * cleanup・proceed には、控えの写真の一覧（置き場所と state だけ）を添える（6.2 が戻す・消すのに使う）。
+ * cleanup・proceed には、控えの写真の一覧（置き場所と state だけ）を添える（restore が戻す・消すのに使う）。
  * @param {Object} deps PostAdminDeps（db だけを使う）
  * @param {string} postId
  * @returns {Promise<{ outcome: "no_record" }
@@ -1976,7 +1976,7 @@ async function inspectRestorable(deps, postId) {
   // restoredAt があるのに時刻として読めない控えを「戻した後」と読んで後始末へ進むと、運営だけの場所の写真と控えを消すので断る（F1）
   if (record.restoredAt !== undefined && readTime(record.restoredAt) === null) problems.push(RESTORED_AT_PROBLEM);
   if (problems.length > 0) return answer({ outcome: "malformed", problems });
-  // 控えの写真の一覧（置き場所と state だけを写す。6.2 が戻す・消すのに使う）
+  // 控えの写真の一覧（置き場所と state だけを写す。restore が戻す・消すのに使う）
   const photos = record.photos.map(({ path, state }) => ({ path, state }));
   // 5. 戻した後（公開範囲はもう戻してある）は、中身を比べずに後始末へ
   if (record.restoredAt !== undefined) return answer({ outcome: "cleanup", ownerId, photos }, ownerId);
