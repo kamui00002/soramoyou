@@ -1,14 +1,18 @@
 // ⭐️ フォローの一覧の種類・行・ページ・書き込みの結果の型（Android のフォロー。要件 3.1・3.15）
 package com.yoshidometoru.soramoyou.data.model
 
+import androidx.annotation.Keep
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.data.remote.read.RawCursor
 
 /**
  * フォローの一覧の種類。
  *
+ * 行き先（FollowListRoute）の引数に使う。Navigation は列挙の型を名前から探すので、R8 に名前を変えさせない（@Keep）。
+ *
  * @property analyticsValue 計測の `list_type` に送る値。
  */
+@Keep
 enum class FollowListKind(val analyticsValue: String) {
     /** ある人をフォローしている人の一覧。 */
     FOLLOWERS("followers"),

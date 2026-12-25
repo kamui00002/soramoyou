@@ -71,10 +71,19 @@ import com.yoshidometoru.soramoyou.feature.feed.LikeDisplay
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackMetadata
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackScreen
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackViewModel
+import com.yoshidometoru.soramoyou.feature.follow.FollowButtonState
+import com.yoshidometoru.soramoyou.feature.follow.FollowFailureDialog
+import com.yoshidometoru.soramoyou.feature.follow.FollowListRoute
+import com.yoshidometoru.soramoyou.feature.follow.followGraph
 import com.yoshidometoru.soramoyou.feature.gallery.galleryGraph
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationDialogs
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationMenuButton
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationSendingNotice
 import com.yoshidometoru.soramoyou.feature.profile.ProfileDestination
 import com.yoshidometoru.soramoyou.feature.profile.ProfileEditScreen
 import com.yoshidometoru.soramoyou.feature.profile.ProfileEditViewModel
+import com.yoshidometoru.soramoyou.feature.profile.ProfileFollow
 import com.yoshidometoru.soramoyou.feature.profile.ProfileScreen
 import com.yoshidometoru.soramoyou.feature.profile.ProfileViewModel
 import com.yoshidometoru.soramoyou.feature.profile.UserProfileViewModel
@@ -638,6 +647,10 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                         null
                     },
                     likeCountOf = { post -> displayedLikeCount(likeCountOverrides[post.postId], post.likesCount) },
+                    // 一覧の持ち主は、いまログインしている人（自分のプロフィール）
+                    onOpenFollowList = { kind ->
+                        container.currentUid()?.let { navController.navigateFrom(entry, FollowListRoute(kind, it.value)) }
+                    },
                 )
             }
             composable<ProfileEditRoute> { entry ->
@@ -694,6 +707,11 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val header by viewModel.header.collectAsStateWithLifecycle()
                 val posts by viewModel.posts.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                val follow by viewModel.follow.collectAsStateWithLifecycle()
+                val followFailure by viewModel.followFailure.collectAsStateWithLifecycle()
+                val blocking by viewModel.moderation.state.collectAsStateWithLifecycle()
+                // ブロックできたらプロフィールを閉じる（投稿詳細と同じ）。一覧の行と投稿は、知らせ（BlockedUsers）で除かれている
+                LaunchedEffect(blocking.blockedAuthor) { if (blocking.blockedAuthor != null) navController.popFrom(backStackEntry) }
                 ProfileScreen(
                     title = null,
                     header = header,
@@ -704,7 +722,34 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onRetryHeader = viewModel::retryHeader,
                     onOpenPost = { postId -> navController.navigateFrom(backStackEntry, PostDetailRoute(postId.value)) },
                     onBack = { navController.popFrom(backStackEntry) },
+                    onOpenFollowList = { kind -> navController.navigateFrom(backStackEntry, FollowListRoute(kind, route.uid)) },
+                    // フォローとブロックは、片方の通信中（ブロックは確認中も）にもう片方を押せなくする（ViewModel の側でも止める）
+                    follow = ProfileFollow(
+                        state = follow,
+                        locked = blocking.confirmingBlock || blocking.sending,
+                        onSetFollowing = viewModel::setFollowing,
+                        onRetry = viewModel::retryFollow,
+                    ),
+                    moderationMenu = if (viewModel.canBlock) {
+                        {
+                            ModerationSendingNotice(blocking)
+                            ModerationMenuButton(
+                                actions = setOf(ModerationAction.BLOCK),
+                                isOnline = isOnline,
+                                sending = blocking.sending,
+                                // 通報は投稿からだけ（ここでは項目を出さない）
+                                onReport = {},
+                                onBlock = viewModel::requestBlock,
+                                offlineMessage = R.string.block_offline,
+                                itemsLocked = (follow as? FollowButtonState.Ready)?.busy == true,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                 )
+                ModerationDialogs(blocking, viewModel.moderation.handlers)
+                FollowFailureDialog(followFailure, onDismiss = viewModel::dismissFollowFailure)
             }
             composable<SettingsRoute> { entry ->
                 val viewModel: SettingsViewModel = viewModel(
@@ -822,6 +867,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
             searchGraph(container, navController)
             calendarGraph(container, navController)
             zukanGraph(container, navController)
+            followGraph(container, navController)
         }
     }
 }
