@@ -2577,3 +2577,178 @@ describe("7.2 E8・E6 pending（cmdPending）", () => {
     assert.equal((await db.doc(`moderationRecords/${GONE72}`).get()).exists, true);
   });
 });
+
+// MARK: - 8.1 delete の 1 回目（道具の cmdDelete で）
+//
+// 本物の Firestore と Storage で、消すものの一覧と合言葉を出す（読むだけ）。隠していない投稿と、隠した後の投稿の 2 つ。
+// どの回も、トランザクションの書く口・トランザクションの外の書く口・写す口・消す口を失敗させる包みで通す（呼べば赤になる）。
+// 控えが作られていないこと・投稿の文書が同じこと・写真の世代が同じことも、読み直して見る。
+// ⚠️ 更新時刻では「書かない」を測れない（エミュレーターは、同じ値を書き直しても更新時刻が変わらない）ので、包みで見る。
+
+const { cmdDelete } = require("./post-admin");
+
+describe("8.1 delete の 1 回目（cmdDelete）", () => {
+  const OWNER_D = `e81-owner-${RUN}`;
+  /** 隠していない投稿（今の形の写真 3 枚＝本体・サムネイル・元の写真・公開） */
+  const OPEN_D = `e81-open-${RUN}`;
+  /** hide してから一覧を出す投稿（今の形の写真 2 枚＝本体とサムネイル・公開） */
+  const HIDDEN_D = `e81-hidden-${RUN}`;
+  const pathsOf = (postId, kinds) => kinds.map((kind) => `${kind}/${OWNER_D}/public/${postId}.jpg`);
+  const OPEN_PATHS = pathsOf(OPEN_D, ["posts", "thumbnails", "originals"]);
+  const HIDDEN_PATHS = pathsOf(HIDDEN_D, ["posts", "thumbnails"]);
+  /** 運営だけの場所にある、控えの写真に無い物（Admin で置く） */
+  const EXTRA = `moderation/${OWNER_D}/${HIDDEN_D}/posts/public/e81-extra.jpg`;
+  const INJECTED = Object.assign(new Error("8.1: 差し込んだ失敗"), { code: "e81-injected" });
+  const gateway = createPostPhotoGateway({ bucket });
+  /** 呼んだら記録して失敗する Auth（delete の 1 回目と hide は Auth に触れない） */
+  const authCalls = [];
+  const noAuth = {
+    async getUser(uid) {
+      authCalls.push(`getUser ${uid}`);
+      throw INJECTED;
+    },
+    async updateUser(uid) {
+      authCalls.push(`updateUser ${uid}`);
+      throw INJECTED;
+    },
+  };
+  /** トランザクションの書く口と、トランザクションの外の書く口を呼んだら失敗させる db（読む口は本物のまま） */
+  const writeFailDb = {
+    collection: (name) => {
+      const base = db.collection(name);
+      return {
+        doc: (id) => {
+          const ref = base.doc(id);
+          return { get: () => ref.get(), update: () => Promise.reject(INJECTED), set: () => Promise.reject(INJECTED), delete: () => Promise.reject(INJECTED) };
+        },
+        where: (...args) => base.where(...args),
+      };
+    },
+    runTransaction: (fn) =>
+      db.runTransaction((tx) => {
+        const fail = () => {
+          throw INJECTED;
+        };
+        return fn({ get: (ref) => tx.get(ref), create: fail, set: fail, update: fail, delete: fail });
+      }),
+    batch: () => {
+      throw INJECTED;
+    },
+  };
+  /** 写す・消す口を呼んだら失敗させるゲートウェイ（読む口と一覧は本物のまま） */
+  const readOnlyGateway = {
+    stat: (path) => gateway.stat(path),
+    list: (prefix) => gateway.list(prefix),
+    copy: () => Promise.reject(INJECTED),
+    remove: () => Promise.reject(INJECTED),
+  };
+  const deps = ({ database = db, photos = gateway } = {}) => ({
+    db: database,
+    auth: noAuth,
+    photos,
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: () => Date.UTC(2026, 11, 25, 3, 0, 0),
+    serverTimestamp: () => FieldValue.serverTimestamp(),
+    deleteField: () => FieldValue.delete(),
+  });
+  /** 書く口・写す口・消す口を失敗させる包みで、1 回目を流す */
+  const listOnly = (postId) => cmdDelete(deps({ database: writeFailDb, photos: readOnlyGateway }), { postId, confirm: null, leaveSkipped: false });
+  const wordOf = (lines) => {
+    const line = lines.find((text) => text.startsWith("合言葉: "));
+    return line === undefined ? null : line.slice("合言葉: ".length, "合言葉: ".length + 8);
+  };
+  const generationOf = async (path) => (await bucket.file(path).getMetadata())[0].generation;
+  const seedPost = (postId, paths, extra = {}) => ({
+    userId: OWNER_D,
+    visibility: "public",
+    caption: "8.1 の種",
+    createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 14, 0, 0)),
+    updatedAt: Timestamp.fromMillis(Date.UTC(2026, 11, 24, 15, 30, 0)),
+    likesCount: 3,
+    images: [{ storagePath: paths[0], thumbnailStoragePath: paths[1] }],
+    ...extra,
+  });
+
+  before(async () => {
+    for (const path of [...OPEN_PATHS, ...HIDDEN_PATHS]) {
+      await bucket.file(path).save(JPEG, {
+        resumable: false,
+        contentType: "image/jpeg",
+        metadata: { metadata: { firebaseStorageDownloadTokens: TOKEN } },
+      });
+    }
+    const batch = db.batch();
+    batch.set(db.doc(`posts/${OPEN_D}`), seedPost(OPEN_D, OPEN_PATHS, { originalImages: [{ storagePath: OPEN_PATHS[2] }] }));
+    batch.set(db.doc(`posts/${HIDDEN_D}`), seedPost(HIDDEN_D, HIDDEN_PATHS));
+    batch.set(db.doc(`users/${OWNER_D}`), { postsCount: 40, bio: "8.1 の種" });
+    batch.set(db.doc(`publicProfiles/${OWNER_D}`), { postsCount: 41, displayName: "8.1 の種" });
+    batch.set(db.doc(`reports/e81-report-${RUN}`), { postId: OPEN_D, reportedUserId: OWNER_D, reason: "spam" });
+    await batch.commit();
+  });
+
+  test("8.1（隠していない投稿）: 書く口・写す口・消す口を失敗させる包みで、種類ごとの件数と合言葉を出して 0。2 回流しても合言葉は同じ。控えは作られず、文書と写真の世代は変わらない", async () => {
+    const postBefore = (await db.doc(`posts/${OPEN_D}`).get()).data();
+    const generationsBefore = await Promise.all(OPEN_PATHS.map(generationOf));
+    const first = await listOnly(OPEN_D);
+    assert.equal(first.exitCode, 0, first.lines.join("\n"));
+    for (const line of [
+      "控え: 無い（消すときは先に、hide と同じ手で控えを作って非公開にする。写真は移さない）",
+      "  - 写真: 1 枚（元の場所）",
+      "  - サムネイル: 1 枚（元の場所）",
+      "  - 元の写真: 1 枚（元の場所）",
+      "  - 運営だけの場所へ移した写真: 0 枚（うち控えの写真に無い物 0 件）",
+      "  - 投稿の文書: 1 件",
+      "  - 形が合わない写真: 0 件（道具では消さない）",
+    ]) {
+      assert.ok(first.lines.includes(line), `無い行: ${line}\n${first.lines.join("\n")}`);
+    }
+    const word = wordOf(first.lines);
+    assert.match(word ?? "", /^[0-9a-f]{8}$/, first.lines.join("\n"));
+    assert.ok(
+      first.lines.includes(`  消す（文書は戻せない。一覧を見直してから流す）: node scripts/post-admin.js delete ${OPEN_D} --confirm ${word}`),
+      first.lines.join("\n")
+    );
+    const second = await listOnly(OPEN_D);
+    assert.equal(wordOf(second.lines), word);
+    assert.equal((await db.doc(`moderationRecords/${OPEN_D}`).get()).exists, false);
+    assert.deepEqual((await db.doc(`posts/${OPEN_D}`).get()).data(), postBefore);
+    assert.deepEqual(await Promise.all(OPEN_PATHS.map(generationOf)), generationsBefore);
+    assert.deepEqual(authCalls, []);
+  });
+
+  test("8.1（隠した後・2026-12-25 の決定）: hide の後、運営だけの場所の 2 枚と、控えの写真に無い物 1 件を数えて 0。控えと文書と運営だけの場所は変わらない", async () => {
+    const hidden = await cmdHide(deps(), { postId: HIDDEN_D });
+    assert.equal(hidden.exitCode, 0, hidden.lines.join("\n"));
+    await bucket.file(EXTRA).save(JPEG, { resumable: false, contentType: "image/jpeg" });
+    const recordBefore = (await db.doc(`moderationRecords/${HIDDEN_D}`).get()).data();
+    const postBefore = (await db.doc(`posts/${HIDDEN_D}`).get()).data();
+    const { lines, exitCode } = await listOnly(HIDDEN_D);
+    assert.equal(exitCode, 0, lines.join("\n"));
+    for (const line of [
+      "控え: ある（隠している）",
+      "  - 写真: 0 枚（元の場所）",
+      "  - サムネイル: 0 枚（元の場所）",
+      "  - 運営だけの場所へ移した写真: 3 枚（うち控えの写真に無い物 1 件）",
+      "  - 投稿の文書: 1 件",
+    ]) {
+      assert.ok(lines.includes(line), `無い行: ${line}\n${lines.join("\n")}`);
+    }
+    assert.match(wordOf(lines) ?? "", /^[0-9a-f]{8}$/, lines.join("\n"));
+    assert.deepEqual((await db.doc(`moderationRecords/${HIDDEN_D}`).get()).data(), recordBefore);
+    assert.deepEqual((await db.doc(`posts/${HIDDEN_D}`).get()).data(), postBefore);
+    assert.equal((await bucket.getFiles({ prefix: `moderation/${OWNER_D}/${HIDDEN_D}/` }))[0].length, 3);
+    assert.deepEqual(authCalls, []);
+  });
+
+  test("8.1（対照・合言葉）: 控えの写真に無い物を置き直して世代が変わると、合言葉が変わる。もう一度流せば新しい合言葉のまま", async () => {
+    const before = wordOf((await listOnly(HIDDEN_D)).lines);
+    const oldGeneration = await generationOf(EXTRA);
+    await bucket.file(EXTRA).save(JPEG, { resumable: false, contentType: "image/jpeg" });
+    assert.notEqual(await generationOf(EXTRA), oldGeneration);
+    const after = wordOf((await listOnly(HIDDEN_D)).lines);
+    assert.match(after ?? "", /^[0-9a-f]{8}$/);
+    assert.notEqual(after, before);
+    assert.equal(wordOf((await listOnly(HIDDEN_D)).lines), after);
+  });
+});

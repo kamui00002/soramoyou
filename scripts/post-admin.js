@@ -13,7 +13,8 @@
  *   hide（cmdHide と、隠した後の残りの手の finishHiding。作業 5.3）と、
  *   restore（判定の checkRestorable。作業 6.1。写真と公開範囲を戻して後始末をする cmdRestore。作業 6.2）と、
  *   review（通報の全件と控えに、同じ結果と日時を 1 つの batch で書く cmdReview。作業 7.1）と、
- *   pending（隠している投稿の全部と、結果の無い通報を期限の早い順に並べる cmdPending。作業 7.2）。
+ *   pending（隠している投稿の全部と、結果の無い通報を期限の早い順に並べる cmdPending。作業 7.2）と、
+ *   delete の 1 回目（消すものの一覧と合言葉を出すだけの cmdDelete と、一覧と合言葉を作る planDelete。作業 8.1）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -351,7 +352,7 @@ const COMMANDS = Object.freeze({
   restore: cmdRestore,
   unstop: cmdUnstop,
   posts: cmdPosts,
-  delete: notBuiltYet,
+  delete: cmdDelete,
   review: cmdReview,
   pending: cmdPending,
 });
@@ -2644,6 +2645,232 @@ async function cmdRestore(deps, { postId, accept }) {
   return { lines, exitCode: pending.length === 0 ? 0 : 1 };
 }
 
+// MARK: - delete の 1 回目（作業 8.1・design.md「delete」の「1 回目の細部」・要件 6.1, 6.2, 6.7, 7.5, 11.8）
+//
+// 消すものの一覧と合言葉を出すだけ（読むだけ）。何も消さず、何も書かない。控えも作らない（守る境界・要件 6.2）。
+// 順番: 投稿と控えを読む → どちらも無ければ断る → 通報を読む → 保全中なら Storage を読まずに断る → 形の問題なら
+//   Storage を読まずに断る → Storage を読んで一覧と合言葉を作る（planDelete。8.2 の手順 1 が、そのまま作り直しに使う）。
+// ⚠️ 合言葉には、公開範囲と控えの有無を入れない（8.2 の手順 2 が、合言葉を確かめた後に公開範囲を private にして控えを作るため）。
+// ⚠️ 読み込みの失敗は投げる（main が種類だけを出して 1。0 件と読まない）。
+// ⚠️ 出すのは、決まった語・数・合言葉と、形が合わない写真の位置の名前だけ。写真の置き場所は出さない（要件 8.5）。
+
+/** 元の場所の写真の種類（置き場所の 1 段目）の表示。並びは一覧に出す順 */
+const DELETE_KIND_LABELS = Object.freeze({ posts: "写真", thumbnails: "サムネイル", originals: "元の写真" });
+
+/**
+ * delete の前に、一覧を作ってよいかを確かめる（読むだけ・作業 8.1）。読み込みの失敗は投げる。
+ *   - 投稿も控えも無い → nothing（通報も Storage も読まない）
+ *   - 今の結果が保全中（控えだけに付いた場合・壊れた値・食い違いを含む）→ held
+ *   - 持ち主の形・投稿と控えの持ち主が違う・投稿の公開範囲の形・控えの写真の一覧の形が合わない → malformed
+ *     （公開範囲の形も見るのは、控えが無いときに 8.2 の手順 2 の隠すトランザクションが同じ形で断るため。show と同じ）
+ *   - どれでもない → ready
+ * 答えには、読んだ投稿・控えと、形を確かめた持ち主を添える（planDelete が、同じ回に読んだ物で一覧を作るため。読み直さない）。
+ * ⚠️ 投稿と控えは、判定の答え（gate）に入れない（答えは出力の材料にもなるので、閉じた語・知っている名前・数だけにする）。
+ * @param {Object} deps PostAdminDeps（db だけを使う）
+ * @param {string} postId
+ * @returns {Promise<{ gate: { outcome: "nothing" } | { outcome: "held", broken: boolean }
+ *   | { outcome: "malformed", problems: string[] } | { outcome: "ready" },
+ *   post: Object|null, record: Object|null, ownerId: string|null }>}
+ */
+async function inspectDeletable(deps, postId) {
+  const { db } = deps;
+  // 1. 投稿と控えを読む。どちらも無ければ、消すものが見つからない（通報は読まない）
+  const { post, record } = await readPostAndRecord(db, postId);
+  const answer = (gate, ownerId = null) => ({ gate, post, record, ownerId });
+  if (post === null && record === null) return answer({ outcome: "nothing" });
+  // 2. 今の結果（show・restore と同じ決め方。通報は作成時刻・更新時刻つきで渡す）。保全中なら Storage を読まない
+  const reportsSnap = await db.collection("reports").where("postId", "==", postId).get();
+  const reports = reportsSnap.docs.map((doc) => ({ data: doc.data(), createTime: doc.createTime, updateTime: doc.updateTime }));
+  const latest = latestResult({ reports, record });
+  if (latest.result === "hold") return answer({ outcome: "held", broken: latest.broken });
+  // 3. 形（持ち主・公開範囲・控えの写真の一覧）
+  const { ownerId, problems } = inspectOwner(post, record);
+  if (record !== null && !isRecordPhotoList(record.photos)) problems.push("控えの写真の一覧（photos）の形が合わない");
+  if (problems.length > 0) return answer({ outcome: "malformed", problems });
+  return answer({ outcome: "ready" }, ownerId);
+}
+
+/**
+ * 消すものの一覧と合言葉を作る（読むだけ・作業 8.1。8.2 の手順 1 が、そのまま作り直しに使う）。
+ *   - 元の場所: 投稿の文書の写真（collectPhotos）と、控えの写真の置き場所の和（重なりは 1 つ・文書の順 → 控えの順）。
+ *     1 枚ずつ stat し、あれば置き場所と世代を対象に入れ、種類ごとに数える。控えの要素のうち、運営だけの場所の名前を
+ *     作れない物（その持ち主の写真の形でない）は stat せず、形が合わない写真に「控えの写真の N 枚目」として数える
+ *   - 運営だけの場所: moderation/{uid}/{postId}/ の一覧の全部を、1 件ずつ stat して世代を取る（一覧と stat の間に
+ *     無くなった物は入れない）。控えの写真から作った名前に無い物を、別に数える（それも消す・2026-12-25 利用者の決定）
+ *   - どちらの場所にも無い写真は、消すものが無いので対象に入れず、枚数だけを数える
+ *   - 合言葉: 対象の全部（置き場所と世代）と、文書があれば recordFingerprints（無ければ null）。公開範囲と控えの有無は入れない
+ * Storage の読み込みの失敗は、そのまま投げる（0 件と読まない）。
+ * @param {Object} deps PostAdminDeps（photos・bucketName を使う）
+ * @param {{ postId: string, post: Object|null, record: Object|null, ownerId: string }} options inspectDeletable と同じ回に読んだ物
+ * @returns {Promise<{ originals: Array<{ path: string, generation: string }>, held: Array<{ path: string, generation: string }>,
+ *   kinds: { posts: number, thumbnails: number, originals: number }, heldOutsideRecord: number, neither: number,
+ *   skipped: string[], fieldHashes: Record<string, string>|null, word: string }>}
+ */
+async function planDelete(deps, { postId, post, record, ownerId }) {
+  const { photos, bucketName } = deps;
+  const skipped = [];
+  // 1. 元の場所の候補（文書の写真 → 控えの写真の順。重なりは 1 つ）
+  const paths = [];
+  const seen = new Set();
+  const addPath = (path) => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    paths.push(path);
+  };
+  if (post !== null) {
+    const collected = collectPhotos(post, { ownerId, postId, bucketName });
+    for (const photo of collected.photos) addPath(photo.path);
+    skipped.push(...collected.skipped);
+  }
+  /** 控えの写真から作った、運営だけの場所の名前（控えの写真に無い物を数えるため） */
+  const recordHeld = new Set();
+  if (record !== null) {
+    for (const [index, { path }] of record.photos.entries()) {
+      const heldPath = heldPathOf(path, { ownerId, postId });
+      if (heldPath === null) {
+        // 置き場所は出さない（その持ち主の写真の形でない＝ほかの人の写真かもしれないので、元の場所も読まない）
+        skipped.push(`控えの写真の ${index + 1} 枚目`);
+        continue;
+      }
+      recordHeld.add(heldPath);
+      addPath(path);
+    }
+  }
+
+  // 2. 元の場所（あれば置き場所と世代を対象に入れ、種類ごとに数える）
+  const originals = [];
+  const kinds = { posts: 0, thumbnails: 0, originals: 0 };
+  const absentPaths = [];
+  for (const path of paths) {
+    const found = await photos.stat(path);
+    if (found === null) {
+      absentPaths.push(path);
+      continue;
+    }
+    originals.push({ path, generation: found.generation });
+    // 1 段目は collectPhotos・heldPathOf が確かめた種類（posts・thumbnails・originals のどれか）
+    kinds[path.split("/")[0]] += 1;
+  }
+
+  // 3. 運営だけの場所（その投稿の分の一覧の全部）
+  const held = [];
+  let heldOutsideRecord = 0;
+  for await (const name of photos.list(`moderation/${ownerId}/${postId}/`)) {
+    const found = await photos.stat(name);
+    if (found === null) continue;
+    held.push({ path: name, generation: found.generation });
+    if (!recordHeld.has(name)) heldOutsideRecord += 1;
+  }
+
+  // 4. どちらの場所にも無い写真（元の場所に無く、運営だけの場所の一覧にも無い）
+  const heldNames = new Set(held.map(({ path }) => path));
+  const neither = absentPaths.filter((path) => !heldNames.has(heldPathOf(path, { ownerId, postId }))).length;
+
+  // 5. 合言葉（公開範囲と控えの有無は入れない）
+  const fieldHashes = post === null ? null : recordFingerprints(post);
+  const word = confirmWord("delete", { objects: [...originals, ...held], fieldHashes });
+  return { originals, held, kinds, heldOutsideRecord, neither, skipped, fieldHashes, word };
+}
+
+/**
+ * inspectDeletable の答えのうち、一覧を作らないものの行（作るとき＝ready は null）。どれも終了コードは 1。
+ * @param {string} postId
+ * @param {Object} gate inspectDeletable の gate
+ * @returns {string[]|null}
+ */
+function deleteRefusalLines(postId, gate) {
+  switch (gate.outcome) {
+    case "nothing":
+      return [
+        "投稿の文書も控えも無いので、消すものが見つからない（投稿 ID を確かめる）",
+        `  今の状態を見る: ${COMMAND_PREFIX} show ${postId}`,
+      ];
+    case "held":
+      return [
+        gate.broken
+          ? "今の結果を保全中として扱う（結果が食い違う・形が合わない記録がある）ので、消さない（一覧も合言葉も出さない）"
+          : "今の結果が保全中なので、消さない（一覧も合言葉も出さない）",
+        "  保全中は、戻す・消すを流さない（手順書の 3 章）",
+      ];
+    case "malformed":
+      return [...gate.problems.map((problem) => `⚠️ ${problem}`), `消さない（一覧も合言葉も出さない）。${CONSOLE_CHAPTER_GUIDE}`];
+    default:
+      return null;
+  }
+}
+
+/**
+ * 一覧と合言葉の行（作業 8.1）。置き場所は出さない（件数と、形が合わない写真の位置の名前だけ）。
+ * @param {string} postId
+ * @param {{ post: Object|null, record: Object|null, ownerId: string, plan: Object }} options plan は planDelete の答え
+ * @returns {string[]}
+ */
+function deleteListLines(postId, { post, record, ownerId, plan }) {
+  const cmd = (rest) => `${COMMAND_PREFIX} ${rest}`;
+  const lines = [`持ち主（uid）: ${ownerId}`];
+  if (record === null) {
+    lines.push("控え: 無い（消すときは先に、hide と同じ手で控えを作って非公開にする。写真は移さない）");
+  } else {
+    lines.push(record.restoredAt === undefined ? "控え: ある（隠している）" : "控え: ある（戻した後・後始末が残っている）");
+  }
+  lines.push("消すものの一覧（まだ何も消していない・何も書いていない）:");
+  for (const [kind, label] of Object.entries(DELETE_KIND_LABELS)) {
+    lines.push(`  - ${label}: ${plan.kinds[kind]} 枚（元の場所）`);
+  }
+  lines.push(
+    `  - 運営だけの場所へ移した写真: ${plan.held.length} 枚（うち控えの写真に無い物 ${plan.heldOutsideRecord} 件）`,
+    post === null ? "  - 投稿の文書: 0 件（もう無い）" : "  - 投稿の文書: 1 件",
+    `  - 形が合わない写真: ${plan.skipped.length} 件（道具では消さない）`
+  );
+  if (plan.neither > 0) {
+    lines.push(`文書か控えにあるが、元の場所にも運営だけの場所にも無い写真: ${plan.neither} 枚（消すものは無い）`);
+  }
+  if (plan.skipped.length > 0) {
+    lines.push(
+      `⚠️ 形が合わない写真: ${plan.skipped.length} 件（位置: ${plan.skipped.join("・")}）。--confirm だけでは何も消さない`,
+      "  手順書の 5 章: 文書を消す前にコンソールで見る。その投稿者の写真なら手で消してから、残すと決めたうえで --leave-skipped を足す"
+    );
+  }
+  lines.push(`合言葉: ${plan.word}（写真の世代か文書の中身が変わると、合言葉も変わる）`, "次に流す 1 行:");
+  if (plan.skipped.length > 0) {
+    lines.push(
+      `  形が合わない写真を残すと決めたうえで消す（文書は戻せない）: ${cmd(`delete ${postId} --confirm ${plan.word} --leave-skipped`)}`
+    );
+  } else {
+    lines.push(`  消す（文書は戻せない。一覧を見直してから流す）: ${cmd(`delete ${postId} --confirm ${plan.word}`)}`);
+  }
+  lines.push(`  今の状態を見る: ${cmd(`show ${postId}`)}`);
+  return lines;
+}
+
+/**
+ * delete: 消すもの（写真・サムネイル・元の写真・運営だけの場所の写真・投稿の文書・形が合わない写真）の件数と合言葉を出す
+ * （作業 8.1。読むだけ。何も消さず、何も書かない。控えも作らない・要件 6.1, 6.2）。
+ *   - --confirm（--leave-skipped つきも）→ 8.2 まで、deps に触れずに「まだ作っていない」で 1
+ *   - 投稿も控えも無い・保全中・形の問題 → 一覧も合言葉も出さずに 1（Storage を読まない）
+ *   - どれでもない → 一覧と合言葉を出して 0（形が合わない写真があっても 0。⚠️ と --leave-skipped の 1 行で知らせる）
+ * @param {Object} deps PostAdminDeps（db・photos・bucketName を使う。書く口・写す口・消す口・auth・nowMs は使わない）
+ * @param {{ postId: string, confirm: string|null }} parsed
+ * @returns {Promise<{ lines: string[], exitCode: 0|1 }>}
+ */
+async function cmdDelete(deps, { postId, confirm }) {
+  // 2 回目（--confirm）は 8.2 で作る。それまでは deps に触れずに断る（何も読み書きしない）
+  if (confirm !== null) {
+    return {
+      lines: ["delete --confirm: まだ作っていない（何も読み書きしていない。--confirm なしの delete（一覧と合言葉）は使える）"],
+      exitCode: 1,
+    };
+  }
+  const lines = [`投稿 ID: ${postId}`];
+  // 1. 判定（読み込みの失敗は投げる）
+  const { gate, post, record, ownerId } = await inspectDeletable(deps, postId);
+  const refused = deleteRefusalLines(postId, gate);
+  if (refused !== null) return { lines: [...lines, ...refused], exitCode: 1 };
+  // 2. 一覧と合言葉（Storage の読み込みの失敗は投げる）
+  const plan = await planDelete(deps, { postId, post, record, ownerId });
+  return { lines: [...lines, ...deleteListLines(postId, { post, record, ownerId, plan })], exitCode: 0 };
+}
+
 // MARK: - review（作業 7.1・design.md「post-admin」の「review の細部」・要件 5.5, 7.1〜7.6）
 //
 // その投稿への通報の全件と控えに、同じ結果と同じ日時（サーバーの時刻）を、1 つの batch（まとめて書く書き込み）で書く。
@@ -2932,6 +3159,9 @@ module.exports = {
   checkRestorable,
   restoreRefusalLines,
   cmdRestore,
+  inspectDeletable,
+  planDelete,
+  cmdDelete,
   cmdReview,
   cmdPending,
   main,
