@@ -303,6 +303,10 @@ function deadlineOf(reports) {}
 /** 通報 1 件の受け付けた時刻＝文書の作成時刻（createTime）。読めなければ null。期限も show の表示もこれを使う
  *  @param {ReportSnap} report @returns {{ seconds: number, nanoseconds: number }|null} */
 function receivedTimeOf(report) {}
+/** 通報 1 件が、作った後に書き換えられたか（更新時刻が作成時刻より後。どちらかが読めなければ false）。
+ *  「結果の数え方」の 1 行目の判定そのもの。latestResult・deadlineOf と、pending の要確認 10 の件数が使う（作業 7.2）
+ *  @param {ReportSnap} report @returns {boolean} */
+function writtenAfterCreation(report) {}
 /** 合言葉（16 進の 8 桁） @param {"delete"|"accept"} purpose @returns {string} */
 function confirmWord(purpose, { objects, fieldHashes }) {}
 /** 読める時刻なら秒とナノ秒の組、読めなければ null（コンソールで書いた map は読めない）。post-admin が日時を出す前にも使う
@@ -506,6 +510,19 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 - 終了コード: 0＝書いた。1＝書く所が無い・読み込みや `commit` の失敗。
 - 読むのは `moderationRecords/{postId}` の `get()` と `reports where postId ==` だけ。書くのは batch の `update` だけ。Auth・写真の口・投稿の文書は使わない。
 
+`pending` の細部（作業 7.2。1〜4 行目は 2026-12-25 に利用者が決めた。ほかは設計で補った）:
+
+- 投稿の文書は `get` で読み、「あるか」と `visibility` の 2 つだけを見る（問い合わせの表の「有無だけを見る」は、中身を出さないという意味に読み直した）。
+- 投稿 ID が無い・引数として渡せない形（`POST_ID_PATTERN` に合わない・先頭が `-`）の通報は、結果の無いものだけを件数で数える（7 章の手で結果を書けば数から外れ、0 件で終わりと読めるように）。行には出さない。
+- 要確認 10 を数えるため、最後に「作った後に書き換えられた通報: N 件」の 1 行を出す。数えるのは、全部の通報（形の合わない通報も）のうち、Core の `writtenAfterCreation` が true のもの。最初の `review` の後は、結果を書いた通報も入るので 0 でなくなる（文に書き添える）。
+- 写真を移し終えていない控え（`state` が `planned` の写真が残る）に、印は付けない（`hide` が止まった回は、その場で終了コード 1 と「まだ」が出ているため）。
+- 読む順は、控えの全件（`moderationRecords` の `get`）→ 通報の全件（`select` で `postId`・`reason`・`reviewResult`・`reviewedAt` の 4 項目だけ）→ 控えごとに `posts/{postId}` の `get`（並べた順に 1 件ずつ）。どれかの失敗で投げる（`main` が種類だけを出して 1。行は 1 つも出さない）。通報した人・された人の ID は読まない。
+- 隠している投稿は、控えの全部（`restoredAt` のある控えも）。1 件 1 行で、投稿 ID（引数として渡せない形なら「（形が合わない）」）・状態（隠している／戻した・後始末が残っている・戻した日時）・隠した日時・今の結果（`latestResult` に、その投稿の通報の全部と控えを渡す。書き方は `show` と同じ）・投稿の文書（無い／あり。隠しているときだけ、`private` のままか、`private` でなければ ⚠️ と `hide` を流し直すこと）。並びは隠した日時の古い順（読めない日時は先頭）、同じなら投稿 ID の順。
+- 結果の無い通報は、1 件 1 行（投稿ごとにまとめない）。結果の有無と期限は、1 件ずつ Core の `deadlineOf([その通報])` で決める（`null`＝結果あり・`0`＝受け付けた時刻が読めない）。行は投稿 ID・理由・期限（読めれば `show` と同じ「日時・残り／過ぎた」、`0` なら「受け付けた時刻が読めないので、もう過ぎたものとして扱う」）。並びは期限の早い順（`0` が先頭）、同じなら投稿 ID の順。壊れた結果の通報も、結果の無い側に並ぶ（Core と同じ）。
+- 形の合わない通報が 1 件以上なら、「コンソールで確かめて、結果の 2 項目を手で書く（手順書の 7 章）」を添える。並べたものが 1 件以上なら、最後に `show <postId>` の形を添える。
+- 終了コード: 0＝読めた（0 件を含む。形の合わない通報や ⚠️ があっても 0）。1＝読み込みの失敗（`main` が受ける）。
+- 書く口・写真の口・Auth は使わない。並び順・件数の上限は問い合わせに付けない（複合インデックスを足さない。手元で並べる）。
+
 ### 通報の知らせ（functions/reportDiscord.js）
 
 - `buildReportPayload` の `fields` の最後に `{ name: "まず流す 1 行（リポジトリの直下で）", value: "node scripts/post-admin.js show <postId>", inline: false }` を足す。
@@ -564,7 +581,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 |---|---|
 | `show`・`stop`・`takedown`・`review`・`restore`・`delete` | `reports where postId ==` |
 | `pending` の通報 | `reports` を、要る項目だけ `select` して全件（`functions/dailyPick.js` に前例） |
-| `pending` の控え | `moderationRecords` を全件。投稿の文書は有無だけを見る |
+| `pending` の控え | `moderationRecords` を全件。投稿の文書は有無と `visibility` だけを見る（中身は出さない。作業 7.2 の前に利用者が決めた） |
 | `posts` | `posts where userId ==` を並び順なしで読み、手元で新しい順に並べる。`createdAt` の無い文書も落とさない |
 | 数え直し | `posts where userId ==`（全部）と、`visibility == public` を足したもの（公開だけ）の `count()`。アプリと同じ条件 |
 | 受け付けた時刻 | 文書の作成時刻（`createTime`）だけ。`createdAt` は使わない（2026-12-19 に利用者が決めた） |
@@ -732,7 +749,7 @@ async function main(argv, { env, loadDeps, commands } = {}) {}
 | 7 | 専門の窓口の名前と電話番号 | 利用者・手順書を書くとき・公式の案内 | 「案」のまま、確かめていないと書く |
 | 8 | 無い文書への `update()` の失敗が `code` 5 で返る | 実装の担当・段 0・E7 | 実測の値に合わせる |
 | 9 | 本物の Auth での `stop` → `unstop`（エミュレーターの試験は偽物の Auth） | 利用者・段 4・試験用のアカウント・**GO** | コンソールで無効・有効にする |
-| 10 | 本番の通報でも、アプリが作った直後は作成時刻と更新時刻が同じで、作った後に書き換えられた通報が無い（エミュレーターでは同じ・2026-12-19） | 利用者・段 3・最初の `review` の前・**GO**。`reports` のうち、更新時刻が作成時刻より後の文書の数だけを数える（読むだけ・中身は出さない）。0 件のはず | 使い始めずに止める。どの道で書き換わったかを確かめてから、数え方を直す |
+| 10 | 本番の通報でも、アプリが作った直後は作成時刻と更新時刻が同じで、作った後に書き換えられた通報が無い（エミュレーターでは同じ・2026-12-19） | 利用者・段 3・最初の `review` の前・**GO**。`reports` のうち、更新時刻が作成時刻より後の文書の数だけを数える（読むだけ・中身は出さない）。0 件のはず。数え方は `pending` の「作った後に書き換えられた通報」の行（作業 7.2 で決めた） | 使い始めずに止める。どの道で書き換わったかを確かめてから、数え方を直す |
 
 ## 利用者が決めたこと（2026-12-18）
 

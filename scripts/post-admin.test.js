@@ -957,6 +957,27 @@ const U21_SCENES = [
     argv: ["review", POST, "--result", "hold"],
     makeDeps: () => markerReviewWorld("reviewCommitError"),
   },
+  // 作業 7.2 pending。偽の世界は、ファイルの終わりの markerPendingWorld
+  {
+    label: "pending（目印入りの控え・投稿・通報。形の合わない控えの ID と通報の投稿 ID）",
+    argv: ["pending"],
+    makeDeps: () => markerPendingWorld("pending"),
+  },
+  {
+    label: "pending（控えの読み込みが目印入りのエラーで失敗）",
+    argv: ["pending"],
+    makeDeps: () => markerPendingWorld("pendingRecordsError"),
+  },
+  {
+    label: "pending（通報の問い合わせが目印入りのエラーで失敗）",
+    argv: ["pending"],
+    makeDeps: () => markerPendingWorld("pendingReportsError"),
+  },
+  {
+    label: "pending（投稿の文書の読み込みが目印入りのエラーで失敗）",
+    argv: ["pending"],
+    makeDeps: () => markerPendingWorld("pendingPostError"),
+  },
 ];
 
 for (const scene of U21_SCENES) {
@@ -7308,6 +7329,526 @@ function markerReviewWorld(kind) {
     deps: world.deps,
     reads: () => world.ops.filter((entry) => entry.op === "get" || entry.op === "query").length,
   };
+}
+
+// MARK: - U19 pending（作業 7.2・design.md「post-admin」の「pending の細部」・要件 7.7, 7.8）
+//
+// 偽の世界（fakePendingWorld）は、控えの全件の get・通報の select の get・投稿の文書の get だけを持つ。
+// ほかの口（書く口・where・orderBy・limit・select なしの通報の get・写真・Auth・serverTimestamp・deleteField）は、
+// 呼ばれたら misuse に名前を残して投げる（どの試験でも misuse が空であることを見る＝書く口を 1 回も呼ばない）。
+// 偽の select は、選んだ項目だけを本当に残す（select に足し忘れた項目を読んでも緑にならないため）。
+// ⚠️ 試験は、決まった行の有無・行どうしの前後・読む口の順を見る。出力の行を丸ごと一致で固定しない。
+// ⚠️ 偽物と種はどれも関数の宣言にする（上の U21_SCENES から呼ばれるため）。
+
+/** pending が通報から読む 4 項目（道具の PENDING_REPORT_FIELDS と別に、試験の側で書く） */
+function pendingReportFields() {
+  return ["postId", "reason", "reviewResult", "reviewedAt"];
+}
+
+/** 作り物の投稿 ID（letter は 16 進の 1 文字。アプリの投稿 ID と同じ 36 文字の UUID の形） */
+function pendingId(letter) {
+  return `${letter.repeat(8)}-${letter.repeat(4)}-4${letter.repeat(3)}-8${letter.repeat(3)}-${letter.repeat(12)}`;
+}
+
+/**
+ * pending の偽の世界。
+ *   - records: [{ id, data }]（moderationRecords の全件。get はこの順で答える）
+ *   - reports: [{ id, data, createTime, updateTime }]（reports の全件。select の get は、選んだ項目だけを残して答える）
+ *   - posts: { <id>: 中身 }（posts の doc().get() はここから答える）
+ *   - hooks: recordsError・reportsError（どちらも投げるエラー）・postGetError(id)（undefined なら差し込まない）
+ * ops には、読む口を呼んだ順に { op, … } を残す。
+ */
+function fakePendingWorld({ records = [], reports = [], posts = {}, hooks = {} } = {}) {
+  const ops = [];
+  const misuse = [];
+  const refuse =
+    (name) =>
+    (..._args) => {
+      misuse.push(name);
+      throw new Error(`偽の世界: ${name} は pending では呼ばない口`);
+    };
+  /** どの集まりにも共通の、呼ばれてはいけない口 */
+  const refusedQuery = (collection) => ({
+    where: refuse(`${collection}.where`),
+    orderBy: refuse(`${collection}.orderBy`),
+    limit: refuse(`${collection}.limit`),
+    count: refuse(`${collection}.count`),
+    add: refuse(`${collection}.add`),
+  });
+  const writeRefused = (path) => ({
+    set: refuse(`${path}.set`),
+    update: refuse(`${path}.update`),
+    create: refuse(`${path}.create`),
+    delete: refuse(`${path}.delete`),
+  });
+  const db = {
+    collection(collection) {
+      if (collection === "moderationRecords") {
+        return {
+          ...refusedQuery(collection),
+          select: refuse("moderationRecords.select"),
+          doc: refuse("moderationRecords.doc"),
+          async get() {
+            ops.push({ op: "records" });
+            if (hooks.recordsError !== undefined) throw hooks.recordsError;
+            return { docs: records.map(({ id, data }) => ({ id, data: () => data })) };
+          },
+        };
+      }
+      if (collection === "reports") {
+        return {
+          ...refusedQuery(collection),
+          doc: refuse("reports.doc"),
+          get: refuse("reports.get（select なし）"),
+          select(...fields) {
+            return {
+              ...refusedQuery("reports.select"),
+              async get() {
+                ops.push({ op: "reports", fields });
+                if (hooks.reportsError !== undefined) throw hooks.reportsError;
+                return {
+                  docs: reports.map((item) => ({
+                    id: item.id,
+                    // 選んだ項目のうち、文書にあるものだけを残す（本物の select と同じく、無い項目は欄ごと無い）
+                    data: () => Object.fromEntries(fields.filter((f) => Object.hasOwn(item.data, f)).map((f) => [f, item.data[f]])),
+                    createTime: item.createTime,
+                    updateTime: item.updateTime,
+                  })),
+                };
+              },
+            };
+          },
+        };
+      }
+      if (collection === "posts") {
+        return {
+          ...refusedQuery(collection),
+          select: refuse("posts.select"),
+          get: refuse("posts.get（全件）"),
+          doc(id) {
+            const path = `posts/${id}`;
+            return {
+              path,
+              async get() {
+                ops.push({ op: "get", path });
+                const error = hooks.postGetError ? hooks.postGetError(id) : undefined;
+                if (error !== undefined) throw error;
+                const exists = Object.hasOwn(posts, id);
+                return { exists, data: () => (exists ? posts[id] : undefined) };
+              },
+              ...writeRefused(path),
+            };
+          },
+        };
+      }
+      return refuse(`collection(${collection})`)();
+    },
+    doc: refuse("db.doc"),
+    batch: refuse("batch"),
+    runTransaction: refuse("runTransaction"),
+    getAll: refuse("getAll"),
+  };
+  const deps = {
+    db,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos: {
+      stat: refuse("photos.stat"),
+      list: refuse("photos.list"),
+      copy: refuse("photos.copy"),
+      remove: refuse("photos.remove"),
+    },
+    projectId: "demo-pending",
+    bucketName: "demo-pending.appspot.com",
+    nowMs: showNowMs,
+    serverTimestamp: refuse("serverTimestamp"),
+    deleteField: refuse("deleteField"),
+  };
+  return { deps, ops, misuse };
+}
+
+/** 通報 1 件の偽物（pending 用。置き場所の ID つき）。中身と時刻は show の偽物と同じ形 */
+function pendingReport(id, overrides = {}, createTime = jstMidnightPlus(0), updateTime = createTime) {
+  return { id, ...showReport(overrides, createTime, updateTime) };
+}
+
+/** 作った後に結果の 2 項目を書いた通報の偽物（更新時刻は作成時刻の 1 時間後＝reviewedAt と同じ時刻） */
+function pendingReviewedReport(id, postId, result) {
+  return pendingReport(id, { postId, reviewResult: result, reviewedAt: jstMidnightPlus(60) }, jstMidnightPlus(0), jstMidnightPlus(60));
+}
+
+/** 控えの偽物（pending 用。投稿 ID と隠した日時を変える） */
+function pendingRecord(postId, hiddenAt, overrides = {}) {
+  return { id: postId, data: showRecord({ postId, hiddenAt, ...overrides }) };
+}
+
+/** cmdPending を偽の世界で流す（試験は、misuse が空であることも一緒に見る） */
+async function runPending(world) {
+  return admin.cmdPending(world.deps, { command: "pending" });
+}
+
+/** 行の位置（無ければ AssertionError） */
+function indexOfLine(lines, line) {
+  const index = lines.indexOf(line);
+  assert.notEqual(index, -1, `次の行が無い: ${line}\n---\n${lines.join("\n")}`);
+  return index;
+}
+
+/** 隠している投稿の行（道具の書き方と別に、試験の側で組み立てる） */
+function pendingRecordRow(id, { state = "隠している", hiddenAt, latest = "まだ無い", post }) {
+  return `  - ${id}・${state}・隠した日時: ${hiddenAt}・今の結果: ${latest}・投稿の文書: ${post}`;
+}
+
+/** 結果の無い通報の行 */
+function pendingReportRow(postId, reason, deadline) {
+  return `  - ${postId}・${reason}・期限: ${deadline}`;
+}
+
+test("U19 pending（偽物の陽性対照）: 偽の select は選んだ項目だけを残し、書く口・where・select なしの通報の get は misuse に残して投げる", async () => {
+  const world = fakePendingWorld({ reports: [pendingReport("r1", { reviewResult: "hold" })] });
+  const { db } = world.deps;
+  const [doc] = (await db.collection("reports").select("postId", "reviewResult").get()).docs;
+  assert.deepEqual(doc.data(), { postId: POST, reviewResult: "hold" });
+  await assert.rejects(async () => db.collection("reports").get());
+  await assert.rejects(async () => db.collection("reports").where("postId", "==", POST));
+  await assert.rejects(async () => db.collection("posts").doc(POST).update({}));
+  await assert.rejects(async () => db.batch());
+  await assert.rejects(async () => world.deps.auth.getUser(UID));
+  assert.deepEqual(world.misuse, ["reports.get（select なし）", "reports.where", `posts/${POST}.update`, "batch", "getUser"]);
+});
+
+test("U19 pending（どちらも無い）: 控えも通報も無ければ、どの数も 0 件と出して 0。読むのは控えの全件と通報の select だけ", async () => {
+  const world = fakePendingWorld();
+  const { lines, exitCode } = await runPending(world);
+  assert.equal(exitCode, 0, lines.join("\n"));
+  indexOfLine(lines, "隠している投稿（控えが残っているもの）: 0 件");
+  indexOfLine(lines, "結果の無い通報: 0 件（期限の早い順）");
+  indexOfLine(lines, "投稿 ID が無い・形が合わない通報（結果の無いもの）: 0 件");
+  assert.ok(lines.some((line) => line.startsWith("作った後に書き換えられた通報: 0 件")), lines.join("\n"));
+  // 並べたものが無ければ、コンソールの案内と 1 件ずつの案内は出さない
+  assert.equal(lines.some((line) => line.includes("手順書の 7 章")), false);
+  assert.equal(lines.some((line) => line.startsWith("1 件ずつ見る")), false);
+  assert.deepEqual(world.ops, [{ op: "records" }, { op: "reports", fields: pendingReportFields() }]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 pending（控えだけ・要件 7.7）: 隠している投稿の全部を、投稿 ID・隠した日時・今の結果・投稿の文書の有無・private のままか・後始末とともに並べる", async () => {
+  const [A, B, C, D, E] = ["a", "b", "c", "d", "e"].map(pendingId);
+  const world = fakePendingWorld({
+    records: [
+      pendingRecord(A, jstMidnightPlus(10)),
+      pendingRecord(B, jstMidnightPlus(20)),
+      pendingRecord(C, jstMidnightPlus(30)),
+      pendingRecord(D, jstMidnightPlus(40)),
+      pendingRecord(E, jstMidnightPlus(50), { restoredAt: jstMidnightPlus(55) }),
+    ],
+    posts: {
+      [A]: showPost({ visibility: "private" }),
+      [B]: showPost({ visibility: "public" }),
+      [C]: omitKey(showPost(), "visibility"),
+      // D は投稿の文書が無い
+      [E]: showPost({ visibility: "public" }),
+    },
+  });
+  const { lines, exitCode } = await runPending(world);
+  assert.equal(exitCode, 0, lines.join("\n"));
+  indexOfLine(lines, "隠している投稿（控えが残っているもの）: 5 件");
+  indexOfLine(lines, pendingRecordRow(A, { hiddenAt: "2026-12-19 00:10（日本時間）", post: "あり（公開範囲: private のまま）" }));
+  indexOfLine(
+    lines,
+    pendingRecordRow(B, { hiddenAt: "2026-12-19 00:20（日本時間）", post: "あり（⚠️ 公開範囲が private でない。hide を流し直す）" })
+  );
+  // 欄が無い古い投稿は、アプリが public と読むので private でない
+  indexOfLine(
+    lines,
+    pendingRecordRow(C, { hiddenAt: "2026-12-19 00:30（日本時間）", post: "あり（⚠️ 公開範囲が private でない。hide を流し直す）" })
+  );
+  indexOfLine(lines, pendingRecordRow(D, { hiddenAt: "2026-12-19 00:40（日本時間）", post: "無い" }));
+  // 戻した後は、private でないのが正しい（⚠️ を出さない）。後始末が残っていることを出す
+  indexOfLine(
+    lines,
+    pendingRecordRow(E, {
+      state: "戻した（後始末が残っている・戻した日時: 2026-12-19 00:55（日本時間））",
+      hiddenAt: "2026-12-19 00:50（日本時間）",
+      post: "あり",
+    })
+  );
+  indexOfLine(lines, "結果の無い通報: 0 件（期限の早い順）");
+  indexOfLine(lines, "1 件ずつ見る（<postId> に上の投稿 ID を入れる）: node scripts/post-admin.js show <postId>");
+  // 投稿の文書は控えごとに get で読む（並べた順）。通報は select だけ
+  assert.deepEqual(world.ops, [
+    { op: "records" },
+    { op: "reports", fields: pendingReportFields() },
+    ...[A, B, C, D, E].map((id) => ({ op: "get", path: `posts/${id}` })),
+  ]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 pending（隠している投稿の並び）: 隠した日時の古い順。読めない日時は先頭、同じ日時は投稿 ID の順（控えの読んだ順によらない）", async () => {
+  const [A, B, C, D] = ["a", "b", "c", "d"].map(pendingId);
+  const seeds = [
+    pendingRecord(D, jstMidnightPlus(5)),
+    pendingRecord(C, jstMidnightPlus(30)),
+    pendingRecord(B, { seconds: 1, nanoseconds: 0 }),
+    pendingRecord(A, jstMidnightPlus(30)),
+  ];
+  for (const records of [seeds, [...seeds].reverse()]) {
+    const world = fakePendingWorld({ records });
+    const { lines } = await runPending(world);
+    const order = [B, D, A, C].map((id) => lines.findIndex((line) => line.startsWith(`  - ${id}・`)));
+    assert.ok(order.every((index) => index !== -1), lines.join("\n"));
+    assert.deepEqual([...order].sort((x, y) => x - y), order, lines.join("\n"));
+    // 読めない日時は「（形が合わない）」と出す
+    assert.ok(lines[order[0]].includes("隠した日時: （形が合わない）"), lines[order[0]]);
+    assert.deepEqual(world.misuse, []);
+  }
+});
+
+test("U19 pending（両方・今の結果）: 隠している投稿の今の結果は、その投稿の通報と控えから、結果の数え方で決める", async () => {
+  const [A, B, C, D] = ["a", "b", "c", "d"].map(pendingId);
+  const world = fakePendingWorld({
+    records: [
+      // A: 控えに保全中
+      pendingRecord(A, jstMidnightPlus(10), { reviewResult: "hold", reviewedAt: jstMidnightPlus(20) }),
+      // B: 通報に、作った後に書いた結果
+      pendingRecord(B, jstMidnightPlus(20)),
+      // C: 通報に 2 項目があるが、作ったまま（数えない）
+      pendingRecord(C, jstMidnightPlus(30)),
+      // D: 別の投稿の通報の結果は数えない
+      pendingRecord(D, jstMidnightPlus(40)),
+    ],
+    reports: [
+      pendingReviewedReport("r-b", B, "violation"),
+      pendingReport("r-c", { postId: C, reviewResult: "no_violation", reviewedAt: jstMidnightPlus(60) }),
+      pendingReviewedReport("r-other", pendingId("f"), "no_violation"),
+    ],
+    posts: { [A]: showPost({ visibility: "private" }), [B]: showPost({ visibility: "private" }) },
+  });
+  const { lines, exitCode } = await runPending(world);
+  assert.equal(exitCode, 0, lines.join("\n"));
+  const rowOf = (id) => lines.find((line) => line.startsWith(`  - ${id}・隠している・`)) ?? "";
+  assert.ok(rowOf(A).includes("・今の結果: hold（保全中・2026-12-19 00:20（日本時間））・"), rowOf(A));
+  assert.ok(rowOf(B).includes("・今の結果: violation（違反・2026-12-19 01:00（日本時間））・"), rowOf(B));
+  assert.ok(rowOf(C).includes("・今の結果: まだ無い・"), rowOf(C));
+  assert.ok(rowOf(D).includes("・今の結果: まだ無い・"), rowOf(D));
+  // C の通報は、作った後に書かれていないので、結果の無い通報にも出る（結果の数え方と同じ）
+  indexOfLine(lines, pendingReportRow(C, "スパム・迷惑行為", "2026-12-20 00:00（日本時間）・残り 21 時間 0 分"));
+  assert.equal(lines.some((line) => line.startsWith(`  - ${B}・スパム`)), false, lines.join("\n"));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 pending（両方・保全中が壊れた値）: 控えの結果が壊れていれば、保全中として扱うと出す", async () => {
+  const A = pendingId("a");
+  const world = fakePendingWorld({
+    records: [pendingRecord(A, jstMidnightPlus(10), { reviewResult: "ok", reviewedAt: jstMidnightPlus(20) })],
+    posts: { [A]: showPost({ visibility: "private" }) },
+  });
+  const { lines } = await runPending(world);
+  assert.ok(
+    lines.some((line) => line.includes("・今の結果: 保全中として扱う（結果が食い違う・形が合わない記録がある）・")),
+    lines.join("\n")
+  );
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 pending（通報だけ・要件 7.8）: 結果の無い通報を、投稿 ID・理由・期限までの残りとともに、期限の早い順に 1 件 1 行で並べる", async () => {
+  const [A, B, C, D, E, F] = ["a", "b", "c", "d", "e", "f"].map(pendingId);
+  const reports = [
+    pendingReport("r-a", { postId: A, reason: "other" }, jstMidnightPlus(30)),
+    pendingReport("r-b", { postId: B, reason: "spam" }, jstMidnightPlus(10)),
+    // 受け付けた時刻が読めない → もう過ぎた扱いで先頭
+    pendingReport("r-c", { postId: C, reason: "harassment" }, { seconds: 1, nanoseconds: 0 }),
+    // 結果のある通報（作った後に書いた）は並べない
+    pendingReviewedReport("r-d", D, "violation"),
+    // 期限を過ぎた通報（12/18 の 01:00 に受け付け → 12/19 の 01:00 が期限・今は 03:00）
+    pendingReport("r-e", { postId: E, reason: "copyright" }, jstMidnightPlus(-23 * 60)),
+    // 作った後に書いた結果が壊れている → 結果の無い側（Core の hasReviewResult と同じ）
+    pendingReport("r-f", { postId: F, reason: "inappropriate", reviewResult: "ok", reviewedAt: jstMidnightPlus(60) }, jstMidnightPlus(20), jstMidnightPlus(60)),
+    // 同じ投稿への 2 件目（1 件 1 行。投稿ごとにまとめない）
+    pendingReport("r-a2", { postId: A, reason: "spam" }, jstMidnightPlus(40)),
+  ];
+  const world = fakePendingWorld({ reports });
+  const { lines, exitCode } = await runPending(world);
+  assert.equal(exitCode, 0, lines.join("\n"));
+  indexOfLine(lines, "結果の無い通報: 6 件（期限の早い順）");
+  const rows = [
+    pendingReportRow(C, "嫌がらせ・誹謗中傷", "受け付けた時刻が読めないので、もう過ぎたものとして扱う"),
+    pendingReportRow(E, "著作権侵害", "2026-12-19 01:00（日本時間）・2 時間 0 分過ぎた"),
+    pendingReportRow(B, "スパム・迷惑行為", "2026-12-20 00:10（日本時間）・残り 21 時間 10 分"),
+    pendingReportRow(F, "不適切なコンテンツ", "2026-12-20 00:20（日本時間）・残り 21 時間 20 分"),
+    pendingReportRow(A, "その他", "2026-12-20 00:30（日本時間）・残り 21 時間 30 分"),
+    pendingReportRow(A, "スパム・迷惑行為", "2026-12-20 00:40（日本時間）・残り 21 時間 40 分"),
+  ];
+  const order = rows.map((row) => indexOfLine(lines, row));
+  assert.deepEqual([...order].sort((x, y) => x - y), order, lines.join("\n"));
+  assert.equal(lines.some((line) => line.startsWith(`  - ${D}・`)), false, lines.join("\n"));
+  indexOfLine(lines, "隠している投稿（控えが残っているもの）: 0 件");
+  // 通報は select だけで読み、投稿の文書は読まない（控えが無いので）
+  assert.deepEqual(world.ops, [{ op: "records" }, { op: "reports", fields: pendingReportFields() }]);
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 pending（通報の並び・同じ期限）: 期限が同じなら投稿 ID の順（通報の読んだ順によらない）", async () => {
+  const [A, B] = ["a", "b"].map(pendingId);
+  const seeds = [pendingReport("r-b", { postId: B }, jstMidnightPlus(10)), pendingReport("r-a", { postId: A }, jstMidnightPlus(10))];
+  for (const reports of [seeds, [...seeds].reverse()]) {
+    const world = fakePendingWorld({ reports });
+    const { lines } = await runPending(world);
+    const deadline = "2026-12-20 00:10（日本時間）・残り 21 時間 10 分";
+    assert.ok(
+      indexOfLine(lines, pendingReportRow(A, "スパム・迷惑行為", deadline)) <
+        indexOfLine(lines, pendingReportRow(B, "スパム・迷惑行為", deadline)),
+      lines.join("\n")
+    );
+    assert.deepEqual(world.misuse, []);
+  }
+});
+
+test("U19 pending（作ったままの 2 項目）: 作った後に書かれていない結果は数えず、結果の無い通報に並べる（対照: 作った後に書けば並べない）", async () => {
+  const A = pendingId("a");
+  const data = { postId: A, reviewResult: "no_violation", reviewedAt: jstMidnightPlus(60) };
+  const row = pendingReportRow(A, "スパム・迷惑行為", "2026-12-20 00:00（日本時間）・残り 21 時間 0 分");
+  const asCreated = fakePendingWorld({ reports: [pendingReport("r-a", data)] });
+  indexOfLine((await runPending(asCreated)).lines, row);
+  const written = fakePendingWorld({ reports: [pendingReport("r-a", data, jstMidnightPlus(0), jstMidnightPlus(60))] });
+  const writtenLines = (await runPending(written)).lines;
+  assert.equal(writtenLines.includes(row), false, writtenLines.join("\n"));
+  indexOfLine(writtenLines, "結果の無い通報: 0 件（期限の早い順）");
+  assert.deepEqual([...asCreated.misuse, ...written.misuse], []);
+});
+
+test("U19 pending（投稿 ID の無い通報・2026-12-25 の決定）: 投稿 ID が無い・形が合わない通報は、結果の無いものだけを件数で出し、行には出さない", async () => {
+  const A = pendingId("a");
+  const malformed = [
+    pendingReport("r-1", { postId: undefined }),
+    pendingReport("r-2", { postId: 7 }),
+    pendingReport("r-3", { postId: "posts/zzzz" }),
+    pendingReport("r-4", { postId: "-zzzz" }),
+    pendingReport("r-5", { postId: "z".repeat(129) }),
+  ];
+  // 結果のある、形の合わない通報（コンソールで手で書いた後）は数えない
+  const handWritten = pendingReport("r-6", { postId: "x.y", reviewResult: "violation", reviewedAt: jstMidnightPlus(60) }, jstMidnightPlus(0), jstMidnightPlus(60));
+  const world = fakePendingWorld({ reports: [...malformed, handWritten, pendingReport("r-ok", { postId: A })] });
+  const { lines, exitCode } = await runPending(world);
+  assert.equal(exitCode, 0, lines.join("\n"));
+  indexOfLine(lines, "投稿 ID が無い・形が合わない通報（結果の無いもの）: 5 件");
+  indexOfLine(lines, "  コンソールで確かめて、結果の 2 項目を手で書く（手順書の 7 章）");
+  // 行に出すのは、形の合う 1 件だけ
+  indexOfLine(lines, "結果の無い通報: 1 件（期限の早い順）");
+  assert.equal(lines.filter((line) => line.startsWith("  - ")).length, 1, lines.join("\n"));
+  for (const value of ["posts/zzzz", "-zzzz", "x.y", "z".repeat(129)]) {
+    assert.equal(lines.some((line) => line.includes(value)), false, value);
+  }
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 pending（隠している投稿の投稿 ID の形）: 引数として渡せない形の控えの ID は「（形が合わない）」と出し、件数には数える", async () => {
+  const world = fakePendingWorld({ records: [pendingRecord("-zzzz", jstMidnightPlus(10)), pendingRecord(pendingId("a"), jstMidnightPlus(20))] });
+  const { lines } = await runPending(world);
+  indexOfLine(lines, "隠している投稿（控えが残っているもの）: 2 件");
+  assert.ok(lines.some((line) => line.startsWith("  - （形が合わない）・隠している・")), lines.join("\n"));
+  assert.equal(lines.some((line) => line.includes("-zzzz")), false, lines.join("\n"));
+  assert.deepEqual(world.misuse, []);
+});
+
+test("U19 pending（要確認 10）: 作った後に書き換えられた通報を、全部の通報から数える（形の合わない通報も。作ったまま・時刻が読めないものは数えない）", async () => {
+  const A = pendingId("a");
+  const later = (id, postId) => pendingReport(id, { postId }, jstMidnightPlus(0), jstMidnightPlus(1));
+  const reports = [
+    later("w-1", A),
+    later("w-2", "x.y"),
+    pendingReviewedReport("w-3", A, "violation"),
+    pendingReport("n-1", { postId: A }),
+    pendingReport("n-2", { postId: A }, jstMidnightPlus(10), jstMidnightPlus(5)),
+    pendingReport("n-3", { postId: A }, { seconds: 1, nanoseconds: 0 }, jstMidnightPlus(5)),
+    pendingReport("n-4", { postId: A }, jstMidnightPlus(0), undefined),
+  ];
+  const world = fakePendingWorld({ reports });
+  const { lines } = await runPending(world);
+  assert.ok(
+    lines.includes(
+      "作った後に書き換えられた通報: 3 件（全部の通報のうち。review で結果を書いた通報も入る。最初の review の前は 0 のはず）"
+    ),
+    lines.join("\n")
+  );
+  // 対照: 書き換えられた通報を外すと 0 件
+  const quiet = fakePendingWorld({ reports: reports.filter((report) => report.id.startsWith("n-")) });
+  assert.ok((await runPending(quiet)).lines.some((line) => line.startsWith("作った後に書き換えられた通報: 0 件")));
+  assert.deepEqual([...world.misuse, ...quiet.misuse], []);
+});
+
+test("U19 pending（読み込みの失敗・要件 5.6）: 控え・通報・投稿の文書のどれが読めなくても投げ、main は種類だけを出して 1（0 件と出さない）", async (t) => {
+  const A = pendingId("a");
+  const seed = { records: [pendingRecord(A, jstMidnightPlus(10))], reports: [pendingReport("r-a", { postId: A })], posts: {} };
+  const failures = [
+    ["控え", { recordsError: codedError("unavailable") }],
+    ["通報", { reportsError: codedError("unavailable") }],
+    ["投稿の文書", { postGetError: (id) => (id === A ? codedError("unavailable") : undefined) }],
+  ];
+  for (const [label, hooks] of failures) {
+    const thrown = fakePendingWorld({ ...seed, hooks });
+    await assert.rejects(runPending(thrown), label);
+    const world = fakePendingWorld({ ...seed, hooks });
+    const { exitCode, out, err } = await runMain(t, ["pending"], { env: {}, loadDeps: () => world.deps });
+    assert.equal(exitCode, 1, label);
+    assert.deepEqual(err, ["❌ 失敗しました: unavailable"], label);
+    // 接続先の行のほかは何も出さない（0 件・「無い」の行を出さない）
+    assert.deepEqual(out, ["🔌 接続先 Firebase プロジェクト: soramoyou-ios"], label);
+    assert.deepEqual([...thrown.misuse, ...world.misuse], [], label);
+  }
+  // 対照: 失敗が無ければ 0 で、1 件ずつの行を出す
+  const world = fakePendingWorld(seed);
+  const { exitCode, out } = await runMain(t, ["pending"], { env: {}, loadDeps: () => world.deps });
+  assert.equal(exitCode, 0);
+  assert.ok(out.includes("隠している投稿（控えが残っているもの）: 1 件"), out.join("\n"));
+});
+
+test("U19 pending: コマンドの表の pending は cmdPending", () => {
+  assert.equal(admin.COMMANDS.pending, admin.cmdPending);
+});
+
+/**
+ * U21 の pending の場面の世界。控え（持ち主・写真の置き場所・知らない項目）・投稿（目印入りの投稿の文書）・
+ * 通報（理由・通報した人・された人・知らない項目・形の合わない投稿 ID）に目印を入れる。
+ *   - pending: そのまま並べる
+ *   - pendingRecordsError・pendingReportsError・pendingPostError: それぞれの読み込みが目印入りのエラーで失敗する
+ * @param {"pending"|"pendingRecordsError"|"pendingReportsError"|"pendingPostError"} kind
+ */
+function markerPendingWorld(kind) {
+  const A = pendingId("a");
+  // "b" の投稿 ID は目印の鍵（MARKER_TOKEN）と同じ文字になるので使わない（出してよい投稿 ID が目印として見つかるため）
+  const B = pendingId("c");
+  const records = [
+    {
+      id: A,
+      data: {
+        ...showRecord({
+          postId: A,
+          ownerId: MARKERS.displayName,
+          photos: [{ path: `posts/${UID}/public/${MARKERS.caption}.jpg`, state: "moved" }, { path: MARKERS.photoUrl, state: "planned" }],
+          reviewResult: MARKERS.caption,
+          reviewedAt: jstMidnightPlus(20),
+        }),
+        caption: MARKERS.caption,
+        [MARKERS.city]: MARKERS.landmark,
+      },
+    },
+    // 引数として渡せない形の控えの ID（目印のメールアドレス）
+    { id: MARKERS.email, data: showRecord({ postId: MARKERS.email, hiddenAt: jstMidnightPlus(30) }) },
+  ];
+  const reportOf = (id, overrides) =>
+    pendingReport(id, { reporterId: MARKERS.displayName, reportedUserId: MARKERS.email, details: MARKERS.caption, photoUrl: MARKERS.photoUrl, ...overrides });
+  const reports = [
+    reportOf("m-1", { postId: A, reason: MARKERS.caption }),
+    reportOf("m-2", { postId: B, reason: MARKERS.landmark, reviewResult: MARKERS.bio, reviewedAt: jstMidnightPlus(60) }),
+    reportOf("m-3", { postId: MARKERS.email }),
+    reportOf("m-4", { postId: MARKERS.photoUrl, reason: "spam" }),
+  ];
+  const hooks = {};
+  if (kind === "pendingRecordsError") hooks.recordsError = markerError();
+  if (kind === "pendingReportsError") hooks.reportsError = markerError();
+  if (kind === "pendingPostError") hooks.postGetError = () => markerError();
+  const world = fakePendingWorld({ records, reports, posts: { [A]: markerPostData({ visibility: "private" }) }, hooks });
+  return { deps: world.deps, reads: () => world.ops.length };
 }
 
 // MARK: - 柵の確かめ（このファイルの先頭の止め）

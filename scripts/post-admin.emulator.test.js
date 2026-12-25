@@ -2374,3 +2374,206 @@ describe("7.1 E9 review（cmdReview）", () => {
     assert.deepEqual(misuse, []);
   });
 });
+
+// MARK: - 7.2 E8・E6 pending（道具の cmdPending で）
+//
+// pending は、控えの全件・通報の全件（4 項目だけ select）・控えごとの投稿の文書を読み、隠している投稿と、結果の無い通報を並べる。
+// 本物のスナップショットの作成時刻・更新時刻で、作った後に書かれていない 2 項目は数えない（結果の無い通報に並ぶ）。
+// 隠した後に投稿の文書が無くなっても動く（E6）。通報は firebase-admin で置く。
+// ⚠️ pending は、ほかの試験が置いた控えと通報も全部読む。総数や一覧の丸ごと一致で見ず、この試験の ID の行・行どうしの前後・
+//    同じ試験の中での件数の差で見る。
+// ⚠️ 「書かない」は更新時刻で見ない。書く口を呼べば失敗する包み（readOnlyDb）で流す。
+
+const { cmdPending } = require("./post-admin");
+
+describe("7.2 E8・E6 pending（cmdPending）", () => {
+  const OWNER72 = `e72-owner-${RUN}`;
+  /** 隠している投稿（投稿は private・通報 2 件のうち 1 件は作った後に結果を書いた） */
+  const HIDDEN72 = `e72-hidden-${RUN}`;
+  /** 隠した後に投稿の文書が無くなる投稿（E6） */
+  const GONE72 = `e72-gone-${RUN}`;
+  /** 戻した後で、後始末が残っている投稿（控えに restoredAt） */
+  const RESTORED72 = `e72-restored-${RUN}`;
+  /** 控えも投稿も無く、結果の無い通報だけがある投稿 */
+  const OPEN72 = `e72-open-${RUN}`;
+  /** 作ったときから 2 項目がある（作った後に書かれていない）通報の投稿 */
+  const SEEDED72 = `e72-seeded-${RUN}`;
+  /** 作った後に結果を書いた通報だけがある投稿 */
+  const DONE72 = `e72-done-${RUN}`;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const at = (minuteUtc) => Timestamp.fromMillis(Date.UTC(2026, 11, 24, 3, minuteUtc, 0));
+  /** 呼ばれてはいけない口の名前を残す */
+  const misuse = [];
+  const refuse = (name) => () => {
+    misuse.push(name);
+    throw new Error(`E8: ${name} は pending では呼ばない口`);
+  };
+  /** select に渡された項目（呼ばれた順） */
+  const selected = [];
+  /** 読む口は本物のまま、書く口を呼べば記録して失敗する db */
+  const readOnlyDb = {
+    collection(name) {
+      const real = db.collection(name);
+      return {
+        get: () => real.get(),
+        select: (...fields) => {
+          selected.push(fields);
+          return real.select(...fields);
+        },
+        where: (...args) => real.where(...args),
+        doc(id) {
+          const ref = real.doc(id);
+          return {
+            get: () => ref.get(),
+            set: refuse("set"),
+            update: refuse("update"),
+            create: refuse("create"),
+            delete: refuse("delete"),
+          };
+        },
+        add: refuse("add"),
+      };
+    },
+    doc: refuse("db.doc"),
+    batch: refuse("batch"),
+    runTransaction: refuse("runTransaction"),
+    bulkWriter: refuse("bulkWriter"),
+  };
+  const deps = () => ({
+    db: readOnlyDb,
+    auth: { getUser: refuse("getUser"), updateUser: refuse("updateUser") },
+    photos: { stat: refuse("stat"), list: refuse("list"), copy: refuse("copy"), remove: refuse("remove") },
+    projectId: PROJECT_ID,
+    bucketName: BUCKET,
+    nowMs: Date.now,
+    serverTimestamp: refuse("serverTimestamp"),
+    deleteField: refuse("deleteField"),
+  });
+  const record = (postId, extra = {}) => ({
+    postId,
+    ownerId: OWNER72,
+    originalVisibility: "public",
+    hiddenAt: at(10),
+    fieldHashes: { caption: "E8 の指紋の種" },
+    photos: [],
+    skippedCount: 0,
+    ...extra,
+  });
+  const report = (postId, extra = {}) => ({ postId, reporterId: STRANGER, reportedUserId: OWNER72, reason: "spam", ...extra });
+  /** pending を流して、行と終了コードを返す（書く口を 1 回も呼ばないことも見る） */
+  const runPendingLines = async () => {
+    const { lines, exitCode } = await cmdPending(deps(), { command: "pending" });
+    assert.equal(exitCode, 0, lines.join("\n"));
+    assert.deepEqual(misuse, []);
+    return lines;
+  };
+  /** 行の中の「N 件」の数（頭が prefix の行。無ければ AssertionError） */
+  const countOf = (lines, prefix) => {
+    const line = lines.find((text) => text.startsWith(prefix));
+    assert.ok(line !== undefined, `${prefix} の行が無い\n${lines.join("\n")}`);
+    return Number(line.slice(prefix.length).match(/^(\d+) 件/)[1]);
+  };
+  /** その投稿 ID の、結果の無い通報の行 */
+  const openRowsOf = (lines, postId) => lines.filter((line) => line.startsWith(`  - ${postId}・`) && line.includes("・期限: "));
+
+  before(async () => {
+    // 下ごしらえは firebase-admin で直に置く（ルールを通らない）
+    const batch = db.batch();
+    batch.set(db.doc(`posts/${HIDDEN72}`), { userId: OWNER72, visibility: "private", caption: "E8 の種", createdAt: at(0) });
+    batch.set(db.doc(`posts/${GONE72}`), { userId: OWNER72, visibility: "private", caption: "E6 の種", createdAt: at(0) });
+    batch.set(db.doc(`posts/${RESTORED72}`), { userId: OWNER72, visibility: "public", caption: "E8 の種", createdAt: at(0) });
+    batch.set(db.doc(`moderationRecords/${HIDDEN72}`), record(HIDDEN72));
+    batch.set(db.doc(`moderationRecords/${GONE72}`), record(GONE72, { hiddenAt: at(11) }));
+    batch.set(db.doc(`moderationRecords/${RESTORED72}`), record(RESTORED72, { hiddenAt: at(12), restoredAt: at(20) }));
+    batch.set(db.doc(`reports/e72-hidden-a-${RUN}`), report(HIDDEN72));
+    batch.set(db.doc(`reports/e72-hidden-b-${RUN}`), report(HIDDEN72, { reason: "other" }));
+    batch.set(db.doc(`reports/e72-done-${RUN}`), report(DONE72));
+    await batch.commit();
+    // SEEDED と OPEN は別々の回に置く（受け付けた時刻＝作成時刻に前後を付けるため）。
+    // 文書 ID の順（e72-open < e72-seeded）と逆に置く: 並べ替えを外すと問い合わせの答えは文書 ID の順になるので、
+    // 期限の早い順を見る試験が、並べ替えを外したときに赤になるように
+    await db.doc(`reports/e72-seeded-${RUN}`).set(report(SEEDED72, { reviewResult: "no_violation", reviewedAt: at(30) }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await db.doc(`reports/e72-open-${RUN}`).set(report(OPEN72, { reason: "other" }));
+    // 作った後に結果を書く（数える側）
+    for (const id of [`e72-hidden-b-${RUN}`, `e72-done-${RUN}`]) {
+      await db.doc(`reports/${id}`).update({ reviewResult: "violation", reviewedAt: FieldValue.serverTimestamp() });
+    }
+  });
+
+  test("7.2 E8: 隠している投稿を、隠した日時・今の結果・投稿の文書・private のままか・後始末とともに並べる（書く口を呼ばない）", async () => {
+    const lines = await runPendingLines();
+    const reviewedAt = (await db.doc(`reports/e72-hidden-b-${RUN}`).get()).get("reviewedAt");
+    assert.ok(
+      lines.includes(
+        `  - ${HIDDEN72}・隠している・隠した日時: ${jstText(at(10))}・今の結果: violation（違反・${jstText(reviewedAt)}）・` +
+          "投稿の文書: あり（公開範囲: private のまま）"
+      ),
+      lines.join("\n")
+    );
+    assert.ok(
+      lines.includes(
+        `  - ${RESTORED72}・戻した（後始末が残っている・戻した日時: ${jstText(at(20))}）・隠した日時: ${jstText(at(12))}・` +
+          "今の結果: まだ無い・投稿の文書: あり"
+      ),
+      lines.join("\n")
+    );
+    // 隠した日時の古い順（この試験の 3 件の前後）
+    const indexOf = (postId) => lines.findIndex((line) => line.startsWith(`  - ${postId}・`) && line.includes("・隠した日時: "));
+    assert.ok(indexOf(HIDDEN72) < indexOf(GONE72) && indexOf(GONE72) < indexOf(RESTORED72), lines.join("\n"));
+    // 通報は 4 項目だけを select で読む（通報した人・された人の ID を読まない）
+    assert.deepEqual(selected.at(-1), ["postId", "reason", "reviewResult", "reviewedAt"]);
+  });
+
+  test("7.2 E8: 結果の無い通報を、本物の作成時刻からの期限の早い順に 1 件 1 行で並べる。作ったままの 2 項目は数えず並べ、作った後に書いた通報は並べない", async () => {
+    const lines = await runPendingLines();
+    const createdOf = async (id) => (await db.doc(`reports/${id}`).get()).createTime;
+    const deadlineText = (createTime) => jstText(Timestamp.fromMillis(createTime.toMillis() + DAY_MS));
+    const open = openRowsOf(lines, OPEN72);
+    assert.equal(open.length, 1, lines.join("\n"));
+    assert.ok(open[0].startsWith(`  - ${OPEN72}・その他・期限: ${deadlineText(await createdOf(`e72-open-${RUN}`))}・残り `), open[0]);
+    // 作ったときからある 2 項目は数えない（結果の無い通報に並ぶ）
+    const seeded = openRowsOf(lines, SEEDED72);
+    assert.equal(seeded.length, 1, lines.join("\n"));
+    assert.ok(seeded[0].startsWith(`  - ${SEEDED72}・スパム・迷惑行為・期限: ${deadlineText(await createdOf(`e72-seeded-${RUN}`))}・`), seeded[0]);
+    // 作った後に結果を書いた通報は並ばない。隠している投稿の結果の無い 1 件だけは並ぶ
+    assert.deepEqual(openRowsOf(lines, DONE72), []);
+    const hidden = openRowsOf(lines, HIDDEN72);
+    assert.equal(hidden.length, 1, lines.join("\n"));
+    assert.ok(hidden[0].startsWith(`  - ${HIDDEN72}・スパム・迷惑行為・期限: `), hidden[0]);
+    // 期限の早い順（先に置いた SEEDED が、後に置いた OPEN より上。文書 ID の順とは逆）
+    assert.ok(lines.indexOf(seeded[0]) < lines.indexOf(open[0]), lines.join("\n"));
+  });
+
+  test("7.2 E8（対照）: 作ったままの通報に、作った後に 2 項目を書くと、結果の無い通報から外れ、書き換えられた通報の件数が 1 増える", async () => {
+    const before = await runPendingLines();
+    const rewrittenBefore = countOf(before, "作った後に書き換えられた通報: ");
+    await db.doc(`reports/e72-seeded-${RUN}`).update({ reviewResult: "violation", reviewedAt: FieldValue.serverTimestamp() });
+    const after = await runPendingLines();
+    assert.deepEqual(openRowsOf(after, SEEDED72), []);
+    assert.equal(countOf(after, "作った後に書き換えられた通報: "), rewrittenBefore + 1);
+  });
+
+  test("7.2 E8（形の合わない投稿 ID・2026-12-25 の決定）: 結果の無いものだけを件数で数え、手で結果を書くと数から外れる", async () => {
+    const PREFIX = "投稿 ID が無い・形が合わない通報（結果の無いもの）: ";
+    const base = countOf(await runPendingLines(), PREFIX);
+    await db.doc(`reports/e72-bad-${RUN}`).set(report(`e72.bad.${RUN}`));
+    const added = await runPendingLines();
+    assert.equal(countOf(added, PREFIX), base + 1);
+    assert.equal(added.some((line) => line.includes(`e72.bad.${RUN}`)), false, added.join("\n"));
+    // 手で結果の 2 項目を書いた後（手順書の 7 章）は数えない
+    await db.doc(`reports/e72-bad-${RUN}`).update({ reviewResult: "no_violation", reviewedAt: FieldValue.serverTimestamp() });
+    assert.equal(countOf(await runPendingLines(), PREFIX), base);
+  });
+
+  test("7.2 E6: 隠した後に投稿の文書が無くなっても、pending は動き、その投稿を「投稿の文書: 無い」で並べる", async () => {
+    const rowOf = (lines) => lines.find((line) => line.startsWith(`  - ${GONE72}・隠している・`)) ?? "";
+    // 前提: 文書があるうちは「あり」
+    assert.ok(rowOf(await runPendingLines()).endsWith("・投稿の文書: あり（公開範囲: private のまま）"));
+    await db.doc(`posts/${GONE72}`).delete();
+    const lines = await runPendingLines();
+    assert.ok(rowOf(lines).endsWith(`隠した日時: ${jstText(at(11))}・今の結果: まだ無い・投稿の文書: 無い`), rowOf(lines));
+    // 控えは pending では消えない（読むだけ）
+    assert.equal((await db.doc(`moderationRecords/${GONE72}`).get()).exists, true);
+  });
+});

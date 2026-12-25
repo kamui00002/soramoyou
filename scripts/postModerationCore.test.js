@@ -52,6 +52,7 @@ const {
   latestResult,
   deadlineOf,
   receivedTimeOf,
+  writtenAfterCreation,
   confirmWord,
 } = require("./postModerationCore");
 
@@ -2237,6 +2238,59 @@ test("U6 引数: reports が配列でない・要素か data が配列でない�
   assert.equal(deadlineFor([{ data: {} }]), 0);
   assert.equal(deadlineFor([reportOf({}, ts(BASE_SECONDS))]), deadlineAt(BASE_SECONDS));
   assert.equal(deadlineFor([valid]), deadlineAt(BASE_SECONDS));
+});
+
+// MARK: - U19 の部品: 作った後に書き換えられたか（作業 7.2・pending の「作った後に書き換えられた通報」の件数）
+
+test("U19 writtenAfterCreation: 更新時刻が作成時刻より後のときだけ true（同じ・前・どちらかが読めない → false。対照: 1 ナノ秒後・秒が後なら true）", () => {
+  const created = () => ts(BASE_SECONDS, 500);
+  // 中身は見ない（結果の 2 項目があっても無くても同じ答え）
+  const contents = [{}, reviewed("violation", ts(BASE_SECONDS + 60)), { postId: POST_ID, reason: "spam" }];
+  /** [名前, 作成時刻, 更新時刻]。どれも false */
+  const notLater = [
+    ["同じ時刻", created(), created()],
+    ["更新が 1 ナノ秒前", created(), ts(BASE_SECONDS, 499)],
+    ["更新が 1 秒前（ナノ秒は大きい）", created(), ts(BASE_SECONDS - 1, 999999999)],
+    ["更新の欄が無い", created(), undefined],
+    ["作成の欄が無い", undefined, ts(BASE_SECONDS + 1)],
+  ];
+  for (const [name, value] of unreadableTimes()) {
+    notLater.push([`更新が読めない（${name}）`, created(), value]);
+    notLater.push([`作成が読めない（${name}）`, value, ts(BASE_SECONDS + 1)]);
+  }
+  for (const data of contents) {
+    for (const [name, createTime, updateTime] of notLater) {
+      assert.equal(writtenAfterCreation(reportOf(data, createTime, updateTime)), false, name);
+    }
+    // 対照: 更新が 1 ナノ秒後（同じ秒）・秒が後（ナノ秒は小さい）なら true
+    assert.equal(writtenAfterCreation(reportOf(data, created(), ts(BASE_SECONDS, 501))), true);
+    assert.equal(writtenAfterCreation(reportOf(data, created(), ts(BASE_SECONDS + 1, 0))), true);
+  }
+});
+
+test("U19 writtenAfterCreation: 今の結果に数える通報と、いつも同じ答え（結果の数え方と食い違わない）", () => {
+  const data = reviewed("violation", ts(BASE_SECONDS + 60));
+  const cases = [
+    [ts(BASE_SECONDS), ts(BASE_SECONDS)],
+    [ts(BASE_SECONDS), ts(BASE_SECONDS, 1)],
+    [ts(BASE_SECONDS, 1), ts(BASE_SECONDS)],
+    [ts(BASE_SECONDS), undefined],
+    [undefined, ts(BASE_SECONDS)],
+    [ts(BASE_SECONDS), ts(BASE_SECONDS + 3600)],
+  ];
+  for (const [createTime, updateTime] of cases) {
+    const report = reportOf(data, createTime, updateTime);
+    const counted = latestWith([report], null).result !== null;
+    assert.equal(writtenAfterCreation(report), counted, `${String(createTime)}・${String(updateTime)}`);
+  }
+});
+
+test("U19 writtenAfterCreation: 引数が配列でないオブジェクトでなければ、固定の文言の TypeError（対照: data が無くても時刻だけで答える）", () => {
+  for (const bad of [undefined, null, "x", 1, [reportOf({}, ts(BASE_SECONDS), ts(BASE_SECONDS + 1))]]) {
+    assert.throws(() => writtenAfterCreation(bad), isFixedTypeError, String(bad));
+  }
+  assert.equal(writtenAfterCreation({ createTime: ts(BASE_SECONDS), updateTime: ts(BASE_SECONDS + 1) }), true);
+  assert.equal(writtenAfterCreation({}), false);
 });
 
 // MARK: - U7: 合言葉（作業 2.3）

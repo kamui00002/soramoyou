@@ -12,7 +12,8 @@
  *   hide の最初の手（控えを書くのと非公開にするのを 1 つのトランザクションで行う hideInTransaction。作業 5.2）と、
  *   hide（cmdHide と、隠した後の残りの手の finishHiding。作業 5.3）と、
  *   restore（判定の checkRestorable。作業 6.1。写真と公開範囲を戻して後始末をする cmdRestore。作業 6.2）と、
- *   review（通報の全件と控えに、同じ結果と日時を 1 つの batch で書く cmdReview。作業 7.1）。
+ *   review（通報の全件と控えに、同じ結果と日時を 1 つの batch で書く cmdReview。作業 7.1）と、
+ *   pending（隠している投稿の全部と、結果の無い通報を期限の早い順に並べる cmdPending。作業 7.2）。
  *   ほかのコマンドの処理（cmd*）は作業 4〜8 で 1 つずつ足す。まだ作っていないコマンドは、deps に触れず、
  *   何も読み書きせずに「まだ作っていない」と出して 1 で終わる。
  *
@@ -78,6 +79,7 @@ const { createPostPhotoGateway } = require("./postModerationStorage");
 // 隠すトランザクション（作業 5.2）は、控えに書く指紋も Core から借りる（知っている項目は 1 つずつ・ほかはまとめて 1 つ。作業 5.2a）
 // restore の断る側（作業 6.1）は、違う項目の名前の出し方も Core から借りる（知らない項目の名前を出さないため）
 // restore --accept（作業 6.3）は、合言葉の作り方も Core から借りる（delete と同じ関数で、用途の語だけを変える）
+// pending（作業 7.2）は、作った後に書き換えられた通報の判定も Core から借りる（結果の数え方と同じ判定にするため）
 const {
   confirmWord,
   diffFields,
@@ -94,6 +96,7 @@ const {
   receivedTimeOf,
   compareTimes,
   recordFingerprints,
+  writtenAfterCreation,
 } = require("./postModerationCore");
 
 // MARK: - 定数
@@ -350,7 +353,7 @@ const COMMANDS = Object.freeze({
   posts: cmdPosts,
   delete: notBuiltYet,
   review: cmdReview,
-  pending: notBuiltYet,
+  pending: cmdPending,
 });
 
 // MARK: - 接続
@@ -787,6 +790,18 @@ function formatDuration(ms) {
 }
 
 /**
+ * 読める期限（deadlineOf の 0 でも null でもない答え）の表示。show の「期限」の行と pending の通報の行で同じ書き方にする
+ * （作業 7.2 で show からまとめた。show の出力は変わらない）。
+ * @param {number} deadline 期限のミリ秒
+ * @param {number} now 今の時刻のミリ秒
+ * @returns {string}
+ */
+function deadlineRestText(deadline, now) {
+  const rest = deadline - now;
+  return rest >= 0 ? `${formatJst(deadline)}・残り ${formatDuration(rest)}` : `${formatJst(deadline)}・${formatDuration(-rest)}過ぎた`;
+}
+
+/**
  * 置き場所を出す形にする。最後の段（ファイル名）が出してよい形でなければ、その段だけを伏せる。
  * ほかの段は、形を確かめた物だけが来る（種類・公開範囲は決まった語、uid は isPrintableId、投稿 ID は parseArgs）。
  * @param {string} path
@@ -990,14 +1005,7 @@ async function cmdShow(deps, { postId }) {
     const deadline = deadlineOf(reports);
     if (deadline === null) lines.push("期限: 結果の無い通報は無い");
     else if (deadline === 0) lines.push("期限: 受け付けた時刻が読めない通報があるので、もう過ぎたものとして扱う");
-    else {
-      const rest = deadline - nowMs();
-      lines.push(
-        rest >= 0
-          ? `期限: ${formatJst(deadline)}・残り ${formatDuration(rest)}`
-          : `期限: ${formatJst(deadline)}・${formatDuration(-rest)}過ぎた`
-      );
-    }
+    else lines.push(`期限: ${deadlineRestText(deadline, nowMs())}`);
   }
   const latest = latestResult({ reports, record });
   lines.push(`今の結果: ${latestResultText(latest)}`);
@@ -2703,6 +2711,135 @@ async function cmdReview(deps, { postId, result }) {
   return { lines, exitCode: 0 };
 }
 
+// MARK: - pending（作業 7.2・design.md「post-admin」の「pending の細部」・要件 7.7, 7.8）
+//
+// 残りの一覧（読むだけ）。隠している投稿（控えが残っているもの）の全部と、結果の無い通報を期限の早い順に並べる。
+// ⚠️ 読むのは、控えの全件（moderationRecords の get）・通報の全件（reports を PENDING_REPORT_FIELDS の 4 項目だけ select）・
+//    控えごとの投稿の get だけ。書く口・写真の口・Auth は使わない。並び順・件数の上限は問い合わせに付けない（手元で並べる）。
+// ⚠️ 投稿の文書は「あるか」と visibility の 2 つだけを見る（2026-12-25 利用者の決定。ほかの項目は出さない）。
+// ⚠️ 通報した人・された人の ID は読まない（select に入れない）。
+// ⚠️ 読み込みの失敗は投げる（main が種類だけを出して 1）。0 件・「無い」と読み替えない（要件 5.6）。
+// 結果の数え方・期限・受け付けた時刻は、どれも Core の判定を借りる（通報は ReportSnap で渡す）。
+
+/** pending が通報から読む項目（select）。結果の数え方と理由の表示に要る分だけ */
+const PENDING_REPORT_FIELDS = Object.freeze(["postId", "reason", "reviewResult", "reviewedAt"]);
+
+/**
+ * 時刻 2 つの前後（読めない時刻は先頭。どちらも読めなければ同じ）。show の通報・posts の投稿と同じく、読めないものを先に置く。
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {number}
+ */
+function compareReadableFirst(a, b) {
+  const ta = readTime(a);
+  const tb = readTime(b);
+  if (ta === null || tb === null) return (ta === null ? 0 : 1) - (tb === null ? 0 : 1);
+  return compareTimes(ta, tb);
+}
+
+/**
+ * 文字 2 つの順（UTF-16 の並び。地域の設定で変わる localeCompare は使わない）。同点の決め方にだけ使う。
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
+function compareText(a, b) {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * 隠している投稿 1 件の行（控え 1 件と、その投稿の文書・通報から作る）。
+ * @param {{ id: string, record: Object, post: Object|null, reports: Object[] }} entry
+ * @returns {string}
+ */
+function pendingRecordLine({ id, record, post, reports }) {
+  const shownId = isPostIdArg(id) ? id : MALFORMED;
+  const restored = record.restoredAt !== undefined;
+  const state = restored ? `戻した（後始末が残っている・戻した日時: ${formatTime(record.restoredAt)}）` : "隠している";
+  let postText;
+  if (post === null) postText = "無い";
+  else if (restored) postText = "あり";
+  // 戻す前は private のはず（show の「控えがあるのに、公開範囲が private でない」と同じ条件。欄が無い古い投稿も private でない）
+  else if (post.visibility === "private") postText = "あり（公開範囲: private のまま）";
+  else postText = "あり（⚠️ 公開範囲が private でない。hide を流し直す）";
+  const latest = latestResult({ reports, record });
+  return (
+    `  - ${shownId}・${state}・隠した日時: ${formatTime(record.hiddenAt)}・` +
+    `今の結果: ${latestResultText(latest)}・投稿の文書: ${postText}`
+  );
+}
+
+/**
+ * pending: 残りの一覧（読むだけ）。
+ * @param {Object} deps PostAdminDeps（db・nowMs だけを使う）
+ * @returns {Promise<{ lines: string[], exitCode: 0 }>}
+ */
+async function cmdPending(deps) {
+  const { db, nowMs } = deps;
+  const cmd = (rest) => `${COMMAND_PREFIX} ${rest}`;
+
+  // 1. 読む（控え → 通報 → 控えごとの投稿の順。失敗は投げる。どこかで失敗したら、行は 1 つも出さない）
+  const recordsSnap = await db.collection("moderationRecords").get();
+  const reportsSnap = await db.collection("reports").select(...PENDING_REPORT_FIELDS).get();
+  // 通報は ReportSnap（中身・作成時刻・更新時刻）で Core に渡す（結果の数え方に要る。作業 4.1a）
+  const reports = reportsSnap.docs.map((doc) => ({ data: doc.data(), createTime: doc.createTime, updateTime: doc.updateTime }));
+  /** 投稿 ID → その投稿への通報（今の結果を決めるのに、結果のある通報も要る） */
+  const reportsByPost = new Map();
+  for (const report of reports) {
+    const { postId } = report.data;
+    if (typeof postId !== "string") continue;
+    if (!reportsByPost.has(postId)) reportsByPost.set(postId, []);
+    reportsByPost.get(postId).push(report);
+  }
+  const records = recordsSnap.docs.map((doc) => ({ id: doc.id, record: doc.data() }));
+  // 隠した日時の古い順（忘れているものほど上）。読めない日時は先頭。同じなら投稿 ID の順
+  records.sort((a, b) => compareReadableFirst(a.record.hiddenAt, b.record.hiddenAt) || compareText(a.id, b.id));
+  const entries = [];
+  for (const { id, record } of records) {
+    const postSnap = await db.collection("posts").doc(id).get();
+    entries.push({ id, record, post: postSnap.exists ? postSnap.data() : null, reports: reportsByPost.get(id) ?? [] });
+  }
+
+  // 2. 隠している投稿（控えが残っているもの。戻した後の後始末が残っているものも入れる・要件 7.7）
+  const lines = ["残りの一覧（読むだけ）"];
+  lines.push(`隠している投稿（控えが残っているもの）: ${entries.length} 件`);
+  for (const entry of entries) lines.push(pendingRecordLine(entry));
+
+  // 3. 結果の無い通報（1 件 1 行・期限の早い順・要件 7.8）。結果の有無と期限は、1 件ずつ Core の deadlineOf で決める
+  //    （null＝結果あり・0＝受け付けた時刻が読めない＝もう過ぎた扱いで先頭）。
+  //    投稿 ID が無い・引数として渡せない形の通報は、件数だけ（結果の無いものだけ数える・2026-12-25 利用者の決定）
+  const open = [];
+  let malformedOpen = 0;
+  for (const report of reports) {
+    const deadline = deadlineOf([report]);
+    if (deadline === null) continue;
+    if (!isPostIdArg(report.data.postId)) malformedOpen += 1;
+    else open.push({ report, deadline });
+  }
+  open.sort((a, b) => a.deadline - b.deadline || compareText(a.report.data.postId, b.report.data.postId));
+  const now = nowMs();
+  lines.push(`結果の無い通報: ${open.length} 件（期限の早い順）`);
+  for (const { report, deadline } of open) {
+    const deadlineText =
+      deadline === 0 ? "受け付けた時刻が読めないので、もう過ぎたものとして扱う" : deadlineRestText(deadline, now);
+    lines.push(`  - ${report.data.postId}・${reasonLabel(report.data.reason)}・期限: ${deadlineText}`);
+  }
+  lines.push(`投稿 ID が無い・形が合わない通報（結果の無いもの）: ${malformedOpen} 件`);
+  if (malformedOpen > 0) lines.push("  コンソールで確かめて、結果の 2 項目を手で書く（手順書の 7 章）");
+
+  // 4. 作った後に書き換えられた通報の件数（要確認 10 を段 3 で数える手段・2026-12-25 利用者の決定）
+  const rewritten = reports.filter((report) => writtenAfterCreation(report)).length;
+  lines.push(
+    `作った後に書き換えられた通報: ${rewritten} 件（全部の通報のうち。review で結果を書いた通報も入る。` +
+      "最初の review の前は 0 のはず）"
+  );
+
+  // 5. 次の 1 行の形（並べたものがあるときだけ）
+  if (entries.length > 0 || open.length > 0) lines.push(`1 件ずつ見る（<postId> に上の投稿 ID を入れる）: ${cmd("show <postId>")}`);
+  return { lines, exitCode: 0 };
+}
+
 // MARK: - 本体
 
 /**
@@ -2796,5 +2933,6 @@ module.exports = {
   restoreRefusalLines,
   cmdRestore,
   cmdReview,
+  cmdPending,
   main,
 };

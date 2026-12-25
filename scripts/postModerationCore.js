@@ -92,6 +92,8 @@ const MESSAGES = Object.freeze({
   report: "postModerationCore: deadlineOf の配列の要素は、{ data, createTime, updateTime } の配列でないオブジェクトにする",
   reportData: "postModerationCore: deadlineOf の要素の data は、配列でないオブジェクトにする",
   receivedReport: "postModerationCore: receivedTimeOf の引数は、{ data, createTime, updateTime } の配列でないオブジェクトにする",
+  // 作業 7.2 の分
+  writtenReport: "postModerationCore: writtenAfterCreation の引数は、{ data, createTime, updateTime } の配列でないオブジェクトにする",
   purpose: 'postModerationCore: confirmWord の purpose は "delete" か "accept" にする',
   confirmOptions: "postModerationCore: confirmWord の 2 つ目の引数は { objects, fieldHashes } のオブジェクトにする",
   objects: "postModerationCore: confirmWord の objects は、配列にする",
@@ -987,18 +989,33 @@ function millisOf(time) {
 // MARK: - 今の結果（作業 2.3）
 
 /**
- * 通報 1 件のうち、今の結果と期限に数える結果の 2 項目（design.md「postModerationCore」の「結果の数え方」・作業 4.1a）。
- * 文書の更新時刻（updateTime）が作成時刻（createTime）より後のときだけ、中身の reviewResult・reviewedAt を返す。
- * そうでなければ（同じ・前・どちらかが読めない）、2 項目の欄が無いもの（空のオブジェクト）を返す。
+ * 通報 1 件が、作った後に書き換えられたか（design.md「postModerationCore」の「結果の数え方」の 1 行目の判定）。
+ * 文書の更新時刻（updateTime）が作成時刻（createTime）より後のときだけ true。同じ・前・どちらかが読めないときは false。
  * 前後は秒 → ナノ秒の順に比べる（compareTimes）。等しさや reviewedAt と更新時刻の比べでは決めない。
+ * countedReview と、pending の「作った後に書き換えられた通報」の件数（要確認 10・作業 7.2）が、この 1 つの判定を使う
+ * （post-admin.js に判定の写しを書かないため）。
+ *
+ * @param {ReportSnap} report
+ * @returns {boolean}
+ * @throws {TypeError} report が配列でないオブジェクトでない（文言は固定）
+ */
+function writtenAfterCreation(report) {
+  if (!isRecord(report)) throw new TypeError(MESSAGES.writtenReport);
+  const created = readTime(report.createTime);
+  const updated = readTime(report.updateTime);
+  return created !== null && updated !== null && compareTimes(updated, created) > 0;
+}
+
+/**
+ * 通報 1 件のうち、今の結果と期限に数える結果の 2 項目（design.md「postModerationCore」の「結果の数え方」・作業 4.1a）。
+ * 作った後に書き換えられた通報（writtenAfterCreation）のときだけ、中身の reviewResult・reviewedAt を返す。
+ * そうでなければ、2 項目の欄が無いもの（空のオブジェクト）を返す。
  *
  * @param {ReportSnap} report 形は呼ぶ側で確かめ済み（data が配列でないオブジェクト）
  * @returns {{ reviewResult?: unknown, reviewedAt?: unknown }}
  */
 function countedReview(report) {
-  const created = readTime(report.createTime);
-  const updated = readTime(report.updateTime);
-  if (created === null || updated === null || compareTimes(updated, created) <= 0) return {};
+  if (!writtenAfterCreation(report)) return {};
   const { reviewResult, reviewedAt } = report.data;
   return { reviewResult, reviewedAt };
 }
@@ -1222,6 +1239,8 @@ module.exports = {
   deadlineOf,
   // 作業 4.1a: post-admin.js が受け付けた時刻を出すのに使う（期限と同じ判定にするため）
   receivedTimeOf,
+  // 作業 7.2: post-admin.js の pending が、作った後に書き換えられた通報を数えるのに使う（結果の数え方と同じ判定にするため）
+  writtenAfterCreation,
   confirmWord,
   // 作業 3.2: post-admin.js が記録の日時を出す前の確かめに使う（「読める時刻」の判定を 1 つにするため。2026-12-18 利用者の決定）
   readTime,
