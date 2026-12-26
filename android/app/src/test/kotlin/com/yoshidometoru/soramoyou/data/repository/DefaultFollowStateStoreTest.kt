@@ -329,6 +329,9 @@ class DefaultFollowStateStoreTest {
         blockedUsers.clearOnSignOut()
 
         assertFalse(blockedUsers.isBlocking(a))
+        signedIn = Uid("NEXT")
+        start { store.setFollowing(a, true) }
+        assertEquals(listOf(a to true), repository.writeCalls)
         done.complete(Unit)
         old.finish()
         assertFalse(blockedUsers.isBlocking(a))

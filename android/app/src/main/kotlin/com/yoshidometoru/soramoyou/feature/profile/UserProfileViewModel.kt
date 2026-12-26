@@ -20,6 +20,7 @@ import com.yoshidometoru.soramoyou.feature.follow.FollowFailureText
 import com.yoshidometoru.soramoyou.feature.follow.canFollow
 import com.yoshidometoru.soramoyou.feature.follow.followButtonStateOf
 import com.yoshidometoru.soramoyou.feature.follow.followFailureText
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationUiState
 import com.yoshidometoru.soramoyou.feature.moderation.PostModeration
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
 import kotlinx.coroutines.CoroutineScope
@@ -69,7 +70,8 @@ internal data class FollowersAdjustment(val base: Long, val delta: Long = 0) {
  *   引っ張って更新では、読み終えるまで前の状態を出し続け、読めなかったら「確認できません」にする（読んでいる間に押した結果があれば、それを出す）。
  * - フォローの後も投稿は読み直さない（公開投稿だけのまま）。フォローの計測は送らない（iOS もこの画面では送らない）。
  * - ブロックの確認・送信中とフォローの通信中は、互いに始められない（サーバーがフォローを消した後に、フォローが作られるのを防ぐ）。
- *   ブロックできた後も、画面が閉じるまでフォローを始められない。
+ *   ブロックできた後も、この画面がある間はフォローを始められない（投稿の詳細など、別の画面からブロックして戻ったときも同じ）。
+ *   解除の知らせは無いので、画面を残したまま別の画面で解除したときは、開き直すとフォローできる（2026-12-26 利用者の決定）。
  *
  * @param uid 開いたプロフィールの持ち主。
  * @param isOnline 接続の有無（NetworkMonitor.isOnline）。
@@ -134,11 +136,19 @@ class UserProfileViewModel(
     /** ブロックの確認・送信・失敗の状態。始めるときは [requestBlock] を使う（フォローの通信中かを見るため）。 */
     val moderation: PostModeration = PostModeration(moderationRepository, writeGate, isOnline, currentUid, blockedUsers, scope)
 
+    /** この画面を開いている間に、どこかの画面でこの人をブロックできたか。 */
+    private val blockedWhileOpen = MutableStateFlow(false)
+
+    /** フォローのボタンを押せなくするか。ブロックの確認中・送信中と、できた後。画面と [setFollowing] の両方が、同じ条件（[locksFollow]）で決める。 */
+    val followLocked: StateFlow<Boolean> =
+        combine(moderation.state, blockedWhileOpen, ::locksFollow).stateIn(scope, SharingStarted.Eagerly, false)
+
     /** この人をブロックできるか（「…」を出すか）。投稿の件数と見出しの成否には関わらない。 */
     val canBlock: Boolean = moderation.canBlockUser(uid)
 
     init {
         followStateStore.changes.onEach(::moveFollowers).launchIn(scope)
+        blockedUsers.events.onEach { if (it == uid) blockedWhileOpen.value = true }.launchIn(scope)
         loadHeader()
         loader.refresh()
         loadFollow()
@@ -163,7 +173,7 @@ class UserProfileViewModel(
     fun setFollowing(desired: Boolean) {
         val current = follow.value
         if (current !is FollowButtonState.Ready || current.busy || !isOnline.value) return
-        if (moderation.state.value.let { it.confirmingBlock || it.sending || it.blockedAuthor != null }) return
+        if (locksFollow(moderation.state.value, blockedWhileOpen.value)) return
         mutableFollowFailure.value = null
         scope.launch {
             val outcome = followStateStore.setFollowing(uid, desired)
@@ -172,6 +182,9 @@ class UserProfileViewModel(
             }
         }
     }
+
+    private fun locksFollow(blocking: ModerationUiState, blocked: Boolean): Boolean =
+        blocking.confirmingBlock || blocking.sending || blocking.blockedAuthor != null || blocked
 
     /** フォロー・解除の失敗の知らせを閉じた。 */
     fun dismissFollowFailure() {

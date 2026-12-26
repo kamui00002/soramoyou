@@ -69,7 +69,7 @@ import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
 /**
  * 見出しのカードに出す、この人へのフォローの状態と操作（他人のプロフィールだけ）。
  *
- * @property locked 画面の都合で押せなくするか（ブロックの確認中と送信中）。
+ * @property locked 画面の都合で押せなくするか（ブロックの確認中・送信中と、できた後）。
  * @property onRetry 読めなかった状態だけを読み直す。
  */
 data class ProfileFollow(

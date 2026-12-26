@@ -55,6 +55,7 @@ import kotlinx.coroutines.withContext
  * @property removalCandidate フォロワーの削除の確認を出している行。
  * @property isRemoving フォロワーの削除の通信中か。この間は全ての「削除」を押せない。
  * @property removed 直前に削除に成功した行。読み上げに使う。次の確認を出すか読み直すと消す。
+ * @property removedAnnounced [removed] をもう読み上げたか。プロフィールからの戻りや回転で画面が作り直されても、もう一度読まないために覚える。
  * @property notice 一覧を残したまま知らせる失敗（引っ張って更新・行のフォローと解除・フォロワーの削除）。
  */
 data class FollowListUiState(
@@ -69,6 +70,7 @@ data class FollowListUiState(
     val removalCandidate: FollowRow? = null,
     val isRemoving: Boolean = false,
     val removed: FollowRow? = null,
+    val removedAnnounced: Boolean = false,
     val notice: FollowFailureText? = null,
 )
 
@@ -388,12 +390,17 @@ class FollowListViewModel(
                 is AppResult.Ok -> {
                     removedSinceRefresh = removedSinceRefresh + target.uid
                     removeRows(target.uid)
-                    mutableState.update { it.copy(removed = target) }
+                    mutableState.update { it.copy(removed = target, removedAnnounced = false) }
                 }
                 is AppResult.Err -> notify(followFailureText(FollowAction.REMOVE_FOLLOWER, result.error))
             }
             mutableState.update { it.copy(isRemoving = false) }
         }
+    }
+
+    /** 削除に成功したことの文を、画面が出した。 */
+    fun onRemovedAnnounced() {
+        mutableState.update { it.copy(removedAnnounced = true) }
     }
 
     /** 失敗の知らせを閉じた。 */

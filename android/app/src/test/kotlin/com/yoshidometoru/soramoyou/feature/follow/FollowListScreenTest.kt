@@ -59,6 +59,15 @@ class FollowListScreenTest {
     }
 
     @Test
+    fun `フォローの状態を読めなかった案内は、読めなくて使えないボタンがあるときだけ出す`() {
+        val hidden = listOf(FollowButtonState.Hidden)
+
+        assertTrue(showsFollowLoadFailed(failed = true, states = hidden + FollowButtonState.Unavailable))
+        assertFalse(showsFollowLoadFailed(failed = true, states = hidden))
+        assertFalse(showsFollowLoadFailed(failed = false, states = hidden + FollowButtonState.Unavailable))
+    }
+
+    @Test
     fun `末尾の読み込み中は、続きを読む間と、0行のまま続きがある間に出す`() {
         assertTrue(showsLoadingFooter(FollowListUiState(rows = listOf(row), isLoadingMore = true)))
         assertTrue(showsLoadingFooter(FollowListUiState()))

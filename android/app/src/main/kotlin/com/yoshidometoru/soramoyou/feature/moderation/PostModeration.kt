@@ -215,6 +215,7 @@ class PostModeration(
      * ブロックの確認で「ブロック」を押した。確認を閉じて、投稿者（プロフィールからなら、その人）のブロックを送る。確認を出していなければ何もしない。
      * 届いたら [BlockedUsers] に知らせ、[ModerationUiState.blockedAuthor] に投稿者を入れる。
      * 送った後に持ち主の画面を離れて scope が取り消されても、届くまで待って知らせる（知らせだけは失わない）。
+     * ただし、届くまでにログインしている人が替わっていたら知らせない（受け取る側は、いまの人の状態として扱うため）。
      */
     fun confirmBlock() {
         var target: Uid? = null
@@ -227,6 +228,7 @@ class PostModeration(
             }
         }
         val author = target ?: return
+        val blocker = currentUid()
         scope.launch {
             // 書き込みの待ちと知らせは取り消さない。投稿詳細はブロックを送った後に戻る操作で離れられ、そのとき持ち主の scope は
             // 取り消される。待ちが取り消しで抜けると知らせを流せないのに、書き込みは Firestore が後で確定させるので、戻った先の
@@ -235,7 +237,7 @@ class PostModeration(
             val result = withContext(NonCancellable) {
                 // 送っている間は、ほかの画面からもこの人をフォローできなくする（FollowStateStore が見る）。画面を離れても、終われば必ず外れる
                 blockedUsers.whileBlocking(author) {
-                    repository.block(author).also { if (it is AppResult.Ok) blockedUsers.notify(author) }
+                    repository.block(author).also { if (it is AppResult.Ok && currentUid() == blocker) blockedUsers.notify(author) }
                 }
             }
             mutableState.update { state ->

@@ -708,6 +708,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val posts by viewModel.posts.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
                 val follow by viewModel.follow.collectAsStateWithLifecycle()
+                val followLocked by viewModel.followLocked.collectAsStateWithLifecycle()
                 val followFailure by viewModel.followFailure.collectAsStateWithLifecycle()
                 val blocking by viewModel.moderation.state.collectAsStateWithLifecycle()
                 // ブロックできたらプロフィールを閉じる（投稿詳細と同じ）。一覧の行と投稿は、知らせ（BlockedUsers）で除かれている
@@ -723,10 +724,10 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onOpenPost = { postId -> navController.navigateFrom(backStackEntry, PostDetailRoute(postId.value)) },
                     onBack = { navController.popFrom(backStackEntry) },
                     onOpenFollowList = { kind -> navController.navigateFrom(backStackEntry, FollowListRoute(kind, route.uid)) },
-                    // フォローとブロックは、片方の通信中（ブロックは確認中と、できた後に閉じるまでも）にもう片方を押せなくする（ViewModel の側でも止める）
+                    // フォローとブロックは、片方の通信中（ブロックは確認中と、できた後も）にもう片方を押せなくする（ViewModel の側でも止める）
                     follow = ProfileFollow(
                         state = follow,
-                        locked = blocking.confirmingBlock || blocking.sending || blocking.blockedAuthor != null,
+                        locked = followLocked,
                         onSetFollowing = viewModel::setFollowing,
                         onRetry = viewModel::retryFollow,
                     ),

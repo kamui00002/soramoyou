@@ -54,7 +54,7 @@ data class FollowButtonLook(
 /**
  * [state] の見え方を決める。null ならボタンを出さない。
  *
- * @param locked 画面の都合で押せなくするか（プロフィールは、ブロックの送信中に true にする）。
+ * @param locked 画面の都合で押せなくするか（プロフィールは、ブロックの確認中・送信中と、できた後に true にする）。
  */
 fun followButtonLookOf(
     state: FollowButtonState,

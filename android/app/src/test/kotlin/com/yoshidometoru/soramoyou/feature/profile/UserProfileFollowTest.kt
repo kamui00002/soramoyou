@@ -334,6 +334,45 @@ class UserProfileFollowTest {
     }
 
     @Test
+    fun `別の画面でこの人をブロックできた後も、フォローを書かず、画面にも押せないと伝える`() {
+        val vm = shown()
+
+        blockedUsers.notify(Uid("another"))
+        assertFalse(vm.followLocked.value, "ほかの人のブロックで止まった")
+
+        blockedUsers.notify(target)
+        vm.setFollowing(true)
+
+        assertTrue(vm.followLocked.value)
+        assertEquals(emptyList(), follows.writes.calls)
+        // この画面からのブロックではないので、画面を閉じる合図は出さない
+        assertNull(vm.moderation.state.value.blockedAuthor)
+    }
+
+    @Test
+    fun `画面に渡す押せない印は、この画面のブロックの確認中・送信中・できた後に立ち、やめたか失敗したら下りる`() {
+        val vm = shown()
+        assertFalse(vm.followLocked.value)
+
+        vm.requestBlock()
+        assertTrue(vm.followLocked.value, "確認中")
+        vm.moderation.cancelBlock()
+        assertFalse(vm.followLocked.value, "やめた後")
+
+        vm.requestBlock()
+        vm.moderation.confirmBlock()
+        assertTrue(vm.followLocked.value, "送信中")
+        moderation.completeLast(AppResult.Err(AppError.Network))
+        assertFalse(vm.followLocked.value, "失敗の後")
+        vm.moderation.dismissFailure()
+
+        vm.requestBlock()
+        vm.moderation.confirmBlock()
+        moderation.completeLast(AppResult.Ok(Unit))
+        assertTrue(vm.followLocked.value, "できた後")
+    }
+
+    @Test
     fun `ブロックの送信中に画面を離れても、一覧からその人をフォローできず、失敗したら押せるようになる`() {
         val list = followersList()
         val vm = shown()

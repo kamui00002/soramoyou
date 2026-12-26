@@ -301,6 +301,19 @@ class FollowListViewModelTest {
     }
 
     @Test
+    fun `自分のフォロー中一覧で解除した人が、読み直したページにまた届いたら、フォロー中に戻す`() {
+        val vm = loaded("a", kind = FollowListKind.FOLLOWING)
+        vm.setFollowing(a, false)
+        follows.writes.completeLast(AppResult.Ok(FollowWrite.CHANGED))
+        assertEquals(ready(false), vm.follows.value[a])
+
+        vm.refresh()
+        follows.pages.completeLast(followPage("a"))
+
+        assertEquals(ready(true), vm.follows.value[a])
+    }
+
+    @Test
     fun `自分のフォロー中を読めなければ、一覧を残してボタンを使えなくし、それだけを読み直せる`() {
         val vm = viewModel()
         follows.pages.completeLast(followPage("a"))
@@ -500,6 +513,27 @@ class FollowListViewModelTest {
 
         vm.refresh()
         assertNull(vm.state.value.removed)
+    }
+
+    @Test
+    fun `削除は1回だけ読み上げ、同じ人をもう一度削除したら、また読み上げる`() {
+        val vm = loaded("a")
+        repeat(2) {
+            vm.requestRemove(row("a"))
+            vm.confirmRemove()
+            follows.removals.completeLast(AppResult.Ok(FollowWrite.CHANGED))
+            assertEquals(row("a"), vm.state.value.removed)
+            assertFalse(vm.state.value.removedAnnounced, "${it + 1} 回目の削除が、読み上げ済みになっている")
+
+            vm.onRemovedAnnounced()
+            // 読んだ後も相手は残す（画面が出している文を消さない）
+            assertEquals(row("a"), vm.state.value.removed)
+            assertTrue(vm.state.value.removedAnnounced)
+
+            // もう一度フォローされて、読み直した一覧に戻ってくる（文書の ID は同じ）
+            vm.refresh()
+            follows.pages.completeLast(followPage("a"))
+        }
     }
 
     @Test

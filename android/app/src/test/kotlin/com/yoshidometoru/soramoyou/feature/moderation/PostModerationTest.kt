@@ -224,6 +224,21 @@ class PostModerationTest {
     }
 
     @Test
+    fun `ブロックの送信中にログインしている人が替わったら、届いても知らせない`() {
+        for (next in listOf(Uid("next"), null)) {
+            signedIn = Uid("me")
+            val m = moderation()
+            m.requestBlock(others)
+            m.confirmBlock()
+            signedIn = next
+
+            repository.completeLast(AppResult.Ok(Unit))
+            assertEquals(emptyList(), notified, "替わった先: $next")
+        }
+        assertEquals(2, repository.blockCalls.size)
+    }
+
+    @Test
     fun `取り消された後にブロックの失敗が届いたら、投稿者を知らせない`() {
         val owner = immediateScope()
         val m = PostModeration(repository, gate, online, { signedIn }, blockedUsers, owner)

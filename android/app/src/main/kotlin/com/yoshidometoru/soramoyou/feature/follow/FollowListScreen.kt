@@ -34,6 +34,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -92,6 +93,15 @@ internal fun followRowNameOf(profile: PublicProfileView?): String = profile?.aut
 /** 削除の確認の見出しに入れる名前。名前が読めていなければ null（画面は「このユーザー」を入れる）。 */
 internal fun removalNameOf(profile: PublicProfileView?): String? = profile?.author?.name?.takeIf { it != AuthorDisplay.FALLBACK_NAME }
 
+/** 削除の確認と読み上げに出す名前。名前が読めていなければ「このユーザー」。 */
+@Composable
+private fun removalDisplayNameOf(profile: PublicProfileView?): String =
+    removalNameOf(profile) ?: stringResource(R.string.follow_remove_confirm_name_fallback)
+
+/** フォローの状態を読めなかった案内と再試行を出すか。行が自分だけのときのように、フォローのボタンが 1 つも無い一覧では出さない。 */
+internal fun showsFollowLoadFailed(failed: Boolean, states: Collection<FollowButtonState>): Boolean =
+    failed && states.any { it != FollowButtonState.Hidden }
+
 /**
  * オフラインのとき、フォローの操作ができない理由を出すか。押せなくなるボタンが 1 つも無い画面（書き込みが無効なビルドなど）では出さない。
  *
@@ -137,11 +147,16 @@ fun FollowListScreen(
                 .padding(horizontal = DesignTokens.Spacing.lg, vertical = DesignTokens.Spacing.sm)
                 .semantics { heading() },
         )
-        RemovedAnnouncement(state.removed?.let { removalNameOf(state.profiles[it.uid]) ?: stringResource(R.string.follow_remove_confirm_name_fallback) })
+        RemovedAnnouncement(
+            followId = state.removed?.followId,
+            name = state.removed?.let { removalDisplayNameOf(state.profiles[it.uid]) }.orEmpty(),
+            alreadyAnnounced = state.removedAnnounced,
+            onAnnounced = viewModel::onRemovedAnnounced,
+        )
         // 案内は行があるときだけ出す（無いときは、下の状態の表示が理由と再試行を持つ）
         if (state.rows.isNotEmpty()) {
             val noticeModifier = Modifier.padding(horizontal = DesignTokens.Spacing.lg)
-            if (followLoadFailed) FollowLoadFailedNotice(isOnline, viewModel::retryOwnFollowing, noticeModifier)
+            if (showsFollowLoadFailed(followLoadFailed, follows.values)) FollowLoadFailedNotice(isOnline, viewModel::retryOwnFollowing, noticeModifier)
             if (hasFollowControls(follows.values, viewModel.canRemove)) FollowOfflineNotice(isOnline, noticeModifier)
         }
         // 引っ張って更新の表示は、行があるときの読み直しだけに出す（行が無いときは LoadingContent が出る）
@@ -173,7 +188,7 @@ fun FollowListScreen(
     }
     state.removalCandidate?.let { row ->
         RemoveFollowerDialog(
-            name = removalNameOf(state.profiles[row.uid]) ?: stringResource(R.string.follow_remove_confirm_name_fallback),
+            name = removalDisplayNameOf(state.profiles[row.uid]),
             onConfirm = viewModel::confirmRemove,
             onCancel = viewModel::cancelRemove,
         )
@@ -184,22 +199,29 @@ fun FollowListScreen(
 /**
  * フォロワーの削除に成功したことの読み上げ。目に見える表示は無い（行が消えることで分かる）。
  * 行と一緒に「削除」のボタンも消えて読み上げの位置が画面の先頭へ移るので、消えたことを文で伝える。
- * 文が変わったときに読まれるように、部品は [name] が null の間も置いておく。その間は説明文を付けない（空の文を付けると、
+ * 文が変わったときに読まれるように、部品は [followId] が null の間も置いておく。その間は説明文を付けない（空の文を付けると、
  * 何も読まない止まり所になる。2026-12-26 に AVD の TalkBack で確認）。大きさ 0 の部品は読まれないので 1dp にする。
  *
  * 文は、確認の窓が閉じてこの画面に戻り、[REMOVED_ANNOUNCEMENT_DELAY_MS] 待ってから出す。窓が閉じるのと同時に出すと、
  * 変化の知らせが TalkBack に届かないことがある（同じ日に、削除 5 回のうち 1 回で確認）。
+ *
+ * 1 回の削除につき 1 回だけ読む。文を出したら [onAnnounced] で伝え、行のプロフィールから戻ったときや回転の後（[alreadyAnnounced]）は出さない。
+ * 名前は文を出す時に決める。後から名前が届いても読み直さない。
+ *
+ * @param followId 削除したフォローの ID。null なら読むものが無い。
  */
 @Composable
-private fun RemovedAnnouncement(name: String?) {
+private fun RemovedAnnouncement(followId: String?, name: String, alreadyAnnounced: Boolean, onAnnounced: () -> Unit) {
     val windowInfo = LocalWindowInfo.current
+    val currentName by rememberUpdatedState(name)
     var announced by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(name, windowInfo) {
+    LaunchedEffect(followId, windowInfo) {
         announced = null
-        if (name == null) return@LaunchedEffect
+        if (followId == null || alreadyAnnounced) return@LaunchedEffect
         snapshotFlow { windowInfo.isWindowFocused }.first { it }
         delay(REMOVED_ANNOUNCEMENT_DELAY_MS)
-        announced = name
+        announced = currentName
+        onAnnounced()
     }
     val message = announced?.let { stringResource(R.string.follower_removed_a11y, it) }
     Box(
