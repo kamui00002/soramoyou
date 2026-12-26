@@ -198,4 +198,7 @@ enum class WriteCapability {
     BLOCK,
     FEEDBACK,
     ACCOUNT_DELETE,
+
+    /** フォロー・解除・フォロワー削除・タグのフォローと解除（M7。android-follow の設計書「決定4」）。 */
+    FOLLOW,
 }

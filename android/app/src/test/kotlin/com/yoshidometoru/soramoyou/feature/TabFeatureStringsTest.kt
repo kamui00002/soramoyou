@@ -75,6 +75,10 @@ class TabFeatureStringsTest {
         "Views/TagDetailView.swift" to listOf(
             Form("tag_detail_title", """.navigationTitle("%s")""", "tag"),
             Form("tag_detail_empty", """Text("%s")""", "tag"),
+            Form("follow_following", """isFollowingTag ? "%s" : """),
+            Form("follow_action", """isFollowingTag ? "フォロー中" : "%s""""),
+            Form("tag_follow_a11y_unfollow", """isFollowingTag ? "%s" : """, "tag"),
+            Form("tag_follow_a11y_follow", """ : "%s")""", "tag"),
         ),
         "Views/DailyPickCardView.swift" to listOf(
             Form("daily_pick_title", """titleLabel("%s")"""),
@@ -84,6 +88,8 @@ class TabFeatureStringsTest {
         "Views/ProfileView.swift" to listOf(
             Form("calendar_open", """Text("%s")"""),
             Form("zukan_open", """Text("%s")"""),
+            Form("follow_followers", """followersCount, label: "%s""""),
+            Form("follow_following", """followingCount, label: "%s""""),
         ),
         "Views/SkyCalendarDiaryView.swift" to listOf(
             Form("calendar_title", """guard isOtherUser else { return "%s" }"""),
@@ -137,6 +143,28 @@ class TabFeatureStringsTest {
             Form("on_this_day_more", """Text("%s")""", "viewModel.memories.count - 1"),
             Form("on_this_day_description", """.accessibilityLabel("%s")""", "memory.yearsAgo"),
         ),
+        "Views/UserProfileView.swift" to listOf(
+            Form("follow_followers", """followersCount ?? 0, label: "%s")"""),
+            Form("follow_following", """followingCount ?? 0, label: "%s")"""),
+            Form("follow_following", """isFollowing ? "%s" : """),
+            Form("follow_action", """isFollowing ? "フォロー中" : "%s""""),
+        ),
+        "ViewModels/FollowListViewModel.swift" to listOf(
+            Form("follow_following", """isFollowingUser(userId) { return "%s" }"""),
+            Form("follow_back", """isOwnFollowersList ? "%s" : """),
+            Form("follow_action", """isOwnFollowersList ? "フォローバック" : "%s""""),
+        ),
+        "Views/FollowListView.swift" to listOf(
+            Form("action_delete", """Text("%s")"""),
+            Form("follow_remove_follower_action", """Button("%s", role: .destructive)"""),
+            Form("follow_remove_confirm_title", """return "%s"""", "name"),
+            Form("follow_remove_confirm_name_fallback", """[candidate.followerId]?.displayName ?? "%s""""),
+            Form("follow_remove_confirm_message", """Text("%s")"""),
+            Form("follow_a11y_remove", """.accessibilityLabel("%s")""", """profile?.displayName ?? "ユーザー""""),
+        ),
+        "ViewModels/TagDetailViewModel.swift" to listOf(
+            Form("tag_follow_limit", """followErrorMessage = "%s"""", "User.maxFollowedTags"),
+        ),
     )
 
     /** [form] の文言を、iOS のソースに現れるはずの文字にする。 */
@@ -161,6 +189,43 @@ class TabFeatureStringsTest {
             forms.filter { UiTextSources.withoutCaseReturns(iosTextOf(it)) !in ios }.map { "$path：${it.name}（${iosTextOf(it)}）" }
         }
         assertEquals(emptyList(), missing)
+    }
+
+    @Test
+    fun `フォローの一覧の題と0件の文とフォローの失敗の文は、iOSの同じ分岐と一致する`() {
+        // 題と説明は iOS で同じ書き方の分岐なので、var ごとに読み分ける（入れ替わりを見落とさない）
+        fun ios(path: String, property: String) = UiTextSources.switchReturns(UiTextSources.iosSource(path), property)
+        val listTitle = ios("ViewModels/FollowListViewModel.swift", "title")
+        val emptyTitle = ios("Views/Components/EmptyStateView.swift", "title")
+        val emptyMessage = ios("Views/Components/EmptyStateView.swift", "description")
+        val error = ios("Services/FollowRepository.swift", "errorDescription")
+
+        val expected = mapOf(
+            "follow_followers" to listTitle["followers"],
+            "follow_following" to listTitle["following"],
+            "follow_empty_followers_title" to emptyTitle["followers"],
+            "follow_empty_followers_message" to emptyMessage["followers"],
+            "follow_empty_following_title" to emptyTitle["following"],
+            "follow_empty_following_message" to emptyMessage["following"],
+            "follow_failed" to error["followNotAllowed"],
+        )
+        expected.forEach { (name, text) ->
+            assertNotNull(text, "$name に対応する iOS の文言が読めない")
+            assertEquals(text, strings[name], "strings.xml の $name が iOS 版の文言と一致しない")
+        }
+    }
+
+    @Test
+    fun `一覧の行のフォローのボタンの読み上げは、iOSと同じ`() {
+        // iOS は 1 つの文字列の中で分かれるので、分かれた先の両方を組み立てて比べる
+        fun suffix(name: String): String {
+            val value = assertNotNull(strings[name], "strings.xml に $name が無い")
+            assertTrue(value.startsWith("%1\$s を"), "$name が名前の差し込みで始まらない: $value")
+            return value.removePrefix("%1\$s を")
+        }
+        val label = ".accessibilityLabel(\"\\(displayName) を\\(isFollowing ? \"${suffix("follow_a11y_unfollow")}\" : " +
+            "\"${suffix("follow_a11y_follow")}\")\")"
+        assertTrue(label in UiTextSources.iosSource("Views/Components/UserRowComponents.swift"), label)
     }
 
     @Test

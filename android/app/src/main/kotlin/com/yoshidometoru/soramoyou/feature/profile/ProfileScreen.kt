@@ -1,7 +1,9 @@
-// ⭐️ 自分と他人のプロフィールの画面：見出し（名前・アイコン・自己紹介・投稿数）と投稿の一覧（タスク 15.2・要件 10.1〜10.4・16.2・16.3）（android-ui-ios-parity タスク 11.3・要件 2.1・5.1・5.2・8.3）
+// ⭐️ 自分と他人のプロフィールの画面：見出し（名前・アイコン・自己紹介・投稿数・フォロワーとフォロー中の人数・フォローのボタン）と投稿の一覧、上の帯の「…」（タスク 15.2・要件 10.1〜10.4・16.2・16.3）（android-ui-ios-parity タスク 11.3・要件 2.1・5.1・5.2・8.3）（android-follow 要件 1・2・7）
 package com.yoshidometoru.soramoyou.feature.profile
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -32,16 +35,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.contract.PostId
+import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
+import com.yoshidometoru.soramoyou.data.model.FollowListKind
 import com.yoshidometoru.soramoyou.data.model.PostView
 import com.yoshidometoru.soramoyou.feature.feed.FeedContent
 import com.yoshidometoru.soramoyou.feature.feed.FeedUiState
 import com.yoshidometoru.soramoyou.feature.feed.feedContentOf
 import com.yoshidometoru.soramoyou.feature.feed.feedErrorMessageRes
+import com.yoshidometoru.soramoyou.feature.follow.FollowButton
+import com.yoshidometoru.soramoyou.feature.follow.FollowButtonState
+import com.yoshidometoru.soramoyou.feature.follow.FollowLoadFailedNotice
+import com.yoshidometoru.soramoyou.feature.follow.FollowOfflineNotice
+import com.yoshidometoru.soramoyou.feature.follow.FollowTargetKind
 import com.yoshidometoru.soramoyou.ui.component.ButtonLook
 import com.yoshidometoru.soramoyou.ui.component.EmptyContent
 import com.yoshidometoru.soramoyou.ui.component.ErrorContent
@@ -51,6 +65,19 @@ import com.yoshidometoru.soramoyou.ui.component.OfflineContent
 import com.yoshidometoru.soramoyou.ui.component.glassSurface
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
+
+/**
+ * 見出しのカードに出す、この人へのフォローの状態と操作（他人のプロフィールだけ）。
+ *
+ * @property locked 画面の都合で押せなくするか（ブロックの確認中・送信中と、できた後）。
+ * @property onRetry 読めなかった状態だけを読み直す。
+ */
+data class ProfileFollow(
+    val state: FollowButtonState,
+    val locked: Boolean,
+    val onSetFollowing: (Boolean) -> Unit,
+    val onRetry: () -> Unit,
+)
 
 /**
  * プロフィールの画面（自分・他人の両方）。上に戻るボタン（と [title]。下のタブの一番上の画面では戻るを出さない）、その下に見出しと投稿の一覧を出す。
@@ -72,6 +99,9 @@ import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
  * @param zukanEntry 見出しのカードの下に置く「空図鑑を見る」。受け取る Modifier はカードの面（ガラス）で、根に付ける。null なら場所も作らない。
  * @param calendarEntry その下に置く「空カレンダーを見る」。作りは [zukanEntry] と同じ。
  * @param onEdit プロフィール編集を開く。null なら編集の導線を出さない（他人のプロフィールと、編集の書き込みが無効なビルド：タスク 16.3）。
+ * @param onOpenFollowList フォロワーかフォロー中の一覧を開く。null なら 2 つの人数を出さない。
+ * @param follow この人へのフォロー。null なら何も出さない（自分のプロフィール）。
+ * @param moderationMenu 上の帯の右に置く「…」。見出しの成否に関わらず出す。null なら場所も作らない。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,6 +122,9 @@ fun ProfileScreen(
     calendarEntry: (@Composable (Modifier) -> Unit)? = null,
     showDisplayModeToggle: Boolean = title != null,
     likeCountOf: (PostView) -> Long = { it.likesCount.coerceAtLeast(0L) },
+    onOpenFollowList: ((FollowListKind) -> Unit)? = null,
+    follow: ProfileFollow? = null,
+    moderationMenu: (@Composable () -> Unit)? = null,
 ) {
     // 投稿の並べ方。最初はグリッド。詳細から戻ってきても保つ（rememberSaveable）。切り替えは見せ方だけで、読み直さない
     var displayMode by rememberSaveable { mutableStateOf(ProfileDisplayMode.GRID) }
@@ -114,9 +147,9 @@ fun ProfileScreen(
                 val titleStart = if (onBack == null) DesignTokens.Spacing.sm else 0.dp
                 title?.let { Text(it, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = titleStart)) }
             }
-            // 右側の 3 つ（編集・設定・並べ方の切り替え）。どれも無ければ出さない。ここも FlowRow にして、文字 200% でも折り返す
+            // 右側（編集・設定・並べ方の切り替え・他人のプロフィールの「…」）。どれも無ければ出さない。ここも FlowRow にして、文字 200% でも折り返す
             // （外の子は 2 つのまま。並びは iOS のメニューと同じ：ProfileView.swift:109-139）
-            if (onEdit != null || onOpenSettings != null || showDisplayModeToggle) {
+            if (onEdit != null || onOpenSettings != null || showDisplayModeToggle || moderationMenu != null) {
                 FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
                     onEdit?.let { TextButton(onClick = it) { Text(stringResource(R.string.action_edit_profile)) } }
                     onOpenSettings?.let { TextButton(onClick = it) { Text(stringResource(R.string.settings_title)) } }
@@ -126,6 +159,7 @@ fun ProfileScreen(
                             Text(stringResource(displayMode.switchLabelRes))
                         }
                     }
+                    moderationMenu?.invoke()
                 }
             }
         }
@@ -138,7 +172,7 @@ fun ProfileScreen(
             // 一覧の先頭（投稿があるとき）か、状態の表示の上（無いとき）に出す見出し
             val top: @Composable () -> Unit = {
                 Column {
-                    ProfileHeader(header, isOnline, onRetryHeader)
+                    ProfileHeader(header, isOnline, onRetryHeader, onOpenFollowList, follow)
                     ProfileEntries(listOfNotNull(zukanEntry, calendarEntry))
                 }
             }
@@ -208,7 +242,8 @@ private fun StateWithHeader(header: @Composable () -> Unit, content: @Composable
 }
 
 /**
- * 見出し。名前・アイコン・投稿数と、あれば自己紹介。読み込み中・失敗は、一覧を隠さないよう見出しの場所だけに小さく出す
+ * 見出し。名前・アイコン・投稿数・フォロワーとフォロー中の人数（押すと一覧を開く）と、あれば自己紹介。他人なら、その下にフォローのボタン。
+ * 読み込み中・失敗は、一覧を隠さないよう見出しの場所だけに小さく出す
  * （StateContents の 4 つは空いている場所いっぱいに広がるので、ここでは使わない）。
  *
  * 見出しの場所を、カードのガラス（色の一式の glass の card・角丸 20dp）で包む（android-ui-ios-parity 要件 2.1・5.1・5.2）。
@@ -218,7 +253,13 @@ private fun StateWithHeader(header: @Composable () -> Unit, content: @Composable
  * - 失敗の再試行は、ガラスのボタンで出す（オフラインのあいだ押せないときは、ガラスのボタンの決まりどおり全体が薄くなる）
  */
 @Composable
-private fun ProfileHeader(header: ProfileHeaderState, isOnline: Boolean, onRetry: () -> Unit) {
+private fun ProfileHeader(
+    header: ProfileHeaderState,
+    isOnline: Boolean,
+    onRetry: () -> Unit,
+    onOpenFollowList: ((FollowListKind) -> Unit)?,
+    follow: ProfileFollow?,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -256,15 +297,59 @@ private fun ProfileHeader(header: ProfileHeaderState, isOnline: Boolean, onRetry
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = header.author.name, style = MaterialTheme.typography.titleLarge)
-                        // 投稿数は iOS と同じく数の下に「投稿」（0 未満は 0）
-                        Text(text = header.postsCount.coerceAtLeast(0L).toString(), style = MaterialTheme.typography.titleMedium)
-                        Text(text = stringResource(R.string.profile_posts_label), style = MaterialTheme.typography.bodySmall)
+                        // 文字を大きくして 1 行に収まらないときは、折り返す
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.md)) {
+                            // 投稿数は iOS と同じく数の下に「投稿」（0 未満は 0）
+                            Column {
+                                Text(text = header.postsCount.coerceAtLeast(0L).toString(), style = MaterialTheme.typography.titleMedium)
+                                Text(text = stringResource(R.string.profile_posts_label), style = MaterialTheme.typography.bodySmall)
+                            }
+                            onOpenFollowList?.let { open ->
+                                FollowCount(header.followersCount, R.string.follow_followers, R.string.followers_count_a11y) {
+                                    open(FollowListKind.FOLLOWERS)
+                                }
+                                FollowCount(header.followingCount, R.string.follow_following, R.string.following_count_a11y) {
+                                    open(FollowListKind.FOLLOWING)
+                                }
+                            }
+                        }
                     }
                 }
                 // 自己紹介は空白だけなら出さない（iOS も空なら出さない）
                 header.bio?.takeIf { it.isNotBlank() }?.let { Text(text = it, style = MaterialTheme.typography.bodyMedium) }
             }
         }
+        // フォローの状態は見出しと別に読むので、見出しが読み込み中・失敗でも出す（読み上げの名前は、読めていなければ「ユーザー」）
+        if (follow != null && follow.state != FollowButtonState.Hidden) {
+            FollowButton(
+                state = follow.state,
+                kind = FollowTargetKind.USER,
+                name = (header as? ProfileHeaderState.Shown)?.author?.name ?: AuthorDisplay.FALLBACK_NAME,
+                isOnline = isOnline,
+                onSetFollowing = follow.onSetFollowing,
+                locked = follow.locked,
+            )
+            if (follow.state == FollowButtonState.Unavailable) FollowLoadFailedNotice(isOnline, follow.onRetry)
+            FollowOfflineNotice(isOnline)
+        }
+    }
+}
+
+/** 人数と種類。押すと一覧を開く（0 人でも押せる）。1 つの塊として「フォロワー 12人、一覧を開く」と読ませる。 */
+@Composable
+private fun FollowCount(count: Long, @StringRes label: Int, @StringRes description: Int, onClick: () -> Unit) {
+    val shown = count.coerceAtLeast(0L)
+    val spoken = stringResource(description, shown)
+    Column(
+        modifier = Modifier
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = spoken }
+            .widthIn(min = 48.dp)
+            .heightIn(min = 48.dp),
+    ) {
+        // 読み上げは塊に付けたので、中の数と種類は読ませない（二重に読ませない）
+        Text(text = shown.toString(), style = MaterialTheme.typography.titleMedium, modifier = Modifier.clearAndSetSemantics {})
+        Text(text = stringResource(label), style = MaterialTheme.typography.bodySmall, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 

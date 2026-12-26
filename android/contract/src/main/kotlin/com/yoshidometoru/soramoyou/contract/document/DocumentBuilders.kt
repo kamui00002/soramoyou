@@ -138,6 +138,18 @@ sealed interface BlockChange {
     data class Unblock(val uid: Uid) : BlockChange
 }
 
+/**
+ * フォロー中のタグの一覧への 1 件の変更（Kiro android-follow の要件 6.9・6.10）。1 回の書き込みで変えるのは 1 つだけ。
+ * タグは `#` を付けない、投稿に保存されたままの文字で渡す（要件 6.4）。
+ */
+sealed interface TagChange {
+    /** [tag] をフォローする。`followedTags` への追加（`arrayUnion`）になる。 */
+    data class Follow(val tag: String) : TagChange
+
+    /** [tag] のフォローを解除する。`followedTags` からの削除（`arrayRemove`）になる。 */
+    data class Unfollow(val tag: String) : TagChange
+}
+
 object DocumentBuilders {
 
     /**
@@ -212,6 +224,21 @@ object DocumentBuilders {
     fun likeCreate(userId: Uid, postId: PostId, now: Instant): FsDocument = mapOf(
         "userId" to FsValue.Str(userId.value),
         "postId" to FsValue.Str(postId.value),
+        "createdAt" to FsValue.Time(now),
+    )
+
+    /**
+     * `follows/{followerId}_{followeeId}` の作成（契約 [ShapeContracts.FOLLOW_CREATE]）。3 項目だけを出す（Kiro android-follow の要件 8.3）。
+     * ドキュメント ID は書き込み先の側（`:app` の DocRef）が作る。
+     * 自分自身へのフォローでも直さずにそのまま出す。契約が止める（取り違えを黙って直さない。[likeCounter] と同じ方針）。
+     *
+     * @param followerId フォローする人（自分）。
+     * @param followeeId フォローされる人（相手）。
+     * @param now 端末の時刻（Follow.swift の `toFirestoreData`）。
+     */
+    fun followCreate(followerId: Uid, followeeId: Uid, now: Instant): FsDocument = mapOf(
+        "followerId" to FsValue.Str(followerId.value),
+        "followeeId" to FsValue.Str(followeeId.value),
         "createdAt" to FsValue.Time(now),
     )
 
@@ -308,6 +335,21 @@ object DocumentBuilders {
         is BlockChange.Block -> mapOf("blockedUserIds" to FsValue.ArrayUnion(listOf(change.uid.value)))
         is BlockChange.Unblock -> mapOf("blockedUserIds" to FsValue.ArrayRemove(listOf(change.uid.value)))
     }
+
+    /**
+     * `users/{uid}` のフォロー中のタグの追加・削除（契約 [ShapeContracts.USER_FOLLOWED_TAGS]）。
+     * `followedTags` への `arrayUnion`／`arrayRemove` を 1 要素と、`updatedAt` を出す（iOS：FirestoreService.swift:843-867）。
+     * タグは大文字小文字・全角半角・前後の空白を変えずにそのまま出す。保存された `hashtags` と完全一致で比べるため（要件 6.4）。
+     *
+     * @param now 端末の時刻。
+     */
+    fun followedTags(change: TagChange, now: Instant): FsDocument = mapOf(
+        "followedTags" to when (change) {
+            is TagChange.Follow -> FsValue.ArrayUnion(listOf(change.tag))
+            is TagChange.Unfollow -> FsValue.ArrayRemove(listOf(change.tag))
+        },
+        "updatedAt" to FsValue.Time(now),
+    )
 
     /** 投稿の `images` の 1 要素。幅・高さ・表示順は整数で書く（iOS は `as? Int` で読む：ImageInfo.swift:80-86）。 */
     private fun postImage(image: UploadedImage): Map<String, FsValue> = mapOf(

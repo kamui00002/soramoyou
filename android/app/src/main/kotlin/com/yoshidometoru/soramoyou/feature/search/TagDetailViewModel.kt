@@ -16,6 +16,7 @@ import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
 import com.yoshidometoru.soramoyou.data.repository.LikeCountOverride
 import com.yoshidometoru.soramoyou.data.repository.LikeStateStore
 import com.yoshidometoru.soramoyou.data.repository.SessionState
+import com.yoshidometoru.soramoyou.data.repository.TagFollowRepository
 import com.yoshidometoru.soramoyou.feature.feed.FeedUiState
 import com.yoshidometoru.soramoyou.feature.feed.FeedViewModel
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
@@ -48,7 +49,7 @@ import kotlinx.coroutines.launch
  *   一度も読めていなければ、投稿は読まずに取得の失敗として出す（再試行できる。DailyPickViewModel と同じ考え方。FeedViewModel とは違う）。
  * - 失敗の記録の発生箇所は `TagDetailViewModel.refresh`・`TagDetailViewModel.loadMore`（iOS は `.fetchPosts`・`.loadMorePosts`）。
  * - 同じ投稿を二重に並べない（続きの中に既にある投稿は足さない。一覧の鍵が重なると落ちるため）。
- * - タグのフォローは書き込みなので持たない。
+ * - タグのフォローは [tagFollow] が別に持つ（一覧が 0 件や失敗でも使えるように）。
  *
  * @param tag `#` を含まないタグ。
  */
@@ -64,6 +65,7 @@ class TagDetailViewModel(
     private val session: StateFlow<SessionState>,
     private val scope: CoroutineScope,
     blockedUsers: BlockedUsers,
+    tagFollowRepository: TagFollowRepository,
     deletedPosts: Flow<PostId> = emptyFlow(),
 ) : ViewModel(scope) {
 
@@ -82,6 +84,16 @@ class TagDetailViewModel(
 
     /** いいねのボタンを押せるか。 */
     val canLike: Boolean = writeGate.isEnabled(WriteCapability.LIKE)
+
+    /** このタグのフォローの状態。FOLLOW が無効なビルドでは、読まずボタンも出さない。 */
+    val tagFollow: TagFollowController = TagFollowController(
+        tag = tag,
+        repository = tagFollowRepository,
+        analytics = analytics,
+        isOnline = isOnline,
+        enabled = writeGate.isEnabled(WriteCapability.FOLLOW) && session.value is SessionState.SignedIn,
+        scope = scope,
+    )
 
     /** 先頭から読み直すたび（とログアウト）に 1 進める。取得を始めたときの値と違えば、その結果は捨てる。 */
     private var generation = 0L

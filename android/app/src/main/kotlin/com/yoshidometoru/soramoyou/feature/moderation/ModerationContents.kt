@@ -50,6 +50,8 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
  * @param sending 通報かブロックを送っているところか。
  * @param onReport 「この投稿を通報」を押した（理由の選択を出す）。
  * @param onBlock 「このユーザーをブロック」を押した（確認を出す）。
+ * @param offlineMessage オフラインの間にメニューへ出す理由。通報を出さないプロフィールは、ブロックだけの文を渡す。
+ * @param itemsLocked 画面の都合で項目を押せなくするか（プロフィールは、フォローの通信中に true にする）。
  */
 @Composable
 fun ModerationMenuButton(
@@ -59,11 +61,13 @@ fun ModerationMenuButton(
     onReport: () -> Unit,
     onBlock: () -> Unit,
     modifier: Modifier = Modifier,
+    @StringRes offlineMessage: Int = R.string.moderation_offline,
+    itemsLocked: Boolean = false,
 ) {
     if (actions.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
     val description = stringResource(R.string.action_more_description)
-    val enabled = isOnline && !sending
+    val enabled = isOnline && !sending && !itemsLocked
     // iOS の 2 つの項目は role: .destructive（赤）。押せないときの薄い色は MenuDefaults が入れる
     val itemColors = MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error)
     Box(modifier = modifier) {
@@ -95,7 +99,7 @@ fun ModerationMenuButton(
             }
             if (!isOnline) {
                 Text(
-                    text = stringResource(R.string.moderation_offline),
+                    text = stringResource(offlineMessage),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = DesignTokens.Spacing.md, vertical = DesignTokens.Spacing.sm),
                 )
@@ -155,7 +159,7 @@ fun ModerationDialogs(state: ModerationUiState, handlers: ModerationHandlers) {
             confirmButton = { TextButton(onClick = handlers.onCancelReport) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
-    if (state.blockTarget != null) {
+    if (state.confirmingBlock) {
         AlertDialog(
             onDismissRequest = handlers.onCancelBlock,
             title = { Text(stringResource(R.string.block_confirm_title)) },

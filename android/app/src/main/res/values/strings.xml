@@ -612,4 +612,45 @@
     <string name="zukan_badge_streak_7_description">7日連続で空を投稿した</string>
     <string name="zukan_badge_streak_30">ひと月の空</string>
     <string name="zukan_badge_streak_30_description">30日連続で空を投稿した</string>
+    <!-- フォロー（android-follow）。ここから Android だけの文言の前までは iOS 版と同じ文言で、TabFeatureStringsTest が
+         iOS のソースと突き合わせる。行の「削除」は action_delete、「キャンセル」は action_cancel、「再試行」は action_retry を使う。
+         iOS: Views/UserProfileView.swift・ViewModels/FollowListViewModel.swift・Views/TagDetailView.swift -->
+    <string name="follow_action">フォロー</string>
+    <string name="follow_following">フォロー中</string>
+    <string name="follow_followers">フォロワー</string>
+    <string name="follow_back">フォローバック</string>
+    <!-- iOS: Views/FollowListView.swift（フォロワー削除の確認）。fallback は相手の名前が読めていないときに %1$s へ入れる -->
+    <string name="follow_remove_follower_action">フォロワーから削除</string>
+    <string name="follow_remove_confirm_title">%1$sさんをフォロワーから削除しますか？</string>
+    <string name="follow_remove_confirm_name_fallback">このユーザー</string>
+    <string name="follow_remove_confirm_message">相手に通知されません。相手はあなたを再びフォローできます。</string>
+    <!-- iOS: Views/Components/EmptyStateView.swift（一覧の 0 件） -->
+    <string name="follow_empty_followers_title">まだフォロワーがいません</string>
+    <string name="follow_empty_followers_message">投稿を続けると見つけてもらえます</string>
+    <string name="follow_empty_following_title">フォロー中のユーザーはいません</string>
+    <string name="follow_empty_following_message">気になるユーザーをフォローしましょう</string>
+    <!-- iOS: Services/FollowRepository.swift（.followNotAllowed）・ViewModels/TagDetailViewModel.swift（タグの上限） -->
+    <string name="follow_failed">フォローできませんでした</string>
+    <string name="tag_follow_limit">フォローできるタグは%1$d件までです。他のタグのフォローを解除してください。</string>
+    <!-- 読み上げ。%1$s は相手の名前かタグ。iOS: Views/Components/UserRowComponents.swift・FollowListView.swift・TagDetailView.swift -->
+    <string name="follow_a11y_follow">%1$s をフォロー</string>
+    <string name="follow_a11y_unfollow">%1$s をフォロー解除</string>
+    <string name="follow_a11y_remove">%1$s をフォロワーから削除</string>
+    <string name="tag_follow_a11y_follow">タグ %1$s をフォロー</string>
+    <string name="tag_follow_a11y_unfollow">タグ %1$s のフォローを解除</string>
+    <!-- 以下は Android だけの文言（android-follow の設計書「文言」の表） -->
+    <string name="follow_checking">確認中</string>
+    <string name="follow_unavailable">確認できません</string>
+    <string name="follow_load_failed">フォローの状態を読み込めませんでした</string>
+    <string name="follow_offline">オフラインのためフォローの操作はできません</string>
+    <string name="block_offline">オフラインのためブロックできません</string>
+    <string name="unfollow_failed_title">フォローを解除できませんでした</string>
+    <string name="follower_removed_a11y">%1$sさんをフォロワーから削除しました</string>
+    <string name="follower_remove_failed_title">フォロワーから削除できませんでした</string>
+    <string name="tag_follow_failed_title">タグをフォローできませんでした</string>
+    <string name="tag_unfollow_failed_title">タグのフォローを解除できませんでした</string>
+    <string name="follow_list_refresh_failed_title">一覧を更新できませんでした</string>
+    <string name="follow_in_progress">通信中</string>
+    <string name="followers_count_a11y">フォロワー %1$d人、一覧を開く</string>
+    <string name="following_count_a11y">フォロー中 %1$d人、一覧を開く</string>
 </resources>

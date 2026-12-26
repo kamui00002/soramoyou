@@ -113,6 +113,23 @@ sealed interface ValueConstraint {
         }
     }
 
+    /**
+     * 文字列が空でなく、**認証済みユーザー自身の uid でもなく**、書き込み先のドキュメント ID が「認証済みユーザーの uid ＋ `_` ＋ この値」である
+     * （フォロー文書の `followeeId`。Kiro android-follow の決定 1）。
+     * [DocumentIdIsAuthUidAndValue] は、ドキュメント ID が `{uid}_{uid}` なら自分自身の uid も通す。rules（firestore.rules の follows の create）も
+     * 自分自身へのフォローを止めないので、ここで止める。1 つの項目に付けられる制約は 1 つだけなので、3 つの検査を 1 つにまとめた。
+     */
+    data object DocumentIdIsAuthUidAndOther : ValueConstraint {
+        override fun check(value: FsValue, target: WriteTarget, root: FsDocument): String? {
+            if (value !is FsValue.Str) return unsupportedKind(this, value)
+            if (value.value.isEmpty()) return "value is empty"
+            // 実際の値も期待する ID も、説明に入れない
+            if (value.value == target.authUid.value) return "value is the authenticated uid itself"
+            return if (target.documentId == "${target.authUid.value}_${value.value}") null
+            else "document id is not the authenticated uid joined with the value"
+        }
+    }
+
     /** 文字列が、認証済みユーザーの uid（[WriteTarget.authUid]）と一致する（`userId`）。他人の uid での書き込みを止める。 */
     data object EqualsAuthUid : ValueConstraint {
         override fun check(value: FsValue, target: WriteTarget, root: FsDocument): String? {

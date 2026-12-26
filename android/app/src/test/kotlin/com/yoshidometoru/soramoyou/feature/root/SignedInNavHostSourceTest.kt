@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
  * JVM の単体テストでは再現できない（:app に Compose の UI テストは無い。端末では「投稿完了の OK を連打」「詳細の戻るを連打」と、
  * ログアウトしてログインし直す流れを見る）。そこで SoramoyouApp.kt の書き方を固定する（AccountDeletionScreenLayoutTest と同じ考え方）。
  *
- * - 利用者が押す戻る・閉じるは守り（popFrom）を通す。LaunchedEffect の中の自動の閉じる 3 か所も同じ
+ * - 利用者が押す戻る・閉じるは守り（popFrom）を通す。LaunchedEffect の中の自動の閉じる 4 か所も同じ
  *   （組1 で下のタブを足し、処理の途中で別のタブへ移れるようになったため。組1 の前は、自動の閉じるだけ守りを通していなかった）
  * - 利用者が押す開くは守り（navigateFrom）を通す。守りを通さない開くは無い
  * - 守りは「その画面がまだ戻る履歴の一番上か」を id で比べてから戻す・開く
@@ -27,12 +27,13 @@ import kotlin.test.assertTrue
  * 守りを通す数は、本文から計算せずに数で書く。0 件だけを見ると、守りごと消しても通ってしまうため。押す操作のある画面を足したら、この数を直す。
  * - SoramoyouApp.kt の戻る・閉じる 9：投稿・詳細・プロフィール（上に開いたときだけ）・プロフィール編集・他人のプロフィール・設定・
  *   ブロック中のユーザー・ご意見・退会
- * - 同じく自動の閉じる 3：消し終えた・投稿者をブロックできた・保存できた（[autoCloses]。上の 9 には数えない）
- * - SoramoyouApp.kt の開く 14：ホーム 2（詳細・空図鑑）・詳細 3（自分・他人のプロフィール・タグ詳細）・プロフィール 5（詳細・設定・
- *   空図鑑・空カレンダー・編集）・他人のプロフィール 1（詳細）・設定 3（ブロック中のユーザー・ご意見・退会）。
+ * - 同じく自動の閉じる 4：消し終えた・投稿者をブロックできた・保存できた・プロフィールの人をブロックできた（[autoCloses]。上の 9 には数えない）
+ * - SoramoyouApp.kt の開く 16：ホーム 2（詳細・空図鑑）・詳細 3（自分・他人のプロフィール・タグ詳細）・プロフィール 6（詳細・設定・
+ *   空図鑑・空カレンダー・編集・フォローの一覧）・他人のプロフィール 2（詳細・フォローの一覧）・設定 3（ブロック中のユーザー・ご意見・退会）。
  *   組1 の前は 12（ホーム 4・詳細 2・プロフィール 2・他人のプロフィール 1・設定 3）で、ホームから投稿・プロフィール・設定の 3 つが減り、
  *   設定の入口がプロフィールへ移り、空カレンダー 2 つとタグ詳細 1 つが増えた。
- *   空図鑑で、ホームの連続日数の行き先が空カレンダーから空図鑑に替わり、プロフィールに 1 つ増えた（13 → 14）
+ *   空図鑑で、ホームの連続日数の行き先が空カレンダーから空図鑑に替わり、プロフィールに 1 つ増えた（13 → 14）。
+ *   フォローで、2 つのプロフィールにフォローの一覧が 1 つずつ増えた（14 → 16）
  * - 機能ごとの NavGraph の数は [featureGraphCounts]
  * 下のタブの切り替えは本文の外（MainTabNavigation.kt）にあるので、MainTabNavigationSourceTest と MainTabTest が見る。
  *
@@ -49,6 +50,7 @@ class SignedInNavHostSourceTest {
     /** 機能ごとの NavGraph のファイルと、守りを通す（戻る・閉じる, 開く）の数。 */
     private val featureGraphCounts = mapOf(
         "calendar/CalendarNavGraph.kt" to (1 to 1), // 空カレンダーの戻る・投稿の詳細
+        "follow/FollowNavGraph.kt" to (1 to 1), // フォローの一覧の戻る・行の人のプロフィール
         "gallery/GalleryNavGraph.kt" to (0 to 1), // 投稿の詳細
         "search/SearchNavGraph.kt" to (1 to 2), // タグ詳細の戻る・検索とタグ詳細から投稿の詳細
         "zukan/ZukanNavGraph.kt" to (1 to 0), // 空図鑑の戻る
@@ -56,13 +58,14 @@ class SignedInNavHostSourceTest {
 
     /** 機能ごとの行き先を NavHost に足す 1 行ずつ。行き先の組み立てに NavController を渡すだけなので、この形のままだけ許す。 */
     private val featureGraphCalls =
-        listOf("galleryGraph", "searchGraph", "calendarGraph", "zukanGraph").map { "$it(container, navController)" }
+        listOf("galleryGraph", "searchGraph", "calendarGraph", "zukanGraph", "followGraph").map { "$it(container, navController)" }
 
-    /** 自動の閉じる（消し終えた・投稿者をブロックできた・保存できた）。この形のまま、守りを通して閉じる。 */
+    /** 自動の閉じる（消し終えた・投稿者をブロックできた・保存できた・プロフィールの人をブロックできた）。この形のまま、守りを通して閉じる。 */
     private val autoCloses = listOf(
         "LaunchedEffect(deleteState.deleted) { if (deleteState.deleted) navController.popFrom(backStackEntry) }",
         "LaunchedEffect(moderation.blockedAuthor) { if (moderation.blockedAuthor != null) navController.popFrom(backStackEntry) }",
         "LaunchedEffect(state.saved) { if (state.saved) navController.popFrom(entry) }",
+        "LaunchedEffect(blocking.blockedAuthor) { if (blocking.blockedAuthor != null) navController.popFrom(backStackEntry) }",
     )
 
     /** 本文で NavController に触ってよいもの（NavHost に渡す引数・守り・機能ごとの行き先の組み立て）。 */
@@ -116,13 +119,13 @@ class SignedInNavHostSourceTest {
         source.replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), "").replace(Regex("""//[^\n]*"""), "")
 
     @Test
-    fun `押す戻る・閉じるも、LaunchedEffectの中の自動の閉じる3か所も、守りを通す`() {
+    fun `押す戻る・閉じるも、LaunchedEffectの中の自動の閉じる4か所も、守りを通す`() {
         val body = navHostBody()
         val bare = body.lines().filter { "popBackStack(" in it }
 
         assertEquals(emptyList(), bare, "守りを通さない戻すがある（二度押しや、処理の途中のタブの切り替えで、別の画面が外れる）")
         autoCloses.forEach { effect -> assertTrue(effect in body, "自動の閉じるが無い: $effect") }
-        assertEquals(9 + 3, body.countOf("navController.popFrom("), "守りを通す戻る・閉じるの数が合わない（押す戻る・閉じるを守りから外した？）")
+        assertEquals(9 + 4, body.countOf("navController.popFrom("), "守りを通す戻る・閉じるの数が合わない（押す戻る・閉じるを守りから外した？）")
     }
 
     @Test
@@ -131,11 +134,11 @@ class SignedInNavHostSourceTest {
         val bare = body.lines().filter { "navigate(" in it }
 
         assertEquals(emptyList(), bare, "守りを通さない開くがある（二度押しで同じ画面を 2 枚積む）")
-        assertEquals(14, body.countOf("navController.navigateFrom("), "守りを通す開くの数が合わない（押す開くを守りから外した？）")
+        assertEquals(16, body.countOf("navController.navigateFrom("), "守りを通す開くの数が合わない（押す開くを守りから外した？）")
     }
 
     @Test
-    fun `本文でNavControllerに触るのは、守り・LaunchedEffectの中の自動の閉じる3か所・NavHostの引数だけ`() {
+    fun `本文でNavControllerに触るのは、守り・LaunchedEffectの中の自動の閉じる4か所・NavHostの引数だけ`() {
         // 画面を足すときに navigateUp()・::popBackStack・popBackStack<型>・別の名前に入れる、で書くと、上の 2 本の文字列の検査に
         // 当たらず、守りの数も減らないので緑のまま守りを通さない戻る・開くが入る（レビュー 4 回目 Q19）
         assertEquals(emptyList(), unguardedNavUses(navHostBody()), "守りを通さずに NavController に触っている（二度押しで戻る履歴が空になる・同じ画面を 2 枚積む）")

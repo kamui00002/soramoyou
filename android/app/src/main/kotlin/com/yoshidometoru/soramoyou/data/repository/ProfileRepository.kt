@@ -133,6 +133,8 @@ class DefaultProfileRepository(
         const val FIELD_PHOTO_URL = "photoURL"
         const val FIELD_BIO = "bio"
         const val FIELD_POSTS_COUNT = "postsCount"
+        const val FIELD_FOLLOWERS_COUNT = "followersCount"
+        const val FIELD_FOLLOWING_COUNT = "followingCount"
 
         /** 自分のユーザー文書を [OwnProfile] にする。表示名・自己紹介は読んだまま（空白だけでも）持つ。 */
         fun ownProfileOf(uid: Uid, document: RawDocument, imageUrls: RemoteImageUrlPolicy): OwnProfile =
@@ -142,6 +144,8 @@ class DefaultProfileRepository(
                 photoUrl = remoteImageUrlOf(document.data[FIELD_PHOTO_URL], imageUrls),
                 bio = document.data[FIELD_BIO] as? String,
                 postsCount = countOf(document.data[FIELD_POSTS_COUNT]),
+                followersCount = followCountOf(document.data[FIELD_FOLLOWERS_COUNT]),
+                followingCount = followCountOf(document.data[FIELD_FOLLOWING_COUNT]),
             )
 
         /**
@@ -158,10 +162,15 @@ class DefaultProfileRepository(
                 author = if (name != null) AuthorDisplay.Named(name, photoUrl) else AuthorDisplay.Fallback(photoUrl),
                 bio = document.data[FIELD_BIO] as? String,
                 postsCount = countOf(document.data[FIELD_POSTS_COUNT]),
+                followersCount = followCountOf(document.data[FIELD_FOLLOWERS_COUNT]),
+                followingCount = followCountOf(document.data[FIELD_FOLLOWING_COUNT]),
             )
         }
 
         /** 数として読めれば Long に、それ以外（欠落・文字列など）は 0。 */
         fun countOf(value: Any?): Long = (value as? Number)?.toLong() ?: 0L
+
+        /** フォロワー・フォロー中の人数。[countOf] と同じ読み方で、0 未満も 0 にする。 */
+        fun followCountOf(value: Any?): Long = countOf(value).coerceAtLeast(0L)
     }
 }
