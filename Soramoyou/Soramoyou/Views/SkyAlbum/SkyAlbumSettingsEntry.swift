@@ -38,8 +38,8 @@ struct SkyAlbumSettingsEntry: View {
             .padding(.bottom, DesignTokens.Spacing.xs)
             .accessibilityAddTraits(.isHeader)
 
-            // 行（押すと本機能の最初の画面へ。行き先の画面の init は係に触らない）
-            NavigationLink(destination: SkyAlbumHomeView()) {
+            // 行（押すと本機能の最初の画面へ。行き先の画面の init は係に触らない）。設定はシートなので、タブの帯は重ならない
+            NavigationLink(destination: SkyAlbumHomeView(isUnderTabBar: false)) {
                 HStack(spacing: DesignTokens.Spacing.md) {
                     Image(systemName: SkyAlbumCopy.symbol(.settingsSection))
                         .font(.system(size: 18))

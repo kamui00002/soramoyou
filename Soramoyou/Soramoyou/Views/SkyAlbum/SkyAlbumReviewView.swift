@@ -33,6 +33,9 @@ import UIKit
 struct SkyAlbumReviewView: View {
     // MARK: - Properties
 
+    /// アプリのタブの帯が重なる所に出ているか（SkyAlbumTabBarInset.swift。既定値を付けない）
+    let isUnderTabBar: Bool
+
     /// 画面の状態（本番の係で作る。作るのはこの画面が出たとき）
     @StateObject private var viewModel = SkyAlbumReviewViewModel()
 
@@ -65,6 +68,8 @@ struct SkyAlbumReviewView: View {
                 confirmBarView(bar)
             }
         }
+        // アプリのタブの帯の分の余白（確定の帯の外側に付ける＝確定の帯がタブの帯の上に乗る）
+        .skyAlbumTabBarInset(isUnderTabBar)
         .navigationTitle(SkyAlbumCopy.text(.reviewTitle))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

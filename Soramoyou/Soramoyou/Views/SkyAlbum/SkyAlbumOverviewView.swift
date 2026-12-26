@@ -69,6 +69,8 @@ struct SkyAlbumOverviewView: View {
     let isSavingAutoAdd: Bool
     /// 自動追加のスイッチを押したとき（渡すのは新しい向き・タスク21.4）
     let onAutoAdd: (Bool) -> Void
+    /// アプリのタブの帯が重なる所に出ているか（ここから開く画面へ渡すだけ。この画面の余白は SkyAlbumHomeView が取る。既定値を付けない）
+    let isUnderTabBar: Bool
     /// 全部の操作を押せなくするか（作り直しの間・タスク15.8。アルバムが消えた画面だけが渡す）
     var actionsDisabled = false
     /// 操作のボタンの代わりに回る印を出すか（件数の画面で、後から届く行がそろうまで＝SkyAlbumHomeViewModel.actionsReady の逆。
@@ -272,7 +274,7 @@ struct SkyAlbumOverviewView: View {
     /// 「アルバムに入れる写真を確かめる」（候補の確認の画面への入口・タスク15.6）
     private var reviewLink: some View {
         // 行き先の画面の init は係に触らない（ViewModel は行き先の画面が出たときに作る）
-        NavigationLink(destination: SkyAlbumReviewView()) {
+        NavigationLink(destination: SkyAlbumReviewView(isUnderTabBar: isUnderTabBar)) {
             buttonLabel(.review)
         }
         .buttonStyle(.borderedProminent)
@@ -284,7 +286,7 @@ struct SkyAlbumOverviewView: View {
     ///   - action: ボタンの文を引く操作（addedList か excludedList）
     private func manageLink(_ kind: SkyAlbumManageViewModel.Kind, action: SkyAlbumHomeViewModel.ScanAction) -> some View {
         // 行き先の画面の init は係に触らない（ViewModel は行き先の画面が出たときに作る）
-        NavigationLink(destination: SkyAlbumManageView(kind: kind)) {
+        NavigationLink(destination: SkyAlbumManageView(kind: kind, isUnderTabBar: isUnderTabBar)) {
             buttonLabel(action)
         }
         // 小さいボタンと同じ濃い字（2026-12-18 の画面の直し）

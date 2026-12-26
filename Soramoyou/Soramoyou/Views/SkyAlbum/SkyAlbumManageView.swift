@@ -32,6 +32,9 @@ import SwiftUI
 struct SkyAlbumManageView: View {
     // MARK: - Properties
 
+    /// アプリのタブの帯が重なる所に出ているか（SkyAlbumTabBarInset.swift）
+    private let isUnderTabBar: Bool
+
     /// 画面の状態（本番の係で作る。作るのはこの画面が出たとき）
     @StateObject private var viewModel: SkyAlbumManageViewModel
 
@@ -51,8 +54,11 @@ struct SkyAlbumManageView: View {
     // MARK: - Init
 
     /// 一覧の種類で作る（係に触らない。ViewModel は @StateObject の autoclosure で、この画面が出たときに作る）
-    /// - Parameter kind: 一覧の種類
-    init(kind: SkyAlbumManageViewModel.Kind) {
+    /// - Parameters:
+    ///   - kind: 一覧の種類
+    ///   - isUnderTabBar: アプリのタブの帯が重なる所に出ているか（既定値を付けない）
+    init(kind: SkyAlbumManageViewModel.Kind, isUnderTabBar: Bool) {
+        self.isUnderTabBar = isUnderTabBar
         _viewModel = StateObject(wrappedValue: SkyAlbumManageViewModel(kind: kind))
     }
 
@@ -70,6 +76,8 @@ struct SkyAlbumManageView: View {
 
             content
         }
+        // アプリのタブの帯の分の余白（最後の行のボタンを帯の上まで送れるように）
+        .skyAlbumTabBarInset(isUnderTabBar)
         .navigationTitle(SkyAlbumCopy.text(SkyAlbumManageViewModel.title(of: viewModel.kind)))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

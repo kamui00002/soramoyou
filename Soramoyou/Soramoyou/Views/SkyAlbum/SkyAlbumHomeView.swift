@@ -40,6 +40,10 @@ import SwiftUI
 struct SkyAlbumHomeView: View {
     // MARK: - Properties
 
+    /// アプリのタブの帯が重なる所に出ているか（プロフィールから開いたら true・設定のシートから開いたら false。
+    /// SkyAlbumTabBarInset.swift。既定値を付けない）
+    let isUnderTabBar: Bool
+
     /// 画面の状態（本番の係で作る。作るのはこの画面が出たとき）
     @StateObject private var viewModel = SkyAlbumHomeViewModel()
     /// アプリが前にいるか・裏にいるか（裏から戻ったときに比べ直す・2026-12-18 の画面の直し⑥）
@@ -76,6 +80,8 @@ struct SkyAlbumHomeView: View {
                     }
                 )
         }
+        // アプリのタブの帯の分の余白（説明・許可・件数など、この画面が出す中身の全部に効く）
+        .skyAlbumTabBarInset(isUnderTabBar)
         // 記録を消せなかったときの窓（switch の外に付ける。操作を渡さないので、OS が標準の「OK」を付ける）
         .alert(
             SkyAlbumCopy.text(.eraseFailedTitle),
@@ -228,6 +234,7 @@ struct SkyAlbumHomeView: View {
                 // すぐ戻る。保存の終わりは ViewModel の値で届く（待たない・タスク21.4）
                 viewModel.setAutoAdd(enabled)
             },
+            isUnderTabBar: isUnderTabBar,
             actionsDisabled: actionsDisabled,
             actionsPending: actionsPending
         )

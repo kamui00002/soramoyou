@@ -460,7 +460,8 @@ struct ProfileView: View {
             // 文言と印は SkyAlbumCopy からだけ読む（本機能の決まり）。行き先の画面の init は係に触らない
             // （NavigationLink は行き先の init を描画のたびに呼ぶので、プロフィールを描いただけで本番の係を作らないため）
             NavigationLink {
-                SkyAlbumHomeView()
+                // プロフィールはタブの中なので、下にタブの帯が重なる
+                SkyAlbumHomeView(isUnderTabBar: true)
             } label: {
                 HStack {
                     Image(systemName: SkyAlbumCopy.symbol(.settingsSection))
