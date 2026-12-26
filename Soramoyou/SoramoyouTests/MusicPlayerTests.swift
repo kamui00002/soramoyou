@@ -905,10 +905,82 @@ final class MusicPlayerTests: XCTestCase {
         XCTAssertTrue(players.isEmpty, "通話中に再生の部品を作った")
 
         isCallVisible = false
-        XCTAssertEqual(player.state, .idle, "通話が終わっただけで鳴った")
         await player.play(track, catalog: catalog, loops: true, userInitiated: false)
         XCTAssertEqual(player.state, .playing(trackId: "sora-001"), "通話が終わっても控えたまま")
         XCTAssertEqual(players.map(\.isPlaying), [true])
+    }
+
+    /// 利用者が押したのでない `play` が音声の用意を待っている間に、通話中に見えるようになったら、
+    /// 用意ができても鳴らさず、失敗も知らせないこと（要件 9 の 14。端末に無い曲は通信で取るので、待つ間に着信が始まることがある）
+    func testAutomaticPlayNeverStartsWhenCallBecomesVisibleWhileLoading() async throws {
+        let player = makePlayer()
+        let track = try track("sora-001")
+
+        let task = await requestPlay(track, on: player)
+        XCTAssertEqual(player.state, .loading(trackId: "sora-001"), "前提: 音声の用意を待っている")
+        isCallVisible = true
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+
+        XCTAssertEqual(player.state, .idle, "用意を待つ間に通話中に見えるようになったのに鳴った、または失敗の表示を出した")
+        XCTAssertTrue(players.isEmpty, "通話中に再生の部品を作った")
+        XCTAssertEqual(session.calls, [], "通話中に音声セッションを取った")
+        XCTAssertTrue(events.isEmpty, "通話中に鳴らさないのは失敗ではない")
+    }
+
+    /// 音声セッションを持ったまま次の曲の用意を待っている間に、通話中に見えるようになったら、
+    /// 鳴らさずに、持ったままの音声セッションを手放すこと（要件 9 の 14・9 の 15）
+    func testAutomaticPlayReleasesKeptSessionWhenCallBecomesVisibleWhileLoading() async throws {
+        let player = makePlayer()
+        let second = try track("sora-002")
+        try await playAndKeepSession(track("sora-001"), on: player)
+
+        let task = await requestPlay(second, on: player)
+        XCTAssertEqual(player.state, .loading(trackId: "sora-002"), "前提: 次の曲の用意を待っている")
+        isCallVisible = true
+        catalog.finish(.success(Self.url(of: second)))
+        await task.value
+
+        XCTAssertEqual(player.state, .idle, "用意を待つ間に通話中に見えるようになったのに鳴った、または失敗の表示を出した")
+        XCTAssertEqual(players.count, 1, "通話中に再生の部品を作った（1 つは、前提で鳴らした分）")
+        XCTAssertEqual(session.calls, [.activate, .deactivate], "持ったままの音声セッションを手放していない、または取り直した")
+        XCTAssertTrue(events.isEmpty, "通話中に鳴らさないのは失敗ではない")
+    }
+
+    /// `toggle`（詳細画面や曲を選ぶシートで押した分）は、音声の用意を待つ間に通話中に見えるようになっても鳴ること（要件 9 の 14）
+    func testToggleStartsEvenWhenCallBecomesVisibleWhileLoading() async throws {
+        let player = makePlayer()
+        let track = try track("sora-001")
+
+        let task = await press(track, on: player)
+        XCTAssertEqual(player.state, .loading(trackId: "sora-001"), "前提: 音声の用意を待っている")
+        isCallVisible = true
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"), "押した分まで控えた")
+        XCTAssertEqual(players.map(\.isPlaying), [true])
+        XCTAssertEqual(session.calls, [.activate])
+    }
+
+    /// 利用者が押した `play` は、音声の用意を待つ間に通話中に見えるようになっても鳴ること（要件 9 の 14）
+    func testUserInitiatedPlayStartsEvenWhenCallBecomesVisibleWhileLoading() async throws {
+        let player = makePlayer()
+        let track = try track("sora-001")
+
+        let requestCount = catalog.requestCount
+        let task = Task { await player.play(track, catalog: catalog, loops: true, userInitiated: true) }
+        while catalog.requestCount == requestCount {
+            await Task.yield()
+        }
+        XCTAssertEqual(player.state, .loading(trackId: "sora-001"), "前提: 音声の用意を待っている")
+        isCallVisible = true
+        catalog.finish(.success(Self.url(of: track)))
+        await task.value
+
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"), "利用者が押した分まで控えた")
+        XCTAssertEqual(players.map(\.isPlaying), [true])
+        XCTAssertEqual(session.calls, [.activate])
     }
 
     /// アプリを閉じただけでは、割り込みの間の印を立てもせず、下ろしもしないこと

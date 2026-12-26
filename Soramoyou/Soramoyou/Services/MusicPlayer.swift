@@ -96,7 +96,7 @@ final class MusicPlayer: ObservableObject {
     /// 自動で鳴らす分を、今は控えるか（要件 9 の 14）。割り込みの印が立っているか、OS に聞いて通話中に見えるとき
     ///
     /// 印だけだと、音声セッションを持っていない間の着信では立たず、着信の途中で下りることもある（実機で測った）。
-    /// それで、鳴らす直前と、「空を仰ぐ」が合図を受けたときに、今の様子も聞く
+    /// それで、`play` の入口と、音声の用意ができて鳴らす直前と、「空を仰ぐ」が合図を受けたときに、今の様子も聞く
     var holdsAutomaticPlay: Bool {
         isInterrupted || isVoiceCallActive()
     }
@@ -135,6 +135,7 @@ final class MusicPlayer: ObservableObject {
         },
         isVoiceCallActive: @escaping @MainActor () -> Bool = {
             // `promptStyle` は、通話中・留守電の再生中・Siri が起きている間は `.normal` 以外になる（SDK のヘッダーの説明）。
+            // SDK の説明では、ほかのアプリがマイクを使っている間も同じ扱いになる見込み（実機では未確認）。
             // 通話の状態を聞く部品（CallKit）は使わない決まりなので、音声セッションの目安で見分ける
             AVAudioSession.sharedInstance().promptStyle != .normal
         },
@@ -214,8 +215,9 @@ final class MusicPlayer: ObservableObject {
         stop()
         guard !wasActive else { return }
 
-        // 試聴と投稿の詳細は、押したときに 1 回だけ鳴らす決まりなので、繰り返さない
-        await prepareAndStart(track, catalog: catalog, loops: false)
+        // 試聴と投稿の詳細は、押したときに 1 回だけ鳴らす決まりなので、繰り返さない。
+        // 押した分なので、音声の用意を待つ間に通話中に見えるようになっても鳴らす（`userInitiated` は必ず true）
+        await prepareAndStart(track, catalog: catalog, loops: false, userInitiated: true)
     }
 
     /// 頭から鳴らす。鳴っている曲は止める。`toggle` と違い、同じ曲でも止めずに頭から鳴らす
@@ -226,7 +228,7 @@ final class MusicPlayer: ObservableObject {
     ///   - track: 鳴らす曲
     ///   - catalog: 音声を端末に用意する部品
     ///   - loops: true なら、止めるまで繰り返す
-    ///   - userInitiated: 利用者が自分で押したか。false（自動で鳴らす分）なら、割り込みの間は鳴らさない（要件 9 の 14）
+    ///   - userInitiated: 利用者が自分で押したか。false（自動で鳴らす分）なら、割り込みの間、または通話中に見える間は鳴らさない（要件 9 の 14）
     func play(
         _ track: MusicTrack,
         catalog: any MusicCatalogServiceProtocol,
@@ -249,7 +251,7 @@ final class MusicPlayer: ObservableObject {
         } else {
             stop()
         }
-        await prepareAndStart(track, catalog: catalog, loops: loops)
+        await prepareAndStart(track, catalog: catalog, loops: loops, userInitiated: userInitiated)
     }
 
     /// 止める（用意している途中なら、用意できても鳴らさない）
@@ -332,7 +334,14 @@ final class MusicPlayer: ObservableObject {
     ///
     /// ⚠️ 必ず `stop()` か `stopKeepingSession()` の直後に呼ぶ。そこで進めた番号を、この操作の番号として覚えるため。
     ///    間に await を挟むと、その間に来た別の操作と番号が同じになり、追い越しを見分けられない
-    private func prepareAndStart(_ track: MusicTrack, catalog: any MusicCatalogServiceProtocol, loops: Bool) async {
+    /// - Parameter userInitiated: 利用者が自分で押したか。false（自動で鳴らす分）なら、音声の用意ができた後にも、
+    ///   控える様子（割り込みの間、または通話中に見える）かを聞き、控えるなら鳴らさない（要件 9 の 14）
+    private func prepareAndStart(
+        _ track: MusicTrack,
+        catalog: any MusicCatalogServiceProtocol,
+        loops: Bool,
+        userInitiated: Bool
+    ) async {
         state = .loading(trackId: track.id)
         let operation = operationNumber
         // 見張り: 圏外などでは、音声の用意がなかなか返ってこない（アプリ側に待つ長さの上限が無い）。
@@ -359,6 +368,14 @@ final class MusicPlayer: ObservableObject {
         // ⚠️ 待っている間に、別の曲が押された・止められた（シートを閉じたなど）・時間切れになったなら、何もしない。
         //    この確かめが無いと、閉じた後に鳴り出したり、2 曲が重なったりする。
         guard operation == operationNumber else { return }
+        // 自動で鳴らす分は、鳴らす直前にもう 1 回、控える様子かを聞く（要件 9 の 14）。
+        // `play` の入口で聞いた後、端末に無い曲は通信で取るので、待つ間に着信が始まることがある。
+        // 鳴らさずに止めて、持ったままの音声セッションがあれば手放す。失敗ではないので、失敗の表示もイベントも出さない。
+        // 利用者が押した分は、ここでは止めない（押せば鳴る、を保つ）
+        if !userInitiated, holdsAutomaticPlay {
+            stop()
+            return
+        }
 
         switch result {
         case let .success(url):
