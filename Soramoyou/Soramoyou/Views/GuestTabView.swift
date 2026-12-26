@@ -19,10 +19,10 @@ struct GuestTabView: View {
     ///    別名にしておけば、合算も分離もダッシュボード側で選べる。
     private func screenName(for tab: Int) -> String {
         switch tab {
-        case 0: return "ゲスト: ホーム"
-        case 1: return "ゲスト: 検索"
-        case 2: return "ゲスト: ログイン促進"
-        default: return "ゲスト: 不明"
+        case 0: "ゲスト: ホーム"
+        case 1: "ゲスト: 検索"
+        case 2: "ゲスト: ログイン促進"
+        default: "ゲスト: 不明"
         }
     }
 
@@ -82,7 +82,7 @@ struct GuestPromptView: View {
                     colors: [
                         Color(red: 0.68, green: 0.85, blue: 0.90),
                         Color(red: 0.53, green: 0.81, blue: 0.98),
-                        Color(red: 0.39, green: 0.58, blue: 0.93)
+                        Color(red: 0.39, green: 0.58, blue: 0.93),
                     ],
                     startPoint: .top,
                     endPoint: .bottom

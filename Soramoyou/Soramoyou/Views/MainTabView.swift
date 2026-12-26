@@ -53,31 +53,31 @@ struct MainTabView: View {
 
         var title: String {
             switch self {
-            case .home: return "ホーム"
-            case .post: return "投稿"
-            case .gallery: return "ギャラリー"
-            case .search: return "検索"
-            case .profile: return "プロフィール"
+            case .home: "ホーム"
+            case .post: "投稿"
+            case .gallery: "ギャラリー"
+            case .search: "検索"
+            case .profile: "プロフィール"
             }
         }
 
         var icon: String {
             switch self {
-            case .home: return "house"
-            case .post: return "plus"
-            case .gallery: return "photo.on.rectangle.angled"
-            case .search: return "magnifyingglass"
-            case .profile: return "person"
+            case .home: "house"
+            case .post: "plus"
+            case .gallery: "photo.on.rectangle.angled"
+            case .search: "magnifyingglass"
+            case .profile: "person"
             }
         }
 
         var selectedIcon: String {
             switch self {
-            case .home: return "house.fill"
-            case .post: return "plus"
-            case .gallery: return "photo.on.rectangle.angled.fill"
-            case .search: return "magnifyingglass"
-            case .profile: return "person.fill"
+            case .home: "house.fill"
+            case .post: "plus"
+            case .gallery: "photo.on.rectangle.angled.fill"
+            case .search: "magnifyingglass"
+            case .profile: "person.fill"
             }
         }
     }
@@ -258,7 +258,7 @@ struct MainTabView: View {
                         LinearGradient(
                             colors: [
                                 Color.white.opacity(0.4),
-                                Color.white.opacity(0.1)
+                                Color.white.opacity(0.1),
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -334,7 +334,7 @@ struct MainTabView: View {
                         RadialGradient(
                             colors: [
                                 DesignTokens.Colors.accentGradient[0].opacity(0.4),
-                                Color.clear
+                                Color.clear,
                             ],
                             center: .center,
                             startRadius: 15,
@@ -385,5 +385,3 @@ struct MainTabView_Previews: PreviewProvider {
 private struct SoratomoEntryMainTabPreviewProvider: SoratomoAccountProviding {
     func currentAccountKind() -> SoratomoAccountKind? { nil }
 }
-
-

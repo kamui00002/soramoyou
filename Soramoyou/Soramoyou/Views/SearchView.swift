@@ -5,13 +5,13 @@
 //  Created on 2025-12-06.
 //
 
-import SwiftUI
 import Kingfisher
+import SwiftUI
 
 struct SearchView: View {
     @StateObject private var viewModel = SearchViewModel()
     @State private var selectedPost: Post?
-    
+
     var body: some View {
         NavigationView {
             ZStack {
@@ -20,7 +20,7 @@ struct SearchView: View {
                     colors: [
                         Color(red: 0.68, green: 0.85, blue: 0.90),
                         Color(red: 0.53, green: 0.81, blue: 0.98),
-                        Color(red: 0.39, green: 0.58, blue: 0.93)
+                        Color(red: 0.39, green: 0.58, blue: 0.93),
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -66,7 +66,7 @@ struct SearchView: View {
         }
         .navigationViewStyle(.stack)
     }
-    
+
     // MARK: - Search Criteria Section
 
     private var searchCriteriaSection: some View {
@@ -92,7 +92,7 @@ struct SearchView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
     }
-    
+
     // MARK: - Hashtag Input Section
 
     private var hashtagInputSection: some View {
@@ -101,7 +101,7 @@ struct SearchView: View {
                 .font(.subheadline)
                 .fontWeight(.semibold)
                 .foregroundColor(.white)
-            
+
             HStack {
                 TextField("ハッシュタグを入力（#なし）", text: $viewModel.hashtag)
                     .textFieldStyle(.plain)
@@ -121,7 +121,7 @@ struct SearchView: View {
                             await viewModel.performSearch()
                         }
                     }
-                
+
                 if !viewModel.hashtag.isEmpty {
                     Button(action: {
                         viewModel.hashtag = ""
@@ -133,7 +133,7 @@ struct SearchView: View {
             }
         }
     }
-    
+
     // MARK: - Color Selection Section
 
     private var colorSelectionSection: some View {
@@ -142,7 +142,7 @@ struct SearchView: View {
                 .font(.subheadline)
                 .fontWeight(.semibold)
                 .foregroundColor(.white)
-            
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
                     // 色の選択肢（主要な色）。ギャラリー探索ヘッダーと共有の定数を参照。
@@ -167,7 +167,7 @@ struct SearchView: View {
                 }
                 .padding(.horizontal)
             }
-            
+
             if let selectedColor = viewModel.selectedColor {
                 HStack {
                     Circle()
@@ -176,7 +176,7 @@ struct SearchView: View {
                     Text("選択中: \(selectedColor)")
                         .font(.caption)
                         .foregroundColor(DesignTokens.Colors.textSecondary)
-                    
+
                     Button("クリア") {
                         viewModel.selectedColor = nil
                     }
@@ -186,7 +186,7 @@ struct SearchView: View {
             }
         }
     }
-    
+
     // MARK: - Time Of Day Selection Section
 
     private var timeOfDaySelectionSection: some View {
@@ -195,7 +195,7 @@ struct SearchView: View {
                 .font(.subheadline)
                 .fontWeight(.semibold)
                 .foregroundColor(.white)
-            
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(TimeOfDay.allCases, id: \.self) { timeOfDay in
@@ -218,7 +218,7 @@ struct SearchView: View {
             }
         }
     }
-    
+
     // MARK: - Sky Type Selection Section
 
     private var skyTypeSelectionSection: some View {
@@ -227,7 +227,7 @@ struct SearchView: View {
                 .font(.subheadline)
                 .fontWeight(.semibold)
                 .foregroundColor(.white)
-            
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(SkyType.allCases, id: \.self) { skyType in
@@ -250,9 +250,9 @@ struct SearchView: View {
             }
         }
     }
-    
+
     // MARK: - Search Button
-    
+
     private var searchButton: some View {
         VStack(spacing: 12) {
             Button(action: {
@@ -284,7 +284,7 @@ struct SearchView: View {
                 .shadow(color: .black.opacity(0.1), radius: 8, x: 0, y: 4)
             }
             .disabled(viewModel.isLoading || !viewModel.hasSearchCriteria)
-            
+
             if viewModel.hasSearchCriteria {
                 Button(action: {
                     viewModel.clearSearch()
@@ -302,16 +302,16 @@ struct SearchView: View {
     }
 
     // MARK: - Search Results Section
-    
+
     // MARK: - Search Results Section ☁️
 
     private var searchResultsSection: some View {
         Group {
-            if viewModel.isLoading && viewModel.searchResults.isEmpty {
+            if viewModel.isLoading, viewModel.searchResults.isEmpty {
                 // 検索中 ☁️
                 LoadingStateView(type: .custom(message: "検索中..."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if viewModel.searchResults.isEmpty && viewModel.hasSearchCriteria {
+            } else if viewModel.searchResults.isEmpty, viewModel.hasSearchCriteria {
                 // 検索結果がない場合 ☁️
                 EmptyStateView(type: .searchResults) {
                     viewModel.clearSearch()
@@ -332,20 +332,20 @@ struct SearchView: View {
             }
         }
     }
-    
+
     // MARK: - Helper Methods
-    
+
     private func hexToColor(_ hex: String) -> Color {
         var hexSanitized = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         hexSanitized = hexSanitized.replacingOccurrences(of: "#", with: "")
-        
+
         var rgb: UInt64 = 0
         Scanner(string: hexSanitized).scanHexInt64(&rgb)
-        
+
         let r = Double((rgb & 0xFF0000) >> 16) / 255.0
         let g = Double((rgb & 0x00FF00) >> 8) / 255.0
         let b = Double(rgb & 0x0000FF) / 255.0
-        
+
         return Color(red: r, green: g, blue: b)
     }
 }
@@ -368,7 +368,7 @@ struct ColorSelectionButton: View {
         ("紫", "#800080"),
         ("オレンジ", "#FFA500"),
         ("ピンク", "#FFC0CB"),
-        ("シアン", "#00FFFF")
+        ("シアン", "#00FFFF"),
     ]
 
     var body: some View {
@@ -471,4 +471,3 @@ struct SearchView_Previews: PreviewProvider {
         SearchView()
     }
 }
-

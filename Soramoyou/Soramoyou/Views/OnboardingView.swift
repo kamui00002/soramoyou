@@ -25,7 +25,7 @@ struct OnboardingView: View {
             description: "アプリのカメラで撮るか\n写真を選んで空を記録しよう",
             gradientColors: [
                 Color(red: 0.53, green: 0.81, blue: 0.98),
-                Color(red: 0.39, green: 0.58, blue: 0.93)
+                Color(red: 0.39, green: 0.58, blue: 0.93),
             ]
         ),
         // ⚠️ 空カメラは投稿画面の「撮る」ボタンの先にあり、新規ユーザーには What's New も出ないため、
@@ -39,7 +39,7 @@ struct OnboardingView: View {
             description: "投稿の「撮る」から、ガイド付きで\n明るい空も白く飛ばさずに撮れます",
             gradientColors: [
                 Color(red: 0.45, green: 0.72, blue: 0.98),
-                Color(red: 0.20, green: 0.35, blue: 0.75)
+                Color(red: 0.20, green: 0.35, blue: 0.75),
             ],
             showsCameraGuide: true
         ),
@@ -49,7 +49,7 @@ struct OnboardingView: View {
             description: "10種類のフィルターと27種類の\n編集ツールで思い通りに",
             gradientColors: [
                 Color(red: 0.98, green: 0.76, blue: 0.53),
-                Color(red: 0.93, green: 0.52, blue: 0.39)
+                Color(red: 0.93, green: 0.52, blue: 0.39),
             ]
         ),
         // ⭐️ 1.19.0: 投稿に曲をつけられる・聴ける（docs/plan-music.md の PR 7）。新規ユーザーには What's New が出ないので、ここで案内する。
@@ -63,7 +63,7 @@ struct OnboardingView: View {
             description: "投稿に、空に合う曲をつけられます\n開いて再生ボタンを押すと流れます\n曲は AI で作ったオリジナルです",
             gradientColors: [
                 Color(red: 0.97, green: 0.68, blue: 0.72),
-                Color(red: 0.48, green: 0.40, blue: 0.78)
+                Color(red: 0.48, green: 0.40, blue: 0.78),
             ]
         ),
         OnboardingPage(
@@ -72,7 +72,7 @@ struct OnboardingView: View {
             description: "あなたの空の写真を投稿して\n世界中の空を楽しもう",
             gradientColors: [
                 Color(red: 0.76, green: 0.53, blue: 0.98),
-                Color(red: 0.58, green: 0.39, blue: 0.93)
+                Color(red: 0.58, green: 0.39, blue: 0.93),
             ]
         ),
         // ⭐️ 1.15.0: そらとも（友達グループで空を共有）を登録ユーザー全員に公開するのに合わせて追加（soratomo-public-launch 7.2）。
@@ -88,7 +88,7 @@ struct OnboardingView: View {
             description: "家族や友達だけの小さなグループで\n撮った空を見せ合えます\nホーム右上のボタンから始めよう",
             gradientColors: [
                 Color(red: 0.55, green: 0.80, blue: 0.98),
-                Color(red: 0.36, green: 0.58, blue: 0.90)
+                Color(red: 0.36, green: 0.58, blue: 0.90),
             ]
         ),
         OnboardingPage(
@@ -97,7 +97,7 @@ struct OnboardingView: View {
             description: "集めた空をウィジェットで\nホーム画面にいつも飾れます",
             gradientColors: [
                 Color(red: 0.99, green: 0.78, blue: 0.45),
-                Color(red: 0.96, green: 0.58, blue: 0.45)
+                Color(red: 0.96, green: 0.58, blue: 0.45),
             ]
         ),
         // ⚠️ 新規ユーザーには What's New が出ない（completeOnboarding で既読化される）ため、
@@ -108,7 +108,7 @@ struct OnboardingView: View {
             description: "気になる人やタグをフォローすると\n「あなた向け」に新着が届きます",
             gradientColors: [
                 Color(red: 0.35, green: 0.55, blue: 0.95),
-                Color(red: 0.55, green: 0.80, blue: 0.98)
+                Color(red: 0.55, green: 0.80, blue: 0.98),
             ]
         ),
         OnboardingPage(
@@ -117,7 +117,7 @@ struct OnboardingView: View {
             description: "🔖 で気になった空を\nあなただけのアルバムに集めよう",
             gradientColors: [
                 Color(red: 0.98, green: 0.70, blue: 0.75),
-                Color(red: 0.93, green: 0.49, blue: 0.62)
+                Color(red: 0.93, green: 0.49, blue: 0.62),
             ]
         ),
         // ⚠️ 1.12.0: いいねランキングと「私のおすすめの空」も新規ユーザーには What's New が出ないため、
@@ -129,7 +129,7 @@ struct OnboardingView: View {
             description: "「週間」「月間」ランキングで人気の空を\n好きな空はプロフィールに飾れます",
             gradientColors: [
                 Color(red: 0.98, green: 0.78, blue: 0.40),
-                Color(red: 0.90, green: 0.45, blue: 0.35)
+                Color(red: 0.90, green: 0.45, blue: 0.35),
             ]
         ),
         OnboardingPage(
@@ -138,9 +138,9 @@ struct OnboardingView: View {
             description: "そらもようで\n素敵な空の写真ライフを",
             gradientColors: [
                 Color(red: 0.68, green: 0.85, blue: 0.90),
-                Color(red: 0.53, green: 0.81, blue: 0.98)
+                Color(red: 0.53, green: 0.81, blue: 0.98),
             ]
-        )
+        ),
     ]
 
     /// オンボーディング完了処理。
@@ -170,7 +170,7 @@ struct OnboardingView: View {
             VStack(spacing: 0) {
                 // ページコンテンツ
                 TabView(selection: $currentPage) {
-                    ForEach(0..<pages.count, id: \.self) { index in
+                    ForEach(0 ..< pages.count, id: \.self) { index in
                         pageView(for: pages[index])
                             .tag(index)
                     }
@@ -295,7 +295,7 @@ struct OnboardingView: View {
         VStack(spacing: DesignTokens.Spacing.lg) {
             // ページインジケーター
             HStack(spacing: 8) {
-                ForEach(0..<pages.count, id: \.self) { index in
+                ForEach(0 ..< pages.count, id: \.self) { index in
                     Circle()
                         .fill(currentPage == index ? Color.white : Color.white.opacity(0.4))
                         .frame(width: currentPage == index ? 10 : 8, height: currentPage == index ? 10 : 8)
