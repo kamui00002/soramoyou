@@ -100,7 +100,7 @@ struct SoramoyouApp: App {
         WindowGroup {
             ContentView()
             #if DEBUG
-                // ⭐️ 起動の引数（-SkyGazePreview・-SkyGazePhotoSample・-SkyGazeScreen）のときだけ、ContentView の代わりに「空を仰ぐ」の見本・通しの画面を出す（sky-gaze 4.1・5.2・5.4）
+                // ⭐️ 起動の引数（-SkyGazePreview・-SkyGazePhotoSample・-SkyGazeScreen・-SkyGazeSoundSample）のときだけ、ContentView の代わりに「空を仰ぐ」の見本・通しの画面を出す（sky-gaze 4.1・5.2・5.4・7.3）
                 .modifier(SkyGazePreviewSwitch())
             #endif
                 .environmentObject(authViewModel)
@@ -196,10 +196,10 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
 
     // MARK: - 「空を仰ぐ」の見本への切り替え ⭐️（DEBUG だけ）
 
-    /// 起動の引数（`-SkyGazePreview` など 3 つ）があるときだけ、中身（ContentView）を「空を仰ぐ」の見本・通しの画面に差し替える
+    /// 起動の引数（`-SkyGazePreview` など 4 つ）があるときだけ、中身（ContentView）を「空を仰ぐ」の見本・通しの画面に差し替える
     ///
     /// sky-gaze の 4.1（めくりの形を見本の色の画面で決める）の `-SkyGazePreview`、5.2 の写真の見本 `-SkyGazePhotoSample`、
-    /// 5.4 の本物の画面の通し `-SkyGazeScreen` の 3 つ。`-SkyGazePreview` は色の見本と既存の UI テストが使っているので、
+    /// 5.4 の本物の画面の通し `-SkyGazeScreen`、7.3 の曲の見本 `-SkyGazeSoundSample` の 4 つ。`-SkyGazePreview` は色の見本と既存の UI テストが使っているので、
     /// 本物の画面へは差し替えず、通しには別の引数を足した。どれも 8.7 で消す。
     /// ContentView だけを差し替えるので、外側の environmentObject・文字サイズの計測・接続先の目印はそのまま効く。
     /// 引数が無ければ中身をそのまま返すので、ふだんの Debug 実行の動きは変わらない。
@@ -210,6 +210,8 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
         private static let photoSampleArgument = "-SkyGazePhotoSample"
         /// 本物の画面の通しを出す起動の引数（sky-gaze 5.4。Emulator に置いた投稿で `SkyGazeView` を動かす）
         private static let screenArgument = "-SkyGazeScreen"
+        /// 曲の見本を出す起動の引数（sky-gaze 7.3。通信しない投稿と曲で、本物の `SkyGazeView` を動かす）
+        private static let soundSampleArgument = "-SkyGazeSoundSample"
 
         @ViewBuilder
         func body(content: Content) -> some View {
@@ -219,6 +221,8 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
                 SkyGazePhotoSampleView()
             } else if ProcessInfo.processInfo.arguments.contains(Self.screenArgument) {
                 SkyGazeScreenSampleView()
+            } else if ProcessInfo.processInfo.arguments.contains(Self.soundSampleArgument) {
+                SkyGazeSoundSampleView()
             } else {
                 content
             }

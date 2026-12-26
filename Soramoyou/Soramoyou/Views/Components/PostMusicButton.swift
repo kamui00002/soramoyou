@@ -57,8 +57,6 @@ private struct PostMusicButtonContent: View {
     /// 固定の 18pt だと、文字を大きくしたときに記号だけ枠からはみ出すため。既定の文字の大きさでは 18pt のまま
     @ScaledMetric(relativeTo: .subheadline) private var stateIconSide: CGFloat = 18
 
-    private static let failureMessage = "曲を読み込めませんでした。通信環境を確認してください"
-
     // MARK: - Body
 
     var body: some View {
@@ -108,7 +106,7 @@ private struct PostMusicButtonContent: View {
             .accessibilityValue(PostMusicButtonModel.accessibilityValue(display: display))
 
             if display == .failed {
-                Text(Self.failureMessage)
+                Text(PostMusicButtonModel.failureMessage)
                     .font(.caption)
                     .foregroundColor(DesignTokens.Colors.error)
             }
@@ -124,7 +122,7 @@ private struct PostMusicButtonContent: View {
         // 失敗の文は 3 秒で消えるので、VoiceOver には読み上げで伝える（曲を選ぶシートと同じ）
         .onChange(of: player.state) { state in
             if state == .failed(trackId: track.id) {
-                UIAccessibility.post(notification: .announcement, argument: Self.failureMessage)
+                UIAccessibility.post(notification: .announcement, argument: PostMusicButtonModel.failureMessage)
             }
         }
     }
@@ -176,6 +174,9 @@ final class PostMusicButtonModel: ObservableObject {
         /// 用意できなかった（▶ と、下に失敗の文）
         case failed
     }
+
+    /// 曲の音声を用意できなかったときの文（「空を仰ぐ」の重ね表示も同じ文を出すので、ここ 1 か所に置く）
+    static let failureMessage = "曲を読み込めませんでした。通信環境を確認してください"
 
     @Published private(set) var phase: Phase = .looking
 

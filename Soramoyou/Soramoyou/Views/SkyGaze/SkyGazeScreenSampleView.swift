@@ -98,6 +98,8 @@
 
         /// 並び・今のページ・読み込みの状態（PR 5 ではタブの側が持つものを、ここで持つ）
         @StateObject private var viewModel: SkyGazeViewModel
+        /// 音オン・オフと、いつ鳴らすかを決める部品（sky-gaze 7.3。PR 5 ではタブの側が持つものを、ここで持つ）
+        @StateObject private var sound = SkyGazeSoundController()
         /// メモリの計測
         @StateObject private var meter = SkyGazeScreenSampleMeter()
         /// 本物の画面を木に置いているか（「画面を外す／画面を戻す」で切り替える）
@@ -129,7 +131,7 @@
             // 計測の文字は左下（画面の上の段に出る、複数枚の投稿のドットに重ねないため）
             ZStack(alignment: .bottomLeading) {
                 if isScreenAttached {
-                    SkyGazeView(viewModel: viewModel, isChromeHidden: $isChromeHidden)
+                    SkyGazeView(viewModel: viewModel, sound: sound, isChromeHidden: $isChromeHidden)
                 } else {
                     // 外した後の地（何も読まない）
                     Color.black
