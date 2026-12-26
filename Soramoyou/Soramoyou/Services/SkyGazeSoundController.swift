@@ -12,6 +12,10 @@
 //  - 音を出す部分と、電話・アプリを閉じたときに止める動きは MusicPlayer が受け持つ。
 //    ここでは端末の音の窓口に触らず、割り込みの通知も受け取らない（design.md「守る境界」）。
 //    鳴らす前の待ちの間に止められた分は、MusicPlayer が数えた「外から止められた回数」を見比べて知る
+//  - 電話などの割り込みの間は、ページが止まっても鳴らさない。止めるのは MusicPlayer で、
+//    ここは「利用者が音のボタンを押した分か」を伝え、割り込みの間に進んだ分は、待つ間に割り込みが終わっても鳴らさない（要件 9.14）
+//  - 次の曲へ移る間は、音だけ止めてもらい、ほかのアプリの音楽を合間に鳴らさない。鳴らさないと決まったら手放してもらう（要件 9.15）
+//  - イヤホンや Bluetooth が切れたら音オフにする。これも MusicPlayer が数えた回数で知る（要件 9.16）
 //  - 曲だけの絞り込み・次の曲へ送る口・曲の一覧・連続再生は持たない（要件 9.13）
 //
 
@@ -83,6 +87,12 @@ final class SkyGazeSoundController: ObservableObject {
     /// 鳴らす直前に増えていたら、待っている間に外から止められているので鳴らさない（要件 9.8・9.9）。
     /// 合図のたびに写し直すので、前の割り込みのせいで新しい合図が捨てられることはない
     private var externalStopCountAtRequest = 0
+    /// 今の合図を受けたときに、電話などの割り込みの間だったか。
+    /// 割り込みの始まりより後に来た合図では、上の回数はもう増えた後なので、回数を見比べるだけでは分からない。
+    /// 鳴らす直前に再生の部品の印を見ても、待っている間に割り込みが終わると下りているので、合図のときに写しておく（要件 9.14）
+    private var wasInterruptedAtRequest = false
+    /// 音オフにし終えた分の、出力先が無くなった回数。再生の部品の数がこれと違えば、まだ音オフにしていない（要件 9.16）
+    private var handledOutputDeviceLostCount: Int
     /// 曲を引いている途中の処理（曲の ID → 処理）。同じ ID を同時に二重に引かないため
     private var lookUpTasks: [String: Task<Void, Never>] = [:]
     /// 最後に始めた再生の処理（待つ → 曲を引く → 鳴らす）。読むだけの口で、試験が終わりを待つのに使う
@@ -113,11 +123,17 @@ final class SkyGazeSoundController: ObservableObject {
         self.player = resolvedPlayer
         self.settleDelay = settleDelay
         self.waitForDelay = waitForDelay
+        // 再生の部品はアプリで 1 つなので、この部品を作る前に無くなった分は数えない
+        handledOutputDeviceLostCount = resolvedPlayer.outputDeviceLostCount
 
         // 再生の部品の変化を、自分の変化として画面へ伝える（画面がこの部品だけを観測すれば済むように）。
-        // 伝えるだけで、ここから鳴らし始めることはしない（要件 9.9）
+        // 出力先が無くなった分は、ここで音オフにもする（要件 9.16）。
+        // それ以外は伝えるだけで、ここから鳴らし始めることはしない（要件 9.9）
         resolvedPlayer.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .sink { [weak self] _ in
+                self?.turnOffIfOutputDeviceWasLost()
+                self?.objectWillChange.send()
+            }
             .store(in: &cancellables)
     }
 
@@ -149,13 +165,20 @@ final class SkyGazeSoundController: ObservableObject {
     /// 今のページが変わって止まった。音オンなら、前の曲をその場で止め、少し待ってからこのページの曲を鳴らす
     /// - Parameter trackId: そのページの投稿の曲の ID（曲が無い・投稿でないページは nil）
     func pageDidSettle(trackId: String?) {
+        // 念のため、出力先が無くなった分の音オフがまだなら、先に済ませる（要件 9.16）
+        turnOffIfOutputDeviceWasLost()
         // 音オフなら何も始めない（音声を 1 回も読まない。要件 12.2）
         guard isSoundOn else { return }
 
-        // 前の曲は待たずに止める（要件 9.5）。隣どうしが同じ曲でも、止めてから頭で鳴らし直す
+        // 前の曲は待たずに止める（要件 9.5）。隣どうしが同じ曲でも、止めてから頭で鳴らし直す。
+        // 次の曲があるなら音だけ止める。手放すと、次の曲までの間にほかのアプリの音楽が一瞬鳴るため（要件 9.15）
         let number = beginRequest()
-        stopOwnPlayback()
-        guard let trackId else { return }
+        stopOwnPlayback(keepingSession: trackId != nil)
+        guard let trackId else {
+            // 前のページの待ちの間に持ったままの分も手放す
+            player.releaseKeptSession()
+            return
+        }
 
         playbackTask = Task { [weak self, waitForDelay, settleDelay] in
             do {
@@ -183,6 +206,8 @@ final class SkyGazeSoundController: ObservableObject {
         stopOwnPlayback()
         guard !wasPlaying else {
             isSoundOn = false
+            // 待ちの間に続けて 2 回押したときは、まだ頼んでいないので上では止まらず、持ったままの分が残る（要件 9.15）
+            player.releaseKeptSession()
             return
         }
 
@@ -190,7 +215,7 @@ final class SkyGazeSoundController: ObservableObject {
         ownPlayback = OwnPlayback(track: track, hasBegun: false)
         playbackTask = Task { [weak self] in
             guard let self else { return }
-            await play(track, number: number)
+            await play(track, number: number, userInitiated: true)
         }
     }
 
@@ -201,9 +226,27 @@ final class SkyGazeSoundController: ObservableObject {
     func suspend() {
         beginRequest()
         stopOwnPlayback()
+        // 待ちの間に離れたときは、鳴っている曲が無いので上では止まらず、持ったままの分が残る（要件 9.15）
+        player.releaseKeptSession()
     }
 
     // MARK: - Private Methods（鳴らす・止める）
+
+    /// 出力先（イヤホンや Bluetooth）が無くなっていたら、音オフにして、待っている再生を捨てる（要件 9.16）
+    ///
+    /// ⚠️ 再生の部品の知らせの中（値が変わる直前）からも呼ぶ。ここでは回数を読むだけにして、止める・手放すは頼まない。
+    ///    曲を止めるのと音声セッションを手放すのは、再生の部品がもう済ませている
+    private func turnOffIfOutputDeviceWasLost() {
+        guard player.outputDeviceLostCount != handledOutputDeviceLostCount else { return }
+        handledOutputDeviceLostCount = player.outputDeviceLostCount
+        beginRequest()
+        // 「これから頼む」印が残っていると、鳴っている見た目のままになる
+        ownPlayback = nil
+        // 同じ値の入れ直しでも画面へ知らせが流れるので、音オンのときだけ変える
+        if isSoundOn {
+            isSoundOn = false
+        }
+    }
 
     /// 新しい合図を受けた印を付ける。これより前の合図で待っている再生は、番号が変わったことで鳴らなくなる
     /// - Returns: この合図の番号
@@ -211,6 +254,7 @@ final class SkyGazeSoundController: ObservableObject {
     private func beginRequest() -> Int {
         requestNumber += 1
         externalStopCountAtRequest = player.externalStopCount
+        wasInterruptedAtRequest = player.holdsAutomaticPlay
         playbackTask = nil
         return requestNumber
     }
@@ -221,8 +265,15 @@ final class SkyGazeSoundController: ObservableObject {
         guard number == requestNumber else { return }
         await startLookUpIfNeeded(trackId)?.value
         // 取り下げ済み・一覧に無い・引けなかったら、鳴らさずに終わる（音オンは保つ。要件 9.10）
-        guard let track = track(id: trackId) else { return }
-        await play(track, number: number)
+        guard let track = track(id: trackId) else {
+            // 次に鳴らす曲が無いので、持ったままの分を手放す（要件 9.15）。
+            // 引いている間に次の合図が来ていたら、その合図が使うので触らない
+            if number == requestNumber {
+                player.releaseKeptSession()
+            }
+            return
+        }
+        await play(track, number: number, userInitiated: false)
     }
 
     /// 頭から繰り返しで鳴らす（要件 9.6）。別の合図が後から来ていたら鳴らさない
@@ -231,7 +282,10 @@ final class SkyGazeSoundController: ObservableObject {
     ///    再生の部品が追い越しを見分けるのは、`play` の中身が動き始めた後だけ。Task を作ってから動き出すまでの間や、
     ///    待っている間・曲を引いている間に止めた分は、ここで確かめないと後から鳴り出す。
     ///    電話などの割り込みやアプリを閉じた通知では番号が変わらないので、外から止められた回数も見比べる。
-    private func play(_ track: MusicTrack, number: Int) async {
+    /// - Parameter userInitiated: 音のボタンを押した分か。ページが止まった分（false）は、割り込みの間は鳴らない（要件 9.14）
+    private func play(_ track: MusicTrack, number: Int, userInitiated: Bool) async {
+        // 念のため、出力先が無くなった分の音オフがまだなら済ませる。番号が進むので、すぐ下で捨てられる（要件 9.16）
+        turnOffIfOutputDeviceWasLost()
         // 後から別の合図が来ている。`ownPlayback` はその合図のものなので触らない
         guard number == requestNumber else { return }
         guard player.externalStopCount == externalStopCountAtRequest else {
@@ -241,8 +295,16 @@ final class SkyGazeSoundController: ObservableObject {
             ownPlayback = nil
             return
         }
+        // 割り込みの間に進んだ分は、待ちや曲を引く間に割り込みが終わっても鳴らさない（何も触っていないのに鳴り出すため）。
+        // 次に進むか音のボタンを押すまで待つ。ボタンを押した分は、割り込みの間でも鳴らしに行く（要件 9.14）
+        guard userInitiated || !wasInterruptedAtRequest else {
+            // 通話中に音のボタンで鳴らした後に進むと、`pageDidSettle` が音だけ止めて、音声セッションを持ったままにしている。
+            // 鳴らさないと決まったので、ここで手放す（持ったままだと、ほかのアプリの音楽が再開できない。要件 9.15）
+            player.releaseKeptSession()
+            return
+        }
         ownPlayback = OwnPlayback(track: track, hasBegun: true)
-        await player.play(track, catalog: catalog, loops: true)
+        await player.play(track, catalog: catalog, loops: true, userInitiated: userInitiated)
     }
 
     /// 自分が鳴らした曲が、今も鳴っている（用意している・これから頼む）か
@@ -255,12 +317,17 @@ final class SkyGazeSoundController: ObservableObject {
     }
 
     /// 自分が鳴らした曲のときだけ止める（ほかの画面が鳴らし始めた曲は止めない）
-    private func stopOwnPlayback() {
+    /// - Parameter keepingSession: true なら音だけ止める（すぐ次の曲を鳴らすとき。要件 9.15）
+    private func stopOwnPlayback(keepingSession: Bool = false) {
         guard let stopping = ownPlayback else { return }
         ownPlayback = nil
         // まだ再生の部品に頼んでいない分は、番号が変わったことで頼まれずに終わる
         guard stopping.hasBegun, player.isActive(stopping.track) else { return }
-        player.stop()
+        if keepingSession {
+            player.stopKeepingSession()
+        } else {
+            player.stop()
+        }
     }
 
     // MARK: - Private Methods（曲を引く）

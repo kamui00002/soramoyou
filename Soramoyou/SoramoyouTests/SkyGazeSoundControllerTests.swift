@@ -33,8 +33,12 @@ final class SkyGazeSoundControllerTests: XCTestCase {
     private var player: MusicPlayer!
     /// 作られた再生の部品（作られた順）
     private var audioPlayers: [RecordingAudioPlayer] = []
+    /// 今、通話中に見えるか。
+    /// 省いたときの既定は本物の音声セッションを読み、試験を流す端末の様子で結果が変わりうるので、ここで固定する
+    private var isCallVisible = false
 
     override func setUp() async throws {
+        isCallVisible = false
         catalog = ManualSkyGazeCatalog()
         delay = ManualDelay()
         session = RecordingAudioSession()
@@ -47,6 +51,9 @@ final class SkyGazeSoundControllerTests: XCTestCase {
                 audioPlayers.append(audioPlayer)
                 return audioPlayer
             },
+            // イヤホンなどが無くなった後の、本体からしか鳴らない状態
+            currentOutputPorts: { [.builtInSpeaker] },
+            isVoiceCallActive: { [unowned self] in isCallVisible },
             notificationCenter: notificationCenter,
             // 試験の途中で失敗の表示が消えたり、時間切れが起きたりしないように長くする
             failureDuration: .seconds(60),
@@ -145,6 +152,30 @@ final class SkyGazeSoundControllerTests: XCTestCase {
             object: nil,
             userInfo: [
                 AVAudioSessionInterruptionTypeKey: NSNumber(value: AVAudioSession.InterruptionType.began.rawValue),
+            ]
+        )
+    }
+
+    private func postInterruptionEnded() {
+        notificationCenter.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: NSNumber(value: AVAudioSession.InterruptionType.ended.rawValue),
+            ]
+        )
+    }
+
+    /// イヤホンや Bluetooth が切れたことにする
+    private func postOutputDeviceLost() {
+        // OS が入れるのと同じく、数（NSNumber）で渡す
+        notificationCenter.post(
+            name: AVAudioSession.routeChangeNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionRouteChangeReasonKey: NSNumber(
+                    value: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+                ),
             ]
         )
     }
@@ -456,6 +487,7 @@ final class SkyGazeSoundControllerTests: XCTestCase {
         XCTAssertEqual(delay.requested, [])
         XCTAssertTrue(controller.isSoundOn)
 
+        postInterruptionEnded() // 通話が終わった（終わるまでは進んでも鳴らない。要件 9.14）
         try await settleAndFinish("sora-002", on: controller)
         XCTAssertEqual(player.state, .playing(trackId: "sora-002"))
         XCTAssertEqual(catalog.audioRequestedIds, ["sora-001", "sora-002"])
@@ -553,6 +585,7 @@ final class SkyGazeSoundControllerTests: XCTestCase {
         XCTAssertTrue(controller.isSoundOn)
 
         // 前の割り込みのせいで、新しい合図まで捨てないこと
+        postInterruptionEnded() // 通話が終わった（終わるまでは進んでも鳴らない。要件 9.14）
         try await settleAndFinish("sora-003", on: controller)
         XCTAssertEqual(player.state, .playing(trackId: "sora-003"))
         XCTAssertEqual(catalog.audioRequestedIds, ["sora-001", "sora-003"])
@@ -601,6 +634,7 @@ final class SkyGazeSoundControllerTests: XCTestCase {
         XCTAssertTrue(controller.isSoundOn)
 
         // 陽性対照: 同じ曲でも、次に止まれば鳴る
+        postInterruptionEnded() // 通話が終わった（終わるまでは進んでも鳴らない。要件 9.14）
         try await settleAndFinish("sora-002", on: controller)
         XCTAssertEqual(player.state, .playing(trackId: "sora-002"))
     }
@@ -664,6 +698,364 @@ final class SkyGazeSoundControllerTests: XCTestCase {
 
         XCTAssertEqual(player.state, .playing(trackId: "sora-001"))
         XCTAssertEqual(audioPlayers.map(\.isPlaying), [false, true])
+    }
+
+    // MARK: - 割り込みの間（要件 9.14）
+
+    /// 割り込みが終わる前に進んでも、鳴らず、音声も読まないこと。音オンは保ち、終わった後に進むと鳴ること。要件 9.9・9.14
+    func test割り込みの間に進んでも鳴らない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002", "sora-003"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        postInterruptionBegan()
+        XCTAssertEqual(player.state, .idle)
+
+        try await settleAndFinish("sora-002", on: controller)
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertEqual(catalog.audioRequestedIds, ["sora-001"], "割り込みの間に音声を読んだ")
+        XCTAssertEqual(audioPlayers.map(\.isPlaying), [false])
+        XCTAssertEqual(session.calls, [.activate, .deactivate], "割り込みの間に音声セッションを取った")
+        XCTAssertFalse(controller.isOwnPlaybackActive(trackId: "sora-002"), "鳴っている見た目になる")
+        XCTAssertTrue(controller.isSoundOn)
+
+        postInterruptionEnded()
+        XCTAssertEqual(player.state, .idle, "割り込みが終わっただけで鳴った")
+        try await settleAndFinish("sora-003", on: controller)
+        XCTAssertEqual(player.state, .playing(trackId: "sora-003"))
+    }
+
+    /// 割り込みの終わりが来ないままでも、音のボタンを押せば（音オフにならず）鳴り、その後は進んでも鳴ること。要件 9.14
+    func test割り込みの終わりが来なくてもボタンで鳴る() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002", "sora-003"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        postInterruptionBegan()
+        try await settleAndFinish("sora-002", on: controller)
+        XCTAssertEqual(player.state, .idle, "前提: 割り込みの間なので鳴らない")
+
+        try await turnOn("sora-002", on: controller)
+
+        try await settleAndFinish("sora-003", on: controller)
+        XCTAssertEqual(player.state, .playing(trackId: "sora-003"))
+    }
+
+    /// 割り込みの間に進み、0.3 秒の待ちの間に割り込みが終わっても、鳴らず、音声も読まないこと。
+    /// 音オンは保ち、次に進むと鳴ること。要件 9.14
+    func test割り込みの間に進み待ちの間に終わっても鳴らない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002", "sora-003"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        postInterruptionBegan()
+        let waiting = try await settle("sora-002", on: controller)
+
+        postInterruptionEnded()
+        XCTAssertFalse(player.isInterrupted, "前提: 鳴らす直前には、割り込みはもう終わっている")
+        // 待っていた処理を最後まで動かしてから見る（待ちの間は、まだ鳴っていないのが当たり前なので）
+        delay.releaseNext()
+        await waiting.value
+
+        XCTAssertEqual(player.state, .idle, "何も触っていないのに鳴り出した")
+        XCTAssertEqual(catalog.audioRequestedIds, ["sora-001"], "割り込みの間に進んだ分の音声を読んだ")
+        XCTAssertEqual(audioPlayers.map(\.isPlaying), [false])
+        XCTAssertFalse(controller.isOwnPlaybackActive(trackId: "sora-002"), "鳴っている見た目になる")
+        XCTAssertTrue(controller.isSoundOn)
+
+        // 陽性対照: 終わった後に進めば鳴る（鳴らないままにならない）
+        try await settleAndFinish("sora-003", on: controller)
+        XCTAssertEqual(player.state, .playing(trackId: "sora-003"))
+    }
+
+    /// 割り込みの間に進み、曲を引いている間に割り込みが終わっても、鳴らず、音声も読まないこと。要件 9.14
+    func test割り込みの間に進み曲を引く間に終わっても鳴らない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        catalog.holdsLookUps = true
+        postInterruptionBegan()
+        let waiting = try await settle("sora-002", on: controller)
+        delay.releaseNext()
+        try await waitUntil("曲を引き始める") { catalog.lookedUpIds == ["sora-001", "sora-002"] }
+
+        postInterruptionEnded()
+        XCTAssertFalse(player.isInterrupted, "前提: 鳴らす直前には、割り込みはもう終わっている")
+        catalog.holdsLookUps = false
+        catalog.finishAllLookUps()
+        await waiting.value
+
+        XCTAssertEqual(controller.track(id: "sora-002")?.id, "sora-002", "前提: 曲は引けている")
+        XCTAssertEqual(player.state, .idle, "何も触っていないのに鳴り出した")
+        XCTAssertEqual(catalog.audioRequestedIds, ["sora-001"], "割り込みの間に進んだ分の音声を読んだ")
+        XCTAssertEqual(audioPlayers.map(\.isPlaying), [false])
+        XCTAssertTrue(controller.isSoundOn)
+    }
+
+    /// 割り込みの通知が来ていなくても、通話中に見える間に進んだら、鳴らず、音声も読まないこと。
+    /// 音オンは保ち、通話が終わった後に進むと鳴ること。要件 9.14
+    func test通話中に見える間に進んでも鳴らない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002", "sora-003"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        // 音オンだが鳴っていない状態にする（音声セッションも持っていないので、着信しても割り込みの通知が来ない場面）
+        controller.suspend()
+        XCTAssertEqual(session.calls, [.activate, .deactivate], "前提: 音声セッションを持っていない")
+        isCallVisible = true
+        XCTAssertFalse(player.isInterrupted, "前提: 割り込みの印は立っていない")
+
+        // 待っていた処理を最後まで動かしてから見る（待ちの間は、まだ鳴っていないのが当たり前なので）
+        try await settleAndFinish("sora-002", on: controller)
+
+        XCTAssertEqual(player.state, .idle, "通話中に自動で鳴った")
+        XCTAssertEqual(catalog.audioRequestedIds, ["sora-001"], "通話中に音声を読んだ")
+        XCTAssertEqual(audioPlayers.map(\.isPlaying), [false], "通話中に再生の部品を作った")
+        XCTAssertEqual(session.calls, [.activate, .deactivate], "通話中に音声セッションを取った")
+        XCTAssertFalse(controller.isOwnPlaybackActive(trackId: "sora-002"), "鳴っている見た目になる")
+        XCTAssertTrue(controller.isSoundOn, "音オンを保っていない")
+
+        // 陽性対照: 通話が終わった後に進めば鳴る
+        isCallVisible = false
+        try await settleAndFinish("sora-003", on: controller)
+        XCTAssertEqual(player.state, .playing(trackId: "sora-003"))
+    }
+
+    /// 通話中に見える間に進み、0.3 秒の待ちの間に通話が終わっても、鳴らず、音声も読まないこと。
+    /// 音オンは保ち、次に進むと鳴ること。要件 9.14
+    func test通話中に見える間に進み待ちの間に終わっても鳴らない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002", "sora-003"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        controller.suspend()
+        isCallVisible = true
+        let waiting = try await settle("sora-002", on: controller)
+
+        isCallVisible = false
+        XCTAssertFalse(player.holdsAutomaticPlay, "前提: 鳴らす直前には、通話はもう終わっている")
+        // 待っていた処理を最後まで動かしてから見る（待ちの間は、まだ鳴っていないのが当たり前なので）
+        delay.releaseNext()
+        await waiting.value
+
+        XCTAssertEqual(player.state, .idle, "何も触っていないのに鳴り出した")
+        XCTAssertEqual(catalog.audioRequestedIds, ["sora-001"], "通話中に進んだ分の音声を読んだ")
+        XCTAssertEqual(audioPlayers.map(\.isPlaying), [false], "通話中に進んだ分の再生の部品を作った")
+        XCTAssertFalse(controller.isOwnPlaybackActive(trackId: "sora-002"), "鳴っている見た目になる")
+        XCTAssertTrue(controller.isSoundOn, "音オンを保っていない")
+
+        // 陽性対照: 終わった後に進めば鳴る（鳴らないままにならない）
+        try await settleAndFinish("sora-003", on: controller)
+        XCTAssertEqual(player.state, .playing(trackId: "sora-003"))
+    }
+
+    /// 通話中に音のボタンで鳴らした後に次の曲へ進むと、次の曲は鳴らさず（要件 9.14）、
+    /// 曲の合間のために持ったままにした音声セッションを手放すこと（要件 9.15。残すと、ほかのアプリの音楽が再開できない）
+    func test通話中に押して鳴らした後に進むと鳴らさず手放す() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        isCallVisible = true
+        try await turnOn("sora-001", on: controller) // 押した分は、通話中でも鳴る
+
+        let waiting = try await settle("sora-002", on: controller)
+        XCTAssertEqual(session.calls, [.activate], "前提: 待ちの間は持ったまま")
+        // 待っていた処理を最後まで動かしてから見る（待ちの間は、まだ鳴っていないのが当たり前なので）
+        delay.releaseNext()
+        await waiting.value
+
+        // 「鳴っていない」と「手放した」を分けて見る（手放す所だけが抜けたときに、最後の 1 行だけが赤になるように）
+        XCTAssertEqual(audioPlayers.map(\.isPlaying), [false], "鳴っていない、になっていない: 通話中に次の曲が鳴った")
+        XCTAssertEqual(session.calls, [.activate, .deactivate], "手放した、になっていない: 音声セッションを持ったまま")
+    }
+
+    // MARK: - 曲の合間（要件 9.15）
+
+    /// 音オンで曲の付いたページへ続けて進む間、音声セッションを 1 回も手放さないこと
+    func test曲から曲へ進む間は手放さない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002", "sora-003"], on: controller)
+        try await turnOn("sora-001", on: controller)
+
+        let second = try await settle("sora-002", on: controller)
+        XCTAssertEqual(player.state, .idle, "前提: 前の曲は止まっている")
+        XCTAssertEqual(session.calls, [.activate], "待ちの間に手放した")
+        delay.releaseNext()
+        await second.value
+        XCTAssertEqual(player.state, .playing(trackId: "sora-002"))
+
+        try await settleAndFinish("sora-003", on: controller)
+        XCTAssertEqual(player.state, .playing(trackId: "sora-003"))
+        XCTAssertEqual(session.calls, [.activate, .activate, .activate], "曲の合間に手放した")
+
+        // 陽性対照: 離れれば手放す
+        controller.suspend()
+        XCTAssertEqual(session.calls.last, .deactivate)
+    }
+
+    /// 待ちの間に曲の無いページへ進んだら、持ったままの音声セッションを手放すこと
+    func test待ちの間に曲の無いページへ進むと手放す() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        let waiting = try await settle("sora-002", on: controller)
+        XCTAssertEqual(session.calls, [.activate], "前提: 持ったまま")
+
+        controller.pageDidSettle(trackId: nil)
+
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+        delay.releaseNext()
+        await waiting.value
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+    }
+
+    /// 鳴っているときに曲の無いページへ進んだら、手放すこと
+    func test曲の無いページへ進むと手放す() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        try await turnOn("sora-001", on: controller)
+
+        controller.pageDidSettle(trackId: nil)
+
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+    }
+
+    /// 待ちの後に、曲が取り下げ済み・引けなかった、と分かったら手放すこと
+    func test曲が引けないと手放す() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        try await turnOn("sora-001", on: controller)
+
+        try await settleAndFinish("sora-404", on: controller)
+        XCTAssertEqual(session.calls, [.activate, .deactivate], "取り下げ済みで手放さない")
+
+        try await turnOn("sora-001", on: controller)
+        catalog.lookUpError = FakeSkyGazeError()
+        try await settleAndFinish("sora-002", on: controller)
+        XCTAssertEqual(session.calls, [.activate, .deactivate, .activate, .deactivate], "引けなかったときに手放さない")
+        XCTAssertTrue(controller.isSoundOn)
+    }
+
+    /// 曲を引いている間に次の曲へ進んでいたら、前の曲が引けなくても手放さないこと（次の曲が使うため）
+    func test通り過ぎた曲が引けなくても手放さない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        catalog.holdsLookUps = true
+        let stale = try await settle("sora-404", on: controller)
+        delay.releaseNext()
+        try await waitUntil("曲を引き始める") { catalog.lookedUpIds.contains("sora-404") }
+
+        let next = try await settle("sora-002", on: controller)
+        catalog.finishAllLookUps()
+        await stale.value
+        XCTAssertEqual(session.calls, [.activate], "通り過ぎた曲のせいで手放した")
+
+        delay.releaseNext()
+        await next.value
+        XCTAssertEqual(player.state, .playing(trackId: "sora-002"))
+        XCTAssertEqual(session.calls, [.activate, .activate])
+    }
+
+    /// 待ちの間に離れたら、持ったままの音声セッションを手放すこと
+    func test待ちの間に離れると手放す() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        let waiting = try await settle("sora-002", on: controller)
+        XCTAssertEqual(session.calls, [.activate], "前提: 持ったまま")
+
+        controller.suspend()
+
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+        delay.releaseNext()
+        await waiting.value
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+    }
+
+    /// 音オフにしたら手放すこと。待ちの間に続けて 2 回押して（まだ頼んでいないまま）音オフにしたときも同じ
+    func test音オフにすると手放す() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        controller.soundButtonTapped(trackId: "sora-001")
+        XCTAssertFalse(controller.isSoundOn, "前提: 音オフ")
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+
+        try await turnOn("sora-001", on: controller)
+        let waiting = try await settle("sora-002", on: controller)
+        XCTAssertEqual(session.calls, [.activate, .deactivate, .activate], "前提: 持ったまま")
+        controller.soundButtonTapped(trackId: "sora-002")
+        let pressed = try XCTUnwrap(controller.playbackTask)
+        controller.soundButtonTapped(trackId: "sora-002")
+
+        XCTAssertFalse(controller.isSoundOn)
+        XCTAssertEqual(session.calls, [.activate, .deactivate, .activate, .deactivate])
+        delay.releaseNext()
+        await waiting.value
+        await pressed.value
+        XCTAssertEqual(player.state, .idle)
+    }
+
+    // MARK: - 出力先が無くなった（要件 9.16）
+
+    /// 鳴っている間にイヤホンなどが切れたら、止まって音オフになり、次へ進んでも鳴らないこと。ボタンを押すとまた鳴ること
+    func test出力先が無くなると音オフになる() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        try await turnOn("sora-001", on: controller)
+
+        postOutputDeviceLost()
+
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertFalse(controller.isSoundOn, "次に進む前に音オフになっていない")
+        XCTAssertFalse(controller.isOwnPlaybackActive(trackId: "sora-001"), "鳴っている見た目のまま")
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+
+        controller.pageDidSettle(trackId: "sora-002")
+        XCTAssertNil(controller.playbackTask, "音オフなのに再生の処理を始めた")
+        XCTAssertEqual(catalog.audioRequestedIds, ["sora-001"])
+
+        try await turnOn("sora-002", on: controller)
+    }
+
+    /// 0.3 秒の待ちの間に切れたら、待ちが終わっても鳴らず、音声も読まないこと
+    func test待ちの間に出力先が無くなると鳴らない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        let waiting = try await settle("sora-002", on: controller)
+
+        postOutputDeviceLost()
+        XCTAssertFalse(controller.isSoundOn)
+        delay.releaseNext()
+        await waiting.value
+
+        XCTAssertEqual(catalog.audioRequestedIds, ["sora-001"], "切れた後に音声を読んだ")
+        XCTAssertEqual(audioPlayers.count, 1, "切れた後に鳴り出した")
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertEqual(session.calls, [.activate, .deactivate])
+    }
+
+    /// ボタンを押した直後（再生を頼む処理が動き出す前）に切れたら、鳴らず、鳴っている見た目も残らないこと
+    func test押した直後に出力先が無くなると鳴らない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        controller.soundButtonTapped(trackId: "sora-001")
+        let pressed = try XCTUnwrap(controller.playbackTask)
+
+        postOutputDeviceLost()
+        XCTAssertFalse(controller.isSoundOn)
+        XCTAssertFalse(controller.isOwnPlaybackActive(trackId: "sora-001"), "くるくるが残る")
+        await pressed.value
+
+        XCTAssertEqual(catalog.audioRequestedIds, [])
+        XCTAssertEqual(player.state, .idle)
+    }
+
+    /// この部品を作る前に切れた分では、音オフにしないこと（再生の部品はアプリで 1 つのため）
+    func test作る前に無くなった分は数えない() async throws {
+        postOutputDeviceLost()
+        XCTAssertEqual(player.outputDeviceLostCount, 1, "前提: 数えている")
+
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        try await turnOn("sora-001", on: controller)
     }
 
     // MARK: - 曲を引く
