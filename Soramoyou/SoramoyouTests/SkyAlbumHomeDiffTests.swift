@@ -206,12 +206,16 @@ final class SkyAlbumHomeDiffTests: XCTestCase {
             rig.store.errors.commit = nil
         }
         let before = albumReads(rig)
+        let detailsBefore = rig.store.storageBytesReads
         await wait(rig.coordinator.startDiffScan())
         let settled = await rig.settle()
 
         XCTAssertTrue(settled, "落ち着かない", file: file, line: line)
         // 差分 1 回と、件数の画面に戻って読む添え物に譲った後の並べ直し 1 回まで
         XCTAssertLessThanOrEqual(albumReads(rig) - before, 2, file: file, line: line)
+        // 添え物は、件数の画面に戻った所で読む 1 回まで（記録を読むだけなので、上の回数にも、落ち着くまでの待ちにも出ない）
+        let detailsReads = rig.store.storageBytesReads - detailsBefore
+        XCTAssertLessThanOrEqual(detailsReads, 1, "添え物の読みが回り続けている", file: file, line: line)
         if failsAgain {
             XCTAssertEqual(model.display, .storeUnavailable(.saveFailed), file: file, line: line)
         } else {

@@ -777,6 +777,7 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
     private var committed: [SkyRecordBatch] = []
     private var attempts = 0
     private var bytes: Int64
+    private var bytesReads = 0
     private var commitHook: CommitHook?
     private var exists: Bool
 
@@ -816,6 +817,11 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
     var storageBytesValue: Int64 {
         get { lock.withLock { bytes } }
         set { lock.withLock { bytes = newValue } }
+    }
+
+    /// 容量の目安が読まれた回数（件数の画面の添え物の読み 1 回につき 1 回）
+    var storageBytesReads: Int {
+        lock.withLock { bytesReads }
     }
 
     /// commit の当てる前に呼ぶ処理を置く（nil で外す）
@@ -905,7 +911,10 @@ final class FakeSkyRecordStore: SkyAlbumRecordStoring, @unchecked Sendable {
     }
 
     func storageBytes() async -> Int64 {
-        lock.withLock { bytes }
+        lock.withLock {
+            bytesReads += 1
+            return bytes
+        }
     }
 
     func storeExists() async -> Bool {
