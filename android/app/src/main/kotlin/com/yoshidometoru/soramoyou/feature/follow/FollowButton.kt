@@ -82,8 +82,6 @@ fun followButtonLookOf(
  * - 押せる範囲は [Button] が 48dp を確保する（material3 1.4.0 の押せる Surface。Glass.kt の説明）。高さは固定しない（文字 200% で欠けないように）
  * - 変化は、ボタン自身を読み上げる領域にして伝える。[announceLoading] が false なら、1 回押すまでは領域にしない
  *
- * 描画・大きさ・TalkBack の読み上げは、端末では未確認（android-follow のタスク 12.3・12.4）。
- *
  * @param name 読み上げに入れる相手の名前かタグ。
  * @param onSetFollowing 押したときに、望む状態（フォローするなら true）を渡す。
  * @param announceLoading 状態を読み終えたことも読み上げるか。一覧の行は false にする（全ての行が一度に読まれるのを防ぐ）。

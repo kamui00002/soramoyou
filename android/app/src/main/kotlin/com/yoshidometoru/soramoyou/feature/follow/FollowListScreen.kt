@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -31,17 +32,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -60,6 +67,8 @@ import com.yoshidometoru.soramoyou.ui.component.ErrorContent
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
 import com.yoshidometoru.soramoyou.ui.component.OfflineContent
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 /** 末尾からこの件数以内の行が見えたら、続きを読む（フィードと同じ）。 */
 private const val LOAD_MORE_THRESHOLD = 3
@@ -99,8 +108,6 @@ internal fun showsLoadingFooter(state: FollowListUiState): Boolean =
  * フォロワー一覧・フォロー中一覧の画面。上に戻る・題・案内、その下に [followListContentOf] で決めた表示を出す。
  * 画面名と開いたことの計測は、行き先の側が戻る履歴の 1 枚ごとに 1 回送る（ここでは送らない）。
  *
- * ⚠️ 描画・大きさ・引っ張って更新・TalkBack は、端末では未確認（android-follow のタスク 12）。
- *
  * @param self いまログインしている人。自分の行は、押しても移らない。
  * @param onOpenProfile 行の人のプロフィールを開く。
  */
@@ -130,6 +137,7 @@ fun FollowListScreen(
                 .padding(horizontal = DesignTokens.Spacing.lg, vertical = DesignTokens.Spacing.sm)
                 .semantics { heading() },
         )
+        RemovedAnnouncement(state.removed?.let { removalNameOf(state.profiles[it.uid]) ?: stringResource(R.string.follow_remove_confirm_name_fallback) })
         // 案内は行があるときだけ出す（無いときは、下の状態の表示が理由と再試行を持つ）
         if (state.rows.isNotEmpty()) {
             val noticeModifier = Modifier.padding(horizontal = DesignTokens.Spacing.lg)
@@ -172,6 +180,38 @@ fun FollowListScreen(
     }
     FollowFailureDialog(state.notice, onDismiss = viewModel::dismissNotice)
 }
+
+/**
+ * フォロワーの削除に成功したことの読み上げ。目に見える表示は無い（行が消えることで分かる）。
+ * 行と一緒に「削除」のボタンも消えて読み上げの位置が画面の先頭へ移るので、消えたことを文で伝える。
+ * 文が変わったときに読まれるように、部品は [name] が null の間も置いておく。その間は説明文を付けない（空の文を付けると、
+ * 何も読まない止まり所になる。2026-12-26 に AVD の TalkBack で確認）。大きさ 0 の部品は読まれないので 1dp にする。
+ *
+ * 文は、確認の窓が閉じてこの画面に戻り、[REMOVED_ANNOUNCEMENT_DELAY_MS] 待ってから出す。窓が閉じるのと同時に出すと、
+ * 変化の知らせが TalkBack に届かないことがある（同じ日に、削除 5 回のうち 1 回で確認）。
+ */
+@Composable
+private fun RemovedAnnouncement(name: String?) {
+    val windowInfo = LocalWindowInfo.current
+    var announced by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(name, windowInfo) {
+        announced = null
+        if (name == null) return@LaunchedEffect
+        snapshotFlow { windowInfo.isWindowFocused }.first { it }
+        delay(REMOVED_ANNOUNCEMENT_DELAY_MS)
+        announced = name
+    }
+    val message = announced?.let { stringResource(R.string.follower_removed_a11y, it) }
+    Box(
+        Modifier.size(1.dp).semantics {
+            liveRegion = LiveRegionMode.Polite
+            if (message != null) contentDescription = message
+        },
+    )
+}
+
+/** フォロワーの削除を読み上げるまでに、画面へ戻ってから待つ時間。 */
+private const val REMOVED_ANNOUNCEMENT_DELAY_MS = 500L
 
 /** 行の並び。末尾付近が見えたら [onLoadMore] を呼ぶ。0 行でも末尾は出し、続きを読む。 */
 @Composable
@@ -299,11 +339,15 @@ private fun RemoveFollowerDialog(name: String, onConfirm: () -> Unit, onCancel: 
         onDismissRequest = onCancel,
         title = { Text(stringResource(R.string.follow_remove_confirm_title, name)) },
         text = { Text(stringResource(R.string.follow_remove_confirm_message)) },
+        // 2 つのボタンは自分で縦に並べて渡す（LeaveDialog と同じ）。confirmButton と dismissButton に分けると、文字 200% で
+        // 「フォロワーから削除」が 2 行に折れたとき、「キャンセル」と押せる範囲が重なる（2026-12-26 に AVD で確認）。
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.follow_remove_follower_action), color = MaterialTheme.colorScheme.error)
+            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                TextButton(onClick = onConfirm) {
+                    Text(stringResource(R.string.follow_remove_follower_action), color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
             }
         },
-        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) } },
     )
 }

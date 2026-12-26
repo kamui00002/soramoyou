@@ -645,6 +645,7 @@
     <string name="follow_offline">オフラインのためフォローの操作はできません</string>
     <string name="block_offline">オフラインのためブロックできません</string>
     <string name="unfollow_failed_title">フォローを解除できませんでした</string>
+    <string name="follower_removed_a11y">%1$sさんをフォロワーから削除しました</string>
     <string name="follower_remove_failed_title">フォロワーから削除できませんでした</string>
     <string name="tag_follow_failed_title">タグをフォローできませんでした</string>
     <string name="tag_unfollow_failed_title">タグのフォローを解除できませんでした</string>

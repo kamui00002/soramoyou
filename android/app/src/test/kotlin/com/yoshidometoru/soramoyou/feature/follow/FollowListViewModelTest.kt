@@ -482,6 +482,27 @@ class FollowListViewModelTest {
     }
 
     @Test
+    fun `削除に成功したら読み上げる相手を持ち、次の確認を出すか読み直すと消す`() {
+        val vm = loaded("a", "b", "c")
+        assertNull(vm.state.value.removed)
+        vm.requestRemove(row("a"))
+        vm.confirmRemove()
+        assertNull(vm.state.value.removed)
+        follows.removals.completeLast(AppResult.Ok(FollowWrite.CHANGED))
+        assertEquals(row("a"), vm.state.value.removed)
+
+        // 同じ名前の人を続けて消しても読むように、いったん消してから入れ直す
+        vm.requestRemove(row("b"))
+        assertNull(vm.state.value.removed)
+        vm.confirmRemove()
+        follows.removals.completeLast(AppResult.Ok(FollowWrite.CHANGED))
+        assertEquals(row("b"), vm.state.value.removed)
+
+        vm.refresh()
+        assertNull(vm.state.value.removed)
+    }
+
+    @Test
     fun `削除に失敗したら行を残して知らせる`() {
         val vm = loaded("a")
         vm.requestRemove(row("a"))
@@ -491,6 +512,7 @@ class FollowListViewModelTest {
         assertEquals(listOf("a"), rows(vm))
         assertFalse(vm.state.value.isRemoving)
         assertEquals(R.string.follower_remove_failed_title, vm.state.value.notice?.title)
+        assertNull(vm.state.value.removed)
         assertEquals(emptyList(), analytics.events)
     }
 

@@ -54,6 +54,7 @@ import kotlinx.coroutines.withContext
  * @property failedWhileOffline [error] が起きた時点でオフラインだったか。
  * @property removalCandidate フォロワーの削除の確認を出している行。
  * @property isRemoving フォロワーの削除の通信中か。この間は全ての「削除」を押せない。
+ * @property removed 直前に削除に成功した行。読み上げに使う。次の確認を出すか読み直すと消す。
  * @property notice 一覧を残したまま知らせる失敗（引っ張って更新・行のフォローと解除・フォロワーの削除）。
  */
 data class FollowListUiState(
@@ -67,6 +68,7 @@ data class FollowListUiState(
     val failedWhileOffline: Boolean = false,
     val removalCandidate: FollowRow? = null,
     val isRemoving: Boolean = false,
+    val removed: FollowRow? = null,
     val notice: FollowFailureText? = null,
 )
 
@@ -199,7 +201,7 @@ class FollowListViewModel(
         val gen = ++generation
         blockedSinceRefresh = emptySet()
         removedSinceRefresh = emptySet()
-        mutableState.update { it.copy(isRefreshing = true, isLoadingMore = false, error = null, failedWhileOffline = false, notice = null) }
+        mutableState.update { it.copy(isRefreshing = true, isLoadingMore = false, error = null, failedWhileOffline = false, removed = null, notice = null) }
         scope.launch {
             val result = blockListRepository.blockedIds()
             if (gen != generation) return@launch
@@ -361,7 +363,7 @@ class FollowListViewModel(
     /** 「削除」を押した。確認を出す。 */
     fun requestRemove(row: FollowRow) {
         if (!canRemove || !isOnline.value) return
-        mutableState.update { if (it.isRemoving || it.removalCandidate != null) it else it.copy(removalCandidate = row) }
+        mutableState.update { if (it.isRemoving || it.removalCandidate != null) it else it.copy(removalCandidate = row, removed = null) }
     }
 
     /** 確認を取り消した。 */
@@ -386,6 +388,7 @@ class FollowListViewModel(
                 is AppResult.Ok -> {
                     removedSinceRefresh = removedSinceRefresh + target.uid
                     removeRows(target.uid)
+                    mutableState.update { it.copy(removed = target) }
                 }
                 is AppResult.Err -> notify(followFailureText(FollowAction.REMOVE_FOLLOWER, result.error))
             }
