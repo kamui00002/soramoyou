@@ -717,7 +717,9 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
             lowPower: lowPower,
             // Z192 は、読んだ名前が無ければ設定の決まった名前を足す
             albumTitle: flaw == .configuredNameInExtras ? albumTitle ?? configured : albumTitle,
-            storageBytes: details?.storageBytes
+            storageBytes: details?.storageBytes,
+            // 本物と同じ（タスク21.4。壊し方は置いていない）
+            offersAutoAdd: details?.offersAutoAdd ?? false
         )
     }
 
@@ -945,7 +947,9 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         let rescanActions: [ScanAction] = extras.offersRescan && flaw != .rescanMessageWithoutButton ? [.rescan] : []
         let inserted = flaw == .rescanButtonAfterLists ? listEntries + rescanActions : rescanActions + listEntries
         var scanActions = content.actions
-        scanActions.insert(contentsOf: inserted, at: min(1, scanActions.count))
+        // 自動追加のスイッチは、本物と同じくその後ろ（タスク21.4。壊し方は置いていない）
+        let autoAddActions: [ScanAction] = extras.offersAutoAdd ? [.autoAdd] : []
+        scanActions.insert(contentsOf: inserted + autoAddActions, at: min(1, scanActions.count))
         // Z95 は 0 枚でも入口を出し、Z96 は入口を出さない
         let offersReview = flaw == .alwaysOffersReview || (flaw != .neverOffersReview && counts.awaitingReview >= 1)
         let actions = offersReview ? [.review] + scanActions : scanActions
@@ -996,6 +1000,10 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         // Z42 はまだ確かめていない写真の文をいつも出す
         if flaw == .alwaysShowsAwaitingReview || counts.awaitingReview >= 1 {
             lines.append(.countText(.awaitingReviewCount, counts.awaitingReview))
+        }
+        // 本物と同じく、自動で入れた件数（タスク21.4。壊し方は置いていない）
+        if extras.offersAutoAdd || counts.autoAdded >= 1 {
+            lines.append(.count(.autoAddedCountLabel, counts.autoAdded))
         }
         // 本物と同じく、名前と大きさは値があるものだけ（タスク15.5）。Z189 は名前を、Z190 は大きさを出さない
         if flaw != .dropsAlbumNameLine, let albumTitle = extras.albumTitle {

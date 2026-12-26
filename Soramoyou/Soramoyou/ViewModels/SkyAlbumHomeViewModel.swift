@@ -228,6 +228,9 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case excludedList
         /// 「もう一度ぜんぶ判定する」（再スキャン・要件10.7・タスク15.5。知らせの文と必ず一緒に出す）
         case rescan
+        /// 自動追加のスイッチ（要件3.8・11.1・タスク21.4）。オン・オフの値は isAutoAddEnabled が持つ。
+        /// ここに値を入れないのは、画面が操作の値そのものを目印に並べるため（値が変わると、別の部品として作り直される）
+        case autoAdd
     }
 
     /// 件数の画面に、件数の後から足すもの（タスク15.5・要件8.13・10.7・12.5・12.9）。表示（Display）の形は変えず、確定の結果と同じく
@@ -243,6 +246,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         let albumTitle: String?
         /// 端末の記録の大きさ（バイト。読めるまでは nil で、行を出さない）
         let storageBytes: Int64?
+        /// 自動追加のスイッチを出すか（要件11.2・11.11・11.12・タスク21.4）。添え物を読めるまでは false（分からない間は出さない）
+        let offersAutoAdd: Bool
     }
 
     /// 初回の前の画面・件数の画面・スキャン中・記録が読めない画面の中身（画面はこの順に並べる・タスク15.3・タスク15.4）
@@ -286,6 +291,12 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// （件数の行は待たずに出す＝問3 は変えない）。決める口は redecideExtras の 1 つ
     @Published private(set) var actionsReady = false
 
+    /// 自動追加のスイッチの向き（要件11.1・タスク21.4）。係の値の写しで、切り替えの間だけは押した向き
+    @Published private(set) var isAutoAddEnabled: Bool
+
+    /// 自動追加の切り替えを保存している間か（画面はスイッチだけを押せなくする・タスク21.4）
+    @Published private(set) var isSavingAutoAdd = false
+
     /// 本機能の係
     private let coordinator: SkyAlbumCoordinator
     /// 設定の決まった名前（アルバムがまだ無いとき・係がまだ読んでいないときに使う）
@@ -313,6 +324,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private var openTask: Task<Void, Never>?
     /// 走っている作り直しの Task（作り直しの間の 2 回目は、これを返すだけにする・タスク15.8）
     private var recreateTask: Task<Void, Never>?
+    /// 走っている自動追加の切り替えの Task（切り替えの間の 2 回目は、これを返すだけにする・タスク21.4）
+    private var autoAddTask: Task<Void, Never>?
     /// 低電力の切り替えの知らせを読む Task（deinit で止める・タスク15.4）
     private var lowPowerTask: Task<Void, Never>?
     /// 係の購読
@@ -354,6 +367,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         albumName = Self.decideAlbumName(current: coordinator.albumTitle, configured: configuredAlbumTitle)
         // 確定の結果の覚えも、ここで 1 回だけ係から写す（確認の画面から戻った後・入り直した後に結果の文を出すため・タスク15.7）
         lastApplied = coordinator.lastApplied
+        // 自動追加の向きも写す（係がまだ記録を読んでいなければ、係の最初の値＝オフ・タスク21.4）
+        isAutoAddEnabled = coordinator.isAutoAddEnabled
         // 件数の画面に足すもの（タスク15.5）。添え物はまだ読んでいないので、知らせと大きさは無し。名前は係がもう読んでいれば出す
         followedAlbumTitle = coordinator.albumTitle
         overviewExtras = Self.decideExtras(
@@ -399,6 +414,15 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             .sink { [weak self] applied in
                 MainActor.assumeIsolated {
                     self?.lastApplied = applied
+                }
+            }
+            .store(in: &subscriptions)
+        // 自動追加の向きも追う（記録を読めたとき・消したときに変わる・タスク21.4）
+        coordinator.$isAutoAddEnabled
+            .dropFirst()
+            .sink { [weak self] enabled in
+                MainActor.assumeIsolated {
+                    self?.follow(isAutoAddEnabled: enabled)
                 }
             }
             .store(in: &subscriptions)
@@ -532,6 +556,30 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     func rescan() -> Task<Void, Never> {
         markScanRequested()
         return coordinator.startScan(.rescan)
+    }
+
+    /// 自動追加のスイッチを押した（要件11.1・11.10・タスク21.4）。すぐ戻る
+    ///
+    /// - 切り替えの間なら、走っている Task を返すだけ（係を 2 回呼ばない）
+    /// - 押した向きをすぐ見せ、係の保存が返ったら係の値に合わせる。保存に失敗すると、係は前の値のまま記録が読めない・書けない画面に
+    ///   替えるので、失敗の窓は出さない
+    /// - Parameter enabled: オンにするなら true
+    /// - Returns: 切り替えの終わりを待つ Task（画面は待たない。テストはこれで終わりを待つ）
+    @discardableResult
+    func setAutoAdd(_ enabled: Bool) -> Task<Void, Never> {
+        if let autoAddTask {
+            return autoAddTask
+        }
+        isSavingAutoAdd = true
+        isAutoAddEnabled = enabled
+        // 係の口は Task の外で呼ぶ（オフの印を、押したその場で立てるため。Task の中だと、その前に差分が 1 回入れうる）
+        let saving = coordinator.setAutoAddEnabled(enabled)
+        let task = Task { [weak self] in
+            await saving.value
+            self?.finishAutoAdd()
+        }
+        autoAddTask = task
+        return task
     }
 
     /// スキャン中の「中断」（要件5.5・5.6・タスク15.4）
@@ -712,7 +760,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             offersRescan: offersRescan(lastScan: lastScan, hasOtherVersion: details?.hasOtherVersion),
             lowPower: lowPower,
             albumTitle: albumTitle,
-            storageBytes: details?.storageBytes
+            storageBytes: details?.storageBytes,
+            offersAutoAdd: details?.offersAutoAdd ?? false
         )
     }
 
@@ -832,6 +881,7 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// - 足すもの（タスク15.5。行の順と、ボタンを一覧の入口の前に置くことは利用者が決めた）
     ///   - 判定のしかたが新しくなった知らせ：止まった理由の文の後・件数の前。「もう一度ぜんぶ判定する」は、先頭のスキャンの操作の後ろで、
     ///     一覧の入口の前。文とボタンは必ず一緒に出す（要件10.7）
+    ///   - 自動追加のスイッチ：一覧の入口の後ろ・「オフにする」の前。自動で入れた件数の行は、まだ確かめていない写真の次（タスク21.4）
     ///   - 低電力の知らせ：その次。再スキャンを始められる操作（「もう一度ぜんぶ判定する」か、再スキャンの「再開」）があるときだけ（要件12.5）
     ///   - アルバムの今の名前と記録の大きさ：件数の行の後・オフにしても残ることの文の前。値があるものだけ（要件8.13・12.9）
     /// - Parameters:
@@ -860,8 +910,10 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         let listEntries: [ScanAction] = (counts.added >= 1 ? [.addedList] : []) + (counts.excluded >= 1 ? [.excludedList] : [])
         // 「もう一度ぜんぶ判定する」は、一覧の入口の前に置く（スキャンの操作を上にまとめる・タスク15.5）
         let rescanActions: [ScanAction] = extras.offersRescan ? [.rescan] : []
+        // 自動追加のスイッチは、一覧の入口の後ろで「オフにする」の前（要件3.8・タスク21.4）
+        let autoAddActions: [ScanAction] = extras.offersAutoAdd ? [.autoAdd] : []
         var scanActions = content.actions
-        scanActions.insert(contentsOf: rescanActions + listEntries, at: min(1, scanActions.count))
+        scanActions.insert(contentsOf: rescanActions + listEntries + autoAddActions, at: min(1, scanActions.count))
         // 確かめていない写真が無いときは入口を出さない（候補 0 枚の確認の画面に入らせない）
         let actions = counts.awaitingReview >= 1 ? [.review] + scanActions : scanActions
         return ScanContent(title: content.title, lines: resultLines + content.lines, actions: actions)
@@ -922,6 +974,11 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         }
         if counts.awaitingReview >= 1 {
             lines.append(.countText(.awaitingReviewCount, counts.awaitingReview))
+        }
+        // 自動で入れた件数（要件11.8・タスク21.4）。スイッチを出す端末では 0 枚でも出す（見ている間に 0 枚から増えたとき、行が増えて
+        // ボタンがずれるのを防ぐため）。出さない端末でも、もう入れた写真があれば出す
+        if extras.offersAutoAdd || counts.autoAdded >= 1 {
+            lines.append(.count(.autoAddedCountLabel, counts.autoAdded))
         }
         // アルバムの今の名前と記録の大きさ（値があるものだけ・タスク15.5）
         if let albumTitle = extras.albumTitle {
@@ -1160,6 +1217,21 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         recreateFailure = Self.recreateAlert(for: failure)
         isRecreating = false
         recreateTask = nil
+    }
+
+    /// 係の自動追加の向きが変わった（切り替えの間は写さない＝押した向きを見せたままにし、返ったところで合わせる・タスク21.4）
+    private func follow(isAutoAddEnabled enabled: Bool) {
+        guard !isSavingAutoAdd else {
+            return
+        }
+        isAutoAddEnabled = enabled
+    }
+
+    /// 自動追加の切り替えが返った（係の今の値に合わせて、印を下ろす。保存に失敗していれば前の向きに戻る・タスク21.4）
+    private func finishAutoAdd() {
+        isAutoAddEnabled = coordinator.isAutoAddEnabled
+        isSavingAutoAdd = false
+        autoAddTask = nil
     }
 
     /// スキャンを始める操作を押した（押した後の印を立てて決め直す・タスク15.4）

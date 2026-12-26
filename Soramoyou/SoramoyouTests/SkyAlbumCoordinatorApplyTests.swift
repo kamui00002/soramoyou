@@ -1969,7 +1969,7 @@ enum SkyAlbumCoordinatorApplyScript {
             expected: SkyAlbumCoordinatorApplyExpectation(
                 state: .idle(listMixCounts), record: trace([], attempts: 0, records: listMix),
                 calls: [ScanScript.scanTargetsCall], events: [], title: nil, returned: [],
-                listed: [.read(added: [photo(8), photo(4), photo(2)], excluded: [photo(9), photo(3)])]
+                listed: [.read(added: [photo(8), photo(4), photo(2)], autoAdded: [photo(4)], excluded: [photo(9), photo(3)])]
             )
         ),
         // B2（R7）ライブラリに無い写真は出さない：p02（追加済み）は非表示、p04（除外）は記録にあるがライブラリに無い（消した）。
@@ -1983,7 +1983,7 @@ enum SkyAlbumCoordinatorApplyScript {
                 state: .idle(ScanScript.counts(sky: 5, added: 3, autoAdded: 1, excluded: 2)),
                 record: trace([], attempts: 0, records: [added(1), added(2), excluded(3), excluded(4), autoAdded(5)]),
                 calls: [ScanScript.scanTargetsCall], events: [], title: nil, returned: [],
-                listed: [.read(added: [photo(1), photo(5)], excluded: [photo(3)])]
+                listed: [.read(added: [photo(1), photo(5)], autoAdded: [photo(5)], excluded: [photo(3)])]
             )
         ),
         // B3（R2）状態の行が読めない：読まず、storeUnavailable にして理由を返す。受け身の読みなので送らない

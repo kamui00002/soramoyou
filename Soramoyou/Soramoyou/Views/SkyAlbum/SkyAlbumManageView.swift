@@ -127,25 +127,58 @@ struct SkyAlbumManageView: View {
     /// 一覧（3 列の格子。見えている分だけ作る＝縮小画像も見えている間だけ読む）
     private func listView(_ ids: [SkyPhotoID]) -> some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: DesignTokens.Spacing.sm) {
-                ForEach(ids, id: \.self) { id in
-                    SkyAlbumManageCell(
-                        action: SkyAlbumManageViewModel.action(of: viewModel.kind),
-                        albumName: viewModel.albumName,
-                        loadThumbnail: { [viewModel] pixelSize in
-                            await viewModel.thumbnail(for: id, pixelSize: pixelSize)
-                        },
-                        onOperate: {
-                            viewModel.operate(id)
-                        }
-                    )
-                    // 写真ごとに縮小画像を持ち直す（同じ枠に別の写真が来ても、前の写真の画像を出さない）
-                    .id(id)
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                // 区画の中身（見出しと並び）は ViewModel が決める（自動で入れた写真があるときだけ見出しで分ける・タスク21.4）
+                let sections = SkyAlbumManageViewModel.sections(of: ids, autoAdded: viewModel.autoAdded, kind: viewModel.kind)
+                ForEach(sections, id: \.title) { section in
+                    sectionView(section)
                 }
             }
-            // 操作の間は全部のボタンを押せない（格子に付ける。ScrollView に付けると、送る手も止まりうるため）
+            // 操作の間は全部のボタンを押せない（中身に付ける。ScrollView に付けると、送る手も止まりうるため）
             .disabled(viewModel.isOperating)
             .padding()
+        }
+    }
+
+    /// 1 つの区画（見出しと格子・タスク21.4。見出しの見た目は確認の画面の区画と同じ）
+    private func sectionView(_ section: SkyAlbumManageViewModel.Section) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            if let title = section.title {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(SkyAlbumCopy.text(title))
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: DesignTokens.Spacing.md)
+                    Text(SkyAlbumCopy.text(.photoCount, count: section.ids.count))
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                }
+                .foregroundColor(DesignTokens.Colors.textPrimary)
+                // VoiceOver では名前と枚数を 1 つにまとめ、見出しとして読む
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+            }
+            grid(section.ids)
+        }
+    }
+
+    /// 3 列の格子
+    private func grid(_ ids: [SkyPhotoID]) -> some View {
+        LazyVGrid(columns: columns, spacing: DesignTokens.Spacing.sm) {
+            ForEach(ids, id: \.self) { id in
+                SkyAlbumManageCell(
+                    action: SkyAlbumManageViewModel.action(of: viewModel.kind),
+                    albumName: viewModel.albumName,
+                    loadThumbnail: { [viewModel] pixelSize in
+                        await viewModel.thumbnail(for: id, pixelSize: pixelSize)
+                    },
+                    onOperate: {
+                        viewModel.operate(id)
+                    }
+                )
+                // 写真ごとに縮小画像を持ち直す（同じ枠に別の写真が来ても、前の写真の画像を出さない）
+                .id(id)
+            }
         }
     }
 

@@ -87,7 +87,7 @@
 | 10.1, 10.2, 10.3, 10.4, 10.16 | 差分スキャン・確認待ち・起動を待たせない | SkyAlbumCoordinator・SkyAlbumRules.diffPlan | 2 |
 | 10.5, 10.6, 10.7, 10.8, 10.13, 10.14, 10.15 | 判定の版・再スキャン・端末の中だけ・約束しない | SkyClassifierVersion・SkyAlbumRules.rescanTargets・mergeJudgement・hasOtherVersion・SkyAlbumCoordinator.overviewDetails（10.7 の知らせの元・タスク15.5）・SkyAlbumHomeViewModel（知らせと「もう一度ぜんぶ判定する」・offersRescan・タスク15.5）・SkyAlbumRecordStore（バックアップから外す）・SkyAlbumCopy | 1 |
 | 10.9, 10.10, 10.11, 10.12 | 変更履歴・自分の書き込み・消えた写真 | SkyPhotoChangeHistoryReading・SkyAlbumRules.diffPlan（書き込みの窓） | 2 |
-| 11.1, 11.2, 11.8, 11.9, 11.10, 11.11, 11.12 | 別のトグル・決まるまで隠す・ラベルが無い端末では隠す・件数・一覧・OFF | SkyAlbumConfiguration・SkyAlbumHomeView・SkyAlbumManageView・SkyAlbumCoordinator | 2 |
+| 11.1, 11.2, 11.8, 11.9, 11.10, 11.11, 11.12 | 別のトグル・決まるまで隠す・ラベルが無い端末では隠す・件数・一覧・OFF | SkyAlbumConfiguration・SkyAlbumHomeView・SkyAlbumOverviewView（スイッチと説明の札）・SkyAlbumHomeViewModel（スイッチと件数の行を出すか＝overviewContent・OverviewExtras.offersAutoAdd、切り替え＝setAutoAdd）・SkyAlbumManageView・SkyAlbumManageViewModel（一覧の見出し分け＝sections）・SkyAlbumCoordinator（画面はタスク21.4） | 2 |
 | 11.3, 11.4, 11.5, 11.6, 11.7 | 自動追加の対象 | SkyAlbumRules.autoAddPlan・PhotosAlbumExit（確認なしで渡す形・タスク21.3） | 2 |
 | 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.8 | 小さい画像・少しずつ・メモリ・温度・低電力・複製なし | SkyScanPolicy・SkyPhotoScanner・SkyDeviceConditionsProviding・SkyAlbumCoordinator・SkyAlbumHomeViewModel（件数の画面の低電力の文は、再スキャンを始められるときだけ・タスク15.5） | 1・2 |
 | 12.7, 12.9, 12.10, 12.11 | 空き容量の不足・容量の目安・実測と許容値 | SkyAlbumError.storageFull・SkyAlbumRecordStoring.storageBytes・SkyAlbumCoordinator.overviewDetails・件数の画面の記録の大きさの行（タスク15.5）・開発者の運用手順 | 1 |
@@ -632,7 +632,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     func overviewDetails() async -> SkyOverviewDetails?                  // 件数の画面の添え物（記録の大きさ＝12.9・ほかの版で判定した写真があるか＝10.7）。列に並べ、書かず・送らず・状態を変えない。初回スキャンの前などは nil（タスク15.5）。差分に譲らせたら、すぐ後ろに並べ直す（タスク20.1）
 }
 enum SkyManageReadOutcome: Equatable, Sendable {                         // 一覧を読んだ結果（タスク15.8）
-    case read(added: [SkyPhotoID], excluded: [SkyPhotoID])   // 読めた（どちらも新しい順）
+    case read(added: [SkyPhotoID], autoAdded: Set<SkyPhotoID>, excluded: [SkyPhotoID])   // 読めた（addedとexcludedは新しい順。autoAddedはaddedのうち自動の分＝見出しを分けるため・11.9・タスク21.4）
     case notRead(SkyAlbumError?)                             // 読めなかった（nil は何もしなかった＝スキャン中・OFF）
 }
 struct SkyOverviewDetails: Equatable, Sendable {                         // 件数の画面の添え物（タスク15.5）
@@ -716,6 +716,12 @@ struct SkyClassifierSettings: Equatable, Sendable { var visionRevision: Int; var
 - 上の1行書きは、タスク7.3で初めの案から3つ変えた。①`classifierVersion`を、判定を組むための値（`SkyClassifierSettings`）に置き換えた。実際の版は組んだ判定が決める（屋内・書類のラベルが無い端末では「空の面積・revisionなし」になる）ので、設定に版を持たせると組んだ判定の版と食い違いうる。版を比べるときは、組んだ判定の`version`を使う。②`highConfidenceThreshold`は別に持たず、規則の線の高信頼度から読む（同じ値の写しを持たない）。③`SkyScanScope`に、非表示・パソコンから同期した写真・バーストの残りの3つを足した（D19を値で表すため）。`SkyScanScope`と`SkyScanPolicy`の型は、値と同じ設定のファイルに置いた。規則の版の最初の値は1で、2026-12-16の規則の見直しで2に、2026-12-17の空の面積の線の見直しで3に上げた（D15）。2026-12-23に高信頼度の線を入れて4に上げた（D17・タスク18.3）。設定から判定を組む口（`makeClassifier`）も足した。
 
 - 自動追加のトグルを出すのは、`highConfidenceThreshold`が入り、かつ`addShowsSystemConfirmation == false`のときだけ。値は本書で決めない。
+- 自動追加の画面（2026-12-26に利用者が案を承認した・タスク21.4）:
+  - トグルは件数の画面だけに、一覧の入口の後ろ・「オフにする」の前に、説明の文と一緒に札で出す。添え物（`overviewDetails`）を読めるまでと、読めなかったときは出さない。アルバムをまだ作っていなくても出す（入らないことは説明の文で言う・11.7）。オン・オフで説明の文を変えない（下のボタンがずれるため）。
+  - 切り替え（`SkyAlbumHomeViewModel.setAutoAdd`）は、押した向きをすぐ見せ、保存が返るまでトグルだけを押せなくし、返ったら係の値に合わせる。保存の間の2回目は係を呼ばない。係の口は`Task`の外で呼ぶ（OFFを押したその場で効かせるため）。
+  - 件数の行は`autoAdded`（今入っている自動の分の全部）。トグルを出す端末では0枚でも出し、出さない端末でも1枚以上なら出す。
+  - 「アルバムに入れた写真」の一覧は、自動の写真が1枚以上あるときだけ「自動で入れた写真」「確かめて入れた写真」の見出しで分ける（0枚の区画は出さない。並びは新しい順のまま）。外し方は変えない。
+  - 自動で入れるのに失敗しても、画面では知らせない（候補に残り、説明の文にも書くため）。
 - トグルを出すかは`offersAutoAdd(builtVersion:)`で答える（タスク18.3）。線が入り、`addShowsSystemConfirmation == false`で、組んだ判定の版が組み合わせ（`.combined`）のときだけ`true`。屋内・書類のラベルが無い端末（版が「空の面積」）と、判定を組めなかったとき（`nil`）は出さない（11.12）。タスク21.2と21.4はこの口を呼ぶ。
 - `scanScope`の値は2026-11-23に決めた。Live Photoを入れ（D1）、スクリーンショットを外す（D3）。期間と枚数の上限は`nil`にする（D2）。非表示・パソコンから同期した写真・バーストの残りは入れない（D19）。
 

@@ -30,6 +30,7 @@
 //    （NavigationLink は行き先の init を描画のたびに呼ぶので、件数の画面を描いただけで本番の係に触らないため。設定の区画と同じ形）
 //  - 「もう一度ぜんぶ判定する」も呼び手に返す（タスク15.5）。見た目は普通のボタンで、確認の窓は挟まない（「中断」で止められる・
 //    Claudeが決めた）。アルバムの今の名前と記録の大きさは、見出しを上、値を下の 2 段の行で出す（利用者が決めた）
+//  - 自動追加のスイッチ（タスク21.4・要件3.8・11.1）は、操作の並びの中に、説明の文と一緒に札で出す。向きと「押したとき」は呼び手が渡す
 //  - 件数の画面では、後から届く行がそろうまで、ボタンの代わりに回る印を出す（呼び手が actionsPending を渡す）。確認の画面・一覧の画面
 //    から戻ったときは、離れている間に中身が変わっていれば先頭へ送る（どちらも 2026-12-18 の画面の直しで、利用者が選んだ）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
@@ -62,6 +63,12 @@ struct SkyAlbumOverviewView: View {
     let onErase: () -> Void
     /// 「アルバムを作り直す」を押したとき（タスク15.8。既定値を付けない＝渡し忘れると組めなくなる）
     let onRecreate: () -> Void
+    /// 自動追加のスイッチの向き（SkyAlbumHomeViewModel.isAutoAddEnabled・タスク21.4。既定値を付けない）
+    let isAutoAddOn: Bool
+    /// 自動追加の切り替えを保存している間か（スイッチだけを押せなくする・タスク21.4）
+    let isSavingAutoAdd: Bool
+    /// 自動追加のスイッチを押したとき（渡すのは新しい向き・タスク21.4）
+    let onAutoAdd: (Bool) -> Void
     /// 全部の操作を押せなくするか（作り直しの間・タスク15.8。アルバムが消えた画面だけが渡す）
     var actionsDisabled = false
     /// 操作のボタンの代わりに回る印を出すか（件数の画面で、後から届く行がそろうまで＝SkyAlbumHomeViewModel.actionsReady の逆。
@@ -223,6 +230,8 @@ struct SkyAlbumOverviewView: View {
             manageLink(.added, action: action)
         } else if action == .excludedList {
             manageLink(.excluded, action: action)
+        } else if action == .autoAdd {
+            autoAddCard
         } else {
             let button = Button {
                 perform(action)
@@ -282,6 +291,34 @@ struct SkyAlbumOverviewView: View {
         .skyAlbumSecondaryButton()
     }
 
+    /// 自動追加のスイッチと説明の札（タスク21.4・要件11.1）。オン・オフで説明の文を変えない（長さが変わると、下のボタンがずれるため）
+    private var autoAddCard: some View {
+        card {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+                // 向きは画面に写さず、ViewModel の値を読む（保存に失敗したら、前の向きに戻って見えるように）
+                Toggle(isOn: Binding(get: { isAutoAddOn }, set: { onAutoAdd($0) })) {
+                    Text(Self.title(of: .autoAdd))
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .foregroundColor(DesignTokens.Colors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .disabled(isSavingAutoAdd)
+                // 「確かめる前に入れる」は大事な説明なので、読み上げのヒントにせず、ふつうの文で出す（ヒントは切れるため）
+                note(SkyAlbumCopy.text(.autoAddNote, albumName: albumName))
+                note(SkyAlbumCopy.text(.autoAddExceptionNote))
+                note(SkyAlbumCopy.text(.autoAddOffNote))
+            }
+        }
+    }
+
+    /// スイッチの下の説明の文（行数を制限しない）
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .regular, design: .rounded))
+            .foregroundColor(DesignTokens.Colors.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     /// ボタンの文
     private func buttonLabel(_ action: SkyAlbumHomeViewModel.ScanAction) -> some View {
         Text(Self.title(of: action))
@@ -329,6 +366,9 @@ struct SkyAlbumOverviewView: View {
         case .review, .addedList, .excludedList:
             // 入口は NavigationLink（reviewLink・manageLink）なので、ボタンとしては来ない
             break
+        case .autoAdd:
+            // スイッチ（autoAddCard）なので、ボタンとしては来ない
+            break
         case .recreate:
             onRecreate()
         }
@@ -341,7 +381,7 @@ struct SkyAlbumOverviewView: View {
         switch action {
         case .scan, .newPhotos, .resume, .review, .recreate:
             true
-        case .rescan, .pause, .disable, .erase, .addedList, .excludedList:
+        case .rescan, .pause, .disable, .erase, .addedList, .excludedList, .autoAdd:
             false
         }
     }
@@ -372,6 +412,8 @@ struct SkyAlbumOverviewView: View {
             SkyAlbumCopy.text(.addedListTitle)
         case .excludedList:
             SkyAlbumCopy.text(.excludedListTitle)
+        case .autoAdd:
+            SkyAlbumCopy.text(.autoAddToggleTitle)
         }
     }
 }

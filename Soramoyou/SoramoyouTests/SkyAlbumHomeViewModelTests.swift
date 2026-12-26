@@ -346,7 +346,8 @@ enum SkyAlbumHomeScript {
     }
 
     /// 足すものの場面で、偽物の記録が返す大きさ（タスク15.5。0 は開く前、1 からは、その番号の操作の直前に変えた値）。
-    /// 番号ごとに違うので、画面が持つ大きさで、いつ読んだ答えかが分かる（0 バイトは使わない＝既定の値と見分けるため）
+    /// 番号ごとに違うので、画面が持つ大きさで、いつ読んだ答えかが分かる（0 バイトは使わない＝既定の値と見分けるため）。
+    /// 台の設定と判定の版は自動追加のスイッチを出す形なので、大きさを読めた所では offersAutoAdd も true になる（タスク21.4）
     static func storageBytes(_ step: Int) -> Int64 {
         1000 + Int64(step)
     }
@@ -698,8 +699,8 @@ enum SkyAlbumHomeScript {
                 premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(scannedCounts, ending: nil),
                 afterActions: [.overview(scannedCounts, ending: .finished)], albumName: renamedTitle, albumReads: 1,
                 permissionRequests: 0, atPress: [.starting],
-                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0)),
-                extrasAfterActions: [Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(1))],
+                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true),
+                extrasAfterActions: [Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(1), offersAutoAdd: true)],
                 libraryReads: 2
             )
         ),
@@ -714,10 +715,10 @@ enum SkyAlbumHomeScript {
                 premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(scannedCounts, ending: nil),
                 afterActions: [.overview(scannedCounts, ending: .finished), .overview(scannedCounts, ending: .finished)],
                 albumName: renamedTitle, albumReads: 1, permissionRequests: 0, atPress: [.starting, .starting],
-                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0)),
+                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true),
                 extrasAfterActions: [
-                    Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(1)),
-                    Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(2)),
+                    Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(1), offersAutoAdd: true),
+                    Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(2), offersAutoAdd: true),
                 ],
                 libraryReads: 5
             )
@@ -732,7 +733,7 @@ enum SkyAlbumHomeScript {
                 premise: true, atOpen: .overview(scannedCounts, ending: .finished), midRead: nil,
                 afterLoad: .overview(scannedCounts, ending: .finished), afterActions: [], albumName: renamedTitle,
                 albumReads: 1, permissionRequests: 0,
-                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0)),
+                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true),
                 libraryReads: 2
             )
         ),
@@ -747,8 +748,8 @@ enum SkyAlbumHomeScript {
                 afterLoad: .overview(scannedCounts, ending: .finished),
                 afterActions: [.overview(SkyAlbumCoordinatorTables.counts(sky: 2, added: 2), ending: .finished)],
                 albumName: renamedTitle, albumReads: 3, permissionRequests: 0,
-                extrasAfterLoad: Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(0)),
-                extrasAfterActions: [Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(0))],
+                extrasAfterLoad: Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true),
+                extrasAfterActions: [Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true)],
                 libraryReads: 2
             )
         ),
@@ -760,7 +761,7 @@ enum SkyAlbumHomeScript {
             expected: SkyAlbumHomeOutcome(
                 premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(scannedCounts, ending: nil),
                 afterActions: [.intro], albumName: renamedTitle, albumReads: 1, permissionRequests: 0,
-                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0)),
+                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true),
                 extrasAfterActions: [Table.extras(albumTitle: renamedTitle)],
                 libraryReads: 1
             )
@@ -776,7 +777,7 @@ enum SkyAlbumHomeScript {
                 afterActions: [.overview(scannedCounts, ending: .finished)], albumName: decidedTitle, albumReads: 0,
                 permissionRequests: 0, atPress: [.starting],
                 extrasAfterLoad: Table.extras(),
-                extrasAfterActions: [Table.extras(storageBytes: storageBytes(1))],
+                extrasAfterActions: [Table.extras(storageBytes: storageBytes(1), offersAutoAdd: true)],
                 libraryReads: 1
             )
         ),
@@ -791,7 +792,7 @@ enum SkyAlbumHomeScript {
                 afterActions: [.overview(SkyAlbumCoordinatorTables.counts(sky: 1, excluded: 1), ending: nil)],
                 albumName: renamedTitle, albumReads: 1, permissionRequests: 0,
                 extrasAfterLoad: Table.extras(),
-                extrasAfterActions: [Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(1))],
+                extrasAfterActions: [Table.extras(albumTitle: renamedTitle, storageBytes: storageBytes(1), offersAutoAdd: true)],
                 libraryReads: 0
             )
         ),
@@ -818,7 +819,7 @@ enum SkyAlbumHomeScript {
                 premise: true, atOpen: .loading, midRead: nil,
                 afterLoad: .overview(SkyAlbumCoordinatorTables.counts(sky: 1, awaitingReview: 1), ending: nil),
                 afterActions: [], albumName: decidedTitle, albumReads: 0, permissionRequests: 0,
-                extrasAfterLoad: Table.extras(offersRescan: true, storageBytes: storageBytes(0)),
+                extrasAfterLoad: Table.extras(offersRescan: true, storageBytes: storageBytes(0), offersAutoAdd: true),
                 libraryReads: 1
             )
         ),
@@ -832,10 +833,10 @@ enum SkyAlbumHomeScript {
                 premise: true, atOpen: .loading, midRead: nil, afterLoad: .overview(scannedCounts, ending: nil),
                 afterActions: [.overview(scannedCounts, ending: nil), .overview(scannedCounts, ending: nil)],
                 albumName: renamedTitle, albumReads: 1, permissionRequests: 0,
-                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0)),
+                extrasAfterLoad: Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true),
                 extrasAfterActions: [
-                    Table.extras(offersRescan: true, lowPower: true, albumTitle: renamedTitle, storageBytes: storageBytes(0)),
-                    Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0)),
+                    Table.extras(offersRescan: true, lowPower: true, albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true),
+                    Table.extras(offersRescan: true, albumTitle: renamedTitle, storageBytes: storageBytes(0), offersAutoAdd: true),
                 ],
                 libraryReads: 1
             )
@@ -1457,10 +1458,12 @@ enum SkyAlbumHomeOverviewTable {
 
     /// 件数の画面に足すものの見本（書かないものは無し・タスク15.5）
     static func extras(
-        offersRescan: Bool = false, lowPower: Bool = false, albumTitle: String? = nil, storageBytes: Int64? = nil
+        offersRescan: Bool = false, lowPower: Bool = false, albumTitle: String? = nil, storageBytes: Int64? = nil,
+        offersAutoAdd: Bool = false
     ) -> SkyAlbumHomeViewModel.OverviewExtras {
         SkyAlbumHomeViewModel.OverviewExtras(
-            offersRescan: offersRescan, lowPower: lowPower, albumTitle: albumTitle, storageBytes: storageBytes
+            offersRescan: offersRescan, lowPower: lowPower, albumTitle: albumTitle, storageBytes: storageBytes,
+            offersAutoAdd: offersAutoAdd
         )
     }
 

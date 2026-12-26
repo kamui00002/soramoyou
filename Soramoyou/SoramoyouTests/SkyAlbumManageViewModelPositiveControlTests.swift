@@ -136,7 +136,7 @@ final class FlawedSkyAlbumManageViewModel: SkyAlbumManageModelUnderTest {
         _ flaw: Flaw, _ outcome: SkyManageReadOutcome, _ kind: SkyAlbumManageViewModel.Kind
     ) -> SkyAlbumManageViewModel.Display {
         switch outcome {
-        case let .read(added, excluded):
+        case let .read(added, _, excluded):
             let swaps = flaw == .swapsLists
             switch kind {
             case .added:

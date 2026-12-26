@@ -24,6 +24,8 @@
 //    （作りは外すと同じにしておく）
 //  - アルバムの名前（albumName）は作ったときに 1 回だけ決める（最初の画面と同じ決め方。外す確認の題に使う。購読しない）
 //  - 縮小画像は係の thumbnail をそのまま呼ぶ（持つのは画面の 1 枚ごとの状態だけ。見えなくなったら手放す）
+//  - 追加済みの一覧は、自動で入れた写真があるときだけ、見出しで 2 つに分ける（sections・タスク21.4・要件11.9。
+//    2026-12-26 に利用者が選んだ）。display の並びは分けずに持ち、外し方は変えない
 //  - 本番の係（SkyAlbumCoordinator.shared）に触るのは、convenience init(kind:) の中だけ（画面は @StateObject の autoclosure で
 //    この init を呼ぶので、件数の画面を描いただけでは係に触らない。最初の画面・確認の画面と同じ形）
 //
@@ -63,6 +65,14 @@ final class SkyAlbumManageViewModel: ObservableObject {
         case unavailable(SkyAlbumError?)
     }
 
+    /// 一覧の区画（見出しと写真の並び・タスク21.4・要件11.9）
+    struct Section: Equatable {
+        /// 見出しのキー（nil なら見出しを出さない）
+        let title: SkyAlbumCopy.Key?
+        /// 写真の並び（新しい順）
+        let ids: [SkyPhotoID]
+    }
+
     /// 操作の失敗（画面が窓を出す）
     struct Failure: Equatable {
         /// 窓の題（種類で決める＝failureTitle(of:)）
@@ -75,6 +85,9 @@ final class SkyAlbumManageViewModel: ObservableObject {
 
     /// 今出すもの
     @Published private(set) var display: Display = .loading
+
+    /// 一覧のうち、自動で入れた写真（見出しを分けるため・タスク21.4）。display より先に入れる
+    @Published private(set) var autoAdded: Set<SkyPhotoID> = []
 
     /// 操作の失敗（nil なら窓を出さない）。次の操作で下ろす
     @Published private(set) var failure: Failure?
@@ -256,7 +269,7 @@ final class SkyAlbumManageViewModel: ObservableObject {
     /// - Returns: 読めたら種類の並び（追加済みか除外）、読めなければその理由
     static func display(from outcome: SkyManageReadOutcome, kind: Kind) -> Display {
         switch outcome {
-        case let .read(added, excluded):
+        case let .read(added, _, excluded):
             switch kind {
             case .added:
                 .list(added)
@@ -266,6 +279,26 @@ final class SkyAlbumManageViewModel: ObservableObject {
         case let .notRead(error):
             .unavailable(error)
         }
+    }
+
+    /// 一覧を、見出しの付いた区画に分ける（タスク21.4・要件11.9）
+    ///
+    /// - 追加済みに自動の写真が 1 枚以上あれば、「自動で入れた写真」→「確かめて入れた写真」の順（0 枚の区画は出さない）
+    /// - 自動の写真が無い・除外の一覧なら、見出しの無い区画 1 つ（分ける前と同じ見た目）
+    /// - Parameters:
+    ///   - ids: 一覧の写真（新しい順。区画の中もこの順のまま）
+    ///   - autoAdded: 自動で入れた写真
+    ///   - kind: 一覧の種類
+    /// - Returns: 区画（画面はこの順に並べる）
+    static func sections(of ids: [SkyPhotoID], autoAdded: Set<SkyPhotoID>, kind: Kind) -> [Section] {
+        let automatic = kind == .added ? ids.filter(autoAdded.contains) : []
+        // 一覧に出ている自動の写真で決める（autoAdded が空でなくても、一覧に 1 枚も無ければ分けない）
+        guard !automatic.isEmpty else {
+            return [Section(title: nil, ids: ids)]
+        }
+        let confirmed = ids.filter { !autoAdded.contains($0) }
+        return [Section(title: .autoAddedSectionTitle, ids: automatic)]
+            + (confirmed.isEmpty ? [] : [Section(title: .confirmedSectionTitle, ids: confirmed)])
     }
 
     // MARK: - Private Methods
@@ -299,6 +332,10 @@ final class SkyAlbumManageViewModel: ObservableObject {
     ///   - closesWhenEmpty: 読めて 0 枚なら閉じる印を立てるか（操作の後の読み直しだけ true）
     private func show(_ outcome: SkyManageReadOutcome, closesWhenEmpty: Bool) {
         let next = Self.display(from: outcome, kind: kind)
+        // 一覧より先に入れる（一覧が先だと、見出しの無い並びが一瞬出うるため・タスク21.4）
+        if case let .read(_, automatic, _) = outcome {
+            autoAdded = automatic
+        }
         display = next
         if closesWhenEmpty, case let .list(ids) = next, ids.isEmpty {
             shouldClose = true

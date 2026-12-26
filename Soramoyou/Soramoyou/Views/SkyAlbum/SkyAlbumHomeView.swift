@@ -222,6 +222,12 @@ struct SkyAlbumHomeView: View {
                 // すぐ戻る。作れたら係の状態の購読で件数の画面に替わる（待たない・タスク15.8）
                 viewModel.recreateAlbum()
             },
+            isAutoAddOn: viewModel.isAutoAddEnabled,
+            isSavingAutoAdd: viewModel.isSavingAutoAdd,
+            onAutoAdd: { enabled in
+                // すぐ戻る。保存の終わりは ViewModel の値で届く（待たない・タスク21.4）
+                viewModel.setAutoAdd(enabled)
+            },
             actionsDisabled: actionsDisabled,
             actionsPending: actionsPending
         )

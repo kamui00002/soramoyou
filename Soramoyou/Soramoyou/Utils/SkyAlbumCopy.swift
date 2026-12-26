@@ -106,6 +106,21 @@ enum SkyAlbumCopy {
         /// 「写真」アプリでのアルバムの名前を示す欄の見出し（要件8.13）
         case albumNameLabel
 
+        // MARK: 自動追加（タスク21.4。2026-12-26 に利用者が承認した文。アルバムの名前を含む説明は AlbumNameKey.autoAddNote）
+
+        /// 自動追加のスイッチの題（要件11.1）
+        case autoAddToggleTitle
+        /// 自動では入れない写真の扱い（要件11.6・11.7。「新しい写真を判定」と「もう一度ぜんぶ判定する」の文を差し込む）
+        case autoAddExceptionNote
+        /// 自動追加をオフにしたときの説明（要件11.10。入れた写真は外さないので、削除の語を書かない）
+        case autoAddOffNote
+        /// 自動で入れた写真の件数の見出し（要件11.8。値は CountKey.photoCount で並べる）
+        case autoAddedCountLabel
+        /// 追加済みの一覧の、自動で入れた写真の見出し（要件11.9）
+        case autoAddedSectionTitle
+        /// 追加済みの一覧の、確かめて入れた写真の見出し（要件11.9）
+        case confirmedSectionTitle
+
         // MARK: 候補の確認（タスク15.6・タスク15.7。枚数つきの確定の文は CountAlbumKey・タスク13.3）
 
         /// 「空」の候補の区画の題（要件7.1 の文言）
@@ -281,6 +296,9 @@ enum SkyAlbumCopy {
         /// エラーの種類だけでは「作った後か」を見分けられない（記録を開くときの空き容量の不足も storageFull になる）ので、
         /// 出す条件はタスク14.5・タスク15.7 で決める
         case createdButNotRecorded
+        /// 自動追加の説明（タスク21.4・要件11.3・13.7）。確かめる前に入ることと、判定は間違えることと、後から外せることを言う。
+        /// 判定する時機は「開いたときに判定した写真のうち」と範囲だけを言う（要件10.15）
+        case autoAddNote
     }
 
     // MARK: - 印（SF Symbols）
@@ -368,6 +386,14 @@ enum SkyAlbumCopy {
         case .eraseRecordsButton: "この端末の判定の記録を消す"
         case .eraseConfirmButton: "記録を消す"
         case .albumNameLabel: "「写真」アプリでのアルバムの名前"
+        // 自動追加（タスク21.4）
+        case .autoAddToggleTitle: "空の写真を自動でアルバムに入れる"
+        case .autoAddExceptionNote:
+            "「\(text(Key.newPhotosButton))」や「\(text(Key.rescanButton))」で見つけた写真と、自動で入れられなかった写真は、確かめる候補に出します。アルバムがまだ無いときも、自動では入れません。"
+        case .autoAddOffNote: "オフにすると、自動で入れるのをやめます。もう入れた写真は、アルバムに残ります。"
+        case .autoAddedCountLabel: "自動でアルバムに入れた写真"
+        case .autoAddedSectionTitle: "自動で入れた写真"
+        case .confirmedSectionTitle: "確かめて入れた写真"
         // 候補の確認
         case .skySectionTitle: "空"
         case .holdSectionTitle: "保留"
@@ -475,6 +501,8 @@ enum SkyAlbumCopy {
             "「写真」アプリのアルバム「\(albumName)」から外しますか？"
         case .createdButNotRecorded:
             "「写真」アプリにアルバム「\(albumName)」を作りましたが、この端末の記録に残せませんでした。次に入れるとき「\(text(Key.conflictTitle))」と出たら、「\(text(Key.conflictUseButton))」を選んでください。"
+        case .autoAddNote:
+            "オンにした後、そらもようを開いたときに自動で判定した写真のうち、空が大きく写っていると判定したものを、確かめる前に「写真」アプリのアルバム「\(albumName)」に入れます。判定は間違えることがあります。入れた写真は、あとからアルバムから外せます。"
         }
     }
 
@@ -495,7 +523,9 @@ enum SkyAlbumCopy {
         case .explainMayBeWrong:
             "判定は間違えることがあります。空の写真を見落としたり、空ではない写真を空と判定したりすることもあるので、アルバムに入れる前に確かめられます。"
         case .explainTiming:
-            "写真の判定は、そらもようを開いて、この機能の画面から始めたときに行います。新しく撮った写真は、次に判定したときに判定し、空か保留と判定されたものを、確かめる候補に出します。"
+            // 起動と復帰でも判定するようになった（タスク20.1）ので書き直した（2026-12-26 に利用者が承認した文）。
+            // 高温や低電力では判定しないので、「こともあります」と言う
+            "写真の判定は、この機能の画面から始めたときに行います。はじめの判定が終わった後は、そらもようを開いたときに、新しい写真を自動で判定することもあります。空か保留と判定された写真は、確かめる候補に出します。"
         }
     }
 

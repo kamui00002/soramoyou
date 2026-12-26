@@ -161,7 +161,7 @@ enum SkyAlbumCopyTable {
         }
     }
 
-    // MARK: - 文の表（名前を含まない 81 行）
+    // MARK: - 文の表（名前を含まない 87 行）
 
     static let textRows: [Row<SkyAlbumCopy.Key>] = [
         // 設定画面
@@ -186,6 +186,13 @@ enum SkyAlbumCopyTable {
         Row(.eraseRecordsButton),
         Row(.eraseConfirmButton),
         Row(.albumNameLabel, [.photosApp, .album]),
+        // 自動追加（タスク21.4）。項目は 2026-12-26 の承認済みの案から写した（一覧の見出し 2 つは、画面の題が「アルバム」を持つ）
+        Row(.autoAddToggleTitle, [.album]),
+        Row(.autoAddExceptionNote, [.album, .quotes(.newPhotosButton), .quotes(.rescanButton)]),
+        Row(.autoAddOffNote, [.album, .noDeletion, .remains]),
+        Row(.autoAddedCountLabel, [.album]),
+        Row(.autoAddedSectionTitle),
+        Row(.confirmedSectionTitle),
         // 候補の確認
         Row(.skySectionTitle, [.requirement("空")]), // 要件7.1
         Row(.holdSectionTitle, [.requirement("保留")]), // 要件7.1
@@ -264,7 +271,7 @@ enum SkyAlbumCopyTable {
         Row(.whatsNewDescription, [.photosApp, .album]),
     ]
 
-    // MARK: - 文の表（名前を含む 7 行）
+    // MARK: - 文の表（名前を含む 8 行）
 
     /// 文の表では、設定の名前（SkyAlbumConfiguration.current.albumTitle。作る前の決まった名前）で描く。
     /// 名前の表では、ためしの名前で描く
@@ -277,6 +284,8 @@ enum SkyAlbumCopyTable {
         Row(.removeConfirmTitle, [.photosApp, .album, .noDeletion]),
         // タスク13.3（タスク12.1 の申し送り）
         Row(.createdButNotRecorded, [.photosApp, .album, .quotes(.conflictTitle), .quotes(.conflictUseButton)]),
+        // タスク21.4（後から外せることを言う文なので、削も当てる）
+        Row(.autoAddNote, [.photosApp, .album, .noDeletion]),
     ]
 
     // MARK: - 文の表（説明の 6 行・タスク13.3）
@@ -320,7 +329,7 @@ enum SkyAlbumCopyTable {
 
     // MARK: - 行の名前（表の順）
 
-    /// 文の表の行の名前（名前を含まない 81 行・名前を含む 7 行・説明 6 行・数 3 行・数と名前 2 行・大きさ 1 行の順。100 行）
+    /// 文の表の行の名前（名前を含まない 87 行・名前を含む 8 行・説明 6 行・数 3 行・数と名前 2 行・大きさ 1 行の順。107 行）
     static var textLabels: [String] {
         var labels = textRows.map(\.label)
         labels += albumRows.map(\.label)
@@ -331,7 +340,7 @@ enum SkyAlbumCopyTable {
         return labels
     }
 
-    /// 名前を含む文（AlbumNameKey）の行の名前（7 行。タスク13.2 の名前の陽性対照は、これで期待を作る）
+    /// 名前を含む文（AlbumNameKey）の行の名前（8 行。タスク13.2 の名前の陽性対照は、これで期待を作る）
     static var albumLabels: [String] {
         albumRows.map(\.label)
     }
@@ -341,7 +350,7 @@ enum SkyAlbumCopyTable {
         countAlbumRows.map(\.label)
     }
 
-    /// 名前の表の行の名前（名前を含む 7 行のあとに、数と名前を含む 2 行）
+    /// 名前の表の行の名前（名前を含む 8 行のあとに、数と名前を含む 2 行）
     static var nameLabels: [String] {
         albumLabels + countAlbumLabels
     }
@@ -501,7 +510,7 @@ enum SkyAlbumCopyTable {
 
     // MARK: - 確かめ 2：名前の表（名前は引数から・既定の名前を直書きしない）
 
-    /// 名前を含む 7 行と、数と名前を含む 2 行を、ためしの名前で描いた破れ。
+    /// 名前を含む 8 行と、数と名前を含む 2 行を、ためしの名前で描いた破れ。
     /// 渡した名前を含み、既定の名前（設定の名前）を含まないこと
     static func nameProblems(_ render: SkyAlbumCopyRender) -> [String] {
         let defaultName = SkyAlbumConfiguration.current.albumTitle
@@ -786,13 +795,13 @@ enum SkyAlbumCopyTable {
 // MARK: - 本物の確かめ
 
 final class SkyAlbumCopyTests: XCTestCase {
-    /// 文の 100 行が、行ごとの項目（禁止語なし・約束の語なし・区・空でない・写・ア・別・削・残・ラ・要・引）を守る
+    /// 文の 107 行が、行ごとの項目（禁止語なし・約束の語なし・区・空でない・写・ア・別・削・残・ラ・要・引）を守る
     /// （要件13.1〜13.5・要件13.7・要件10.15）
     func testTextsHoldTheirChecks() {
         XCTAssertEqual(SkyAlbumCopyTable.textProblems(.real), [])
     }
 
-    /// 名前を含む 7 行と、数と名前を含む 2 行が、渡した名前を含み、既定の名前を直書きしていない
+    /// 名前を含む 8 行と、数と名前を含む 2 行が、渡した名前を含み、既定の名前を直書きしていない
     func testAlbumNameTextsUseTheGivenName() {
         XCTAssertEqual(SkyAlbumCopyTable.nameProblems(.real), [])
     }

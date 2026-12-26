@@ -312,10 +312,11 @@ enum SkyReviewChoiceOutcome: Equatable, Sendable {
 /// 追加済みと除外の一覧を読んだ結果（タスク15.8。一覧の画面はこの値で、一覧か読めない文かを決める）
 ///
 /// - read：読めた。追加済み（手で加えた写真も自動で加えた写真も）と除外の写真。どちらもスキャンと同じ読みの並び（新しい順）で、
-///   ライブラリに無い写真（消した・非表示にした写真）は入らない
+///   ライブラリに無い写真（消した・非表示にした写真）は入らない。autoAdded は added のうち自動で加えた写真（見出しを分けるため・
+///   要件11.9・タスク21.4）
 /// - notRead：読まなかった。nil は何もしなかった（スキャン中・OFF）、エラーは読めなかった理由（画面が出す）
 enum SkyManageReadOutcome: Equatable, Sendable {
-    case read(added: [SkyPhotoID], excluded: [SkyPhotoID])
+    case read(added: [SkyPhotoID], autoAdded: Set<SkyPhotoID>, excluded: [SkyPhotoID])
     case notRead(SkyAlbumError?)
 }
 
@@ -2017,13 +2018,18 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         // 写真の並びで引き直してから分ける（並びは新しい順のまま。ライブラリに無い記録はここで落ちる）
         var added: [SkyPhotoID] = []
+        var autoAdded: Set<SkyPhotoID> = []
         var excluded: [SkyPhotoID] = []
         for record in Self.inLibraryOrder(records, library: library) {
             // default を書かない（関係が増えたら、ここが組めなくなる＝どちらの一覧に出すかを決める合図）
             switch record.membership {
-            case .added:
+            case let .added(automatically):
                 // 手で加えた写真も、自動で加えた写真も追加済み（外せるのは同じ・要件9.1）
                 added.append(record.id)
+                // どれが自動かは、一覧の見出しを分けるために別に返す（要件11.9・タスク21.4）
+                if automatically {
+                    autoAdded.insert(record.id)
+                }
             case .excluded:
                 excluded.append(record.id)
             case .none:
@@ -2031,7 +2037,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             }
         }
         await refresh(stored: .success(stored))
-        return .read(added: added, excluded: excluded)
+        return .read(added: added, autoAdded: autoAdded, excluded: excluded)
     }
 
     /// 件数の画面の添え物を読む本体（列の中で呼ぶ・タスク15.5）。どの道でも状態を変えない（refresh も fail も通さない）

@@ -479,7 +479,9 @@ enum SkyAlbumManageRuleTable {
     }
 
     /// 読めた結果の見本（追加済みは p01、除外は p02。種類を取り違えると答えが変わるように、2 つの並びを違えておく）
-    private static let readOne = SkyManageReadOutcome.read(added: [SkyFixture.photo(1)], excluded: [SkyFixture.photo(2)])
+    private static let readOne = SkyManageReadOutcome.read(
+        added: [SkyFixture.photo(1)], autoAdded: [], excluded: [SkyFixture.photo(2)]
+    )
 
     /// T 行（T1〜T17）
     static let rows: [SkyAlbumManageRuleRow] = [
@@ -577,7 +579,7 @@ enum SkyAlbumManageRuleTable {
         case let .action(kind): "操作・\(kind)"
         case let .failureTitle(kind): "窓の題・\(kind)"
         case let .closes(state): "閉じるか・\(stateName(state))"
-        case let .display(.read(_, _), kind): "出すもの・読めた・\(kind)"
+        case let .display(.read(_, _, _), kind): "出すもの・読めた・\(kind)"
         case .display(.notRead(_), _): "出すもの・読めない"
         }
     }

@@ -1835,6 +1835,24 @@ final class SkyAlbumCoordinatorPositiveControlTests: XCTestCase {
         )
     }
 
+    /// 陽性対照 Z235（タスク21.4・要件11.9）：手で加えた写真も自動と返す作りでは赤になる（手で加えた写真を読めた B1・B2）
+    func testPositiveControlZ235ListMarksAllAutoAddedFails() async {
+        let problems = await Self.listProblems(.listMarksAllAutoAdded)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenList(("B1", [.returned]), ("B2", [.returned])),
+            "手で加えた写真も自動と返す作りでは確かめが失敗するはず"
+        )
+    }
+
+    /// 陽性対照 Z236（タスク21.4・要件11.9）：どれが自動かを返さない作りでは赤になる（自動で加えた写真がある B1・B2）
+    func testPositiveControlZ236ListForgetsAutoAddedFails() async {
+        let problems = await Self.listProblems(.listForgetsAutoAdded)
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: Self.brokenList(("B1", [.returned]), ("B2", [.returned])),
+            "どれが自動かを返さない作りでは確かめが失敗するはず"
+        )
+    }
+
     /// 陽性対照 Z128（14.5 の決まり：受け身の読みは送らない）：一覧が読めないときに送る作りでは赤になる
     /// （状態の行・記録の全部・写真の並びが読めない B3・B4・B8）
     func testPositiveControlZ128ListSendsReadErrorFails() async {
@@ -3390,6 +3408,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         case listKeepsRecordOrder
         /// Z127：自動で加えた写真を追加済みの一覧に入れない
         case listDropsAutoAdded
+        /// Z235（タスク21.4・要件11.9）：手で加えた写真も「自動で加えた」と返す
+        case listMarksAllAutoAdded
+        /// Z236（タスク21.4・要件11.9）：どれが自動で加えた写真かを返さない
+        case listForgetsAutoAdded
         /// Z128：一覧が読めないとき（状態の行・写真の並び・記録の全部）も sky_album_error とログの行を送る（受け身の読みなのに）
         case listSendsReadError
         /// Z129：一覧を読むときに OFF かを見ない
@@ -5249,6 +5271,7 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             library.compactMap { id in records.last { $0.id == id } }
         }
         var added: [SkyPhotoID] = []
+        var autoAdded: Set<SkyPhotoID> = []
         var excluded: [SkyPhotoID] = []
         for record in ordered {
             switch record.membership {
@@ -5256,6 +5279,10 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
                 // Z127：自動で加えた写真を入れない
                 if !(automatically && flaw == .listDropsAutoAdded) {
                     added.append(record.id)
+                    // Z235：手で加えた写真も自動と返す。Z236：自動を返さない
+                    if automatically || flaw == .listMarksAllAutoAdded, flaw != .listForgetsAutoAdded {
+                        autoAdded.insert(record.id)
+                    }
                 }
             case .excluded:
                 excluded.append(record.id)
@@ -5264,7 +5291,7 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
             }
         }
         await refresh(stored: .success(stored))
-        return .read(added: added, excluded: excluded)
+        return .read(added: added, autoAdded: autoAdded, excluded: excluded)
     }
 
     // MARK: 件数の画面の添え物（タスク15.5。壊していない所は本物と同じ流れ）
