@@ -1181,7 +1181,8 @@ struct PostDetailView: View {
     @EnvironmentObject private var likeManager: LikeManager
     @EnvironmentObject private var favoriteManager: FavoriteManager
     @StateObject private var viewModel = PostDetailViewModel()
-    @StateObject private var commentViewModel = CommentViewModel()
+    /// 投稿詳細の計測（読み込みの失敗・再読み込み）を送る ⭐️（空を仰ぐのシートは送らない）
+    @StateObject private var commentViewModel = CommentViewModel(reportsPostDetailAnalytics: true)
     @State private var showingReportSheet = false
     @State private var showingBlockConfirmation = false
     @State private var showingReportConfirmation = false
@@ -1230,6 +1231,14 @@ struct PostDetailView: View {
     }
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.postDetail)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         NavigationView {
             postDetailContent
                 .background(DesignTokens.Colors.detailBackground)
@@ -1301,10 +1310,12 @@ struct PostDetailView: View {
                 }
                 .sheet(isPresented: $showingShareSheet) {
                     ImageShareSheet(images: shareImages)
+                        .trackScreen(.postDetailShare)
                 }
                 // 空カード共有パック ⭐️: 透かし付き共有カードの書き出しシート
                 .sheet(item: $shareCardExportPayload) { payload in
                     ShareCardExportView(post: post, sourceImage: payload.image)
+                        .trackScreen(.postDetailShareCard)
                 }
                 // ハッシュタグ → タグ詳細画面 ⭐️
                 // この画面自体がシート上に載るため、全画面カバーで開く。
@@ -1403,7 +1414,8 @@ struct PostDetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let user = viewModel.author {
                     authorSection(user: user)
-                } else if viewModel.isLoadingAuthor {
+                } else if viewModel.isLoadingAuthor || !viewModel.hasFinishedAuthorLoad {
+                    // ⭐️ 読み込みが始まる前の一瞬も「読み込み中」にする（名無しの表示を一瞬出さない）
                     HStack {
                         ProgressView()
                             .tint(.white)
@@ -1417,6 +1429,16 @@ struct PostDetailView: View {
                     // ネットワーク失敗）でも著者ブロックごと消さず、PostCard と同じ
                     // プレースホルダ（灰色アイコン＋「ユーザー」）を表示する。
                     authorSection(user: nil)
+                    // ⭐️ 電波などで読めなかったときは再読み込みを出す（無いもの＝not_found には出さない）
+                    if viewModel.authorLoadError?.isRetryable == true {
+                        LoadFailedRetryView(
+                            message: "投稿者を読み込めませんでした",
+                            isLoading: viewModel.isLoadingAuthor
+                        ) {
+                            Task { await viewModel.reloadAuthor(userId: post.userId) }
+                        }
+                        .padding(.horizontal)
+                    }
                 }
                 // 複数画像投稿はスワイプで切り替え可能なカルーセルで表示 ⭐️
                 if !post.images.isEmpty {
@@ -1490,6 +1512,7 @@ struct PostDetailView: View {
         // ⚠️ body の修飾子チェーンに足すと Xcode 27 の型チェックが重くなる（#123）ため、カルーセルに付ける
         .fullScreenCover(item: $photoViewerItem) { item in
             PostPhotoViewer(imageInfo: item.imageInfo)
+                .trackScreen(.postDetailPhotoViewer)
         }
     }
 

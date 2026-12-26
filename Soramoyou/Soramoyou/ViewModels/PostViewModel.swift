@@ -71,6 +71,9 @@ class PostViewModel: ObservableObject {
     private let storageService: StorageServiceProtocol
     private let firestoreService: FirestoreServiceProtocol
     private let userId: String?
+    /// 自分の投稿を数える口（`post_completed` の `is_first` を決めるため・Sprint 1 計測）⭐️
+    /// 本番は Firestore の count 集計（読み取り 1 回）。新規投稿で、この端末でまだ投稿していないときだけ呼ばれる
+    private let countOwnPosts: (String) async throws -> Int
 
     /// 再編集対象の投稿コンテキスト（非nil＝既存投稿の上書き更新モード）。
     /// savePost はこの有無で createPost / updatePost を切り替える。
@@ -104,9 +107,14 @@ class PostViewModel: ObservableObject {
         firestoreService: FirestoreServiceProtocol = FirestoreService(),
         skyTypeClassifier: SkyTypeClassifierProtocol = SkyTypeClassifier(),
         skyMaskProvider: SkyMaskProviderProtocol = HeuristicSkyMaskProvider(),
-        musicCatalog: any MusicCatalogServiceProtocol = MusicCatalogService()
+        musicCatalog: any MusicCatalogServiceProtocol = MusicCatalogService(),
+        countOwnPosts: ((String) async throws -> Int)? = nil
     ) {
         self.userId = userId
+        // nil なら本番の Firestore で数える（FirestoreServiceProtocol に足すと既存のモックを全部直すことになるため、口を分けた）
+        self.countOwnPosts = countOwnPosts ?? { userId in
+            try await FirestoreService().countPosts(userId: userId)
+        }
         self.imageService = imageService
         self.storageService = storageService
         self.firestoreService = firestoreService
@@ -758,7 +766,23 @@ class PostViewModel: ObservableObject {
                 userId: userId,
                 attribution: .shared
             )
-            LoggingService.shared.logEvent("post_completed", parameters: postCompletedParameters)
+            // Sprint 1 計測: 初めての投稿か（is_first）と、アプリを開いた日数（open_day_count）を足す ⭐️
+            // markPosted より前に読む（読む前に立てると、初めての投稿でも「投稿済み」に見えてしまう）
+            let isReedit = editingContext != nil
+            let isFirstPost = await FirstPostDecision.isFirstPost(
+                isReedit: isReedit,
+                hasPostedOnThisDevice: FirstPostCardStore.shared.record(for: userId).hasPosted,
+                countOwnPosts: { try await self.countOwnPosts(userId) }
+            )
+            // recordOpen は同じ日なら数えない。起動時に数え損ねていても、今日の分がここで入る
+            let openDayCount = AppOpenDayCounter.shared.recordOpen()
+            postCompletedParameters.merge(
+                GrowthAnalytics.postCompletedParameters(isFirst: isFirstPost, openDayCount: openDayCount)
+            ) { _, new in new }
+            LoggingService.shared.logEvent(GrowthEventName.postCompleted, parameters: postCompletedParameters)
+            if isFirstPost {
+                GrowthAnalytics.logFirstPostCompleted()
+            }
 
             // 1 枚投稿したら「最初の1枚」カードを二度と出さない ⭐️
             // サーバーの postsCount の数え直しを待たずに、この端末ではすぐ消す（ホームに戻った瞬間にまた出ないように）

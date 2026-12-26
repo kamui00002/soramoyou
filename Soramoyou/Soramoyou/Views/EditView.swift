@@ -102,6 +102,14 @@ struct EditView: View {
     }
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.edit)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         NavigationView {
             ZStack {
                 // Apple Photos風の黒背景
@@ -236,6 +244,7 @@ struct EditView: View {
             // 「AIで自動編集」候補選択シート（柱1 v2）。「あなたの定番」バーのボタンから開く。
             .sheet(isPresented: $showPersonalDefaultCandidateSheet) {
                 PersonalDefaultCandidateSheet(viewModel: viewModel)
+                    .trackScreen(.editPersonalDefault)
             }
             // Living Sky（空を動かす）: 現在の編集済みプレビュー画像を渡す。
             // 未生成（読み込み中など）の場合は元画像にフォールバックする。
@@ -244,6 +253,7 @@ struct EditView: View {
             .sheet(isPresented: $showLivingSkySheet) {
                     if let sourceImage = viewModel.displayPreviewImage ?? viewModel.currentImage {
                         LivingSkySheet(sourceImage: sourceImage)
+                            .trackScreen(.editLivingSky)
                     }
                 }
             #endif
@@ -253,6 +263,7 @@ struct EditView: View {
                 .sheet(isPresented: $showSkyMotionSheet) {
                     if let sourceImage = viewModel.displayPreviewImage ?? viewModel.currentImage {
                         SkyMotionSheet(sourceImage: sourceImage)
+                            .trackScreen(.editSkyMotion)
                     }
                 }
                 .task {
@@ -294,13 +305,7 @@ struct EditView: View {
                 await viewModel.loadEquippedTools()
             }
         }
-        .task {
-            // 画面計測。上の `.onAppear` は SwiftUI の仕様で複数回発火しうるため、
-            // 「表示1回＝イベント1回」を担保できる `.task` 側に置く
-            // （編集画面は sheet / fullScreenCover / NavigationLink いずれの経路でも
-            //   表示のたびに新規生成される）。
-            LoggingService.shared.logScreen("編集")
-        }
+        // 画面名の記録は body の `.trackScreen(.edit)` が行う（旧: logScreen("編集")）
     }
 
     // MARK: - あなたの定番バー（柱1 v2）

@@ -26,8 +26,18 @@ struct CommentSection: View {
             commentInputView
 
             // コメント一覧
-            if commentViewModel.isLoading {
+            // ⭐️ 最初の読み込みが終わるまでは「読み込み中」。終わる前に「まだコメントはありません」を出さない
+            if commentViewModel.isLoading || !commentViewModel.hasFinishedInitialLoad {
                 loadingView
+            } else if commentViewModel.loadError != nil {
+                // ⭐️ 読み込みに失敗したときは「まだコメントはありません」と言わず、再読み込みを出す
+                //    （以前は失敗しても空の表示になり、コメントがあるのに無いように見えていた）
+                LoadFailedRetryView(
+                    message: "コメントを読み込めませんでした",
+                    isLoading: commentViewModel.isLoading
+                ) {
+                    Task { await commentViewModel.reload(postId: postId) }
+                }
             } else if commentViewModel.comments.isEmpty {
                 emptyStateView
             } else {

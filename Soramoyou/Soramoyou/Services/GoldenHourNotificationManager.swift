@@ -82,7 +82,13 @@ final class GoldenHourNotificationManager: NSObject {
     /// 失敗時は有効化せず、原因を返す（呼び出し側でトグルを戻して設定アプリへ誘導する）。
     func enable() async -> EnableResult {
         // 1. 通知権限（バッジは使わないため alert + sound のみ）
+        // Sprint 1 計測のため、ダイアログが出る（まだ決めていない）ときかを先に見る ⭐️
+        // 答えが決まっている人には requestAuthorization はダイアログを出さずに今の状態を返すので、そのときは送らない
+        let wasNotDetermined = await notificationCenter.notificationSettings().authorizationStatus == .notDetermined
         let granted = await (try? notificationCenter.requestAuthorization(options: [.alert, .sound])) ?? false
+        if wasNotDetermined {
+            GrowthAnalytics.logNotificationOptinResult(granted: granted)
+        }
         guard granted else {
             return .notificationPermissionDenied
         }

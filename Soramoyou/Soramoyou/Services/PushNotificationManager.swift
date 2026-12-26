@@ -64,6 +64,8 @@ final class PushNotificationManager: NSObject, MessagingDelegate {
             return false
         case .notDetermined:
             let granted = await (try? center.requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+            // Sprint 1 計測: 通知許可のダイアログの答え ⭐️（まだ決めていない人にダイアログを出したときだけ）
+            GrowthAnalytics.logNotificationOptinResult(granted: granted)
             if granted { await registerOnMain() }
             return granted
         @unknown default:

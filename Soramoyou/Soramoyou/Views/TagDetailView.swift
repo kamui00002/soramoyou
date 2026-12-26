@@ -50,6 +50,14 @@ struct TagDetailView: View {
     // MARK: - Body
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.tagDetail)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         NavigationView {
             ZStack {
                 // 空のグラデーション背景（他画面と統一）
@@ -112,10 +120,10 @@ struct TagDetailView: View {
             }
         }
         .navigationViewStyle(.stack)
-        // ⚠️ 画面計装は .task で行う。.onAppear は復帰のたびに複数回発火するため
+        // ⚠️ 開いたイベントの計装は .task で行う。.onAppear は復帰のたびに複数回発火するため
         //    （cf. SkyZukanView のコメント）。
         .task {
-            LoggingService.shared.logScreen("タグ詳細")
+            // 画面名の記録は body の `.trackScreen(.tagDetail)` が行う（旧: logScreen("タグ詳細")）
             LoggingService.shared.logEvent("tag_detail_opened", parameters: [
                 "tag": tag,
                 "source": source,

@@ -74,6 +74,14 @@ struct SkyCalendarDiaryView: View {
     }
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(isOtherUser ? .userSkyCalendar : .skyCalendar)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         NavigationView {
             ZStack {
                 skyGradient.ignoresSafeArea()
@@ -101,7 +109,7 @@ struct SkyCalendarDiaryView: View {
                 //    既存のダッシュボードが数えている。他人の分を混ぜると、その数の意味が変わってしまう。
                 //    他人の空カレンダーを開いた事実は、入口のボタンの `user_profile_section_opened`
                 //    （section = sky_calendar）が記録している。画面の計測だけ別の名前で送る。
-                LoggingService.shared.logScreen("他人の空カレンダー")
+                // 画面名の記録は body の `.trackScreen(.userSkyCalendar)` が行う（旧: logScreen("他人の空カレンダー")）
                 await viewModel.loadOtherUser(userId: userId)
             } else {
                 // 計装: sheet 表示時に1回（読み込み完了を待たず、表示された事実を記録する）
@@ -109,7 +117,7 @@ struct SkyCalendarDiaryView: View {
                 //    `logScreen`（全画面横断の screen 計測）は役割が違うため併存させる。
                 //    同じ行動を2つの「同種」イベントで送っているわけではない。
                 LoggingService.shared.logEvent("sky_calendar_viewed")
-                LoggingService.shared.logScreen("空カレンダー")
+                // 画面名の記録は body の `.trackScreen(.skyCalendar)` が行う（旧: logScreen("空カレンダー")）
                 await viewModel.load(userId: userId)
             }
         }

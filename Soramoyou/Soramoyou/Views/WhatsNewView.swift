@@ -27,6 +27,14 @@ struct WhatsNewView: View {
     private let maxContentWidth: CGFloat = 500
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.whatsNew)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         ZStack {
             // 背景グラデーション（現在ページの配色）
             LinearGradient(
