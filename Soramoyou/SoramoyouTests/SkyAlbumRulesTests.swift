@@ -772,6 +772,8 @@ enum SkyApplyPlanTable {
 struct SkyApplyResultInput {
     let plan: SkyApplyPlan
     let delivered: Set<SkyPhotoID>
+    /// 自動追加で加えたか（この表の行は、どれも確認の画面からの確定。自動追加の行は SkyAlbumAutoAddTests・タスク21.3）
+    var automatically = false
     let records: SkyRecordIndex
     let date: Date
 }
@@ -800,7 +802,9 @@ enum SkyApplyResultTable {
     /// 本物の規則を、表の入力の形で呼ぶ
     static func rule(_ input: SkyApplyResultInput) -> SkyApplyResultOutput {
         SkyApplyResultOutput(
-            SkyAlbumRules.applyResult(input.plan, delivered: input.delivered, records: input.records, at: input.date)
+            SkyAlbumRules.applyResult(
+                input.plan, delivered: input.delivered, automatically: input.automatically, records: input.records, at: input.date
+            )
         )
     }
 

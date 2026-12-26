@@ -367,7 +367,7 @@ private enum FlawedAssembly {
             scanner: scanner,
             reader: parts.reader,
             history: parts.history,
-            scope: configuration.scanScope,
+            configuration: configuration,
             conditions: parts.conditions,
             exit: exit,
             notificationCenter: parts.notificationCenter,

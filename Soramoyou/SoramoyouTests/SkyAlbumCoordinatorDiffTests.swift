@@ -38,6 +38,8 @@ enum SkyAlbumDiffItem: String {
     case notes = "順"
     /// 場面の後に残った、背面の知らせの受け取りの数（判定のテストだけで見る・段 3）
     case observers = "受け取り"
+    /// 書いたログの行（自動追加の失敗の場面だけで見る・タスク21.3）
+    case lines = "ログの行"
 }
 
 /// 場面の 1 手
@@ -105,6 +107,8 @@ struct SkyAlbumDiffOutcome {
     var events: [SkyAlbumEvent] = []
     /// 最後の回（差分スキャンは触らない＝利用者のスキャンの無い場面では、いつも nil）
     var lastScan: SkyScanProgress?
+    /// 書いたログの行（nil の場面では見ない・タスク21.3）
+    var lines: [SkyAlbumCoordinatorLogLine]?
 }
 
 /// 場面
@@ -794,11 +798,12 @@ extension SkyAlbumCoordinatorParts {
     /// 渡した部品だけを差し替えた束（判定のテストも使う）
     func replacing(
         store: (any SkyAlbumRecordStoring)? = nil, reader: (any SkyPhotoLibraryReading)? = nil,
-        conditions: (any SkyDeviceConditionsProviding)? = nil, notificationCenter: NotificationCenter? = nil
+        conditions: (any SkyDeviceConditionsProviding)? = nil, notificationCenter: NotificationCenter? = nil,
+        configuration: SkyAlbumConfiguration? = nil
     ) -> SkyAlbumCoordinatorParts {
         SkyAlbumCoordinatorParts(
             permission: permission, store: store ?? self.store, scanner: scanner, reader: reader ?? self.reader,
-            history: history, scope: scope, conditions: conditions ?? self.conditions, exit: exit,
+            history: history, configuration: configuration ?? self.configuration, conditions: conditions ?? self.conditions, exit: exit,
             notificationCenter: notificationCenter ?? self.notificationCenter, uptime: uptime, now: now, logEvent: logEvent,
             recordError: recordError
         )

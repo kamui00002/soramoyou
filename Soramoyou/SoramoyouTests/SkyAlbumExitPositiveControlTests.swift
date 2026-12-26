@@ -2163,7 +2163,9 @@ private final class FlawedAlbumExit: SkyAlbumExitUnderTest {
             let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
             // 壊した所 42：時計を使わない
             let date = flaw == .ignoreClock ? Date() : now()
-            let written = SkyAlbumRules.applyResult(recordedPlan, delivered: delivered, records: index, at: date)
+            let written = SkyAlbumRules.applyResult(
+                recordedPlan, delivered: delivered, automatically: false, records: index, at: date
+            )
             var nextState: SkyAlbumStoreState?
             // 壊した所 38：窓を残さない
             if !attempt.windows.isEmpty, flaw != .dropWriteWindow {

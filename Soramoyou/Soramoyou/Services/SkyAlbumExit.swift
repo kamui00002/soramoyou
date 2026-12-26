@@ -9,7 +9,8 @@
 //  タスク12.3 で、消えた後の作り直し（recreate）を PhotosAlbumExit に足した（SkyCandidateExit の口には入れない）。
 //  タスク14.5 で、追加済みの写真をアルバムから外す口（removeFromAlbum）を PhotosAlbumExit に足した（SkyCandidateExit の口には入れない。
 //  外した写真の窓と除外の記録を、deliver と同じく 1 回の commit で書く）。
-//  確認なしで渡す形（自動追加）はタスク21.3 で足す（空の形を置かない）。
+//  タスク21.3 で、確認なしで渡す形（自動追加の deliverAutomatically）を PhotosAlbumExit に足した（SkyCandidateExit の口には入れない。
+//  deliver と同じ道を通し、記録に「自動で追加した」と残す所だけが違う）。
 //
 //  - recreate は、記録に ID があってそのアルバムが消えたときだけ、利用者が作り直しを確定した後に作る（要件8.9・要件8.10）。
 //    新しい ID への置き換えと、前の追加済みを確認待ちに戻した記録（タスク10.9 の規則 afterRecreate）を 1 回の保存で書き、
@@ -86,7 +87,7 @@ struct SkyDeliveryResult: Equatable, Sendable {
 /// - 候補の部品（判定と確認）は、この口へ計画を渡すだけで、出口の種類によって振る舞いを変えない（要件2.4）
 /// - 今回の出口は専用アルバム（PhotosAlbumExit）だけ（要件2.5）。空カレンダーへの追加などの出口は、
 ///   同じ口の別の実装として後で足す（要件2.6）
-/// - 受けるのは、確認の画面で確定した計画だけ。確認なしで渡す形（自動追加）はタスク21.3 で足す
+/// - 受けるのは、確認の画面で確定した計画だけ。確認なしで渡す形（自動追加）は、この口に入れず PhotosAlbumExit に置いた（タスク21.3）
 protocol SkyCandidateExit: Sendable {
     /// 追加を確定したときの計画を渡す（加える写真は計画の並びのまま。除外は記録に残す）
     /// - Parameter plan: SkyAlbumRules.applyPlan で決めた計画
@@ -99,7 +100,8 @@ protocol SkyCandidateExit: Sendable {
 /// 専用アルバムの出口（設計の PhotosAlbumExit）
 ///
 /// 準備（prepare）と選んだ結果の受け方（resolve）はタスク12.1、渡す口（deliver）はタスク12.2、
-/// 消えた後の作り直し（recreate）はタスク12.3 で作った（recreate は SkyCandidateExit の口に入れない）。
+/// 消えた後の作り直し（recreate）はタスク12.3、自動追加で渡す口（deliverAutomatically）はタスク21.3 で作った
+/// （recreate と deliverAutomatically は SkyCandidateExit の口に入れない）。
 ///
 /// - 受け取るのは、アルバムの口・今もある写真を確かめる読み取りの口・記録の口・決まった名前（設定の albumTitle）・
 ///   記録を書き換える時刻を読む時計の 5 つ。状態は持たない
@@ -229,6 +231,24 @@ final class PhotosAlbumExit: SkyCandidateExit {
     /// - Parameter plan: 追加を確定したときの計画（SkyAlbumRules.applyPlan の結果）
     /// - Returns: 渡した結果。failure は最初の 1 つ（加える段のエラーが、記録の段のエラーより先）
     func deliver(_ plan: SkyApplyPlan) async -> SkyDeliveryResult {
+        await deliver(plan, automatically: false)
+    }
+
+    /// 自動追加の写真を、確認なしで専用アルバムへ渡す（要件11.3・タスク21.3）
+    ///
+    /// deliver と同じ道を通す（アルバムを作らず・名前で探さず・もう入っている写真を飛ばし・1 回の変更で加える）。
+    /// 違うのは 2 つ：除外が無い・記録に「自動で追加した」と残す。どの写真を入れてよいかは見ない（決めるのは規則 autoAddPlan）
+    /// - Parameter ids: 加える写真（並びのまま加える）
+    /// - Returns: 渡した結果（deliver と同じ）。もう入っていた写真も「自動」と記録する
+    func deliverAutomatically(_ ids: [SkyPhotoID]) async -> SkyDeliveryResult {
+        await deliver(SkyApplyPlan(toAdd: ids, toExclude: []), automatically: true)
+    }
+
+    /// deliver と deliverAutomatically の中身
+    /// - Parameters:
+    ///   - plan: 渡す計画
+    ///   - automatically: 自動追加なら true（記録の残し方だけが変わる）
+    private func deliver(_ plan: SkyApplyPlan, automatically: Bool) async -> SkyDeliveryResult {
         // 1. 記録の状態を読む（読めなければ、ライブラリを呼ばず、保存もしない）
         let state: SkyAlbumStoreState
         do {
@@ -244,6 +264,7 @@ final class PhotosAlbumExit: SkyCandidateExit {
         let recordFailure = await recordResult(
             plan,
             delivered: attempt.delivered.union(attempt.alreadyPresent),
+            automatically: automatically,
             window: attempt.window
         )
         return SkyDeliveryResult(
@@ -420,12 +441,15 @@ final class PhotosAlbumExit: SkyCandidateExit {
     private func recordResult(
         _ plan: SkyApplyPlan,
         delivered: Set<SkyPhotoID>,
+        automatically: Bool,
         window: SkySelfWriteWindow?
     ) async -> SkyAlbumError? {
         do {
             let records = try await store.records(.ids(Set(plan.toAdd).union(plan.toExclude)))
             let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
-            let written = SkyAlbumRules.applyResult(plan, delivered: delivered, records: index, at: now())
+            let written = SkyAlbumRules.applyResult(
+                plan, delivered: delivered, automatically: automatically, records: index, at: now()
+            )
             var nextState: SkyAlbumStoreState?
             if let window {
                 // 状態は読み直す（最初に読んだ状態を丸ごと書き戻さない）。前の窓は残し、今回の窓を後ろに足す

@@ -133,10 +133,13 @@ enum SkyOverviewDetailsScript {
     static let storageBytes: Int64 = 12345
 
     /// ほかの版の写真がある、の添え物
-    private static let found = SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: true)
+    private static let found = SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: true, offersAutoAdd: true)
 
-    /// ほかの版の写真が無い（か、分からない）、の添え物
-    private static let notFound = SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false)
+    /// ほかの版の写真が無い（か、記録や写真の並びが読めなくて分からない）、の添え物
+    private static let notFound = SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false, offersAutoAdd: true)
+
+    /// 判定を組めなかったときの添え物（ほかの版の写真があるかも、自動追加を使えるかも分からない・タスク21.3）
+    private static let notBuilt = SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false, offersAutoAdd: false)
 
     /// ほかの版で判定した空（関係なし・未決・見本の時刻）
     private static func older(_ number: Int) -> SkyPhotoRecord {
@@ -233,7 +236,7 @@ enum SkyOverviewDetailsScript {
             code: "EX5", title: "判定を組めない",
             records: [older(1)], photos: photos(1), classifierFails: true, steps: [.read],
             expected: SkyOverviewDetailsOutcome(
-                returned: [notFound], state: .off, record: untouched([older(1)]), calls: [], makeCount: 1
+                returned: [notBuilt], state: .off, record: untouched([older(1)]), calls: [], makeCount: 1
             )
         ),
     ]

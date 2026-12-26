@@ -1402,6 +1402,7 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         SkyAlbumRules.applyResult(
             plan ?? input.plan,
             delivered: delivered ?? input.delivered,
+            automatically: input.automatically,
             records: records ?? input.records,
             at: input.date
         )

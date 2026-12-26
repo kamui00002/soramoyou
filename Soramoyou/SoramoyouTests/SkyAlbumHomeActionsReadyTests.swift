@@ -346,7 +346,7 @@ final class SkyAlbumHomeActionsReadyTests: XCTestCase {
         )
         let coordinator = SkyAlbumCoordinator(
             permission: parts.permission, store: parts.store, scanner: parts.scanner, reader: parts.reader,
-            history: parts.history, scope: parts.scope, conditions: parts.conditions, exit: parts.exit,
+            history: parts.history, configuration: parts.configuration, conditions: parts.conditions, exit: parts.exit,
             notificationCenter: parts.notificationCenter, uptime: parts.uptime, now: parts.now, logEvent: parts.logEvent,
             recordError: parts.recordError
         )

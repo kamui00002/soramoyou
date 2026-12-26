@@ -280,25 +280,27 @@ enum SkyAlbumRules {
 
     /// 追加の結果を、記録へ写す（R7 の後半）
     ///
-    /// - 加える写真のうち、アルバムに入ったと分かった写真（delivered）だけを、手の追加済みにする（8.17）。
+    /// - 加える写真のうち、アルバムに入ったと分かった写真（delivered）だけを、追加済みにする（8.17）。
     ///   届かなかった写真（失敗した・断られた）は書かない。関係なしで選択も残るので、もう一度確定すればやり直せる（8.18・8.19）
     /// - 除外の写真は、届いた写真によらず除外にする（7.9 は「確定したとき」。1 枚も加わらなかった回でも残す。
     ///   2026-11-28 の利用者の決定）。除外は計画からだけ写し、記録から外した写真を拾い直さない
     /// - 書き換えるのは関係と時刻だけ。確認の選択（外した・採った）・判定・版・判定し直しの印は残す
     ///   （選択を残すのは 2026-11-28 の利用者の決定）
-    /// - 加えた写真は、いつも手の追加済みにする（段階 1 は確認の画面からだけ加える。自動の追加の記録はタスク 21.3）
+    /// - 加えた写真を手の追加済みにするか、自動の追加済みにするかは、呼ぶ側が渡す（確認の画面からは手・自動追加からは自動・11.3・タスク 21.3）
     /// - 計画に無い写真が delivered に来ても書かない。記録の引けない写真は飛ばす（判定が無く、記録を組めない）
     /// - 返す並びは約束にしない（保存の口は並びを見ない）
     /// - Parameters:
     ///   - plan: applyPlan で決めた計画
     ///   - delivered: アルバムに入っていると分かった写真（今回加えた写真と、もう入っていた写真を合わせて渡す。
     ///     もう入っていた写真を渡さないと、確認の一覧に出続ける。2026-11-28 の利用者の決定）
+    ///   - automatically: 自動追加で加えたなら true（確認の画面で確定したなら false）
     ///   - records: 端末の記録（計画の写真の記録を引く）
     ///   - date: 記録を書き換える時刻
     /// - Returns: 書き込む記録（書き換えた記録だけ）
     static func applyResult(
         _ plan: SkyApplyPlan,
         delivered: Set<SkyPhotoID>,
+        automatically: Bool,
         records: SkyRecordIndex,
         at date: Date
     ) -> [SkyPhotoRecord] {
@@ -308,7 +310,7 @@ enum SkyAlbumRules {
             guard var record = records[id] else {
                 continue
             }
-            record.membership = .added(automatically: false)
+            record.membership = .added(automatically: automatically)
             record.updatedAt = date
             written.append(record)
         }

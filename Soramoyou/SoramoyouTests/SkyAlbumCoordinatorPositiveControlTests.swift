@@ -5320,21 +5320,30 @@ private final class FlawedCoordinator: SkyAlbumCoordinatorUnderTest {
         let storageBytes = flaw == .detailsSkipsStorageBytes ? 0 : await store.storageBytes()
         // Z168：アルバムの ID が無ければ、版を確かめない
         if flaw == .detailsRequiresAlbumID, stored.albumID == nil {
-            return SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false)
+            return SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false, offersAutoAdd: false)
         }
-        guard let hasOtherVersion = await readHasOtherVersion(stored: stored) else {
-            // Z167：読めなかったら、大きさも返さない
-            return flaw == .detailsReturnsNilOnFailure
-                ? nil : SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false)
+        let hasOtherVersion = await readHasOtherVersion(stored: stored)
+        // Z167：読めなかったら、大きさも返さない
+        if hasOtherVersion == nil, flaw == .detailsReturnsNilOnFailure {
+            return nil
         }
-        return SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: hasOtherVersion)
+        // トグルを出すかは、本物と同じ設定の値と、読めた判定の版で決める（タスク21.3）
+        return SkyOverviewDetails(
+            storageBytes: storageBytes, hasOtherVersion: hasOtherVersion ?? false,
+            offersAutoAdd: SkyAlbumCoordinatorScript.configuration.offersAutoAdd(builtVersion: detailsVersion)
+        )
     }
+
+    /// 添え物を読んだときの判定の版（組めなければ nil・タスク21.3）
+    private var detailsVersion: SkyClassifierVersion?
 
     /// ほかの版の写真があるかを読む（本物と同じ順。判定を組めない・読めないときは nil）
     private func readHasOtherVersion(stored: SkyAlbumStoreState) async -> Bool? {
         let version: SkyClassifierVersion
+        detailsVersion = nil
         do {
             version = try await scanner.classifierVersion()
+            detailsVersion = version
         } catch {
             let failure = (error as? SkyAlbumError) ?? .classifierUnavailable
             reportDetailsFailure(failure, isStoreFailure: false)

@@ -102,7 +102,8 @@ struct SkyAlbumCoordinatorParts {
     let scanner: SkyPhotoScanner
     let reader: any SkyPhotoLibraryReading
     let history: any SkyPhotoChangeHistoryReading
-    let scope: SkyScanScope
+    /// 本機能の設定の値（タスク21.3 で、範囲だけから広げた）
+    let configuration: SkyAlbumConfiguration
     let conditions: any SkyDeviceConditionsProviding
     /// 専用アルバムの出口（偽物の写真ライブラリと記録で組んだ本物の出口・タスク14.4）
     let exit: PhotosAlbumExit
@@ -113,6 +114,11 @@ struct SkyAlbumCoordinatorParts {
     let logEvent: (SkyAlbumEvent) -> Void
     /// ログの行を書く口（記録するだけ・タスク14.5）
     let recordError: (SkyAlbumError, Int) -> Void
+
+    /// スキャンの範囲（設定の値のうち）
+    var scope: SkyScanScope {
+        configuration.scanScope
+    }
 }
 
 /// 係を組む関数の形（部品の束を受け取る）
@@ -381,7 +387,7 @@ enum SkyAlbumCoordinatorScript {
     static let real: SkyAlbumCoordinatorFactory = { parts in
         SkyAlbumCoordinator(
             permission: parts.permission, store: parts.store, scanner: parts.scanner, reader: parts.reader,
-            history: parts.history, scope: parts.scope, conditions: parts.conditions, exit: parts.exit,
+            history: parts.history, configuration: parts.configuration, conditions: parts.conditions, exit: parts.exit,
             notificationCenter: parts.notificationCenter, uptime: parts.uptime, now: parts.now, logEvent: parts.logEvent,
             recordError: parts.recordError
         )
@@ -392,6 +398,13 @@ enum SkyAlbumCoordinatorScript {
         includesLivePhotos: true, excludesScreenshots: true, createdOnOrAfter: nil, maximumCount: nil,
         includesHiddenPhotos: false, includesComputerSyncedPhotos: false, includesNonRepresentativeBurstPhotos: false
     )
+
+    /// 設定の値（決めた値のまま、範囲だけを上の見本にしたもの・タスク21.3）
+    static let configuration: SkyAlbumConfiguration = {
+        var configuration = SkyAlbumConfiguration.decided(runsIOS17OrLater: true)
+        configuration.scanScope = scope
+        return configuration
+    }()
 
     /// 部品の束を作る（知らせの係は場面ごとに新しく作り、時計は呼ぶたびに 0.2 秒進む・タスク14.3）。
     /// 出口は、同じ偽物の写真ライブラリと記録・決まった名前・止まった時刻の時計で組む（タスク14.4）
@@ -408,7 +421,7 @@ enum SkyAlbumCoordinatorScript {
         let stoppedNow = openClock
         let exit = PhotosAlbumExit(albums: library, reader: library, store: store, title: albumTitle, now: { stoppedNow })
         return SkyAlbumCoordinatorParts(
-            permission: library, store: store, scanner: scanner, reader: library, history: library, scope: scope,
+            permission: library, store: store, scanner: scanner, reader: library, history: library, configuration: configuration,
             conditions: conditions, exit: exit, notificationCenter: notificationCenter,
             uptime: { ticks.next() }, now: { stoppedNow }, logEvent: { log.append($0) },
             recordError: { log.appendLine($0, count: $1) }

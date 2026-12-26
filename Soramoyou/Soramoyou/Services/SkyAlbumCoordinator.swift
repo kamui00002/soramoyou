@@ -132,6 +132,12 @@
 //    ほかの場合は、今までどおり初めてのスキャンまで組まない）
 //  - 非該当に判定し直された写真は、除外の取り消しと作り直しで、保留の候補として戻る（規則の側の直し・問2 で利用者が決めた）
 //
+//  タスク21.3（自動追加）で足したこと：
+//  - 差分スキャンが判定した高信頼度の空を、続けて専用アルバムへ加える（autoAdd）。利用者の操作に譲るときも、判定できた分は
+//    加えてから譲る（2026-12-26 の利用者の決定）。加わった写真があった回だけ sky_album_auto_added を送る
+//  - 自動追加の設定（isAutoAddEnabled・setAutoAddEnabled）と、トグルを出すか（SkyOverviewDetails の offersAutoAdd）。
+//    画面のトグルはタスク21.4 で作る
+//
 
 import Combine
 import Foundation
@@ -322,6 +328,9 @@ struct SkyOverviewDetails: Equatable, Sendable {
     /// スキャンの範囲に、今の判定と違う版で判定した写真が 1 枚以上あるか（再スキャンできる知らせの元・要件10.7）。
     /// 判定を組めない・記録や写真の並びが読めないときは false（分からないときは知らせない）
     let hasOtherVersion: Bool
+    /// 自動追加のトグルを出すか（要件11.2・11.11・11.12・タスク21.3）。設定の値と、この端末で組んだ判定の版で決める。
+    /// 判定を組めないときは false（分からないときは出さない）
+    let offersAutoAdd: Bool
 }
 
 // MARK: - 係
@@ -356,6 +365,10 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 写真アプリで外した・消したと分かって書けた）も消すようにした。記録には残さない（アプリを閉じると消える＝最後の回と同じ置き方）
     @Published private(set) var lastApplied: Int?
 
+    /// 自動追加の今の設定（トグルの向き・要件11.1・タスク21.3）。作った直後は false（まだ何も読んでいない）。
+    /// 状態の行を読めたとき・設定を保存できたときに、state より先に入れる。記録を消せたときは false に戻す
+    @Published private(set) var isAutoAddEnabled = false
+
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
     private let permission: any SkyLibraryPermissionProviding
     /// 端末の記録
@@ -366,8 +379,13 @@ final class SkyAlbumCoordinator: ObservableObject {
     private let reader: any SkyPhotoLibraryReading
     /// 変更履歴の口（初回スキャンの前に今の印を読む・タスク14.3）
     private let history: any SkyPhotoChangeHistoryReading
+    /// 本機能の設定の値（スキャンの範囲・自動追加の条件・タスク21.3）
+    private let configuration: SkyAlbumConfiguration
     /// スキャンの範囲（タスク14.3）
-    private let scope: SkyScanScope
+    private var scope: SkyScanScope {
+        configuration.scanScope
+    }
+
     /// 端末の状態（低電力モードを読むだけ・タスク14.3。温度とメモリの警告はスキャンが受ける）
     private let conditions: any SkyDeviceConditionsProviding
     /// 専用アルバムの出口（準備と作り直し・タスク14.4。組み立てる側が設定の名前で作って渡す）
@@ -404,6 +422,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     private var backgroundObserver: NSObjectProtocol?
     /// 利用者の操作に譲る番号（タスク20.1 の段 3）。差分だけが見る。stopGeneration と分けるのは、並んでいる利用者のスキャンまで消さないため
     private var yieldGeneration = 0
+    /// 自動追加を OFF にした番号（タスク21.3）。差分が、判定した写真を入れる前に見る。譲る番号と分けるのは、譲るときは入れてから譲るため
+    private var autoAddGeneration = 0
     /// まだ終わっていない差分スキャンの札（並んでいる物と走っている物）。譲らせた差分があるかと、受け取りを外す時機に使う
     private var diffTickets: [DiffTicket] = []
     /// 次の札の番号
@@ -413,11 +433,12 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 差分あての止める知らせの配達。差分は、これが終わるのを待ってから列を空ける（遅れて届くと、次に始まった利用者のスキャンを止めるため）
     private var yieldDelivery: Task<Void, Never>?
 
-    /// 差分スキャン 1 回の札（呼ばれたときの 2 つの番号を持つ）
+    /// 差分スキャン 1 回の札（呼ばれたときの 3 つの番号を持つ）
     private struct DiffTicket {
         let number: Int
         let stopGeneration: Int
         let yieldGeneration: Int
+        let autoAddGeneration: Int
     }
 
     /// 止める知らせの種類（中断か、止める〔OFF・背面〕か）
@@ -435,7 +456,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   - scanner: スキャン（始める・中断する・止める）
     ///   - reader: 写真ライブラリを読む口（スキャンの範囲の写真の並び）
     ///   - history: 変更履歴の口（初回スキャンの前の今の印）
-    ///   - scope: スキャンの範囲
+    ///   - configuration: 本機能の設定の値（使うのは、スキャンの範囲と、自動追加の条件）
     ///   - conditions: 端末の状態（低電力モードを読むだけ）
     ///   - exit: 専用アルバムの出口（組み立てる側が設定の名前で作って渡す。作るときは何も読まない）
     ///   - notificationCenter: 背面に回った知らせを受ける知らせの係（既定は .default）
@@ -449,7 +470,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         scanner: SkyPhotoScanner,
         reader: any SkyPhotoLibraryReading,
         history: any SkyPhotoChangeHistoryReading,
-        scope: SkyScanScope,
+        configuration: SkyAlbumConfiguration,
         conditions: any SkyDeviceConditionsProviding,
         exit: PhotosAlbumExit,
         notificationCenter: NotificationCenter = .default,
@@ -463,7 +484,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         self.scanner = scanner
         self.reader = reader
         self.history = history
-        self.scope = scope
+        self.configuration = configuration
         self.conditions = conditions
         self.exit = exit
         self.notificationCenter = notificationCenter
@@ -501,6 +522,31 @@ final class SkyAlbumCoordinator: ObservableObject {
         await enqueue {
             await self.applyEnabled(enabled)
         }
+    }
+
+    /// 自動追加を ON・OFF にする（要件11.1・11.10・タスク21.3）。すぐ戻る
+    ///
+    /// - OFF は、列に並ぶ前に番号を進める。走っている差分は、入れる前にこの番号を見て、確認待ちに残す
+    /// - 差分スキャンには譲ってもらい、譲らせた差分があったときだけ、保存のすぐ後ろに並べ直す（refreshOnOpen と同じ形）
+    /// - 列の中では状態の行を読み直し、isAutoAddEnabled だけを差し替えて書く。本機能が OFF か同じ値なら書かない
+    /// - 計測は送らない（要件15 の表に無い）。読めない・保存できないときは storeUnavailable にし、sky_album_error を送る
+    /// - もう自動で入れた写真は、OFF にしても外さない
+    /// - Parameter enabled: ON にするなら true
+    /// - Returns: 並べた保存の Task（本番は待たなくてよい）。並べ直した差分は待たない
+    @discardableResult
+    func setAutoAddEnabled(_ enabled: Bool) -> Task<Void, Never> {
+        if !enabled {
+            // 差分は「入れてから譲る」ので、印を先に立てないと、OFF を押した直後に入ってしまう
+            autoAddGeneration += 1
+        }
+        let resumesDiff = yieldDiff()
+        let saving = schedule {
+            await self.applyAutoAddEnabled(enabled)
+        }
+        if resumesDiff {
+            startDiffScan()
+        }
+        return saving
     }
 
     /// 復帰の処理（起動の直後の .active も含む）。すぐ戻り、許可の確かめ直しを列に並べて裏で済ませる（要件4.4・4.11）
@@ -644,14 +690,18 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - 呼んだときの世代を写し、await のたびに見る。止める知らせ（OFF・中断・背面）が来ていたら、そこから先は書かない
     /// - 置き場が無い端末では、置き場を開かず off にする
     /// - 列の中では、まず画面を開いたときと同じ比較をする。比較が続けてよいと返し、低電力でも高温でもないときだけ、差分へ進む
-    /// - 計画を保存した後、続けて判定する（空と保留は確認待ちに置くだけで、アルバムへは加えない・要件10.3・10.4）
-    /// - 利用者の操作が来たら譲る：並んでいれば始めず、判定中なら止めて列を空ける。残りは次の回に出る。並べ直すのは
-    ///   refreshOnOpen と overviewDetails だけ（ほかは次の復帰）
+    /// - 計画を保存した後、続けて判定する（空と保留は確認待ちに置く・要件10.3・10.4）。自動追加が ON なら、この回で判定した
+    ///   高信頼度の空だけを、続けてアルバムへ加える（要件11.3・タスク21.3）
+    /// - 利用者の操作が来たら譲る：並んでいれば始めず、判定中なら止めて、判定できた分を自動で加えてから列を空ける。残りは次の回に出る。
+    ///   並べ直すのは refreshOnOpen と overviewDetails と setAutoAddEnabled だけ（ほかは次の復帰）
     /// - 呼んでから終わるまで、背面に回った知らせを受け取る（D11）
     /// - Returns: 列の操作を待つだけの別の Task（本番は待たない。テストはこれで終わりを待つ）。取り消しても差分は止まらない（startScan と同じ）
     @discardableResult
     func startDiffScan() -> Task<Void, Never> {
-        let ticket = DiffTicket(number: nextDiffNumber, stopGeneration: stopGeneration, yieldGeneration: yieldGeneration)
+        let ticket = DiffTicket(
+            number: nextDiffNumber, stopGeneration: stopGeneration, yieldGeneration: yieldGeneration,
+            autoAddGeneration: autoAddGeneration
+        )
         nextDiffNumber += 1
         diffTickets.append(ticket)
         observeBackground()
@@ -1198,7 +1248,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         guard !conditions.isLowPowerMode, conditions.thermal != .high, !plan.toJudge.isEmpty else {
             return
         }
-        await judgeDiff(plan.toJudge, stored: batch.state ?? stored, ticket: ticket)
+        await judgeDiff(plan.toJudge, stored: batch.state ?? stored, version: version, ticket: ticket)
     }
 
     /// 差分で見つけた写真を判定する（列の中で呼ぶ・タスク20.1 の段 3）
@@ -1208,8 +1258,11 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - Parameters:
     ///   - targets: 判定する写真（計画の toJudge・新しい順）
     ///   - stored: 今の状態の行（表示を合わせるのに使う）
+    ///   - version: この端末で組んだ判定の版（自動追加の条件に使う）
     ///   - ticket: この差分の札
-    private func judgeDiff(_ targets: [SkyPhotoID], stored: SkyAlbumStoreState, ticket: DiffTicket) async {
+    private func judgeDiff(
+        _ targets: [SkyPhotoID], stored: SkyAlbumStoreState, version: SkyClassifierVersion, ticket: DiffTicket
+    ) async {
         // start を待つ間に譲る操作が来ても止める知らせを送れるように、始める前に立てる
         isJudgingDiff = true
         let startedAt = uptime()
@@ -1235,7 +1288,110 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         sendScanFinished(final, elapsed: uptime() - startedAt)
         await endJudgingDiff()
+        if await autoAdd(targets, after: final, version: version, ticket: ticket) {
+            return
+        }
         await refresh(stored: .success(stored))
+    }
+
+    /// この差分が判定した写真のうち、高信頼度の空を専用アルバムへ加える（要件11.3〜11.10・タスク21.3・列の中で呼ぶ）
+    ///
+    /// - 譲れが来て止まった回・途中で高温になった回も、判定できた分は加える（2026-12-26 の利用者の決定）。
+    ///   裏へ回った・本機能か自動追加を OFF にした・本機能のエラーで止まった回は加えない
+    /// - どの写真を加えるかは規則（autoAddPlan）が決める。ここでは、その材料を読むだけ
+    /// - アルバムは作らず、同じ名前でも探さない（要件11.7）。消えていたら、開いたときの比較と同じく覚えて、送らない
+    /// - 加えられなかった写真は、頼み直さず確認待ちに残す
+    /// - Parameters:
+    ///   - targets: この差分で判定に出した写真（新しい順）
+    ///   - final: 判定の最後の進み具合
+    ///   - version: この端末で組んだ判定の版
+    ///   - ticket: この差分の札
+    /// - Returns: 表示をもう決めたら true（呼んだ側は表示を合わせ直さない）
+    private func autoAdd(
+        _ targets: [SkyPhotoID], after final: SkyScanProgress, version: SkyClassifierVersion, ticket: DiffTicket
+    ) async -> Bool {
+        if case .stopped(_?) = final.phase {
+            return false
+        }
+        guard mayAutoAdd(ticket), configuration.offersAutoAdd(builtVersion: version) else {
+            return false
+        }
+        // 判定の間に変わったかもしれないので、設定とアルバムの ID を読み直す
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            await refresh(stored: .failure(error))
+            return true
+        }
+        guard stored.settings.isEnabled, stored.settings.isAutoAddEnabled, permission.currentStatus() == .authorized,
+              let albumID = stored.albumID, albumID != missingAlbumID
+        else {
+            return false
+        }
+        let judged: [SkyPhotoRecord]
+        do {
+            judged = try await Self.inLibraryOrder(store.records(.ids(Set(targets))), library: targets)
+        } catch {
+            // 受け身の読みなので、計測は送らない（P9）
+            state = .storeUnavailable(Self.featureError(error, otherwise: .storeUnreadable))
+            return true
+        }
+        // 高信頼度の空が 1 枚も無ければ、アルバムを読まない（ふだんの差分で、写真ライブラリへの問い合わせを増やさないため）
+        guard judged.contains(where: Self.isHighConfidenceSky) else {
+            return false
+        }
+
+        let snapshot: SkyAlbumSnapshot
+        switch await exit.prepare() {
+        case let .ready(found) where found.id == albumID:
+            snapshot = found
+        case .missing:
+            missingAlbumID = albumID
+            albumTitle = nil
+            lastApplied = nil
+            return false
+        case .unavailable(.permissionInsufficient), .ready, .needsCreation, .conflict:
+            return false
+        case let .unavailable(error):
+            state = .storeUnavailable(error)
+            return true
+        }
+        let ids = SkyAlbumRules.autoAddPlan(
+            judged, kind: .diff, settings: stored.settings, configuration: configuration, builtVersion: version,
+            album: .present(snapshot)
+        )
+        // 読む間に、裏へ回った・OFF にしたかもしれないので、渡す直前にもう一度見る
+        guard !ids.isEmpty, mayAutoAdd(ticket) else {
+            return false
+        }
+
+        let result = await exit.deliverAutomatically(ids)
+        if !result.delivered.isEmpty {
+            logEvent(.autoAdded(addedCount: result.delivered.count))
+        }
+        guard let failure = result.failure else {
+            return false
+        }
+        let notAdded = max(0, ids.count - result.delivered.count - result.alreadyPresent.count)
+        await reportApplyFailure(failure, count: notAdded, deliveringTo: albumID)
+        return true
+    }
+
+    /// この差分が判定した写真を、自動で加えてよいか（裏へ回った・本機能か自動追加を OFF にした後は加えない）
+    ///
+    /// 譲る番号は見ない（譲るときは、加えてから譲る）。止まり方（final.phase）では、譲った・高温・裏へ回ったを見分けられないので札で見る
+    private func mayAutoAdd(_ ticket: DiffTicket) -> Bool {
+        ticket.stopGeneration == stopGeneration && ticket.autoAddGeneration == autoAddGeneration
+    }
+
+    /// 高信頼度の空と判定した記録か
+    private static func isHighConfidenceSky(_ record: SkyPhotoRecord) -> Bool {
+        guard case let .judged(classification, _) = record.outcome else {
+            return false
+        }
+        return classification.verdict == .sky && classification.isHighConfidence
     }
 
     /// 差分がスキャンを使い終えた。印を下ろし、出した止める知らせが届き終わるのを待つ（次に始まる利用者のスキャンに届かせないため）
@@ -1892,15 +2048,22 @@ final class SkyAlbumCoordinator: ObservableObject {
             return nil
         }
         let storageBytes = await store.storageBytes()
-        let hasOtherVersion = await readHasOtherVersion()
-        return SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: hasOtherVersion)
+        // 判定を組めなければ、版の知らせもトグルも出さない。組めなかったことはスキャンが覚えないので、次に聞いたら組み直す
+        guard let version = try? await scanner.classifierVersion() else {
+            return SkyOverviewDetails(storageBytes: storageBytes, hasOtherVersion: false, offersAutoAdd: false)
+        }
+        return await SkyOverviewDetails(
+            storageBytes: storageBytes,
+            hasOtherVersion: readHasOtherVersion(version: version),
+            offersAutoAdd: configuration.offersAutoAdd(builtVersion: version)
+        )
     }
 
     /// スキャンの範囲に、ほかの版で判定した写真があるかを読む（列の中で呼ぶ・タスク15.5）
-    /// - Returns: 1 枚以上あれば true（判定を組めない・読めないときは false＝知らせを出さないだけ）
-    private func readHasOtherVersion() async -> Bool {
+    /// - Parameter version: この端末で組んだ判定の版
+    /// - Returns: 1 枚以上あれば true（読めないときは false＝知らせを出さないだけ）
+    private func readHasOtherVersion(version: SkyClassifierVersion) async -> Bool {
         do {
-            let version = try await scanner.classifierVersion()
             let records = try await store.records(.all)
             let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
             // 先に記録だけで見る（版が変わっていないふだんは、写真の並びを読まずに終える）。比べ方は同じ規則
@@ -1911,7 +2074,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             let library = try await reader.scanTargets(scope: scope)
             return SkyAlbumRules.hasOtherVersion(library: library, records: index, version: version)
         } catch {
-            // 受け身の読みなので送らない。組めなかったことはスキャンが覚えないので、次に聞いたら組み直す
+            // 受け身の読みなので送らない
             return false
         }
     }
@@ -1961,6 +2124,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         missingAlbumID = nil
         unannouncedCreatedAlbumID = nil
         unreachableExclusions = []
+        isAutoAddEnabled = false
         state = .off
     }
 
@@ -2068,6 +2232,33 @@ final class SkyAlbumCoordinator: ObservableObject {
             lastApplied = nil
         }
         logEvent(.enabledChanged(enabled: enabled))
+        await refresh(stored: .success(changed))
+    }
+
+    /// 自動追加の ON・OFF の本体（列の中で呼ぶ・タスク21.3）
+    private func applyAutoAddEnabled(_ enabled: Bool) async {
+        let stored: SkyAlbumStoreState
+        switch await readState() {
+        case let .success(value):
+            stored = value
+        case let .failure(error):
+            // 読めない記録は上書きしない（P9）。利用者の操作の失敗なので送る
+            fail(error)
+            return
+        }
+        guard stored.settings.isEnabled, stored.settings.isAutoAddEnabled != enabled else {
+            // 書かなくても、トグルの向きは記録の値に戻す（refresh が入れる）
+            await refresh(stored: .success(stored))
+            return
+        }
+        var changed = stored
+        changed.settings.isAutoAddEnabled = enabled
+        do {
+            try await store.commit(SkyRecordBatch(state: changed))
+        } catch {
+            fail(Self.featureError(error, otherwise: .saveFailed))
+            return
+        }
         await refresh(stored: .success(changed))
     }
 
@@ -2417,6 +2608,10 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// 状態の行の読みの結果と今の許可と消えた覚えから、状態を決める（要れば件数を読む）
     private func refresh(stored: Result<SkyAlbumStoreState, SkyAlbumError>) async {
+        // 自動追加の設定は state より先に入れる（件数の画面が出たときに、トグルの向きがそろっているように・タスク21.3）
+        if case let .success(value) = stored, isAutoAddEnabled != value.settings.isAutoAddEnabled {
+            isAutoAddEnabled = value.settings.isAutoAddEnabled
+        }
         switch SkyAlbumStateStep.decide(stored: stored, authorization: permission.currentStatus(), missingAlbumID: missingAlbumID) {
         case let .decided(decided):
             state = decided

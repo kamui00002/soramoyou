@@ -28,7 +28,7 @@ import XCTest
 // MARK: - 道具
 
 /// 背面の知らせの受け取りの数を数える、知らせの係
-private final class SkyAlbumDiffCountingCenter: NotificationCenter, @unchecked Sendable {
+final class SkyAlbumDiffCountingCenter: NotificationCenter, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 
@@ -85,9 +85,9 @@ private final class SkyAlbumDiffForgetfulConditions: SkyDeviceConditionsProvidin
 
 // MARK: - 場面を流す台
 
-/// 1 つの場面の部品と、場面の途中でする手
+/// 1 つの場面の部品と、場面の途中でする手（自動追加のテストも使う・タスク21.3）
 @MainActor
-private final class SkyAlbumDiffStage {
+final class SkyAlbumDiffStage {
     let library: FakeSkyLibrary
     let store: FakeSkyRecordStore
     let conditions: SkyScannerConditions
@@ -166,15 +166,21 @@ private final class SkyAlbumDiffStage {
 }
 
 /// 場面の 1 手（台を受け取って動かす）
-private typealias SkyAlbumDiffAct = @MainActor (SkyAlbumDiffStage) async -> Void
+typealias SkyAlbumDiffAct = @MainActor (SkyAlbumDiffStage) async -> Void
 
-/// 判定の場面
-private struct SkyAlbumDiffJudgeScene {
+/// 判定の場面（自動追加のテストも使う・タスク21.3）
+struct SkyAlbumDiffJudgeScene {
     let label: String
     var base: SkyAlbumStoreState = SkyAlbumDiffScript.on
     var photos: [Int] = [5, 4, 3, 2, 1]
     var records: [SkyPhotoRecord] = SkyAlbumDiffJudgeScript.records
     var verdicts: [Int: SkyVerdict] = [:]
+    /// 高信頼度の空と判定する写真（既定は 1 枚も無い＝自動追加の対象が無い・タスク21.3）
+    var highConfidence: Set<Int> = []
+    /// 専用アルバムのはじめの様子
+    var albums: [SkyAlbumCoordinatorApplyAlbum] = [SkyAlbumDiffScript.album(1)]
+    /// 設定の値（自動追加の条件・タスク21.3）
+    var configuration = SkyAlbumCoordinatorScript.configuration
     var imageOutcomes: [Int: FakeSkyImageOutcome] = [:]
     /// 何枚目かの画像の取り出しの直前にすること
     var onFetch: [Int: SkyAlbumDiffAct] = [:]
@@ -184,12 +190,14 @@ private struct SkyAlbumDiffJudgeScene {
     var play: SkyAlbumDiffAct = { await $0.diff() }
     let expected: SkyAlbumDiffOutcome
     var notes: [String] = []
+    /// 手が終わった直後の状態で比べる（既定は列が空になった後。列を空にする読み直しは、失敗の表示を件数に戻すため・タスク21.3）
+    var comparesStateBeforeDrain = false
 }
 
 // MARK: - 台本
 
 @MainActor
-private enum SkyAlbumDiffJudgeScript {
+enum SkyAlbumDiffJudgeScript {
     typealias Script = SkyAlbumCoordinatorScript
     typealias Scan = SkyAlbumCoordinatorScanScript
     typealias Apply = SkyAlbumCoordinatorApplyScript
@@ -651,25 +659,28 @@ private enum SkyAlbumDiffJudgeScript {
                 continue
             }
             await scene.play(stage)
+            let playedState = stage.coordinator.state
             await stage.drain()
             stage.library.setImageFetchHook(nil)
             stage.store.setCommitHook(nil)
             let expected = scene.expected
             let record = await SkyAlbumCoordinatorRecordTrace.of(stage.store)
-            if stage.coordinator.state != expected.state { found.append(Diff.line(scene.label, .state)) }
+            let state = scene.comparesStateBeforeDrain ? playedState : stage.coordinator.state
+            if state != expected.state { found.append(Diff.line(scene.label, .state)) }
             if record != expected.record { found.append(Diff.line(scene.label, .record)) }
             if stage.library.calls != expected.calls { found.append(Diff.line(scene.label, .calls)) }
             if stage.log.events != expected.events { found.append(Diff.line(scene.label, .events)) }
             if stage.coordinator.lastScan != expected.lastScan { found.append(Diff.line(scene.label, .lastScan)) }
             if stage.notes != scene.notes { found.append(Diff.line(scene.label, .notes)) }
             if stage.center.activeCount != 0 { found.append(Diff.line(scene.label, .observers)) }
+            if let lines = expected.lines, stage.log.lines != lines { found.append(Diff.line(scene.label, .lines)) }
         }
         return found
     }
 
     /// 場面の部品と係を組む
     static func makeStage(_ scene: SkyAlbumDiffJudgeScene, wrap: SkyAlbumDiffScript.Wrap = { $0 }) -> SkyAlbumDiffStage? {
-        let library = Apply.makeLibrary(photos: scene.photos.map(SkyFixture.photo), albums: [Diff.album(1)])
+        let library = Apply.makeLibrary(photos: scene.photos.map(SkyFixture.photo), albums: scene.albums)
         for (number, outcome) in scene.imageOutcomes {
             library.setImageOutcome(outcome, for: SkyFixture.photo(number))
         }
@@ -680,6 +691,9 @@ private enum SkyAlbumDiffJudgeScript {
         classifier.fallback = SkyClassification(verdict: .sky, isHighConfidence: false)
         for (number, verdict) in scene.verdicts {
             classifier.setResult(SkyClassification(verdict: verdict, isHighConfidence: false), for: SkyFixture.photo(number))
+        }
+        for number in scene.highConfidence {
+            classifier.setResult(SkyClassification(verdict: .sky, isHighConfidence: true), for: SkyFixture.photo(number))
         }
         // 知らせをスキャンが受け付けるまで send が待つ偽物（温度と、判定が終わる順を、時間に頼らずに決めるため）
         let conditions = SkyScannerConditions()
@@ -694,7 +708,7 @@ private enum SkyAlbumDiffJudgeScript {
         let parts = Script.parts(
             library: library, store: store, scanner: scanner, conditions: FakeSkyDeviceConditions(), notificationCenter: center,
             log: log
-        ).replacing(conditions: conditions)
+        ).replacing(conditions: conditions, configuration: scene.configuration)
         guard let coordinator = Script.real(wrap(parts)) as? SkyAlbumCoordinator else {
             return nil
         }

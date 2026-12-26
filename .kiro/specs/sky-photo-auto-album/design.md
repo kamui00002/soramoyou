@@ -243,16 +243,25 @@ flowchart TD
     Compare --> Reconcile[reconcile 除外と消えた写真]
 ```
 
-- 段階1では、画面を開いたときに中身の比較だけを行う（9.6）。段階2で、起動・復帰の差分を足す。差分は、起動の画面を出した後に裏で遅らせて始める（10.16）。始めるのは引き金`SkyAlbumDiffTrigger`で、起動したときと、背面に回ってから戻ったときだけ、3秒待って`startDiffScan()`を呼ぶ（コントロールセンターから戻っただけでは始めない）。待つ間に背面に回ったら取り消し、次に戻ったときに待ち直す。背面に回ったことは、係と同じOSの知らせで受ける。
+- 段階1では、画面を開いたときに中身の比較だけを行う（9.6）。段階2で、起動・復帰の差分を足す。差分は、起動の画面を出した後に裏で遅らせて始める（10.16）。始めるのは引き金`SkyAlbumDiffTrigger`で、起動したときと、背面に回ってから戻ったときだけ、3秒待って`startDiffScan()`を呼ぶ（コントロールセンターから戻っただけでは始めない）。待つ間に背面へ回ったら取り消す。次の復帰で待ち直す。背面に回ったことは、係と同じOSの知らせで受ける。
 - 差分の順（2026-12-25に利用者が承認した・タスク20.1）: 図では比較を後ろに描いたが、作るのは比較が先。門→中身の比較（毎回）→低電力か高温ならここで終わり（印も進めない）→判定の版→変更履歴→写真の並び→記録の全部→今もある写真→規則→書き換え・取り除き・新しい印・窓の掃除を1回で保存→判定。変更履歴を写真の並びより先に読むのは、並びを読んだ後の変更を次の回に残すため。履歴が使えないときと印が無いときは、写真の並びの前に今の印を読み、全件の突き合わせの結果と一緒に保存する。
 - 比較の後に差分へ続けるのは、比べ終えたとき（書く物が無いときも）・記録にアルバムのIDが無いとき・アルバムが消えたときだけ。読めない・書けない・許可が足りないときは続けない。どの読みの後でも、止める知らせ（OFF・中断・背面）が来ていたら何も書かない。1つでも読めなければ、空と読まずに、何も書かない。
-- 差分の判定（2026-12-25に利用者が承認した・タスク20.1の段3）: 保存の後に、止まれ・譲れ・低電力・高温を見直し、どれも無くて判定する写真があるときだけ始める。計画で書く物が無くても、未処理の写真があれば判定する。空と保留は確認待ちに置くだけで、アルバムへは加えない（自動追加はタスク21.3）。表示は「スキャン中」にせず、最後の回と確定の結果の覚えも変えない。途中で高温になったら、冷めるのを待たずに止める（待つと係の列がふさがるため）。判定の部品は、起動の後に組むことがある（タスク15.1の「初めてのスキャンまで組まない」を、差分でも緩める）。
+- 差分の判定（2026-12-25に利用者が承認した・タスク20.1の段3）: 保存の後に、止まれ・譲れ・低電力・高温を見直し、どれも無くて判定する写真があるときだけ始める。計画で書く物が無くても、未処理の写真があれば判定する。空と保留は確認待ちに置き、自動追加がONのときだけ、続けて高信頼度の空を加える（次の項）。表示は「スキャン中」にせず、最後の回と確定の結果の覚えも変えない。途中で高温になったら、冷めるのを待たずに止める（待つと係の列がふさがるため）。判定の部品は、起動の後に組むことがある（タスク15.1の「初めてのスキャンまで組まない」を、差分でも緩める）。
+- 自動追加（2026-12-26に利用者が案を承認した・タスク21.3）: 差分の判定が終わったら、列を空ける前に、その回で判定した写真だけを見て加える。順は、止まり方と札→設定の値→状態の行→その回の記録→`prepare`→規則（`autoAddPlan`・R9）→札をもう一度→`deliverAutomatically`を1回。高信頼度の空が1枚も無い回と、比較で消えたと分かったアルバムの回は、アルバムを読まない。加わった写真が1枚以上なら`sky_album_auto_added`を送る。加えられなかった写真は、頼み直さず確認待ちに残す。
+
+  | 差分の終わり方 | 自動で加える |
+  |---|---|
+  | 回し終えた・利用者の操作に譲った・途中で高温・メモリの警告 | 判定できた分を加える |
+  | 背面・本機能のOFF・自動追加のOFF・記録の消去・中断 | 加えない（確認待ちに残す） |
+  | 本機能のエラーで止まった（許可の低下・保存や読みの失敗） | 加えない（Claudeが決めた） |
+
+  自動追加のOFFは、真偽でなく番号で持つ。OFFの直後にONへ戻しても、前から走っていた差分は加えない。出口が渡し始めた後のOFFは間に合わず、その1回は入る（限り）。
 - 差分が譲る操作（同じ承認）: 利用者の操作が来たら、並んでいる差分は始めず、判定中の差分は止める。残りは次の回に出る。譲る番号は止める世代と分ける（同じにすると、並んでいる利用者のスキャンまで消える）。差分は、自分あての止める知らせが届き終わるのを待ってから列を空ける（遅れて届くと、次の利用者のスキャンを止めるため）。背面に回った知らせの受け取りは、差分の間も付け、利用者のスキャンも差分も残っていないときだけ外す（D11）。
 
   | 操作 | 譲る | 並べ直す |
   |---|---|---|
   | `startScan`・`apply`・`removeFromAlbum`・`restoreExclusion`・`recreateAlbum`・`reviewCandidates`・`recordReviewChoice`・`manageLists` | する（スキャン中に断る口は、断らなかったときだけ） | しない（次の復帰） |
-  | `refreshOnOpen`・`overviewDetails` | する | する（すぐ後ろに。譲らせた差分があったときだけ。返る`Task`と値は、並べ直した差分を待たない） |
+  | `refreshOnOpen`・`overviewDetails`・`setAutoAddEnabled` | する | する（すぐ後ろに。譲らせた差分があったときだけ。返る`Task`と値は、並べ直した差分を待たない） |
   | `setEnabled(false)`・`eraseRecords`・`pauseScan`・背面 | 止める世代で止める | しない |
   | `handleBecameActive`・`setEnabled(true)`・`requestPermissionFromExplanation`・`reloadState`・`thumbnail` | しない | — |
 
@@ -514,7 +523,7 @@ enum SkyAlbumRules {
     static func mergeJudgement(_ outcome: SkyJudgeOutcome, for id: SkyPhotoID, in records: SkyRecordIndex, at date: Date) -> SkyPhotoRecord
     static func reviewList(_ records: [SkyPhotoRecord]) -> (sky: [SkyPhotoRecord], hold: [SkyPhotoRecord])
     static func applyPlan(_ records: [SkyPhotoRecord]) -> SkyApplyPlan
-    static func applyResult(_ plan: SkyApplyPlan, delivered: Set<SkyPhotoID>, records: SkyRecordIndex, at date: Date) -> [SkyPhotoRecord]
+    static func applyResult(_ plan: SkyApplyPlan, delivered: Set<SkyPhotoID>, automatically: Bool, records: SkyRecordIndex, at date: Date) -> [SkyPhotoRecord]
     static func reconcile(added: Set<SkyPhotoID>, album: SkyAlbumObservation, existing: Set<SkyPhotoID>) -> SkyReconcileResult
     static func diffPlan(_ changes: SkyLibraryChanges, library: [SkyPhotoID], existing: Set<SkyPhotoID>, records: SkyRecordIndex, version: SkyClassifierVersion, at date: Date) -> SkyDiffPlan   // library と date は 2026-12-24 に足した（タスク19.2）。existing は 2026-12-25 に足した（タスク18.2）
     static func fullResyncPlan(library: [SkyPhotoID], existing: Set<SkyPhotoID>, records: SkyRecordIndex, version: SkyClassifierVersion, at date: Date) -> SkyDiffPlan   // library を並びにし、existing を足した（2026-12-24・タスク19.3）。date は 2026-12-25 に足した（タスク18.2）
@@ -535,7 +544,7 @@ enum SkyAlbumRules {
 - R4: ライブラリから消えた写真は除外にせず、`vanished`に入れる（9.9・10.12）。`present`のときに入れるのは、追加済みのうち、アルバムに無く、`existing`にも無い写真だけ。アルバムにある追加済みは、`existing`に無くても入れない（アルバムに入っている写真はライブラリにある。2つの読み取りの間に消された・呼ぶ側が渡し忘れたときに、記録を取り除かないため。2026-11-29の利用者の決定・タスク10.8）。ライブラリから消えた除外の写真は、`reconcile`が追加済みしか受け取らないので扱わない。呼ぶ側が取り除くと2026-11-29に利用者が決めたが（タスク14.4）、2026-12-25の決定で、呼ぶ側は記録に残して件数にだけ出さない形に直した（R12・タスク18.2）。
 - R5: 版が同じ判定済みの写真のうち、`needsRejudge`でないものは`scanTargets`と`diffPlan`に出ない（5.9・10.2）。古い版の写真は`rescanTargets`だけに出る（10.6）。古い版の写真は、`needsRejudge`でも`scanTargets`に出ない（2026-11-28の利用者の決定・タスク10.2）。版は等しいかだけで比べ、方式・Visionの版・規則の版のどれか1つでも違えばほかの版にする。`rescanTargets`が外すのは、今の版の判定済みのうち`needsRejudge`の無い写真だけ。記録に無い写真・未処理の写真・今の版で`needsRejudge`の写真も返す（止めた後の再開も同じ規則で続きになる。2026-11-28の利用者の決定・タスク10.3）。`hasOtherVersion`は、`library`にあって判定済みの写真のうち、今と違う版で判定したものが1枚以上あるかだけを見る。記録に無い写真・未処理・`needsRejudge`は見ず、`rescanTargets`が空かどうかでは決めない（新しい写真や未処理だけでも知らせが出てしまうため）。記録にあって`library`に無い写真は数えない（消した・非表示にした写真の古い記録で、再スキャンの後も知らせが消えなくなるため。タスク15.5）。
 - R6: `mergeJudgement`は`membership`を変えない（10.8・10.10）。`reviewChoice`も変えず、判定済みの記録に未処理が来たら記録をそのまま返す（前の判定を残す。この2つは2026-11-28の利用者の決定・タスク10.3）。判定できたら`needsRejudge`を下ろす（タスク10.3）。
-- R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。`applyPlan`が見るのは`membership`が無しの写真だけで、除外と追加済みの写真は`toAdd`にも`toExclude`にも入れない。空は外していなければ`toAdd`に、外していれば`toExclude`に入れる（7.9。除外の写真は`applyPlan`で決め、`applyResult`は記録へ写すだけ。2026-11-28の利用者の決定・タスク10.5）。採っていない保留は、外した選択が残っていても`toExclude`に入れない（7の補足）。判定の版と`needsRejudge`では絞らず、`toAdd`は渡された並びのまま返す（タスク10.5）。`applyResult`は、`toAdd`のうち`delivered`にある写真だけを手の追加済みにし、届かなかった写真は書かない（記録がそのまま残るので、もう一度確定すればやり直せる・8.18）。`toExclude`は`delivered`によらず除外にする（1枚も加わらなかった回でも残す。2026-11-28の利用者の決定）。書き換えるのは`membership`と`updatedAt`だけで、`reviewChoice`・判定・版・`needsRejudge`は残す（`reviewChoice`を残すのは2026-11-28の利用者の決定）。加えた写真はいつも手の追加済みにする（自動で加えた写真の記録の仕方はタスク21.3。2026-11-28の利用者の決定）。`delivered`は、アルバムに入っていると分かった写真と読む（`SkyDeliveryResult`の`delivered`と`alreadyPresent`を合わせて渡す。2026-11-28の利用者の決定）。計画に無い写真と、記録の無い写真は書かない。返すのは書き換えた記録だけで、並びは約束にしない（タスク10.6）。
+- R7: `applyResult`は、加えられなかった写真を追加済みにしない（8.17）。保留は採られたときだけ`applyPlan`に入り、非該当と未処理は入らない（6.7・7.5・7.6）。`applyPlan`が見るのは`membership`が無しの写真だけで、除外と追加済みの写真は`toAdd`にも`toExclude`にも入れない。空は外していなければ`toAdd`に、外していれば`toExclude`に入れる（7.9。除外の写真は`applyPlan`で決め、`applyResult`は記録へ写すだけ。2026-11-28の利用者の決定・タスク10.5）。採っていない保留は、外した選択が残っていても`toExclude`に入れない（7の補足）。判定の版と`needsRejudge`では絞らず、`toAdd`は渡された並びのまま返す（タスク10.5）。`applyResult`は、`toAdd`のうち`delivered`にある写真だけを追加済みにし、届かなかった写真は書かない（記録がそのまま残るので、もう一度確定すればやり直せる・8.18）。`toExclude`は`delivered`によらず除外にする（1枚も加わらなかった回でも残す。2026-11-28の利用者の決定）。書き換えるのは`membership`と`updatedAt`だけで、`reviewChoice`・判定・版・`needsRejudge`は残す（`reviewChoice`を残すのは2026-11-28の利用者の決定）。手の追加済みか自動の追加済みかは、呼ぶ側が`automatically`で渡す（確認の画面からは手・自動追加からは自動。タスク21.3）。`delivered`は、アルバムに入っていると分かった写真と読む（`SkyDeliveryResult`の`delivered`と`alreadyPresent`を合わせて渡す。2026-11-28の利用者の決定）。計画に無い写真と、記録の無い写真は書かない。返すのは書き換えた記録だけで、並びは約束にしない（タスク10.6）。
 - R8: `diffPlan`は`updatedInsideSelfWrites`を、判定し直しの理由に数えない（10.11）。数えないだけで外しはせず、記録なし・未処理・`needsRejudge`のどれかがあれば判定する。判定するのは、`library`（今スキャンの範囲にある写真・新しい順）にある写真のうち、記録の無い写真・未処理の写真・今の版で判定済みで`needsRejudge`か窓の外の更新（`updated`）がある写真で、並びは`library`のまま返す（変更履歴は範囲で絞らず、動画・スクリーンショットも出るので、`library`を渡すと2026-12-24に利用者が決めた）。ほかの版で判定した写真は、更新されても`needsRejudge`でも判定せず、印も立てない（再スキャンまで待つ・10.6。2026-12-24の利用者の決定）。`toMark`は、判定する写真のうち、今の版で`needsRejudge`が無く窓の外で更新された写真の記録に、`needsRejudge`を立て、`updatedAt`を渡した時刻にしたもの（呼ぶ側は、変更履歴の印を進める保存で一緒に書く。印を立てずに変更履歴の印だけを進めると、取り出せなかった編集済みの写真が二度と判定されないため。足すと2026-12-24に利用者が決めた）。`toRemove`は、`deleted`のうち記録があり、今`library`にも`existing`にも無い写真（消して戻した写真は、範囲の外にだけ戻っていても取り除かない・10.12・9.9。`existing`も見る形は2026-12-25に案で利用者が承認した・タスク20.1）。除外の写真はR12のとおりに扱い、すぐには取り除かない（2026-12-25の利用者の決定・タスク18.2で直した）。`shouldReconcile`は、`changedAlbums`が1つでもあればtrueにする。次の5つは2026-12-24にClaudeが決めた（案の後、design.mdの旧→新で利用者に示した）：`inserted`は読まない（足された写真は記録なしで入る）。`toMark`は`library`の並びで返し、変えるのは印と時刻だけ（アルバムとの関係・確認の選択・判定は変えない・10.10）。印の残る記録は立て直さない。`toRemove`に記録の無い写真は入れない。`library`の重なりは外さない（`scanTargets`と同じ）。
 - R8（全件の突き合わせ・タスク19.3）: `fullResyncPlan`は、変更履歴が使えないとき（6.5）に使う。判定するのは`scanTargets`と同じ写真（`library`にある、記録の無い写真・未処理の写真・今の版で`needsRejudge`の写真。並びは`library`のまま）で、今の版で印の無い判定済みとほかの版は判定しない。`toMark`は、また取れた除外の、消えたと分かった時刻を外す分だけ（履歴が無いので、編集は分からない。R12・タスク18.2）。`toRemove`は、記録のある写真のうち`existing`にも`library`にも無い写真で、判定・版・印を問わず、除外の写真だけは入れない（10.12・9.15）。`existing`は、記録の写真を全部入れて`existingIDs(among:)`で読んだもの（範囲は掛けない）。`library`だけで決めると、範囲の外にあるだけの写真の除外まで消える（9.8）。`shouldReconcile`はいつもtrue（履歴が無いので、アルバムの変更があったかも分からない・9.6）。ここまでの形は2026-12-24に利用者が決めた。次の3つは2026-12-24にClaudeが決めた：判定する写真は`scanTargets`を呼んで決める。`existing`にあって記録の無い写真は見ない。`library`と`existing`が両方空なら、除外のほかの記録を全部取り除く（読めないときに空を渡さないのは呼ぶ側・タスク20.1。開いたときの比べ方と同じく、読めなければ比べず書かない）。除外の写真を取り除かないのは、2026-12-25の利用者の決定（R12・タスク18.2で直した）。
 - R9: `autoAddPlan`は、`kind`が`diff`のときの高信頼度の空だけを返す。アルバムが`present`でないか、設定で自動追加が使えなければ空を返す（11.3〜11.7・11.11）。設定で使えるかは、この端末で組んだ判定の版（`builtVersion`）を渡して`offersAutoAdd(builtVersion:)`で見る（引数を足すと2026-12-23に利用者が決めた・タスク21.1）。本機能か自動追加のトグルがOFFでも空を返す（3.6・11.10。本機能のOFFを見るのは2026-12-23にClaudeが決めた）。高信頼度の空でも、関係なしでないもの（除外・追加済み）は返さない。確認の画面で外したまま確定していないものと、今回の判定でないもの（判定し直しの印が残る・`builtVersion`と違う版で判定した）も返さない（この2つは2026-12-23の利用者の決定）。アルバムの今の中身は見ず（もう入っている写真は加える所の規則が外す・8.23）、中身が空でも読めたなら返す。並びは渡されたままで、重なりは最初の1つにする（この2つと中身を見ないことは2026-12-23にClaudeが決めた）。規則は18の門より先に書いた（タスク18の決定）。D16と非表示の写真の除外の扱いは、どの記録を渡すか（タスク19・20）で決まり、この規則の中身は変わらない。
@@ -566,12 +575,13 @@ final class PhotosAlbumExit: SkyCandidateExit {
     func prepare() async -> SkyAlbumPreparation                          // conflict は IDが無く同じ名前がある（8.6）
     func resolve(_ choice: SkyAlbumChoice) async throws -> SkyAlbumSnapshot
     func deliver(_ plan: SkyApplyPlan) async -> SkyDeliveryResult        // 入っている写真を飛ばして1回で加え、記録と状態を1回で保存（8.16・タスク12.2）
+    func deliverAutomatically(_ ids: [SkyPhotoID]) async -> SkyDeliveryResult   // 自動追加。deliver と同じ道で、記録だけ「自動」にする（11.3・タスク21.3）
     func recreate() async throws -> SkyAlbumSnapshot                     // 消えた後の作り直し（記録にIDがあって消えたときだけ）。前の追加済みは afterRecreate で確認待ちへ戻し、新しいIDと1回で保存（D7・タスク12.3）
     func removeFromAlbum(_ id: SkyPhotoID) async throws -> Bool          // 追加済みの写真を外し、除外の記録と窓を1回で保存。追加済みでなければ false（9.2・9.3・タスク14.5）
 }
 ```
 
-- タスク12.1で作ったのは、`SkyAlbumPreparation`・`SkyAlbumChoice`と、`PhotosAlbumExit`の`init`・`prepare`・`resolve`まで（準拠は付けず`Sendable`だけ）。タスク12.2で、`SkyCandidateExit`・`SkyDeliveryResult`と、`PhotosAlbumExit`の`SkyCandidateExit`への準拠・`deliver`を足した。同じタスクで、`init`に読み取りの口（`reader`。今もある写真の確かめだけに使う）と、記録を書き換える時刻を読む時計（`now`）を足した。`deliver`は計画（`SkyApplyPlan`）を受ける（2026-12-01の利用者の決定・タスク12.2）。渡し方の種類（`SkyDeliveryMode`）は置かず、確認なしで渡す形はタスク21.3で足す。結果に計測の`albumAction`は入れない（準備と選択の道筋を知っている係が決める・タスク14.5。案で利用者が承認した・タスク12.2）。タスク12.3で、`PhotosAlbumExit`に`recreate`を足した（`SkyCandidateExit`の口には入れない。案で利用者が承認した）。
+- タスク12.1で作ったのは、`SkyAlbumPreparation`・`SkyAlbumChoice`と、`PhotosAlbumExit`の`init`・`prepare`・`resolve`まで（準拠は付けず`Sendable`だけ）。タスク12.2で、`SkyCandidateExit`・`SkyDeliveryResult`と、`PhotosAlbumExit`の`SkyCandidateExit`への準拠・`deliver`を足した。同じタスクで、`init`に読み取りの口（`reader`。今もある写真の確かめだけに使う）と、記録を書き換える時刻を読む時計（`now`）を足した。`deliver`は計画（`SkyApplyPlan`）を受ける（2026-12-01の利用者の決定・タスク12.2）。渡し方の種類（`SkyDeliveryMode`）は置かず、確認なしで渡す形は、別の口`deliverAutomatically`としてタスク21.3で足した。結果に計測の`albumAction`は入れない（準備と選択の道筋を知っている係が決める・タスク14.5。案で利用者が承認した・タスク12.2）。タスク12.3で、`PhotosAlbumExit`に`recreate`を足した（`SkyCandidateExit`の口には入れない。案で利用者が承認した）。
 - `prepare`は読むだけで、作らず記録も書かない。記録にIDがあるときは`album(id:)`だけで読み（ある→`ready`・無い→`missing`）、IDが無いときは`albums(titled:)`だけで探す（無い→`needsCreation`・ある→`conflict`）。許可が足りなければ、どちらも`unavailable(permissionInsufficient)`にする（4.14）。記録にIDが無いときに作ってIDを記録に残すのは、確定のときの`resolve(.createNew)`だけ（8.1の「初めて追加を確定したとき」。2026-11-30の利用者の決定・タスク12.1）。記録のIDのアルバムが消えた後に作るのは、利用者が作り直しを確定したときの`recreate`だけ（8.9・8.10・タスク12.3）。`resolve`は、記録にIDがあれば選択を見ずにそのアルバムを返し（無ければ`albumMissing`。記録は書かない）、`use`はIDで読めるかだけを見る（`conflict`の一覧にあったIDを渡すのは呼び手の約束）。記録は、読んだ状態の`albumID`だけを差し替えて1回で書く。作れたが書けなかったときは、作ったアルバムが残り、次の`prepare`は`conflict`になる。
 - 8.8の「消えたことを表示し、自動追加を止める」は、出口では`missing`を返すところまで。消えたことを示すのはタスク14.4、アルバムが`present`でないときに`autoAddPlan`の返す値を空にするのはタスク21.2（R9）。
 
@@ -582,7 +592,7 @@ final class PhotosAlbumExit: SkyCandidateExit {
 - `removeFromAlbum`（タスク14.5）は、本機能の画面で利用者が外したときの口（`SkyCandidateExit`には入れない。受け取る口でなく、出口の持ち主の操作のため）。①状態とその写真の記録を読み、追加済みでなければ（記録が無いときも）アルバムを呼ばずに`false`。②記録にIDが無い・`album(id:)`が`nil`なら`albumMissing`（作らず、名前でも探さない）。許可が足りなければ投げたまま（4.14）。③`remove`を1回だけ呼ぶ（頼み直さない）。`historyUnavailable`なら中身を読み直し、外れていれば外せたとする（窓は無い）。まだ入っている・読み直せない（投げた・アルバムが無い）ときは`historyUnavailable`を投げる（`deliver`と同じ考え方）。④記録を除外（関係と時刻だけ）にし、窓があれば状態を読み直して後ろに足し、1回の`commit`で書く。ライブラリにもう無い写真は、窓口が書かずに前後が同じ印の窓を返すので、その窓もそのまま足す（段階2では何も覆わない）。書けなかったときはアルバムから外れたままになり、次に開いたときの比較が「写真アプリで外した」として数える（限り）。名前は見ない（8.12）。③④の端の2つ（窓口が返した窓をそのまま足す・読み直してアルバムが無いときもhistoryUnavailable）はClaudeが決めた。
 - 改名（8.12）は型で守る。出口とアルバムの口に名前を変える口は無い。`prepare`・`resolve`・`deliver`・`recreate`は、IDで読んだアルバムを名前で見直さない（案で利用者が承認した・タスク12.3）。
 - 名前は、組むときに受けた`title`だけを使い、設定の`albumTitle`を出口の中で読まない（名前はタスク17.10で決めた・D22）。渡された名前を使うことは、名前を違えた場面と陽性対照で確かめる。受け方で名前を見直さないことも、受け方の改名の場面と陽性対照で確かめる（どちらもタスク12.4）。渡された名前のアルバムが無く、2つの名前が違うときだけ設定の名前でも探す作りを赤にする場面は、まだ無い（読んで確かめた。前の名前を探すかと合わせて、タスク17.10で決める）。
-- 確認なしで渡す形（11.3・11.7）は、タスク21.3で足す。そのとき、アルバムが`ready`でなければ何も作らずに失敗を返す（11.7。今の`deliver`も、記録にIDが無い・消えたときは作らない）。
+- 確認なしで渡す形（11.3・11.7）は`deliverAutomatically`（タスク21.3）。`SkyCandidateExit`には入れない。`deliver`と同じ道を通るので、記録にIDが無い・消えたときは、何も作らずに`albumMissing`を返す。もう入っていた写真も「自動」と記録する（`sky_album_auto_added`の数には入れない）。
 - 空カレンダーの出口は、同じ`SkyCandidateExit`の別の実装として後で足す（2.6）。判定と確認は、出口の種類で変わらない（2.4）。
 
 ### 係と端末の状態（`Services/SkyAlbumCoordinator.swift`・`Services/SkyDeviceConditions.swift`）— 3.5〜3.7, 4.11, 5.11, 8.8〜8.10, 8.13, 8.22, 9.6, 9.7, 9.9, 9.13, 9.14, 10.1, 10.16, 11.10, 12.3〜12.6
@@ -599,9 +609,11 @@ final class SkyAlbumCoordinator: ObservableObject {
     @Published private(set) var lastScan: SkyScanProgress?             // 最後に走り終えた回の最後の進み具合（記録に残さない・タスク14.3。記録を消せたときも消す・タスク14.5）
     @Published private(set) var albumTitle: String?                     // 写真アプリでの今の名前（8.13）。読めたとき・作り直したとき・確定で決めたときに入れ、消えたと分かったとき・記録を消せたときにnil（タスク14.4・14.5）
     @Published private(set) var lastApplied: Int?                       // 最後の確定でアルバムに入っている写真の数（8.20・SkyApplyVerdict.added）。記録に残さない。次の確定・スキャンの始め・OFFの保存・記録の消去で消す（タスク15.7）。アルバムが消えたと分かったとき（開いたときの比較・外す途中）と、作り直して新しいアルバムを作ったときも消す（タスク15.8）。入れた写真が減ったとき（アプリで外せた・開いたときの比較で減ったと分かって書けた）も消す（2026-12-08の画面の直し）
-    // init は各ポート・スキャン・出口（組み立てる側が設定の名前で作って渡す・タスク14.4）・時計・計測を送る口・ログの行の口（タスク14.5）を受け取る（テストで偽物に替える）
+    @Published private(set) var isAutoAddEnabled: Bool                  // 自動追加の今の設定（11.1）。状態の行を読めたとき・保存できたときに、stateより先に入れる。記録を消せたときはfalse（タスク21.3）
+    // init は各ポート・スキャン・本機能の設定の値（範囲と自動追加の条件・タスク21.3）・出口（組み立てる側が設定の名前で作って渡す・タスク14.4）・時計・計測を送る口・ログの行の口（タスク14.5）を受け取る（テストで偽物に替える）
     func reloadState() async                                            // 記録と許可を読み直す（書かない・送らない。タスク14.1で足した）
     func setEnabled(_ enabled: Bool) async; func requestPermissionFromExplanation() async
+    @discardableResult func setAutoAddEnabled(_ enabled: Bool) -> Task<Void, Never>   // すぐ戻る。並べた保存を返す。OFFは列に並ぶ前から効く（11.1・11.10・タスク21.3）。計測は送らない
     @discardableResult func startScan(_ kind: SkyScanKind) -> Task<Void, Never>   // すぐ戻る。列の操作を待つだけのTaskを返す（取り消しても止まらない・5.11）
     func pauseScan() async; @discardableResult func handleEnteredBackground() -> Task<Void, Never>   // 背面＝D11
     func needsLowPowerNotice(before kind: SkyScanKind) -> Bool          // 12.5（初回と再スキャンの前だけ）
@@ -626,6 +638,7 @@ enum SkyManageReadOutcome: Equatable, Sendable {                         // 一�
 struct SkyOverviewDetails: Equatable, Sendable {                         // 件数の画面の添え物（タスク15.5）
     let storageBytes: Int64                                  // 端末の記録の大きさ（目安）
     let hasOtherVersion: Bool                                // スキャンの範囲に、ほかの版で判定した写真が 1 枚以上あるか
+    let offersAutoAdd: Bool                                  // 自動追加のトグルを出すか（11.2・11.11・11.12・タスク21.3）。判定を組めなければ false
 }
 enum SkyApplyOutcome: Equatable, Sendable {                              // 追加の確定の結果（タスク14.5）
     case applied(SkyDeliveryResult, attempted: Int)   // 渡した（failure が nil でなければ途中で止まった）。attempted＝計画の加える写真の数（失敗の件数を出すため・タスク15.7）
