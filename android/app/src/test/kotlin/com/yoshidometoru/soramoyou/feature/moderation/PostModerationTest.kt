@@ -239,6 +239,30 @@ class PostModerationTest {
     }
 
     @Test
+    fun `投稿者へのフォローの通信中は送らずに待ち、待つ間にログインしている人が替わったら送らない`() {
+        for (next in listOf(Uid("me"), Uid("next"), null)) {
+            signedIn = Uid("me")
+            val follow = checkNotNull(blockedUsers.startFollow(Uid("alice")))
+            val m = moderation()
+            m.requestBlock(others)
+            m.confirmBlock()
+            assertEquals(ModerationAction.BLOCK, m.state.value.sendingAction)
+            assertEquals(emptyList(), repository.blockCalls)
+
+            signedIn = next
+            blockedUsers.endFollow(follow)
+
+            val expected = if (next == Uid("me")) listOf(Uid("alice")) else emptyList()
+            assertEquals(expected, repository.blockCalls.toList(), "待った後の人: $next")
+            if (expected.isNotEmpty()) repository.completeLast(AppResult.Ok(Unit))
+            assertEquals(expected, notified.toList())
+            assertNull(m.state.value.sendingAction)
+            repository.blockCalls.clear()
+            notified.clear()
+        }
+    }
+
+    @Test
     fun `取り消された後にブロックの失敗が届いたら、投稿者を知らせない`() {
         val owner = immediateScope()
         val m = PostModeration(repository, gate, online, { signedIn }, blockedUsers, owner)

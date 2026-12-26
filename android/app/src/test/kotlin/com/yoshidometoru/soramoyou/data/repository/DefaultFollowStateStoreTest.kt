@@ -15,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -28,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 
 /** 読み取りと書き込みの終わる時刻を [FakeFollowRepository] で止めておき、前後の入れ違いを作って確かめる。 */
 class DefaultFollowStateStoreTest {
@@ -316,6 +318,50 @@ class DefaultFollowStateStoreTest {
         assertTrue(sending[1].finish().isFailure)
         start { store.setFollowing(a, true) }
         assertEquals(listOf(b to true, a to true), repository.writeCalls)
+    }
+
+    @Test
+    fun `フォローの通信中に始めたブロックは、フォローが終わるのを待ってから送る`() = test {
+        for (result in listOf<AppResult<FollowWrite>?>(AppResult.Ok(FollowWrite.CHANGED), AppResult.Err(AppError.Network), null)) {
+            val follow = start { runCatching { store.setFollowing(a, true) } }
+            var sent = false
+            val block = start {
+                blockedUsers.whileBlocking(a) {
+                    sent = true
+                    blockedUsers.notify(a)
+                }
+            }
+            assertFalse(sent, "フォローの通信中に送った: $result")
+            // ほかの人へのブロックは待たない
+            var other = false
+            start { blockedUsers.whileBlocking(b) { other = true } }.finish()
+            assertTrue(other)
+
+            val write = repository.writes.last()
+            if (result == null) write.completeExceptionally(IllegalStateException("書き込みの例外")) else write.complete(result)
+            follow.finish()
+            block.finish()
+            assertTrue(sent, "フォローが終わっても送らない: $result")
+            assertEquals(false, state(a))
+        }
+    }
+
+    @Test
+    fun `フォローを待っているブロックは、ログアウトしても先に送らず、待つ間の新しいフォローも始めない`() = test {
+        val follow = start { store.setFollowing(a, true) }
+        var sent = false
+        val block = start { blockedUsers.whileBlocking(a) { sent = true } }
+        assertNull(blockedUsers.startFollow(a))
+
+        blockedUsers.clearOnSignOut()
+        // 待っている側に順番を渡す。渡さないと、待ちが外れていてもまだ動いておらず、この確かめが必ず通る
+        yield()
+        assertFalse(sent)
+
+        repository.writes.single().complete(AppResult.Ok(FollowWrite.CHANGED))
+        follow.finish()
+        block.finish()
+        assertTrue(sent)
     }
 
     // ── ログアウト ──

@@ -235,8 +235,10 @@ class PostModeration(
             // フィードにその投稿者の投稿が残る（要件 11.4）。自分の投稿の削除（PostDeleter）と同じく NonCancellable で最後まで行う。
             // 状態の更新はその後（取り消し済みなら捨てられるが、見る画面はもう無い）
             val result = withContext(NonCancellable) {
-                // 送っている間は、ほかの画面からもこの人をフォローできなくする（FollowStateStore が見る）。画面を離れても、終われば必ず外れる
+                // 送っている間は、ほかの画面からもこの人をフォローできなくする（FollowStateStore が見る）。画面を離れても、終われば必ず外れる。
+                // この人へのフォローが通信中なら終わるまで待つ。その間にログインしている人が替わったら、次の人のブロックにしないために送らない
                 blockedUsers.whileBlocking(author) {
+                    if (currentUid() != blocker) return@whileBlocking AppResult.Err(AppError.PermissionDenied)
                     repository.block(author).also { if (it is AppResult.Ok && currentUid() == blocker) blockedUsers.notify(author) }
                 }
             }

@@ -138,8 +138,10 @@ class DefaultFollowStateStore(
     override suspend fun setFollowing(target: Uid, desired: Boolean): FollowWriteOutcome {
         if (currentUid() == null) return FollowWriteOutcome.Skipped
         // 通信中かの確認と登録を 1 回のロックで行う（分けると、速い 2 度押しが 2 つとも通る）
+        val sending: BlockedUsers.Sending
         val startedAt = synchronized(lock) {
-            if (target in inFlightState.value || blockedUsers.isBlocking(target)) return FollowWriteOutcome.Skipped
+            if (target in inFlightState.value) return FollowWriteOutcome.Skipped
+            sending = blockedUsers.startFollow(target) ?: return FollowWriteOutcome.Skipped
             inFlightState.value += target
             generation
         }
@@ -150,6 +152,8 @@ class DefaultFollowStateStore(
                 result = repository.setFollowing(target, desired)
             } finally {
                 synchronized(lock) { if (generation == startedAt) finishWrite(target, desired, result) }
+                // 結果を反映してから知らせる。待っているブロックが先に進むと、その「未フォロー」を上書きしうる
+                blockedUsers.endFollow(sending)
             }
             when (result) {
                 is AppResult.Ok -> FollowWriteOutcome.Done(result.value)
