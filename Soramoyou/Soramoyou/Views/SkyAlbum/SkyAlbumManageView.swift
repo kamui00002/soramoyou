@@ -7,7 +7,7 @@
 //  - 最初の画面の件数の画面の「アルバムに入れた写真」・「アルバムに入れない写真」から NavigationLink で開く。
 //    出すものは ViewModel（SkyAlbumManageViewModel）の display で決める
 //    - 読み込み中：文なしの ProgressView（確認の画面と同じ）
-//    - 一覧：3 列の格子。1 枚ごとに縮小画像と、その下にボタン（追加済みは「アルバムから外す」・除外は「候補に戻す」＝ViewModel の
+//    - 一覧：3 列（狭い画面だけ 2 列）の格子。1 枚ごとに縮小画像と、その下にボタン（追加済みは「アルバムから外す」・除外は「候補に戻す」＝ViewModel の
 //      action(of:) で決める）。0 枚（開いたときに、ライブラリにある写真が無い）なら空の格子のまま（閉じない）
 //    - 読めない：理由の文（文言の errorKey。理由が無い・文の無い理由ならもう一度を促す文＝確認の画面と同じ）
 //  - 「アルバムから外す」は、確定の確認（confirmationDialog・題はアルバムの名前入り）を挟んでから ViewModel の operate を呼ぶ。
@@ -38,11 +38,15 @@ struct SkyAlbumManageView: View {
     /// 自分で閉じる（閉じる印が立ったとき）
     @Environment(\.dismiss) private var dismiss
 
-    /// 格子の列（3 列・同じ幅。確認の画面と同じ）
-    private let columns = Array(
-        repeating: GridItem(.flexible(), spacing: DesignTokens.Spacing.sm),
-        count: 3
-    )
+    /// 格子の列の数（ふつうは確認の画面と同じ 3 列）
+    ///
+    /// 幅 320 の画面（小さい iPhone の拡大表示）で 3 列にすると、「アルバムから外す」が縮めても入らず「アルバムから…」と切れるので、
+    /// 狭いときだけ 2 列にする（幅 375 以上は 3 列で切れない）
+    /// - Parameter width: 一覧の幅
+    /// - Returns: 列の数
+    static func columnCount(width: CGFloat) -> Int {
+        width < 360 ? 2 : 3
+    }
 
     // MARK: - Init
 
@@ -124,24 +128,27 @@ struct SkyAlbumManageView: View {
         }
     }
 
-    /// 一覧（3 列の格子。見えている分だけ作る＝縮小画像も見えている間だけ読む）
+    /// 一覧（格子。見えている分だけ作る＝縮小画像も見えている間だけ読む）
     private func listView(_ ids: [SkyPhotoID]) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-                // 区画の中身（見出しと並び）は ViewModel が決める（自動で入れた写真があるときだけ見出しで分ける・タスク21.4）
-                let sections = SkyAlbumManageViewModel.sections(of: ids, autoAdded: viewModel.autoAdded, kind: viewModel.kind)
-                ForEach(sections, id: \.title) { section in
-                    sectionView(section)
+        // 列の数を決めるために、一覧の幅を読む（狭い画面だけ 2 列にする）
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                    // 区画の中身（見出しと並び）は ViewModel が決める（自動で入れた写真があるときだけ見出しで分ける・タスク21.4）
+                    let sections = SkyAlbumManageViewModel.sections(of: ids, autoAdded: viewModel.autoAdded, kind: viewModel.kind)
+                    ForEach(sections, id: \.title) { section in
+                        sectionView(section, columnCount: Self.columnCount(width: proxy.size.width))
+                    }
                 }
+                // 操作の間は全部のボタンを押せない（中身に付ける。ScrollView に付けると、送る手も止まりうるため）
+                .disabled(viewModel.isOperating)
+                .padding()
             }
-            // 操作の間は全部のボタンを押せない（中身に付ける。ScrollView に付けると、送る手も止まりうるため）
-            .disabled(viewModel.isOperating)
-            .padding()
         }
     }
 
     /// 1 つの区画（見出しと格子・タスク21.4。見出しの見た目は確認の画面の区画と同じ）
-    private func sectionView(_ section: SkyAlbumManageViewModel.Section) -> some View {
+    private func sectionView(_ section: SkyAlbumManageViewModel.Section, columnCount: Int) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
             if let title = section.title {
                 HStack(alignment: .firstTextBaseline) {
@@ -158,13 +165,14 @@ struct SkyAlbumManageView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
             }
-            grid(section.ids)
+            grid(section.ids, columnCount: columnCount)
         }
     }
 
-    /// 3 列の格子
-    private func grid(_ ids: [SkyPhotoID]) -> some View {
-        LazyVGrid(columns: columns, spacing: DesignTokens.Spacing.sm) {
+    /// 同じ幅の列の格子（列の数は columnCount(width:) が決める）
+    private func grid(_ ids: [SkyPhotoID], columnCount: Int) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: DesignTokens.Spacing.sm), count: columnCount)
+        return LazyVGrid(columns: columns, spacing: DesignTokens.Spacing.sm) {
             ForEach(ids, id: \.self) { id in
                 SkyAlbumManageCell(
                     action: SkyAlbumManageViewModel.action(of: viewModel.kind),

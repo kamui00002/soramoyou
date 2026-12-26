@@ -218,6 +218,11 @@ final class SkyAlbumAutoAddScreenTests: XCTestCase {
         XCTAssertEqual(sections([], auto: []), [section(nil)], "0 枚")
     }
 
+    /// 幅 320 だけ 2 列（3 列だと「アルバムから外す」が切れる）。幅 375 以上は、確認の画面と同じ 3 列のまま
+    func testColumnCountOfList() {
+        XCTAssertEqual([320, 375, 402, 440, 1024].map { SkyAlbumManageView.columnCount(width: $0) }, [2, 3, 3, 3, 3])
+    }
+
     /// 自動の写真を外すと見出しの中から消え、自動の最後の 1 枚を外しても、確かめた分が残れば閉じない（9.2・11.9）
     func testRemovingAutoAddedPhotos() async throws {
         let stage = try makeStage(
