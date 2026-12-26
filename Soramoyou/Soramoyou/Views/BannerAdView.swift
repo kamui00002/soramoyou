@@ -8,9 +8,9 @@
 //  クラッシュ防止: 広告無効時は非表示、読み込み失敗時はリトライ、
 //  rootViewController未設定対策を実施
 
-import SwiftUI
 import GoogleMobileAds
 import os.log
+import SwiftUI
 
 // MARK: - Banner Ad View (UIViewControllerRepresentable)
 
@@ -22,7 +22,7 @@ struct BannerAdView: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> BannerAdViewController {
-        return BannerAdViewController(adUnitID: adUnitID)
+        BannerAdViewController(adUnitID: adUnitID)
     }
 
     func updateUIViewController(_ uiViewController: BannerAdViewController, context: Context) {
@@ -46,6 +46,7 @@ class BannerAdViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
     }
 
+    @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
@@ -123,7 +124,7 @@ class BannerAdViewController: UIViewController {
             bannerView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             bannerView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             bannerView.widthAnchor.constraint(equalToConstant: bannerView.adSize.size.width),
-            bannerView.heightAnchor.constraint(equalToConstant: bannerView.adSize.size.height)
+            bannerView.heightAnchor.constraint(equalToConstant: bannerView.adSize.size.height),
         ])
     }
 }
