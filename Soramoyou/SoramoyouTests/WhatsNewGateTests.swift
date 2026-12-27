@@ -95,6 +95,7 @@ final class WhatsNewGateTests: XCTestCase {
             "2026-10-daily-pick",
             "2026-10-profile-visibility",
             "2026-12-panorama",
+            "2026-12-music",
         ]
         for pastID in pastIDs {
             XCTAssertNotEqual(WhatsNewContent.currentID, pastID, "過去の値 \(pastID) と同じ")

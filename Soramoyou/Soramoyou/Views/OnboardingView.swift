@@ -55,7 +55,7 @@ struct OnboardingView: View {
         // ⭐️ 1.19.0: 投稿に曲をつけられる・聴ける（docs/plan-music.md の PR 7）。新規ユーザーには What's New が出ないので、ここで案内する。
         //    「自由に編集」の次に置き、投稿するときの手順（撮る → 編集 → 曲 → 共有）と同じ並びにする。「みんなと共有」と
         //    「そらとも」は続けて読む並びなので、間には入れない（文・置き場所は利用者の決定 2026-12-17）。
-        //    題は投稿情報の画面の欄の見出し（PostInfoView の「空を奏でる」）と同じ。アイコン・配色は What's New の曲の 1 枚と揃えている。
+        //    題は投稿情報の画面の欄の見出し（PostInfoView の「空を奏でる」）と同じ。アイコン・配色は 1.19.0 の What's New の曲の 1 枚と揃えた。
         // ⚠️ 曲が 1 曲も公開されていないと、出荷版には曲の欄が出ない。本番で曲を公開してから、この版を提出する（docs/design-music.md §5）。
         OnboardingPage(
             icon: "music.note",
@@ -98,6 +98,18 @@ struct OnboardingView: View {
             gradientColors: [
                 Color(red: 0.99, green: 0.78, blue: 0.45),
                 Color(red: 0.96, green: 0.58, blue: 0.45),
+            ]
+        ),
+        // ⭐️ 1.19.0 の次の版: 「空を仰ぐ」のタブ（sky-gaze 8.6）。新規ユーザーには What's New が出ないので、ここで案内する。
+        //    「ホーム画面に飾る」の次に置き、ここから続く「見て楽しむ」話の始まりにする（文・置き場所は利用者の決定 2026-12-27）。
+        //    ゲストのタブにもあるので、ログインしない人にも当てはまる。アイコン・配色は What's New の「空を仰ぐ」の 1 枚と揃えている。
+        OnboardingPage(
+            icon: "sun.haze.fill",
+            title: "空を仰ぐ",
+            description: "みんなの空を1枚ずつ眺めるタブです\n上に払うと、次の空に出会えます",
+            gradientColors: [
+                Color(red: 0.36, green: 0.42, blue: 0.80),
+                Color(red: 0.86, green: 0.46, blue: 0.48),
             ]
         ),
         // ⚠️ 新規ユーザーには What's New が出ない（completeOnboarding で既読化される）ため、
