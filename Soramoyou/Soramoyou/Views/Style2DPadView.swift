@@ -25,10 +25,10 @@ import UIKit
 /// 中央の「標準」(0, 0) は明示的なプリセットとして含めず、パッド本体がその役割を担う。
 private enum StylePreset: String, CaseIterable, Identifiable {
     case dramaCool = "ドラマ寒"
-    case cool      = "クール"
-    case fade      = "フェード"
-    case warm      = "ウォーム"
-    case rich      = "リッチ"
+    case cool = "クール"
+    case fade = "フェード"
+    case warm = "ウォーム"
+    case rich = "リッチ"
     case dramaWarm = "ドラマ暖"
 
     var id: String { rawValue }
@@ -36,24 +36,24 @@ private enum StylePreset: String, CaseIterable, Identifiable {
     /// トーン軸 (Y) の正規化値 (-1.0...1.0)
     var toneNorm: Float {
         switch self {
-        case .dramaCool: return -0.6
-        case .cool:      return -0.3
-        case .fade:      return -0.5
-        case .warm:      return  0.2
-        case .rich:      return  0.6
-        case .dramaWarm: return  0.7
+        case .dramaCool: -0.6
+        case .cool: -0.3
+        case .fade: -0.5
+        case .warm: 0.2
+        case .rich: 0.6
+        case .dramaWarm: 0.7
         }
     }
 
     /// カラー軸 (X) の正規化値 (-1.0...1.0)
     var colorNorm: Float {
         switch self {
-        case .dramaCool: return -0.7
-        case .cool:      return -0.5
-        case .fade:      return -0.1
-        case .warm:      return  0.5
-        case .rich:      return  0.2
-        case .dramaWarm: return  0.7
+        case .dramaCool: -0.7
+        case .cool: -0.5
+        case .fade: -0.1
+        case .warm: 0.5
+        case .rich: 0.2
+        case .dramaWarm: 0.7
         }
     }
 
@@ -72,7 +72,6 @@ private enum StylePreset: String, CaseIterable, Identifiable {
 /// 2. 現在のプリセット名ラベル (近接判定で「標準」「リッチ」等を表示)
 /// 3. 横スクロールカルーセル: 左 3 サムネイル + 中央パッド + 右 3 サムネイル
 struct Style2DPadView: View {
-
     // MARK: - 依存
 
     @ObservedObject var viewModel: EditViewModel
@@ -207,7 +206,7 @@ struct Style2DPadView: View {
 
     private func isOnPreset(_ preset: StylePreset) -> Bool {
         abs(currentTone - preset.toneNorm) < presetMatchThreshold &&
-        abs(currentColor - preset.colorNorm) < presetMatchThreshold
+            abs(currentColor - preset.colorNorm) < presetMatchThreshold
     }
 
     // MARK: - カルーセル (左サムネイル + パッド + 右サムネイル)
@@ -352,10 +351,10 @@ struct Style2DPadView: View {
         let spacing = size.width / CGFloat(dotCount + 1)
         let centerIndex = (dotCount + 1) / 2
 
-        for row in 1...dotCount {
-            for col in 1...dotCount {
+        for row in 1 ... dotCount {
+            for col in 1 ... dotCount {
                 // 中心はハンドルが立つので省略
-                if row == centerIndex && col == centerIndex { continue }
+                if row == centerIndex, col == centerIndex { continue }
 
                 let x = CGFloat(col) * spacing
                 let y = CGFloat(row) * spacing
@@ -404,7 +403,7 @@ struct Style2DPadView: View {
 
         let colorNorm = Float(max(-1.0, min(1.0, dx / usableHalf)))
         // Y 反転: 画面座標は下方向が正、トーン軸は上方向を正値にしたい
-        let toneNorm  = Float(max(-1.0, min(1.0, -dy / usableHalf)))
+        let toneNorm = Float(max(-1.0, min(1.0, -dy / usableHalf)))
 
         return (toneNorm, colorNorm)
     }
@@ -439,7 +438,7 @@ struct Style2DPadView: View {
         let usableHalf = halfSize - thumbSize / 2 - 4
         return CGSize(
             width: CGFloat(currentColor) * usableHalf,
-            height: -CGFloat(currentTone) * usableHalf  // Y 反転
+            height: -CGFloat(currentTone) * usableHalf // Y 反転
         )
     }
 
@@ -548,7 +547,7 @@ struct Style2DPadView: View {
             guard isStillCurrent(), !Task.isCancelled else { return }
 
             var recipe = EditRecipe()
-            recipe.style2DToneNorm  = Double(preset.toneNorm)
+            recipe.style2DToneNorm = Double(preset.toneNorm)
             recipe.style2DColorNorm = Double(preset.colorNorm)
 
             do {
