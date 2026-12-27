@@ -299,6 +299,26 @@ enum SkyGazeSoundGate {
     static func shouldStopOwnPlayback(from old: Situation?, to new: Situation) -> Bool {
         old == nil && new.canPlay
     }
+
+    /// 曲を用意できなかったことを、読み上げで伝えるか
+    ///
+    /// 画面に出ているかも見るのは、ゲストのタブが標準の TabView で、別のタブへ移っても画面が裏に残るため（sky-gaze 8.3）。
+    /// 再生の部品はアプリで 1 つなので、ほかのタブの詳細画面で同じ曲が失敗すると、裏の画面にも届く。
+    /// 詳細画面は自分で読み上げるので、ここでも読むと二重になる
+    /// - Parameters:
+    ///   - failedTrackId: 用意できなかった曲の ID
+    ///   - currentTrackId: 今のページの投稿の曲の ID（曲が無ければ nil）
+    ///   - isVisible: 画面に出ているか
+    ///   - isCovered: 全面の画面を重ねているか（閉じる動きが終わるまでは、重ねている扱い）
+    /// - Returns: 画面に出ていて、覆われておらず、今のページの曲のときだけ true
+    static func shouldAnnounceFailure(
+        failedTrackId: String,
+        currentTrackId: String?,
+        isVisible: Bool,
+        isCovered: Bool
+    ) -> Bool {
+        isVisible && !isCovered && failedTrackId == currentTrackId
+    }
 }
 
 // MARK: - 持ち主の側が重ねる全面の画面
@@ -478,9 +498,13 @@ struct SkyGazeSoundWiring: ViewModifier {
     ///
     /// 重ね表示の中でなくここで伝えるのは、前後のページも木に載っていて、同じ曲の付いた投稿が隣にあると二重に読むため
     private func announceIfFailed(_ state: MusicPlayer.State) {
-        guard !isCoveredUntilDismissed,
-              case let .failed(failedTrackId) = state,
-              failedTrackId == currentPage.flatMap(trackId)
+        guard case let .failed(failedTrackId) = state,
+              SkyGazeSoundGate.shouldAnnounceFailure(
+                  failedTrackId: failedTrackId,
+                  currentTrackId: currentPage.flatMap(trackId),
+                  isVisible: isVisible,
+                  isCovered: isCoveredUntilDismissed
+              )
         else { return }
         UIAccessibility.post(notification: .announcement, argument: PostMusicButtonModel.failureMessage)
     }

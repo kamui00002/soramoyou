@@ -186,15 +186,20 @@ struct SkyGazeView: View {
         // （中身に付けると、読み込み中 → 投稿を出せる、の切り替えのたびに止めて始め直してしまう）
         .onAppear {
             // 出たとき: その時点の URL を渡す（最初のページは止まった知らせなしで届くので、ここと下の onChange で拾う）
+            prefetchOwner.isOnScreen = true
             prefetchOwner.prefetcher.update(targets: prefetchTargets)
         }
         .onChange(of: prefetchTargets) { newTargets in
             // 結果が変わったとき: 止まった・読み足した・並びを置き換えた、のどれでも、ここで部品へ渡す
             // （部品は、まだ要る先読みは止めずに、要らなくなった分だけ止める）
-            prefetchOwner.prefetcher.update(targets: newTargets)
+            // 画面が裏に残っている間（ゲストの標準の TabView）は渡さない。戻ったときは上の onAppear が渡す
+            prefetchOwner.prefetcher.update(
+                targets: SkyGazePhotoPrefetchPlan.targets(newTargets, isOnScreen: prefetchOwner.isOnScreen)
+            )
         }
         .onDisappear {
             // 消えるとき: 先読みを全部止める（画面から外れた後も通信を続けないため）
+            prefetchOwner.isOnScreen = false
             prefetchOwner.prefetcher.stopAll()
         }
         // 撮った人のプロフィール（要件 6.4）。開き方は HomeView の他ユーザープロフィールと同じ（全画面・NavigationView・「閉じる」）。
@@ -699,6 +704,9 @@ enum SkyGazeViewPageContent {
 private final class SkyGazePhotoPrefetchOwner: ObservableObject {
     /// 先読みの部品（縮め方と倍率は、表示と同じ `SkyGazePhotoLoading.current`）
     let prefetcher: SkyGazePhotoPrefetcher
+    /// 画面に出ているか（`onAppear` から `onDisappear` までの間）。
+    /// 変わっても描き直す物が無いので、画面の @State でなくここに置く
+    var isOnScreen = false
 
     init() {
         prefetcher = SkyGazePhotoPrefetcher()
