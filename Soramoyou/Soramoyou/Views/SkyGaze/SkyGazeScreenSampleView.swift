@@ -99,7 +99,8 @@
         /// 並び・今のページ・読み込みの状態（PR 5 ではタブの側が持つものを、ここで持つ）
         @StateObject private var viewModel: SkyGazeViewModel
         /// 音オン・オフと、いつ鳴らすかを決める部品（sky-gaze 7.3。PR 5 ではタブの側が持つものを、ここで持つ）
-        @StateObject private var sound = SkyGazeSoundController()
+        /// 見本の操作を、本番の計測に混ぜない（logEvent は何もしない。下の `SkyGazeView` も同じ）
+        @StateObject private var sound = SkyGazeSoundController(logEvent: { _, _ in })
         /// メモリの計測
         @StateObject private var meter = SkyGazeScreenSampleMeter()
         /// 本物の画面を木に置いているか（「画面を外す／画面を戻す」で切り替える）
@@ -132,7 +133,14 @@
             ZStack(alignment: .bottomLeading) {
                 if isScreenAttached {
                     // 見本には全面の画面を重ねるタブもタブバーも無いので、hostCover は .none・下の空きは 0（8.1）
-                    SkyGazeView(viewModel: viewModel, sound: sound, isChromeHidden: $isChromeHidden, hostCover: .none, bottomInset: 0)
+                    SkyGazeView(
+                        viewModel: viewModel,
+                        sound: sound,
+                        isChromeHidden: $isChromeHidden,
+                        hostCover: .none,
+                        bottomInset: 0,
+                        logEvent: { _, _ in }
+                    )
                 } else {
                     // 外した後の地（何も読まない）
                     Color.black

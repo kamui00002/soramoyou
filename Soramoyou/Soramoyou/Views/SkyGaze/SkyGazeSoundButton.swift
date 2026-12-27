@@ -398,6 +398,8 @@ struct SkyGazeSoundWiring: ViewModifier {
     /// 値でなく口で受け取る。iOS 16 の形の `onChange` では、変わる前に作ったクロージャが動くことがあり、
     /// 「今のページの曲の ID」を値で持つと、前のページの曲を渡してしまうおそれがあるため。
     let trackId: (SkyGazePage) -> String?
+    /// ページの投稿が、見ている人の投稿かを引く口（計測の項目に使う。口で受け取る理由は、すぐ上と同じ）
+    let isOwnPost: (SkyGazePage) -> Bool
 
     /// アプリの状態（閉じたかを見る）
     @Environment(\.scenePhase) private var scenePhase
@@ -459,7 +461,10 @@ struct SkyGazeSoundWiring: ViewModifier {
                     sound.suspend()
                 }
                 guard SkyGazeSoundGate.shouldSignalSettle(from: previous, to: newSituation) else { return }
-                sound.pageDidSettle(trackId: newSituation.page.flatMap(trackId))
+                sound.pageDidSettle(
+                    trackId: newSituation.page.flatMap(trackId),
+                    isOwnPost: newSituation.page.map(isOwnPost) ?? false
+                )
             }
             .onChange(of: isCovered) { covered in
                 if covered {

@@ -137,6 +137,9 @@ struct SkyGazeView: View {
     /// 余白の色と上下の幕には掛けない（画面いっぱいのまま）。
     let bottomInset: CGFloat
 
+    /// 解析イベントの送り口（名前と項目。sky-gaze 8.4）
+    private let logEvent: (String, [String: Any]) -> Void
+
     // MARK: - Initialization
 
     /// 初期化（ほかのファイルの持ち主から作れるよう、明示的に書く。private な状態を持つ型の自動の初期化子に頼らない）
@@ -146,18 +149,23 @@ struct SkyGazeView: View {
     ///   - isChromeHidden: 空だけ表示か（持ち主は外。既定の値は付けない＝渡し忘れると組めない。`isCurrentPage` と同じ考え）
     ///   - hostCover: 持ち主が重ねている全面の画面の状態（重ねる物が無ければ `.none`。既定の値は付けない＝渡し忘れると組めない）
     ///   - bottomInset: 写真・重ね表示と、文・ボタンの下に空ける量（浮いたタブバーが無ければ 0。既定の値は付けない＝渡し忘れると組めない）
+    ///   - logEvent: 解析イベントの送り口（省くと本物。DEBUG の見本は、計測に数を混ぜないよう、何もしない物を渡す）
     init(
         viewModel: SkyGazeViewModel,
         sound: SkyGazeSoundController,
         isChromeHidden: Binding<Bool>,
         hostCover: SkyGazeHostCover,
-        bottomInset: CGFloat
+        bottomInset: CGFloat,
+        logEvent: @escaping (String, [String: Any]) -> Void = { name, parameters in
+            LoggingService.shared.logEvent(name, parameters: parameters)
+        }
     ) {
         _viewModel = ObservedObject(wrappedValue: viewModel)
         _sound = ObservedObject(wrappedValue: sound)
         _isChromeHidden = isChromeHidden
         self.hostCover = hostCover
         self.bottomInset = bottomInset
+        self.logEvent = logEvent
     }
 
     // MARK: - Body
@@ -222,6 +230,11 @@ struct SkyGazeView: View {
             onCountChanged: { [viewModel] postID, delta in
                 // 送れたら +1・消せたら −1 を、VM が持つ投稿の写しへ足す（重ね表示の件数は post.commentsCount のまま変わる）
                 viewModel.applyCommentCountChange(postID: postID, delta: delta)
+                // 送れたときだけ記録する（消したときは送らない。決まりは SkyGazeAnalytics。要件 14.2）
+                send(SkyGazeAnalytics.commentAdded(
+                    delta: delta,
+                    isOwnPost: SkyGazeAnalytics.isOwnPost(viewModel.post(for: .post(postID)), viewerUserId: viewModel.viewerUserId)
+                ))
             }
         ))
         // 「…」のメニューの後のダイアログと詳細画面（sky-gaze 6.4・要件 6.9・11.1・11.2）。ページの中でなくこの画面に付ける
@@ -237,6 +250,18 @@ struct SkyGazeView: View {
         ))
         // 曲: ページが変わった・消えた・全面の画面を重ねた・閉じた、を音の部品へ伝える（sky-gaze 7.3）
         .modifier(soundWiring)
+        // 計測: 見ている 1 回の区切りと、その間の数（sky-gaze 8.4・要件 14.1）
+        .modifier(sessionWiring)
+    }
+
+    /// 見ている 1 回の区切りを計測へ伝える配線（sky-gaze 8.4。body の式を長くしないよう、`soundWiring` と同じく外へ出す）
+    private var sessionWiring: SkyGazeSessionWiring {
+        SkyGazeSessionWiring(
+            viewModel: viewModel,
+            sound: sound,
+            isChromeHidden: $isChromeHidden,
+            logEvent: logEvent
+        )
     }
 
     /// 画面の動きを音の部品へ伝える配線（sky-gaze 7.3）
@@ -259,7 +284,10 @@ struct SkyGazeView: View {
             ),
             isCovered: cover.isCovered,
             coverDismissCount: cover.dismissCount,
-            trackId: { [viewModel] page in viewModel.post(for: page)?.musicTrackId }
+            trackId: { [viewModel] page in viewModel.post(for: page)?.musicTrackId },
+            isOwnPost: { [viewModel] page in
+                SkyGazeAnalytics.isOwnPost(viewModel.post(for: page), viewerUserId: viewModel.viewerUserId)
+            }
         )
     }
 
@@ -274,10 +302,20 @@ struct SkyGazeView: View {
     ///
     /// VoiceOver が動いているかは、押したその時に読む（要件 7.4）。
     private func toggleChrome() {
-        isChromeHidden = SkyGazeChromeRule.isHidden(
+        let wasHidden = isChromeHidden
+        let isHidden = SkyGazeChromeRule.isHidden(
             after: .tap(pageKind: .post, isVoiceOverRunning: UIAccessibility.isVoiceOverRunning),
-            wasHidden: isChromeHidden
+            wasHidden: wasHidden
         )
+        isChromeHidden = isHidden
+        // 記録するのは、利用者が切り替えたここだけ（画面の都合で戻す `SkyGazeChromeAutoReveal` では送らない。要件 14.1）
+        send(SkyGazeAnalytics.cleanViewToggled(from: wasHidden, to: isHidden))
+    }
+
+    /// 解析イベントを送る（送る物が無ければ何もしない）
+    private func send(_ event: SkyGazeAnalytics.Event?) {
+        guard let event else { return }
+        logEvent(event.name, event.parameters)
     }
 
     // MARK: - 縦のページ送り
@@ -466,10 +504,13 @@ struct SkyGazeView: View {
             },
             // 曲名と音のボタン（7.3）。曲が引けた投稿だけに出す。ゲストも同じ（要件 10.2）
             sound: SkyGazeOverlaySound.make(trackId: post.musicTrackId, controller: sound),
-            onSound: { [sound] in
+            onSound: { [sound, viewModel] in
                 // ボタンは曲が引けた投稿にしか出ないので、曲の ID は必ずある
                 guard let trackId = post.musicTrackId else { return }
-                sound.soundButtonTapped(trackId: trackId)
+                sound.soundButtonTapped(
+                    trackId: trackId,
+                    isOwnPost: SkyGazeAnalytics.isOwnPost(post, viewerUserId: viewModel.viewerUserId)
+                )
             }
         )
     }
