@@ -280,14 +280,16 @@ enum SkyImageFetchRules {
     /// - 画像は CGImage と向きにして渡す（向きは直さない。判定の部品が向きを受け取る）
     /// - CGImage の無い画像は、取り出しの失敗にする
     /// - 「縮小版を頼む」は fetch からは来ないが、来たら「iCloud だけ」にする
-    static func classificationOutcome(_ step: Step) -> SkyImageFetchOutcome {
+    /// - 編集日時は、渡された値をそのまま画像に付ける（付け忘れに気づくよう、引数に既定値を付けない・タスク21.5）
+    static func classificationOutcome(_ step: Step, modificationDate: Date?) -> SkyImageFetchOutcome {
         switch step {
         case let .deliver(image, isDegraded):
             guard let cgImage = image.cgImage else { return .failed(.loadFailed(.other)) }
             return .image(SkyClassificationImage(
                 cgImage: cgImage,
                 orientation: CGImagePropertyOrientation(image.imageOrientation),
-                isDegraded: isDegraded
+                isDegraded: isDegraded,
+                modificationDate: modificationDate
             ))
         case .tryDegraded, .inCloudOnly:
             return .inCloudOnly
@@ -303,8 +305,13 @@ enum SkyImageFetchRules {
     }
 
     /// 判定用の画像を、D14 の順で頼んで結果にする（acceptsDegraded は設定の値・D14）
-    static func classificationImage(acceptsDegraded: Bool, request: (Stage) async -> Attempt) async -> SkyImageFetchOutcome {
-        await classificationOutcome(fetch(acceptsDegraded: acceptsDegraded, request: request))
+    /// - Parameter modificationDate: 画像を頼む前に読んだ写真の編集日時（タスク21.5）
+    static func classificationImage(
+        acceptsDegraded: Bool, modificationDate: Date?, request: (Stage) async -> Attempt
+    ) async -> SkyImageFetchOutcome {
+        await classificationOutcome(
+            fetch(acceptsDegraded: acceptsDegraded, request: request), modificationDate: modificationDate
+        )
     }
 
     /// 縮小画像を、同じ順で頼む。縮小版はいつも許す
@@ -484,10 +491,32 @@ private struct PhotoKitSkyLibraryReadingBackend: SkyPhotoKitReadingBackend {
         return found.intersection(ids)
     }
 
+    func fetchModificationDates(of ids: Set<SkyPhotoID>) -> [SkyPhotoID: Date] {
+        // 読む写真が無ければ PhotoKit を呼ばない（許可は門が読み済み）
+        guard !ids.isEmpty else { return [:] }
+        // 今もある写真と同じ条件で取り出す
+        let assets = PHAsset.fetchAssets(
+            withLocalIdentifiers: ids.map(\.rawValue),
+            options: SkyScanFetchRules.existenceFetchOptions()
+        )
+        var dates: [SkyPhotoID: Date] = [:]
+        assets.enumerateObjects { asset, _, _ in
+            let id = SkyPhotoID(rawValue: asset.localIdentifier)
+            // 渡した識別子の中だけを返す。日時の無い写真は入らない（nil を入れても鍵はできない）
+            if ids.contains(id) {
+                dates[id] = asset.modificationDate
+            }
+        }
+        return dates
+    }
+
     func fetchClassificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
         // ライブラリに無ければ（スキャンの後に消えたなど）、取り出しの失敗にする（6.3）
         guard let asset = Self.asset(for: id) else { return .failed(.loadFailed(.other)) }
-        return await SkyImageFetchRules.classificationImage(acceptsDegraded: acceptsDegraded) { stage in
+        // 編集日時は、画像を頼む前に手に入れた写真から取る（後で読むと、画像を取る間の編集を見落とすため・10.9・タスク21.5）
+        return await SkyImageFetchRules.classificationImage(
+            acceptsDegraded: acceptsDegraded, modificationDate: asset.modificationDate
+        ) { stage in
             await Self.requestImage(for: asset, SkyImageFetchRules.classificationRequest(stage: stage, longSide: longSide))
         }
     }

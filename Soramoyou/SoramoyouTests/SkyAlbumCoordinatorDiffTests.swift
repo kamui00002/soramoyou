@@ -785,6 +785,11 @@ private struct SkyAlbumDiffEmptyOnFailureReader: SkyPhotoLibraryReading {
         await (try? base.existingIDs(among: ids)) ?? []
     }
 
+    /// ほかの読みと同じく、読めなければ空を返す（タスク21.5）
+    func modificationDates(of ids: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        await (try? base.modificationDates(of: ids)) ?? [:]
+    }
+
     func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
         await base.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
     }

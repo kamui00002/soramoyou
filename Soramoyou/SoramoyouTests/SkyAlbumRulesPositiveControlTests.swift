@@ -602,7 +602,9 @@ final class SkyAlbumRulesPositiveControlTests: XCTestCase {
         let problems = mergeJudgementProblems { input in
             let picked = input.records[input.id] ?? input.records.values.first
             let records = picked.map { [input.id: $0] } ?? [:]
-            return SkyAlbumRules.mergeJudgement(input.outcome, for: input.id, in: records, at: input.date)
+            return SkyAlbumRules.mergeJudgement(
+                input.outcome, modificationDate: nil, for: input.id, in: records, at: input.date
+            )
         }
         SkyRuleTable.assertFlawCaught(
             problems,

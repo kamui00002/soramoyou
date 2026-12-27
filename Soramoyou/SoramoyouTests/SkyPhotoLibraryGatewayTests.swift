@@ -601,6 +601,7 @@ private final class RecordingReadingBackend: SkyPhotoKitReadingBackend, @uncheck
     private var existingCount = 0
     private var imageCount = 0
     private var thumbnailCount = 0
+    private var modificationDatesCount = 0
     private var scopes: [SkyScanScope] = []
     private var idSets: [Set<SkyPhotoID>] = []
     private var imageArguments: [ImageArguments] = []
@@ -619,8 +620,8 @@ private final class RecordingReadingBackend: SkyPhotoKitReadingBackend, @uncheck
         let pixelSize: CGSize
     }
 
-    /// どの操作の側でも、呼ばれた回数の合計（タスク 8.3 の 2 つの操作も数える）
-    var calls: Int { lock.withLock { scanCount + existingCount + imageCount + thumbnailCount } }
+    /// どの操作の側でも、呼ばれた回数の合計（タスク 8.3 の 2 つの操作と、タスク21.5 の編集日時も数える）
+    var calls: Int { lock.withLock { scanCount + existingCount + imageCount + thumbnailCount + modificationDatesCount } }
 
     /// その操作の側が呼ばれた回数
     func calls(of operation: ReaderOperation) -> Int {
@@ -656,6 +657,12 @@ private final class RecordingReadingBackend: SkyPhotoKitReadingBackend, @uncheck
             idSets.append(ids)
         }
         return Self.existingAnswer
+    }
+
+    /// 編集日時が門を通るかは SkyAlbumModificationDateGatewayTests で見る。ここでは、ついでに呼ばれたら数えるだけ（タスク21.5）
+    func fetchModificationDates(of _: Set<SkyPhotoID>) -> [SkyPhotoID: Date] {
+        lock.withLock { modificationDatesCount += 1 }
+        return [:]
     }
 
     /// その画像の操作の側が呼ばれた回数（タスク 8.3）
@@ -800,6 +807,11 @@ private struct AlwaysBlockingReader: SkyPhotoLibraryReading {
         throw SkyAlbumError.permissionInsufficient(.denied)
     }
 
+    // 編集日時（タスク21.5）は 8.2 の確かめでは呼ばれない。いつも止める形にそろえておく
+    func modificationDates(of _: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        throw SkyAlbumError.permissionInsufficient(.denied)
+    }
+
     // 画像の 2 つの操作（タスク 8.3）は 8.2 の確かめでは呼ばれない。いつも止める形にそろえておく
     func classificationImage(for _: SkyPhotoID, longSide _: Int, acceptsDegraded _: Bool) async -> SkyImageFetchOutcome {
         .failed(.permissionInsufficient(.denied))
@@ -837,6 +849,11 @@ private protocol ForwardsImageOperations: SkyPhotoLibraryReading {
 }
 
 extension ForwardsImageOperations {
+    /// 編集日時（タスク21.5）も、壊さずにそのまま渡す
+    func modificationDates(of ids: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        try await gated.modificationDates(of: ids)
+    }
+
     func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
         await gated.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
     }
@@ -853,6 +870,11 @@ private protocol ForwardsListOperations: SkyPhotoLibraryReading {
 }
 
 extension ForwardsListOperations {
+    /// 編集日時（タスク21.5）も、壊さずにそのまま渡す
+    func modificationDates(of ids: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        try await gated.modificationDates(of: ids)
+    }
+
     func scanTargets(scope: SkyScanScope) async throws -> [SkyPhotoID] {
         try await gated.scanTargets(scope: scope)
     }
@@ -1215,6 +1237,10 @@ private struct ImageRequestingReader: ForwardsListOperations {
 private struct ImageAlwaysBlockingReader: SkyPhotoLibraryReading {
     static func make(_: FakePermission, _: RecordingReadingBackend) -> any SkyPhotoLibraryReading {
         ImageAlwaysBlockingReader()
+    }
+
+    func modificationDates(of _: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        throw SkyAlbumError.permissionInsufficient(.denied)
     }
 
     func scanTargets(scope _: SkyScanScope) async throws -> [SkyPhotoID] {

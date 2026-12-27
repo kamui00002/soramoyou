@@ -157,21 +157,25 @@ enum SkyAlbumRules {
     ///   次の判定でまた試す。2026-11-28 の利用者の決定）
     /// - アルバムとの関係（除外・追加済み）と確認の選択（外した・採った）は、どの場合も変えない
     ///   （10.8・10.10。確認の選択を保つのは 2026-11-28 の利用者の決定）
+    /// - 判定したときの編集日時は、判定できたときだけ今回の値にする（nil でも置き換える。前の日時を残すと、
+    ///   別の画像の日時と比べてしまうため）。未処理が来たときは変えない（10.9・タスク21.5）
     /// - Parameters:
     ///   - outcome: いま判定した結果（未処理を含む）
+    ///   - modificationDate: 判定した画像を頼む前の、写真の編集日時（未処理のときは使わない）
     ///   - id: 判定した写真
     ///   - records: 端末の記録（id の記録を引く）
     ///   - date: 記録を書き換える時刻
     /// - Returns: 書き込む記録
     static func mergeJudgement(
         _ outcome: SkyJudgeOutcome,
+        modificationDate: Date?,
         for id: SkyPhotoID,
         in records: SkyRecordIndex,
         at date: Date
     ) -> SkyPhotoRecord {
         guard var record = records[id] else {
             // まだ記録の無い写真（初回スキャン・新しい写真）
-            return SkyPhotoRecord(
+            var created = SkyPhotoRecord(
                 id: id,
                 outcome: outcome,
                 membership: .none,
@@ -179,6 +183,11 @@ enum SkyAlbumRules {
                 needsRejudge: false,
                 updatedAt: date
             )
+            // 判定できていない写真には、判定したときの編集日時を付けない
+            if case .judged = outcome {
+                created.judgedModificationDate = modificationDate
+            }
+            return created
         }
         switch (record.outcome, outcome) {
         case (.judged, .pending):
@@ -194,6 +203,7 @@ enum SkyAlbumRules {
             record.outcome = outcome
             record.needsRejudge = false
             record.updatedAt = date
+            record.judgedModificationDate = modificationDate
             return record
         }
     }
@@ -374,10 +384,42 @@ enum SkyAlbumRules {
         }
     }
 
+    /// 差分の前に、今の編集日時を読む写真を決める（R8・10.9・タスク21.5）
+    ///
+    /// - 日時で判定し直すかが変わる写真だけを返す：窓の外で更新され（updated）、library にあり、今の版で判定済みで、
+    ///   判定し直しの印の無い写真。ほかの写真は、日時によらず判定する（記録なし・未処理・印あり）か、判定しない
+    /// - 判定したときの日時が無い記録も入れる（読んでも判定し直す側だが、決め方を diffPlan の 1 か所に置くため）
+    /// - Returns: 日時を読む写真。空なら読まなくてよい
+    static func modificationDateTargets(
+        _ changes: SkyLibraryChanges,
+        library: [SkyPhotoID],
+        records: SkyRecordIndex,
+        version: SkyClassifierVersion
+    ) -> Set<SkyPhotoID> {
+        changes.updated.intersection(library).filter { id in
+            guard let record = records[id], case let .judged(_, recordVersion) = record.outcome else {
+                return false
+            }
+            return recordVersion == version && !record.needsRejudge
+        }
+    }
+
+    /// 判定した後に編集されたか、比べられないか（R8・10.9・タスク21.5）
+    ///
+    /// 比べられない（判定したときか今の日時が無い）写真は、編集を見落とさないよう、編集された側に倒す
+    private static func mayBeEdited(_ record: SkyPhotoRecord, current: Date?) -> Bool {
+        guard let judged = record.judgedModificationDate, let current else {
+            return true
+        }
+        return judged != current
+    }
+
     /// 変更履歴の差分から、差分スキャンですることを決める（R8・タスク 19.2・10.2・10.6・10.9・10.11・10.12）
     ///
     /// - 判定する（toJudge）：library にある写真のうち、記録に無い写真（足された写真もここで入る。inserted は読まない）・
-    ///   未処理の写真・今の版で判定済みで、判定し直しの印がある写真か、書き込みの窓の外で更新された写真（updated・10.9）
+    ///   未処理の写真・今の版で判定済みで、判定し直しの印がある写真か、書き込みの窓の外で更新された写真（updated・10.9）。
+    ///   窓の外で更新された写真は、編集日時が判定したときと違うか、比べられないときだけ（タスク21.5。1 枚の出し入れで、
+    ///   アルバムのほかの写真にも更新が出るため）。日時が同じなら、判定も印も付けない
     /// - 窓の中の更新（updatedInsideSelfWrites）は、判定し直す理由に数えない（10.11・R8）。ただし、ほかの理由
     ///   （記録なし・未処理・印あり）があれば判定する（「数えない」は「外す」ではない）
     /// - 判定しない：今の版で判定済みで、印も窓の外の更新も無い写真（10.2）。ほかの版で判定した写真は、更新されても
@@ -401,6 +443,8 @@ enum SkyAlbumRules {
     ///   - existing: 記録の写真のうち、今もライブラリにある写真（SkyPhotoLibraryReading.existingIDs(among:) に
     ///     記録の写真を全部入れて読んだもの。範囲は掛けない）。読めなかったときは、空の集合を渡さず、この規則を呼ばない
     ///     （範囲の外にまた取れた除外を「取れない」と読み、30 日で取り除いてしまうため。守るのは呼ぶ側・タスク 20.1）
+    ///   - modificationDates: 写真の今の編集日時（modificationDateTargets の写真を、変更履歴より後に読んだもの）。
+    ///     無い写真は「比べられない」。読めなかったときは、空を渡さず、この規則を呼ばない
     ///   - records: 端末の記録
     ///   - version: いま組んでいる判定の版
     ///   - date: 書き換えた記録に書く時刻（30 日たったかも、この時刻で見る）
@@ -409,6 +453,7 @@ enum SkyAlbumRules {
         _ changes: SkyLibraryChanges,
         library: [SkyPhotoID],
         existing: Set<SkyPhotoID>,
+        modificationDates: [SkyPhotoID: Date],
         records: SkyRecordIndex,
         version: SkyClassifierVersion,
         at date: Date
@@ -438,8 +483,9 @@ enum SkyAlbumRules {
                 if record.needsRejudge {
                     // 前に判定し直せなかった写真は、変更が無くても判定する。印は立っているので立て直さない
                     toJudge.append(id)
-                } else if reasons.contains(id) {
-                    // 窓の外で更新された写真は、判定し直しの印を立ててから判定する（10.9）。
+                } else if reasons.contains(id), mayBeEdited(record, current: modificationDates[id]) {
+                    // 窓の外で更新され、編集日時が違うか比べられない写真は、判定し直しの印を立ててから判定する（10.9）。
+                    // 日時が同じ写真（アルバムの出し入れで更新が出ただけの写真）は、ここに入らない（タスク21.5）。
                     // 変えるのは印と時刻だけで、アルバムとの関係・確認の選択・判定は変えない（10.10）。
                     // 上で時刻を外した写真なら、その写しに印を重ねる（同じ写真の書き換えを 1 件にするため）
                     var marked = rewritten ?? record

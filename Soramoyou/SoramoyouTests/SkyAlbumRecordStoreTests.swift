@@ -144,6 +144,8 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
             "pendingReason", "membership", "reviewChoice", "needsRejudge", "updatedAt",
             // 除外の写真が消えたと分かった時刻（9.16・R12。2026-12-25 に利用者が承認して足した。14.2 の「日時」に入る）
             "deletionNoticedAt",
+            // 判定したときの写真の編集日時（10.9。2026-12-27 に利用者が承認して足した。14.2 の「写真の編集日時」・タスク21.5）
+            "judgedModificationDate",
         ]
         if photoProperties != expectedPhoto { problems.append("写真の記録: 項目の一覧がちがう") }
         let stateProperties = Set(state.map { Array($0.propertiesByName.keys) } ?? [])
@@ -702,6 +704,8 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
                 let expected = sampleRecords.map { sample in
                     var old = sample
                     old.deletionNoticedAt = nil
+                    // 編集日時も、前のモデルには無い（タスク21.5）
+                    old.judgedModificationDate = nil
                     return old
                 }
                 let differences = recordDifferences(records, expected: expected) + stateDifferences(state, expected: sampleState)
@@ -1435,10 +1439,13 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
         }
     }
 
-    /// 消えたと分かった時刻の属性が無い、前のモデル（2026-12-25 に属性を足す前の形）
+    /// 消えたと分かった時刻の属性が無い、前のモデル（2026-12-25 に属性を足す前の形）。
+    /// その後に足した編集日時の属性も無い（2026-12-27・タスク21.5）
     private static func previousModel() -> NSManagedObjectModel {
         brokenModel { model in
-            model.entitiesByName[SkyAlbumRecordModel.photoEntityName]?.properties.removeAll { $0.name == PhotoKey.deletionNoticedAt }
+            model.entitiesByName[SkyAlbumRecordModel.photoEntityName]?.properties.removeAll {
+                $0.name == PhotoKey.deletionNoticedAt || $0.name == PhotoKey.judgedModificationDate
+            }
         }
     }
 
@@ -1645,6 +1652,7 @@ final class SkyAlbumRecordStoreTests: XCTestCase {
             if found.needsRejudge != sample.needsRejudge { problems.append("\(label): 判定し直しの印がちがう") }
             if found.updatedAt != sample.updatedAt { problems.append("\(label): 更新の時刻がちがう") }
             if found.deletionNoticedAt != sample.deletionNoticedAt { problems.append("\(label): 消えたと分かった時刻がちがう") }
+            if found.judgedModificationDate != sample.judgedModificationDate { problems.append("\(label): 編集日時がちがう") }
         }
         return problems
     }

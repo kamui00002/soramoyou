@@ -1213,8 +1213,24 @@ final class SkyAlbumCoordinator: ObservableObject {
         let latestToken: SkyChangeToken
         switch read {
         case let .changes(changes):
+            // 更新が出た写真の今の編集日時を読む（10.9・タスク21.5）。変更履歴より後に読むので、間の編集も「違う」になる
+            let dated = SkyAlbumRules.modificationDateTargets(changes, library: library, records: index, version: version)
+            var modificationDates: [SkyPhotoID: Date] = [:]
+            if !dated.isEmpty {
+                let datesRead = await Self.attempt { try await self.reader.modificationDates(of: dated) }
+                if await abandonDiff(ticket) {
+                    return
+                }
+                guard case let .success(dates) = datesRead else {
+                    // 空の日時を渡すと「どれも比べられない」になり、全部に印を立てるので、読めなければ書かない
+                    await refresh(stored: .success(stored))
+                    return
+                }
+                modificationDates = dates
+            }
             plan = SkyAlbumRules.diffPlan(
-                changes, library: library, existing: existing, records: index, version: version, at: now()
+                changes, library: library, existing: existing, modificationDates: modificationDates, records: index,
+                version: version, at: now()
             )
             latestToken = changes.latestToken
         case let .fullResync(token):

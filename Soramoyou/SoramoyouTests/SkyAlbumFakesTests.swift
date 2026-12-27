@@ -1912,6 +1912,11 @@ private final class FlawedCallHookLibrary: SkyAlbumAccessing, SkyPhotoChangeHist
         try await passThrough(.existingIDs(ids)) { try await base.existingIDs(among: ids) }
     }
 
+    /// 編集日時は、呼び出しの前に呼ぶ処理（setCallHook）の対象でないので、base へそのまま渡す（タスク21.5）
+    func modificationDates(of ids: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        try await base.modificationDates(of: ids)
+    }
+
     func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
         await base.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded)
     }
@@ -2290,6 +2295,11 @@ private final class FlawedLibrary: SkyAlbumAccessing, SkyPhotoChangeHistoryReadi
         default:
             return try await base.existingIDs(among: ids)
         }
+    }
+
+    /// 編集日時は壊さず、そのまま渡す（タスク21.5）
+    func modificationDates(of ids: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        try await base.modificationDates(of: ids)
     }
 
     func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {

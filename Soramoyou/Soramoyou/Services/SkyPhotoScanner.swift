@@ -270,6 +270,8 @@ actor SkyPhotoScanner {
     private struct PhotoOutcome {
         let id: SkyPhotoID
         let outcome: SkyJudgeOutcome
+        /// 判定した画像を頼む前の、写真の編集日時（未処理なら nil・タスク21.5）
+        let modificationDate: Date?
     }
 
     /// 数え上げ（窓を読めて、要るなら保存できた後で数える）
@@ -401,7 +403,9 @@ actor SkyPhotoScanner {
                 if Self.keepsJudgedRecord(photo.outcome, current: index[photo.id]) {
                     continue
                 }
-                upserts.append(SkyAlbumRules.mergeJudgement(photo.outcome, for: photo.id, in: index, at: date))
+                upserts.append(SkyAlbumRules.mergeJudgement(
+                    photo.outcome, modificationDate: photo.modificationDate, for: photo.id, in: index, at: date
+                ))
             }
 
             // 書く記録がある窓だけ、1 回でまとめて保存する（全部が反映されるか、何も反映されない・要件5.7）。
@@ -468,11 +472,11 @@ actor SkyPhotoScanner {
         let limit = max(1, policy.maxConcurrent)
 
         return await withTaskGroup(
-            of: (Int, SkyJudgeOutcome).self,
+            of: (Int, SkyScanJudgement).self,
             returning: (photos: [PhotoOutcome], started: Int).self
         ) { group in
             // 終わった順に集める（同時に判定すると、終わる順は窓の並びと入れ替わる）
-            var finishedOutcomes: [(offset: Int, outcome: SkyJudgeOutcome)] = []
+            var finishedOutcomes: [(offset: Int, judgement: SkyScanJudgement)] = []
             var next = 0
             // 一度始められなかったら、この窓ではもう始めない（窓を切る）
             var blocked = false
@@ -495,7 +499,7 @@ actor SkyPhotoScanner {
             }
             // 1 枚終わるたびに次の 1 枚を始める（同時に判定する数を上限のまま保つ）
             while let finished = await group.next() {
-                finishedOutcomes.append((offset: finished.0, outcome: finished.1))
+                finishedOutcomes.append((offset: finished.0, judgement: finished.1))
                 guard !blocked, next < window.count else {
                     continue
                 }
@@ -517,7 +521,11 @@ actor SkyPhotoScanner {
             // 窓の並びに戻す（子の処理は全部終わってから返るので、始めた写真が全部入っている）
             let photos = finishedOutcomes
                 .sorted { $0.offset < $1.offset }
-                .map { PhotoOutcome(id: window[$0.offset], outcome: $0.outcome) }
+                .map {
+                    PhotoOutcome(
+                        id: window[$0.offset], outcome: $0.judgement.outcome, modificationDate: $0.judgement.modificationDate
+                    )
+                }
             return (photos: photos, started: next)
         }
     }
@@ -528,7 +536,7 @@ actor SkyPhotoScanner {
     ///   取り消しても結果が返るのを待ってから進む
     /// - 止める知らせの時点で判定中だった写真は、結果が返っても「途中で止まった」にする（要件5.7）
     /// - 許可の不足で取り出せなかったら、印へ知らせる（その 1 枚に気づいたら止める。気づいた 1 枚は permissionChanged のまま）
-    /// - Returns: この写真の結果（判定済みか未処理）
+    /// - Returns: この写真の結果（判定済みか未処理）と、判定した画像の編集日時（未処理なら nil）
     private static func judgeOne(
         _ id: SkyPhotoID,
         key: Int,
@@ -537,7 +545,7 @@ actor SkyPhotoScanner {
         classifier: any SkyPhotoClassifying,
         longSide: Int,
         acceptsDegraded: Bool
-    ) async -> SkyJudgeOutcome {
+    ) async -> SkyScanJudgement {
         let work = Task {
             await Self.fetchAndJudge(
                 id, reader: reader, classifier: classifier, longSide: longSide, acceptsDegraded: acceptsDegraded
@@ -549,9 +557,9 @@ actor SkyPhotoScanner {
         }
         let result = await work.value
         if control.finish(key, lostPermission: result.lostPermission) {
-            return .pending(.interrupted)
+            return SkyScanJudgement(outcome: .pending(.interrupted), modificationDate: nil)
         }
-        return result.outcome
+        return result.judgement
     }
 
     /// 1 枚を取り出して判定する。画像はこの関数の中だけで持つ（要件12.8）
@@ -567,21 +575,25 @@ actor SkyPhotoScanner {
         switch await reader.classificationImage(for: id, longSide: longSide, acceptsDegraded: acceptsDegraded) {
         case let .image(image):
             do {
-                return try await SkyScanFetchResult(outcome: classifier.judge(image), lostPermission: nil)
+                // 判定できたときだけ、画像を頼む前の編集日時を一緒に返す（10.9・タスク21.5）
+                return try await SkyScanFetchResult(
+                    judgement: SkyScanJudgement(outcome: classifier.judge(image), modificationDate: image.modificationDate),
+                    lostPermission: nil
+                )
             } catch {
                 // 判定器が投げた写真は「取り出しの失敗」の未処理にする
                 // （今の 4 つの理由に判定の失敗は無い。2026-12-01 の利用者の決定）
-                return SkyScanFetchResult(outcome: .pending(.loadFailed), lostPermission: nil)
+                return SkyScanFetchResult(pending: .loadFailed)
             }
         case .inCloudOnly:
             // 端末に無い（iCloud にしか無い）。ダウンロードはしない（要件6.1・6.2）
-            return SkyScanFetchResult(outcome: .pending(.iCloudOnly), lostPermission: nil)
+            return SkyScanFetchResult(pending: .iCloudOnly)
         case let .failed(.permissionInsufficient(state)):
             // 許可が変わった。この 1 枚は「許可が変わった」の未処理にし、止める理由にその状態を渡す（要件4.12・タスク11.4）
-            return SkyScanFetchResult(outcome: .pending(.permissionChanged), lostPermission: state)
+            return SkyScanFetchResult(pending: .permissionChanged, lostPermission: state)
         case .failed:
             // そのほかの取り出しの失敗（loadFailed のどの種類も含む・要件6.3。PhotoKit の中断も、途中で止まったにはしない）
-            return SkyScanFetchResult(outcome: .pending(.loadFailed), lostPermission: nil)
+            return SkyScanFetchResult(pending: .loadFailed)
         }
     }
 
@@ -593,12 +605,32 @@ actor SkyPhotoScanner {
 
 // MARK: - 1 枚の取り出しと判定の結果
 
-/// 判定の子の処理が返す値（タスク11.4）
-private struct SkyScanFetchResult: Sendable {
+/// 1 枚の判定の結果と、判定した画像の編集日時（タスク21.5）
+private struct SkyScanJudgement: Sendable {
     /// この写真の結果（判定済みか未処理）
     let outcome: SkyJudgeOutcome
+    /// 画像を頼む前の、写真の編集日時（未処理と、日時の無い写真では nil）
+    let modificationDate: Date?
+}
+
+/// 判定の子の処理が返す値（タスク11.4）
+private struct SkyScanFetchResult: Sendable {
+    /// この写真の結果と、判定した画像の編集日時
+    let judgement: SkyScanJudgement
     /// 許可の不足で取り出せなかったときの、そのときの許可の状態（それ以外は nil）
     let lostPermission: SkyLibraryAuthorization?
+
+    init(judgement: SkyScanJudgement, lostPermission: SkyLibraryAuthorization?) {
+        self.judgement = judgement
+        self.lostPermission = lostPermission
+    }
+
+    /// 未処理の結果（編集日時は持たない）
+    init(pending reason: SkyPendingReason, lostPermission: SkyLibraryAuthorization? = nil) {
+        self.init(
+            judgement: SkyScanJudgement(outcome: .pending(reason), modificationDate: nil), lostPermission: lostPermission
+        )
+    }
 }
 
 // MARK: - 止める・一時止めるの印

@@ -202,6 +202,17 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
     case remove([SkyPhotoID], from: SkyAlbumID)
 }
 
+/// 本機能がアルバムへ書いたとき、書いていないほかの中身の写真の「更新」が、履歴のどこに出るか（タスク21.5）。
+/// iPad で測ると、1 枚の出し入れで、アルバムのほかの写真にも更新が出た。出る所は、窓の中の回と、直後の印の後の回があった
+enum FakeSkyMemberUpdates: Sendable, CaseIterable {
+    /// 書いた写真だけに出る（既定）
+    case writtenOnly
+    /// 窓の中に、アルバムの中身ぜんぶの更新が出る
+    case allMembersInsideWindow
+    /// 窓の中には書いた写真だけが出て、直後の印の後の 1 件に、アルバムの中身ぜんぶ（書いた写真も）の更新が出る
+    case allMembersAfterWindow
+}
+
 /// 偽物の写真ライブラリ。許可・読み取り・変更履歴・アルバムの 4 つの口を、1 つの中身でまとめて持つ
 ///
 /// - 許可は 1 つの状態。全写真（authorized）でなければ、どの口も口のコメントのとおりに止める。
@@ -229,7 +240,11 @@ enum FakeSkyLibraryCall: Equatable, Sendable {
 ///   アルバムの更新は出さない（本物で出るかは確かめていない）。どの件も詳細を持つ（詳細なしは作らない）
 /// - 印から後の変更の口は、残した件を本番の畳む規則（SkyChangeHistoryMerge）でそのまま畳む（並びの規則と同じ前例）。
 ///   この偽物が作っていない印・まだ来ていない番号の印は、戻せない印と同じく historyUnavailable にする。
-///   印の期限切れと、直後の印の後にもう 1 件出す形は、まだ持たない（使うタスク 19.3・19.4 で足す）
+///   印の期限切れは、まだ持たない（使うタスクで足す）。直後の印の後にもう 1 件出す形は memberUpdates で作る（タスク21.5）
+/// - 編集日時（タスク21.5）は、はじめはどの写真にも無い（setModificationDates で付ける）。日時のある写真は、
+///   editPhotos で進む。アルバムの出し入れ・名前の変更・アルバムを消すことでは変わらない（iPad で測った形）。
+///   編集日時を読む口は、来た呼び出し（calls）と setCallHook に出さず、別の覚え（modificationDateReads）と
+///   別の処理（setModificationDatesHook）に分ける（前からある場面の、呼び出しの期待を変えないため）
 /// - 加える・外すは本物と同じ順に見る：許可 → 直前の印 → アルバム → 写真 → 書く → 直後の印。
 ///   加えるのは全部か無しか（1 枚でも無ければ addFailed(other)）。外すとき、無い写真はもう外れているものとする。
 ///   書くものが無ければ書かずに印だけを返す（前と後が同じ印）
@@ -293,6 +308,13 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// 印が進むたびに残す変更（i 番目〔0 から〕は、印 i から印 i+1 への変更・タスク 19.1）
     private var historyLog: [SkyChangeHistoryEntry] = []
     private var failuresValue = Failures()
+    /// アルバムへ書いたときの、ほかの中身の写真の更新の出方（タスク21.5）
+    private var memberUpdatesValue = FakeSkyMemberUpdates.writtenOnly
+    /// 写真の編集日時（無い写真は、日時なし・タスク21.5）
+    private var modificationDatesByID: [SkyPhotoID: Date] = [:]
+    /// 編集日時を読む口に渡された写真（来た順・タスク21.5）
+    private var modificationDateLog: [Set<SkyPhotoID>] = []
+    private var modificationDatesHook: (@Sendable () async -> Void)?
     private var imageOutcomes: [SkyPhotoID: FakeSkyImageOutcome] = [:]
     private var images: [SkyPhotoID: CGImage] = [:]
     private var photoByImage: [ObjectIdentifier: SkyPhotoID] = [:]
@@ -339,6 +361,21 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         set { lock.withLock { failuresValue = newValue } }
     }
 
+    /// アルバムへ書いたときの、ほかの中身の写真の更新の出方（既定は、書いた写真だけ・タスク21.5）
+    var memberUpdates: FakeSkyMemberUpdates {
+        get { lock.withLock { memberUpdatesValue } }
+        set { lock.withLock { memberUpdatesValue = newValue } }
+    }
+
+    /// 写真の編集日時を付ける（nil の写真は日時なしにする）。印は進めない（タスク21.5）
+    func setModificationDates(_ dates: [SkyPhotoID: Date?]) {
+        lock.withLock {
+            for (id, date) in dates {
+                modificationDatesByID[id] = date
+            }
+        }
+    }
+
     /// 写真ごとの判定用の画像の決め方（決めていない写真は、縮小版でない画像）
     func setImageOutcome(_ outcome: FakeSkyImageOutcome, for photo: SkyPhotoID) {
         lock.withLock { imageOutcomes[photo] = outcome }
@@ -357,6 +394,16 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
     /// 門のある口の呼び出しの前に呼ぶ処理（nil で外す・タスク14.4）
     func setCallHook(_ hook: CallHook?) {
         lock.withLock { callHook = hook }
+    }
+
+    /// 編集日時を読む前に呼ぶ処理（nil で外す・タスク21.5）。鍵の外で、許可を確かめる前に呼ぶ
+    func setModificationDatesHook(_ hook: (@Sendable () async -> Void)?) {
+        lock.withLock { modificationDatesHook = hook }
+    }
+
+    /// 編集日時を読む口に渡された写真（来た順・門で止めたものも含む・タスク21.5）
+    var modificationDateReads: [Set<SkyPhotoID>] {
+        lock.withLock { modificationDateLog }
     }
 
     /// 新しい写真を撮った（並びの先頭＝いちばん新しい側に、渡した順で足す）。印を進める（写真の足された）
@@ -381,9 +428,13 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         }
     }
 
-    /// 写真アプリで写真を編集した・お気に入りを切り替えた（タスク 19.1）。印を進める（ライブラリにある写真の更新）
+    /// 写真アプリで写真を編集した・お気に入りを切り替えた（タスク 19.1）。印を進める（ライブラリにある写真の更新）。
+    /// 編集日時のある写真は、日時も進む（日時の無い写真は、無いまま・タスク21.5）
     func editPhotos(_ photos: Set<SkyPhotoID>) {
         lock.withLock {
+            for id in photos.intersection(libraryIDs) {
+                modificationDatesByID[id]?.addTimeInterval(1.5)
+            }
             advanceToken(photos: SkyChangeSets(inserted: [], updated: photos.intersection(libraryIDs), deleted: []))
         }
     }
@@ -502,6 +553,23 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         return try gated(.existingIDs(ids)) { ids.intersection(libraryIDs) }
     }
 
+    func modificationDates(of ids: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
+            modificationDateLog.append(ids)
+            return modificationDatesHook
+        }
+        if let hook {
+            await hook()
+        }
+        return try lock.withLock {
+            guard state == .authorized else {
+                throw SkyAlbumError.permissionInsufficient(state)
+            }
+            // 今もある写真と同じ範囲（非表示の写真も含む）で、日時のある写真だけを返す
+            return modificationDatesByID.filter { ids.contains($0.key) && libraryIDs.contains($0.key) }
+        }
+    }
+
     func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
         let (fetchNumber, hook) = lock.withLock { () -> (Int, ImageFetchHook?) in
             log.append(.classificationImage(id, longSide: longSide, acceptsDegraded: acceptsDegraded))
@@ -526,7 +594,9 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
                 if isDegraded, !acceptsDegraded {
                     return .inCloudOnly
                 }
-                return .image(SkyClassificationImage(cgImage: image(for: id), orientation: .up, isDegraded: isDegraded))
+                return .image(SkyClassificationImage(
+                    cgImage: image(for: id), orientation: .up, isDegraded: isDegraded, modificationDate: modificationDatesByID[id]
+                ))
             case .inCloudOnly:
                 return .inCloudOnly
             case let .failed(error):
@@ -662,6 +732,7 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
         let before = Self.token(tokenNumber)
         guard var target = albumsByID[album] else { throw SkyAlbumError.albumMissing }
         let requested = Set(ids)
+        var lateUpdates: Set<SkyPhotoID>?
         // 非表示の写真も、ライブラリにある写真として書ける（認証をオフにした端末の本物と同じ引き方・タスク15.7）
         if let newOrder = try change(target.order, requested, requested.intersection(libraryIDs)) {
             if let failure {
@@ -669,16 +740,28 @@ final class FakeSkyLibrary: SkyLibraryPermissionProviding, SkyPhotoLibraryReadin
             }
             // 書いた写真（入った・外れた写真）とアルバムの更新として残す（タスク 5.2 の実機の形・タスク 19.1）
             let written = Set(newOrder).symmetricDifference(target.members)
+            // 書く前と後の中身ぜんぶ（書いた写真も、ほかの写真も・タスク21.5）
+            let everyMember = target.members.union(newOrder)
             target.order = newOrder
             albumsByID[album] = target
             advanceToken(
-                photos: SkyChangeSets(inserted: [], updated: written, deleted: []),
+                photos: SkyChangeSets(
+                    inserted: [], updated: memberUpdatesValue == .allMembersInsideWindow ? everyMember : written, deleted: []
+                ),
                 albums: SkyChangeSets(inserted: [], updated: [album], deleted: [])
             )
+            if memberUpdatesValue == .allMembersAfterWindow {
+                lateUpdates = everyMember
+            }
         }
         // 直後の印を読めない（書いた後なので、書いたものと進めた印は残す）
         guard !failuresValue.historyUnavailableAfterWrite else { throw SkyAlbumError.historyUnavailable }
-        return SkySelfWriteWindow(before: before, after: Self.token(tokenNumber), ids: requested)
+        let window = SkySelfWriteWindow(before: before, after: Self.token(tokenNumber), ids: requested)
+        if let lateUpdates {
+            // 直後の印を読んだ後に、もう 1 件出す（窓には入らない・タスク21.5）
+            advanceToken(photos: SkyChangeSets(inserted: [], updated: lateUpdates, deleted: []))
+        }
+        return window
     }
 
     /// ライブラリにある写真（非表示の写真も含む。鍵を持って読む・タスク15.7）

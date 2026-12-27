@@ -56,7 +56,9 @@ struct SkyDiffFlowRules {
             },
             diffPlan: { changes, library, existing, records, version, date in
                 SkyAlbumRules.diffPlan(
-                    changes, library: library, existing: existing, records: records, version: version, at: date
+                    // 日時を比べられない写真で流す（日時のある流れは SkyAlbumModificationDateFlowTests・タスク21.5）
+                    changes, library: library, existing: existing, modificationDates: [:], records: records,
+                    version: version, at: date
                 )
             },
             fullResyncPlan: { library, existing, records, version, date in
@@ -65,7 +67,7 @@ struct SkyDiffFlowRules {
                 )
             },
             mergeJudgement: { outcome, id, records, date in
-                SkyAlbumRules.mergeJudgement(outcome, for: id, in: records, at: date)
+                SkyAlbumRules.mergeJudgement(outcome, modificationDate: nil, for: id, in: records, at: date)
             }
         )
     }

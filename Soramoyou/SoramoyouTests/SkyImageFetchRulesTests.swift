@@ -519,7 +519,7 @@ final class SkyImageFetchRulesTests: XCTestCase {
     }
 
     func testClassificationOutcomeKeepsImageOrientationAndMark() {
-        XCTAssertEqual(outcomeViolations(Rules.classificationOutcome), [])
+        XCTAssertEqual(outcomeViolations { Rules.classificationOutcome($0, modificationDate: nil) }, [])
     }
 
     /// 陽性対照：向きを捨てる作り
@@ -637,7 +637,7 @@ final class SkyImageFetchRulesTests: XCTestCase {
 
     func testClassificationImagePassesAcceptsDegradedThrough() async {
         let problems = await classificationViolations { accepts, request in
-            await Rules.classificationImage(acceptsDegraded: accepts, request: request)
+            await Rules.classificationImage(acceptsDegraded: accepts, modificationDate: nil, request: request)
         }
         XCTAssertEqual(problems, [])
     }
@@ -645,7 +645,7 @@ final class SkyImageFetchRulesTests: XCTestCase {
     /// 陽性対照：渡された値を見ずに、いつも縮小版を許す作り
     func testClassificationImagePositiveControlAlwaysAccepts() async {
         let problems = await classificationViolations { _, request in
-            await Rules.classificationImage(acceptsDegraded: true, request: request)
+            await Rules.classificationImage(acceptsDegraded: true, modificationDate: nil, request: request)
         }
         XCTExpectFailure("いつも縮小版を許す作りでは「破れなし」の確かめが失敗するはず") {
             XCTAssertEqual(problems, [])
@@ -656,7 +656,7 @@ final class SkyImageFetchRulesTests: XCTestCase {
     /// 陽性対照：渡された値を見ずに、いつも縮小版を許さない作り
     func testClassificationImagePositiveControlNeverAccepts() async {
         let problems = await classificationViolations { _, request in
-            await Rules.classificationImage(acceptsDegraded: false, request: request)
+            await Rules.classificationImage(acceptsDegraded: false, modificationDate: nil, request: request)
         }
         XCTExpectFailure("いつも縮小版を許さない作りでは「破れなし」の確かめが失敗するはず") {
             XCTAssertEqual(problems, [])
@@ -863,7 +863,7 @@ private struct BrokenOutcome {
     func map(_ step: Rules.Step) -> SkyImageFetchOutcome {
         if failureAsInCloud, case .failed = step { return .inCloudOnly }
         if noCGImageAsInCloud, case let .deliver(image, _) = step, image.cgImage == nil { return .inCloudOnly }
-        let real = Rules.classificationOutcome(step)
+        let real = Rules.classificationOutcome(step, modificationDate: nil)
         guard case let .image(image) = real else { return real }
         return .image(SkyClassificationImage(
             cgImage: image.cgImage,

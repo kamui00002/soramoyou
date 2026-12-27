@@ -103,6 +103,11 @@ protocol SkyPhotoLibraryReading: Sendable {
     /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。空の集合に直さない
     ///   （空の集合は「全部消えた」の意味になり、記録から取り除かれてしまうため）
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID>
+    /// 渡した写真の、今の編集日時を返す（10.9・タスク21.5）。今は取れない写真と、日時の無い写真は入れない。
+    /// 取り出す条件は existingIDs と同じ
+    /// - Throws: 全写真の許可でなければ permissionInsufficient(読んだ状態)。空の結果に直さない
+    ///   （空の結果は「どれも比べられない」の意味になり、全部を判定し直してしまうため）
+    func modificationDates(of ids: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date]
     /// 判定用の画像を、通信せずに取り出す（6.1〜6.3・12.1・D14）。長辺は longSide に絞る。
     /// acceptsDegraded が真なら、まず高画質で頼み、端末に無いときだけ縮小版を使って印を付ける
     /// - Returns: 全写真の許可でなければ failed(permissionInsufficient(読んだ状態))。状態を落とさない
@@ -119,6 +124,8 @@ protocol SkyPhotoKitReadingBackend: Sendable {
     func fetchScanTargets(scope: SkyScanScope) -> [SkyPhotoID]
     /// 今もある写真を取り出す（許可は門が確かめ済み）
     func fetchExistingIDs(among ids: Set<SkyPhotoID>) -> Set<SkyPhotoID>
+    /// 今の編集日時を取り出す（許可は門が確かめ済み・タスク21.5）
+    func fetchModificationDates(of ids: Set<SkyPhotoID>) -> [SkyPhotoID: Date]
     /// 判定用の画像を取り出す（許可は門が確かめ済み）
     func fetchClassificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome
     /// 縮小画像を取り出す（許可は門が確かめ済み）
@@ -128,7 +135,7 @@ protocol SkyPhotoKitReadingBackend: Sendable {
 /// 読む操作を、門（SkyPhotoKitGate）を通して呼ぶ読み手
 ///
 /// - どの操作も、門の callPhotoKit の中でだけ PhotoKit を呼ぶ側に触れる
-/// - 投げる操作（スキャンの対象・今もある写真）は、門のエラーをそのまま投げる（nil や空の値に直さない）
+/// - 投げる操作（スキャンの対象・今もある写真・編集日時）は、門のエラーをそのまま投げる（nil や空の値に直さない）
 /// - 投げない操作（判定用の画像・縮小画像）は、門のエラーを判定用の画像では failed（読んだ状態のまま）に、
 ///   縮小画像では nil に直す
 struct SkyPhotoLibraryReader<Backend: SkyPhotoKitReadingBackend>: SkyPhotoLibraryReading {
@@ -145,6 +152,10 @@ struct SkyPhotoLibraryReader<Backend: SkyPhotoKitReadingBackend>: SkyPhotoLibrar
 
     func existingIDs(among ids: Set<SkyPhotoID>) async throws -> Set<SkyPhotoID> {
         try await gate.callPhotoKit { backend in backend.fetchExistingIDs(among: ids) }
+    }
+
+    func modificationDates(of ids: Set<SkyPhotoID>) async throws -> [SkyPhotoID: Date] {
+        try await gate.callPhotoKit { backend in backend.fetchModificationDates(of: ids) }
     }
 
     func classificationImage(for id: SkyPhotoID, longSide: Int, acceptsDegraded: Bool) async -> SkyImageFetchOutcome {
@@ -203,8 +214,9 @@ struct SkyChangeToken: Equatable, Sendable {
 /// - before は書く直前、after は書いた直後に読んだ印
 /// - ids は頼んだ写真の識別子（重なりは 1 つにする）
 /// - タスク 5.2 の実機では、外すときと 1 回目のもう一度の追加で、after の後にも変更が 1 件出た
-///   （窓が自分の書き込みを全部は覆わないことがある）。窓は広げず、その 1 件は判定し直す側に数える
-///   （1 回の判定し直しを許す・2026-12-24 の利用者の決定。差分に畳むのは SkyChangeHistoryMerge）
+///   （窓が自分の書き込みを全部は覆わないことがある）。窓は広げず、その 1 件は窓の外の更新に数える
+///   （2026-12-24 の利用者の決定。差分に畳むのは SkyChangeHistoryMerge）。判定し直すかは編集日時で絞る
+///   （2026-12-27 の利用者の決定・タスク21.5・SkyAlbumRules.diffPlan）
 struct SkySelfWriteWindow: Equatable, Sendable {
     let before: SkyChangeToken
     let after: SkyChangeToken
@@ -314,7 +326,8 @@ enum SkyChangeHistoryRead {
 /// - 詳細の無い件が 1 件でもあれば、全体を historyUnavailable にする（黙って飛ばさない。全件の突き合わせへ回す・6.5）
 /// - 書き込みの窓が覆うのは、直前の印の件の次の件から、直後の印の件までで、窓の写真の更新だけ（10.11）。
 ///   直前の印が渡された印と同じなら、列の最初の件から覆う。直後の印の件より後の件は覆わない
-///   （タスク 5.2 の実機で、直後の印の後にも変更が 1 件出た。窓は広げず、1 回の判定し直しを許す・2026-12-24 の利用者の決定）
+///   （タスク 5.2 の実機で、直後の印の後にも変更が 1 件出た。窓は広げない・2026-12-24 の利用者の決定。
+///   窓の外に出た更新は、判定し直す前に編集日時で絞る・2026-12-27 の利用者の決定・タスク21.5）
 /// - 窓の端（直前の印・直後の印）が列に見つからない窓は使わない。前後が同じ印の窓（何も書かなかった）は何も覆わない。
 ///   迷う端は判定し直す側に倒す（見逃すと 10.9 を破り、余分な 1 回の判定し直しは 10.10 で状態を変えないため）
 /// - 窓の中と外の両方で更新された写真は、updated だけに入れる

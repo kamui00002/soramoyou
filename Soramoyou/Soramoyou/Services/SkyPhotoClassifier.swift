@@ -25,6 +25,9 @@ struct SkyClassificationImage: @unchecked Sendable {
     let cgImage: CGImage
     let orientation: CGImagePropertyOrientation
     let isDegraded: Bool
+    /// 画像を頼む前の、写真の編集日時（10.9・タスク21.5）。判定には使わず、記録に残して次の差分で比べる。
+    /// 写真ライブラリから取らない画像（試作の道具・テスト）では nil のまま
+    var modificationDate: Date?
 }
 
 /// ラベルの信頼度（方式Aの部品が選んだ語のもの）と、空の面積。記録には残さない

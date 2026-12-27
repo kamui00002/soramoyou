@@ -8,7 +8,8 @@
 //
 //  - 写真とアルバムの識別子は、ログ・文字列の補間・dump に中身を出さない（14.6）
 //  - PhotoKit のエラーは種類だけを残し、付いてくる詳しい情報（userInfo・説明の文）を捨てる（14.3）
-//  - 位置情報・撮影日時・ファイル名・数値のスコアを持つ型を作らない（2.8・14.2）
+//  - 位置情報・撮影日時・ファイル名・数値のスコアを持つ型を作らない（2.8・14.2）。
+//    写真の編集日時は、判定し直すかを比べるためだけに持ち、ログ・計測・エラー・画面に出さない（14.2・14.6・15.3・タスク21.5）
 //  - 判定の信号と画像の型（SkySignals など）は、タスク 7.2 で判定の部品と一緒に Services/SkyPhotoClassifier.swift へ移した
 //
 
@@ -118,7 +119,8 @@ enum SkyReviewChoice: String, Codable, Sendable {
     case undecided, dropped, adopted
 }
 
-/// 写真 1 枚の記録。位置情報・撮影日時・ファイル名・数値のスコアを持たない（2.8・14.2）
+/// 写真 1 枚の記録。位置情報・撮影日時・ファイル名・数値のスコアを持たない（2.8・14.2）。
+/// 編集日時は、判定し直すかを比べるためだけに持つ（10.9・タスク21.5）
 struct SkyPhotoRecord: Equatable, Sendable {
     let id: SkyPhotoID
     var outcome: SkyJudgeOutcome
@@ -132,6 +134,9 @@ struct SkyPhotoRecord: Equatable, Sendable {
     /// 除外の写真が消えたと、変更履歴で分かった時刻（9.16・R12。撮影日時ではない）。
     /// nil は、消えたと分かっていない（取れる写真・非表示などで取れないだけの写真・この項目が無い頃の記録）
     var deletionNoticedAt: Date?
+    /// 判定したときの写真の編集日時（10.9・タスク21.5）。画像を頼む前に読んだ値。
+    /// nil は比べられない（まだ判定できていない・日時の無い写真・この項目が無い頃の記録）＝更新が出たら判定し直す
+    var judgedModificationDate: Date?
 }
 
 // MARK: - スキャンの種類・専用アルバムの扱い

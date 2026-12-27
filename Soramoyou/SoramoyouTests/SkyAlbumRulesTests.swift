@@ -319,7 +319,9 @@ enum SkyMergeJudgementTable {
 
     /// 本物の規則を、表の入力の形で呼ぶ
     static func rule(_ input: SkyMergeJudgementInput) -> SkyPhotoRecord {
-        SkyAlbumRules.mergeJudgement(input.outcome, for: input.id, in: input.records, at: input.date)
+        SkyAlbumRules.mergeJudgement(
+            input.outcome, modificationDate: nil, for: input.id, in: input.records, at: input.date
+        )
     }
 
     /// 表の 1 行
@@ -1656,6 +1658,8 @@ enum SkyDiffPlanFixture {
             input.changes,
             library: input.library,
             existing: input.existing,
+            // この表は、日時を比べられない写真（更新が出たら判定し直す側）で見る。日時の表は SkyAlbumModificationDateRulesTests（タスク21.5）
+            modificationDates: [:],
             records: input.records,
             version: input.version,
             at: input.date

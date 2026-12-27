@@ -1500,7 +1500,10 @@ private actor FlawedPhotoScanner: SkyScannerUnderTest {
             var mergedPendingReasons: [SkyPendingReason] = []
             for source in sources {
                 let current = known[source.id]
-                var merged = SkyAlbumRules.mergeJudgement(source.outcome, for: source.id, in: known, at: date)
+                // 台本の写真には編集日時が無い（タスク21.5）
+                var merged = SkyAlbumRules.mergeJudgement(
+                    source.outcome, modificationDate: nil, for: source.id, in: known, at: date
+                )
                 // F50：途中で止まった写真は、前に判定済みでも「途中で止まった」で上書きする
                 if flaw == .overwritesJudgedWithInterrupted, source.outcome == .pending(.interrupted),
                    let current, case .judged = current.outcome
