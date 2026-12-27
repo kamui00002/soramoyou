@@ -3,10 +3,12 @@ package com.yoshidometoru.soramoyou.contract.document
 
 import com.yoshidometoru.soramoyou.contract.model.FeedbackCategory
 import com.yoshidometoru.soramoyou.contract.model.ReportReason
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.rules.StorageDownloadUrl
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
+import com.yoshidometoru.soramoyou.contract.sky.SkyColorMath
 
 // 契約は「このコレクションへ、この操作で書いてよいキーと値」を静的な定数として書いたもの（設計書 :556-595）。
 // 契約の型（ShapeContract・FieldRule・Basis など）は ShapeContract.kt、検証は DocumentShapeValidator.kt にある。
@@ -174,6 +176,27 @@ object ShapeContracts {
     )
 
     /**
+     * `follows/{自分の uid}_{相手の uid}` の作成（`FOLLOW_CREATE`。Kiro android-follow の決定 1）。
+     *
+     * 根拠：
+     * - rules（firestore.rules の follows の create）：`followerId == auth.uid` ＋ ドキュメント ID が `auth.uid + '_' + followeeId` ＋
+     *   `hasAll(['followerId','followeeId','createdAt'])` ＋ 相手にブロックされていないこと（これは契約では分からないので rules に任せる）
+     * - iOS の書き込み（Follow.swift の `toFirestoreData`）：この 3 項目だけ。`createdAt` は端末の時刻
+     *
+     * rules は自分自身へのフォローと余計な項目を止めないので、この契約だけが止める（要件 8.4）。
+     *
+     * 書かないもの（契約に無いので違反になる）：3 項目以外の全て（要件 8.3）。人数の `followersCount`・`followingCount` も書かない（要件 8.6）。
+     */
+    val FOLLOW_CREATE: ShapeContract = ShapeContract(
+        id = ContractId.FOLLOW_CREATE,
+        fields = listOf(
+            FieldRule("followerId", setOf(ValueKind.STR), true, Basis.RULES_VALUE, ValueConstraint.EqualsAuthUid),
+            FieldRule("followeeId", setOf(ValueKind.STR), true, Basis.RULES_VALUE, ValueConstraint.DocumentIdIsAuthUidAndOther),
+            FieldRule("createdAt", setOf(ValueKind.TIME), true, Basis.RULES_HAS_ALL),
+        ),
+    )
+
+    /**
      * `posts/{postId}` のいいね数の更新（`POST_LIKE_COUNTER`）。他人の投稿にも書く。
      *
      * 根拠：
@@ -264,11 +287,14 @@ object ShapeContracts {
      * `timeOfDay` は `capturedAt` があるときだけ書く（要件 7.14。組み立ての呼び出し側の責任）。
      * `createdAt` と `updatedAt` の同値は、組み立てが同じ値を入れる。
      *
+     * 空の自動判定の `skyType`・`skyColors`・`colorTemperature` は、値が得られたときだけ書く（Kiro android-sky-analysis の決定 S1。
+     * それまでの「書かない」〔要件 7.17・決定事項 D4〕を変えた）。型と値域は iOS と同じ：列挙値の `raw`・大文字の `#RRGGBB` を 1〜5 個・2000〜10000 の整数。
+     *
      * 書かないもの（契約に無いので違反になる）：
      * - 編集情報 `editSettings`・`editRecipeV1`（要件 8.1・8.2）、オリジナル画像 `originalImages`（要件 7.12）
      * - 気分・フレーム・投稿の種類 `mood`・`frameId`・`frameCaption`・`frameTextColorHex`・`frameFontStyle`・`postKind`・
      *   `collageLayout`・`panelLabels`（iOS も 1 枚の投稿では `postKind` を書かない：PostViewModel.swift:901）
-     * - 位置 `location`、自動判定 `skyType`・`skyColors`・`colorTemperature`（要件 7.17・決定事項 D4）
+     * - 位置 `location`（要件 7.17）
      *
      * 投稿の更新の契約は、いいね数の増減（[POST_LIKE_COUNTER]）と、退会のときのコメント数の減算（[POST_COMMENT_COUNTER]）だけで、
      * 他は作らない。iOS で編集した投稿の編集情報などを Android が書き換えないためである（要件 8.2）。
@@ -291,6 +317,12 @@ object ShapeContracts {
             FieldRule("hashtags", setOf(ValueKind.STR_LIST), false, Basis.RULES_VALUE, ValueConstraint.CountIn(1..TextLimits.HASHTAGS_MAX)),
             FieldRule("capturedAt", setOf(ValueKind.TIME), false, Basis.OPTIONAL),
             FieldRule("timeOfDay", setOf(ValueKind.STR), false, Basis.OPTIONAL, ValueConstraint.OneOf(TimeOfDay.entries.map { it.raw }.toSet())),
+            FieldRule("skyType", setOf(ValueKind.STR), false, Basis.OPTIONAL, ValueConstraint.OneOf(SkyType.entries.map { it.raw }.toSet())),
+            FieldRule("skyColors", setOf(ValueKind.STR_LIST), false, Basis.OPTIONAL, ValueConstraint.HexColors(1..5)),
+            FieldRule(
+                "colorTemperature", setOf(ValueKind.INT64), false, Basis.OPTIONAL,
+                ValueConstraint.IntIn(SkyColorMath.KELVIN_RANGE.first.toLong()..SkyColorMath.KELVIN_RANGE.last.toLong()),
+            ),
         ),
         nested = mapOf("images" to POST_IMAGE),
     )
@@ -372,6 +404,32 @@ object ShapeContracts {
                 "blockedUserIds", setOf(ValueKind.ARRAY_UNION, ValueKind.ARRAY_REMOVE), true, Basis.IOS_SHAPE_PARITY,
                 ValueConstraint.CountIn(1..1),
             ),
+        ),
+    )
+
+    /**
+     * `users/{uid}` のフォロー中のタグの追加・削除（`USER_FOLLOWED_TAGS`。Kiro android-follow の決定 1）。
+     *
+     * 根拠：
+     * - rules（firestore.rules の users の update）：所有者だけが更新できる。`followedTags` の形と件数は縛っていない
+     * - iOS の書き込み（FirestoreService.swift:843-867 `followTag`・`unfollowTag`）：`followedTags` に
+     *   `FieldValue.arrayUnion([tag])`／`arrayRemove([tag])` を **1 要素だけ**と、端末の時刻の `updatedAt`
+     *
+     * 追加と削除を 1 つの契約にしている理由と、値での上書き（`StrList`）・一覧ごとの削除（`DeleteField`）・0 個や 2 個以上の追加と削除を
+     * 許さない理由は、[USER_BLOCKED_IDS] と同じ（要件 6.11・8.5）。違いは、iOS に合わせて `updatedAt` を必ず書くこと。
+     *
+     * 一覧の上限（[TextLimits.FOLLOWED_TAGS_MAX]）は、今の一覧を読まないと分からないので、ここでは見ない（書く側が確かめる）。
+     *
+     * 書かないもの（契約に無いので違反になる）：2 項目以外の全て。人数の `followersCount`・`followingCount` も書かない（要件 8.6）。
+     */
+    val USER_FOLLOWED_TAGS: ShapeContract = ShapeContract(
+        id = ContractId.USER_FOLLOWED_TAGS,
+        fields = listOf(
+            FieldRule(
+                "followedTags", setOf(ValueKind.ARRAY_UNION, ValueKind.ARRAY_REMOVE), true, Basis.IOS_SHAPE_PARITY,
+                ValueConstraint.CountIn(1..1),
+            ),
+            FieldRule("updatedAt", setOf(ValueKind.TIME), true, Basis.IOS_SHAPE_PARITY),
         ),
     )
 

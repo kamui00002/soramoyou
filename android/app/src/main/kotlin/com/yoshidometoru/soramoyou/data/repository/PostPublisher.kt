@@ -10,6 +10,7 @@ import com.yoshidometoru.soramoyou.contract.ValidationReason
 import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.contract.document.UploadedImage
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.rules.HashtagExtractor
@@ -19,6 +20,7 @@ import com.yoshidometoru.soramoyou.data.image.CapturedAt
 import com.yoshidometoru.soramoyou.data.image.CapturedAtSource
 import com.yoshidometoru.soramoyou.data.image.ImagePipeline
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
+import com.yoshidometoru.soramoyou.data.image.SkyAnalysisState
 import com.yoshidometoru.soramoyou.data.remote.write.StorageGateway
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
 import java.time.Instant
@@ -30,6 +32,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
@@ -51,13 +54,24 @@ data class PostPhoto(val photo: PickedPhoto, val edit: PhotoEdit)
  * @property firstPhotoCapturedAt 1 枚目の撮影日時。選んだ時に読んだ値。投稿の撮影日時と時間帯はこの値から決め、投稿の時には
  *   写真から読み直さない（写しのファイルからは撮影日時を引けないため。Kiro android-edit-tools タスク 7・A2・design.md:912）。
  *   読めていなければ null（撮影日時・時間帯とも無し）
+ * @property manualSkyType 手で選んだ空の種類。選んでいなければ null（自動判定の種類を使う）
+ * @property skyAnalysis 1 枚目の空の自動判定。画像を上げ終えた後に、上限の時間まで終わりを待つ。null なら待たない
  */
 data class PostDraft(
     val photos: List<PostPhoto>,
     val caption: String,
     val visibility: Visibility = Visibility.PUBLIC,
     val firstPhotoCapturedAt: CapturedAt?,
+    val manualSkyType: SkyType? = null,
+    val skyAnalysis: StateFlow<SkyAnalysisState>? = null,
 )
+
+/**
+ * 撮影日時を [zone] の「時」にして決めた時間帯。撮影日時が無ければ null。
+ * 投稿に保存する時間帯と、空の種類の判定に使う時間帯を同じにするため、両方がこれを使う（android-sky-analysis 要件 1.4）。
+ */
+internal fun timeOfDayOf(capturedAt: CapturedAt?, zone: ZoneId): TimeOfDay? =
+    capturedAt?.let { TimeOfDayResolver.fromLocalHour(it.instant.atZone(zone).hour) }
 
 /**
  * 投稿の進み具合（設計書 :855-861。要件 7.21）。[PostPublisher.state] で公開する。
@@ -87,6 +101,7 @@ sealed interface PublishState {
  * @property capturedAt 先頭の写真の撮影日時。無ければ null（要件 7.14・7.16）
  * @property timeOfDay [capturedAt] を端末のタイムゾーンの「時」にして決めた時間帯。[capturedAt] が無ければ null（要件 7.15）
  * @property capturedAtSource 撮影日時の出所（`post_completed` に載せる。無ければ [CapturedAtSource.NONE]）
+ * @property skyType 空の種類（手の選択、無ければ自動判定）。[skyColors]・[colorTemperature] と同じく、得られなければ null（キーごと省略する）
  *
  * 掛けたフィルターの項目は持たない（読む所が無く、写真ごとの編集になったため。Kiro android-edit-tools タスク 2.3・K0・design.md:616）。
  */
@@ -99,6 +114,9 @@ data class PreparedPost(
     val capturedAt: Instant?,
     val timeOfDay: TimeOfDay?,
     val capturedAtSource: CapturedAtSource,
+    val skyType: SkyType? = null,
+    val skyColors: List<String>? = null,
+    val colorTemperature: Int? = null,
 )
 
 /**
@@ -131,6 +149,7 @@ interface PostPublisher {
      * 3. 投稿の ID を 1 回だけ作り、先頭の写真から撮影日時と時間帯を決める
      * 4. 写真を選択順に 1 枚ずつ変換し、本体を `posts/{uid}/{公開範囲}/{画像ID}.jpg`、サムネイルを
      *    `thumbnails/{uid}/{公開範囲}/{画像ID}_thumb.jpg` へ上げる（[PublishState.Uploading]）
+     *    上げ終えたら、空の自動判定の終わりを上限の時間まで待つ（間に合わなければ、得られていない項目を省く。投稿は止めない）
      * 5. 文書の保存（[PostDocumentSaver]。[PublishState.Saving]）
      *
      * 4 の途中か 5 で失敗したら、**この投稿のために上げようとした全てのパスを消してから**失敗を返す（要件 7.18）。
@@ -165,6 +184,7 @@ interface PostPublisher {
  *   無いとパスの数×約 60 秒「画像をアップロードしています」のまま、戻る・キャンセルも効かずに止まる。兄弟の [DefaultPostDeleter] の
  *   画像の削除と同じ 30 秒にする（2026-10-11 ユーザー判断の前例）。2026-11-04 に端末で 48MP の写真を 2 枚選び、投稿と同時に接続を
  *   切ったときは、失敗の表示まで約 88〜91 秒だった。60 秒を超えた約 30 秒が、この打ち切りか写真の準備かは測っていない。単体テストでは短くする
+ * @param skyAnalysisTimeout 画像を上げ終えた後に、空の自動判定を待つ上限（android-sky-analysis 要件 5.5）。単体テストでは短くする
  */
 class DefaultPostPublisher(
     private val storage: StorageGateway,
@@ -176,6 +196,7 @@ class DefaultPostPublisher(
     private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
     private val newId: () -> String = { UUID.randomUUID().toString().uppercase() },
     private val rollbackDeleteTimeout: Duration = ROLLBACK_DELETE_TIMEOUT,
+    private val skyAnalysisTimeout: Duration = SKY_ANALYSIS_TIMEOUT,
 ) : PostPublisher {
 
     /** 処理中か（二重送信の防止）。画面のスレッド以外から呼ばれても 1 つだけが通るように、比較と交換を 1 度に行う。 */
@@ -207,7 +228,7 @@ class DefaultPostPublisher(
             mutableState.value = PublishState.Uploading(done = 0, total = draft.photos.size)
             val post = prepare(draft, input)
             when (val uploaded = uploadAll(post, draft, attempted)) {
-                is AppResult.Ok -> post to uploaded.value
+                is AppResult.Ok -> post.withSky(draft) to uploaded.value // 待ちは取り消せる範囲に置く（取り消されたら下で後片付け）
                 is AppResult.Err -> {
                     rollback(attempted)
                     return fail(uploaded)
@@ -263,8 +284,21 @@ class DefaultPostPublisher(
             caption = input.caption.ifEmpty { null },
             hashtags = input.hashtags,
             capturedAt = captured?.instant,
-            timeOfDay = captured?.let { TimeOfDayResolver.fromLocalHour(it.instant.atZone(deviceZone()).hour) },
+            timeOfDay = timeOfDayOf(captured, deviceZone()),
             capturedAtSource = captured?.source ?: CapturedAtSource.NONE,
+        )
+    }
+
+    /** 空の 3 項目を入れる。種類は手の選択を優先する。自動判定が上限までに終わらなければ、手の選択だけを使う（失敗としては記録しない）。 */
+    private suspend fun PreparedPost.withSky(draft: PostDraft): PreparedPost {
+        val finished = draft.skyAnalysis?.let { running ->
+            withTimeoutOrNull(skyAnalysisTimeout) { running.first { it !is SkyAnalysisState.Running } }
+        }
+        val analysis = (finished as? SkyAnalysisState.Done)?.analysis
+        return copy(
+            skyType = draft.manualSkyType ?: analysis?.classification?.type,
+            skyColors = analysis?.colors,
+            colorTemperature = analysis?.colorTemperature,
         )
     }
 
@@ -363,5 +397,8 @@ class DefaultPostPublisher(
          * （PostDeleter.kt は変えず、共通の定数にもしない：レビュー R07 の決定）。
          */
         val ROLLBACK_DELETE_TIMEOUT: Duration = 30.seconds
+
+        /** 空の自動判定を待つ上限（利用者の決定 2026-12-24）。 */
+        val SKY_ANALYSIS_TIMEOUT: Duration = 5.seconds
     }
 }

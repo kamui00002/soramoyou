@@ -246,6 +246,19 @@ class PostDocumentReaderTest {
     }
 
     @Test
+    fun `曲のIDは形の合う文字列だけを読み、無い・数値・空・形の違う値は曲なしにして投稿は落とさない`() {
+        // 曲 PR 8：iOS が書く `musicTrackId`（設計書 §1.2）
+        assertEquals("sora-001", readOk(RawDocument("P1", minimal().data + ("musicTrackId" to "sora-001"))).musicTrackId)
+        assertNull(readOk(minimal()).musicTrackId)
+        listOf<Any?>(12L, "", "Sora_001", "sora-001\n", "../sora", "a".repeat(65), null).forEach { raw ->
+            assertNull(readOk(RawDocument("P1", minimal().data + ("musicTrackId" to raw))).musicTrackId, "値: $raw")
+        }
+        // 64 字ちょうどは通す（境目）
+        val longest = "a".repeat(64)
+        assertEquals(longest, readOk(RawDocument("P1", minimal().data + ("musicTrackId" to longest))).musicTrackId)
+    }
+
+    @Test
     fun `未知の列挙値は値なしにして表示しない（公開範囲も公開に倒さない）`() {
         val data = minimal().data + mapOf("visibility" to "secret", "timeOfDay" to "midnight", "skyType" to "rainbow")
         val post = readOk(RawDocument("P1", data))

@@ -71,6 +71,7 @@ class TextLimitsTest {
         assertEquals(1000, TextLimits.FEEDBACK_MAX)       // firestore.rules の feedback の create
         assertEquals(1, TextLimits.IMAGES_MIN)            // firestore.rules の isValidPost
         assertEquals(10, TextLimits.IMAGES_MAX)           // firestore.rules の isValidPost
+        assertEquals(30, TextLimits.FOLLOWED_TAGS_MAX)    // User.swift:232
     }
 
     // ---- 書記素クラスタの数え方（iOS の String.count と一致すること） ----

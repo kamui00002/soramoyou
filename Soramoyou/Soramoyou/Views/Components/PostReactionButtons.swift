@@ -30,6 +30,10 @@ enum PostReactionButtonStyle {
     /// 詳細（投稿の詳細・ギャラリーの詳細）
     /// アイコンと数字を並べた Label・大きさは .headline・OFF の色は textSecondary
     case detail
+    /// 写真の上に重ねる縦の列（「空を仰ぐ」の重ね表示・sky-gaze 6.1）
+    /// アイコンの下に数字・OFF の色は白・板や丸い下地は敷かず、影だけを付ける（2026-12-23 利用者の決定）。
+    /// 押せる範囲は 44pt 四方以上（要件 13.2。数字の無い 🔖 も同じ大きさにする）
+    case overlay
 
     /// OFF（付いていない）ときの色
     var offColor: Color {
@@ -38,8 +42,31 @@ enum PostReactionButtonStyle {
             DesignTokens.Colors.textTertiary
         case .detail:
             DesignTokens.Colors.textSecondary
+        case .overlay:
+            // どんな明るさの写真の上でも同じ白（読めるかは影で支える。要件 6.7）
+            Color.white
         }
     }
+}
+
+/// 写真の上に重ねる縦の列（`.overlay`）の見た目の数 ⭐️（sky-gaze 6.1）
+///
+/// いいね・🔖（この部品）と、「空を仰ぐ」のコメントのボタン（`SkyGazeOverlay`）で同じ数を使う（写しを作らない）。
+enum PostReactionOverlayMetrics {
+    /// 押せる範囲の最小の幅と高さ（pt。要件 13.2 の 44pt 四方）
+    static let minTapSize: CGFloat = 44
+    /// アイコンと数字の間（pt）
+    static let iconCountSpacing: CGFloat = 2
+    /// アイコンの大きさ（文字の大きさの設定に追従する .title2）
+    static let iconFont: Font = .title2.weight(.semibold)
+    /// 数字の大きさ（文字の大きさの設定に追従する .caption）
+    static let countFont: Font = .system(.caption, design: .rounded, weight: .semibold)
+    /// 影の色（白い雲の上でも白いアイコンと数字の縁が見えるよう、黒を半分の濃さで）
+    static let shadowColor = Color.black.opacity(0.5)
+    /// 影のぼかし（pt）
+    static let shadowRadius: CGFloat = 3
+    /// 影の下へのずれ（pt）
+    static let shadowYOffset: CGFloat = 1
 }
 
 // MARK: - 押したときの判定（純粋な関数）
@@ -177,6 +204,27 @@ struct PostLikeButton: View {
             .font(.headline)
             .foregroundColor(isLiked ? DesignTokens.Colors.softPink : style.offColor)
             .animation(Motion.animation(.easeInOut(duration: 0.2), reduceMotion: reduceMotion), value: isLiked)
+
+        case .overlay:
+            // 写真の上の縦の列（sky-gaze 6.1）: アイコンの下に数字。色は付いていなければ白・付いたら今と同じ softPink。
+            // 板や丸い下地は敷かず、影だけで読めるようにする（2026-12-23 利用者の決定）。
+            // 44pt 四方の枠と contentShape は label の中に付ける（Button の外に付けても、押せる範囲は広がらないため）
+            VStack(spacing: PostReactionOverlayMetrics.iconCountSpacing) {
+                icon
+                    .font(PostReactionOverlayMetrics.iconFont)
+                    .animation(Motion.animation(.easeInOut(duration: 0.2), reduceMotion: reduceMotion), value: isLiked)
+                countText
+                    .font(PostReactionOverlayMetrics.countFont)
+            }
+            .foregroundColor(isLiked ? DesignTokens.Colors.softPink : style.offColor)
+            .shadow(
+                color: PostReactionOverlayMetrics.shadowColor,
+                radius: PostReactionOverlayMetrics.shadowRadius,
+                x: 0,
+                y: PostReactionOverlayMetrics.shadowYOffset
+            )
+            .frame(minWidth: PostReactionOverlayMetrics.minTapSize, minHeight: PostReactionOverlayMetrics.minTapSize)
+            .contentShape(Rectangle())
         }
     }
 
@@ -280,6 +328,22 @@ struct PostFavoriteButton: View {
                 .font(.headline)
                 .foregroundColor(isFavorited ? DesignTokens.Colors.goldenHour : style.offColor)
                 .animation(Motion.animation(.easeInOut(duration: 0.2), reduceMotion: reduceMotion), value: isFavorited)
+
+        case .overlay:
+            // 写真の上の縦の列（sky-gaze 6.1）: アイコンだけ（件数は出さない＝今までと同じ）。色は付いていなければ白・付いたら今と同じ goldenHour。
+            // 影だけを付け、44pt 四方の枠と contentShape は label の中に付ける（いいねの `.overlay` と同じ理由）
+            icon
+                .font(PostReactionOverlayMetrics.iconFont)
+                .animation(Motion.animation(.easeInOut(duration: 0.2), reduceMotion: reduceMotion), value: isFavorited)
+                .foregroundColor(isFavorited ? DesignTokens.Colors.goldenHour : style.offColor)
+                .shadow(
+                    color: PostReactionOverlayMetrics.shadowColor,
+                    radius: PostReactionOverlayMetrics.shadowRadius,
+                    x: 0,
+                    y: PostReactionOverlayMetrics.shadowYOffset
+                )
+                .frame(minWidth: PostReactionOverlayMetrics.minTapSize, minHeight: PostReactionOverlayMetrics.minTapSize)
+                .contentShape(Rectangle())
         }
     }
 

@@ -180,13 +180,42 @@
   "reporterId": "string",            // 通報した人（auth.uid と一致が必須）
   "reportedUserId": "string",        // 投稿者（アプリが通報する投稿の post.userId を入れる）
   "reason": "string",                // inappropriate/spam/harassment/copyright/other（iOS ReportReason）
-  "createdAt": "timestamp"           // serverTimestamp
+  "createdAt": "timestamp",          // serverTimestamp
+  "reviewResult": "string",          // 任意・確認の結果 no_violation/violation/hold（運営の道具の review だけが書く）
+  "reviewedAt": "timestamp"          // 任意・確認の結果を書いた日時（サーバーの時刻。review だけが書く）
 }
 ```
 - 書き込み: `FirestoreService.reportPost`（ホーム・ギャラリー詳細の通報メニュー）。
 - セキュリティ: 作成は認証済みユーザーが自分のIDでのみ（rules `hasAll(['postId','reporterId','reportedUserId','reason','createdAt'])`）。**読み取り・更新・削除は不可**（管理者が Firebase コンソールで閲覧）。
+- 確認の結果（`reviewResult`・`reviewedAt`）: 書くのは運営の道具 `scripts/post-admin.js` の `review` だけ（Admin SDK なので Rules を通らない。アプリは書かない）。その投稿への通報の全件と控え（下の `moderationRecords`）に、1 つの batch・同じサーバーの時刻で書く。アプリが書いた 5 項目（`postId`・`reporterId`・`reportedUserId`・`reason`・`createdAt`）は書き換えず、通報の文書は消さない。道具が使えないときは、運営が Firebase のコンソールで同じ 2 項目を手で書く（`docs/post-moderation-manual.md` の 6 章「結果を書く」）。
+  - 値は `no_violation`（違反なし）・`violation`（違反）・`hold`（保全中）の 3 種類。項目の名前はそらともの `soratomoReports` と同じ。
+  - **今の結果**＝通報と控えのうち、`reviewedAt` がいちばん新しいもの（細部は `.kiro/specs/post-moderation/design.md` の「Data Models」と「postModerationCore」の「結果の数え方」）。
+  - ⚠️ プライバシーポリシーに 2 項目を書き足すのは別の作業（post-moderation の PR 2）。本番で `review` を使い始めるのは、その反映の後。
 - 副作用: ドキュメント作成で Cloud Functions `notifyReportToDiscord`（`functions/index.js`・本文は `functions/reportDiscord.js`）が発火し、**そらともの通報（`soratomoReports`）と同じ通報専用の Discord チャンネル**へ赤い「🚨 投稿が通報されました」を送る。載せるのは理由・投稿ID・Firebase コンソールの投稿の文書へのリンクだけで、キャプション・写真・公開範囲・表示名・通報した人と投稿した人の ID・時刻は送らない（`posts` と `publicProfiles` も読まない）。5 種類以外の理由は「不明」と出し、形の合わない投稿 ID は載せずにリンクを `reports` の一覧へ向ける。Webhook は Secret Manager `DISCORD_REPORT_WEBHOOK_URL`（`functions/soratomo.js` と同じ秘密・コードに実値なし）。
 - 目的: App Store ガイドライン 1.2（UGC）の「通報に 24 時間以内に対応」に気付ける経路。⚠️ 通報理由の文言を変えるときは iOS `ReportReason.displayName` と `functions/reportDiscord.js` の `REPORT_REASON_LABELS` を両方直す（テストが食い違いを検出する）。
+
+## moderationRecords コレクション（通報された投稿を隠したときの控え）⭐️（2026-12・spec: `.kiro/specs/post-moderation/`）
+```json
+{
+  "postId": "string (ドキュメントIDも投稿ID)", // 隠すトランザクションで書く・書き換えない
+  "ownerId": "string",               // 投稿者（投稿の文書の userId）。隠すトランザクションで書く・書き換えない
+  "originalVisibility": "string",    // 隠す前の公開範囲 public/followers/private/absent（absent＝visibility の欄が無かった）。同上
+  "hiddenAt": "timestamp",           // 隠した日時（サーバーの時刻）。同上
+  "fieldHashes": "map",              // 項目の名前 → 指紋（中身そのものは入れない）。同上
+  "photos": [{ "path": "string", "state": "string" }], // 写真の置き場所と状態 planned/moved/missing。隠すとき planned、移し終えたら moved/missing（足す・state を進めるだけ）
+  "skippedCount": "number",          // 隠すたびに書く
+  "restoredAt": "timestamp",         // 任意・公開範囲を戻すトランザクションで書く
+  "reviewResult": "string",          // 任意・確認の結果 no_violation/violation/hold（review が書く・最後の結果）
+  "reviewedAt": "timestamp"          // 任意・確認の結果を書いた日時（review が書く）
+}
+```
+- だれが書くか: 運営の道具 `scripts/post-admin.js` だけ。控えを作るのは `hide`・`takedown` と、`delete` の 2 回目（`--confirm`）の手順 2。`review` が結果の 2 項目を書く。アプリは読み書きしない。
+- 「書き換えない」の例外: 戻した後（`restoredAt` のある控え）に `hide`（`takedown`・`delete` の手順 2 を含む）を流すと、新しく隠すものとして控えを書き直す。`postId`・`ownerId`・`originalVisibility`・`hiddenAt`・`fieldHashes`・`skippedCount` は今の文書から作り直し、`restoredAt` は無くなる。`photos` は前の置き場所を残して `state` を `planned` に戻し、結果の 2 項目は引き継ぐ（細部は design.md の「Data Models」）。
+- いつ消えるか: `restore` の後始末と、`delete` の最後だけ。だから控えがある間は「対応が終わっていない」と読める。保全中（今の結果が `hold`）の間は、専門の窓口の案内が出るまで残す。
+- セキュリティ: Rules に書いていないので、既定で拒否される（エミュレーターで測った）。写真を移す運営だけの場所 `moderation/{uid}/{postId}/`（Storage）も同じ。
+- 投稿の文書には印を足さない（「隠しているか」の正本はこの控え）。運営の道具が投稿の文書で書き換えるのは `visibility` だけ。
+- 個人情報: 控えには写真・キャプション・鍵の値を入れない（`fieldHashes` は項目の指紋だけ）。
+- 細部は `.kiro/specs/post-moderation/design.md` の「Data Models」。退会の申し込みでの扱いは `docs/account-deletion-manual.md`。
 
 ## livingSkyJobs コレクション（「空を動かす」β・Kling版）
 ```json

@@ -9,7 +9,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
  * 文字列から自由に作れないよう、構築子を private にして型付きの factory（[user]・[post] など）だけを公開する。
  * コレクション名の綴りと ID の組み立て方は、ここにだけ書く。
  *
- * ID は 1 つの区切りでなければならない。空や `/` を含む ID は、factory が IllegalArgumentException で止める
+ * ID は 1 つの区切りでなければならない。空や `/` を含むなど Firestore の ID に使えない値（[isUsableId]）は、factory が IllegalArgumentException で止める
  * （Uid・PostId は形式を検査しない型のため。Identifiers.kt）。
  *
  * factory は次の 2 種類だけを置いた。
@@ -18,6 +18,9 @@ import com.yoshidometoru.soramoyou.contract.Uid
  *   [feedback]（大文字の UUID）はタスク 30 で足した
  * - 退会でサーバーから取った ID のまま消すもの（ID を組み立て直さないので、形の違う旧データも消せる。削除なので形の検査はしない）：
  *   [follow]・[draft]・[favorite]（users/{uid}/favorites）はタスク 31.2、[likeById]・[comment] はタスク 31.3 で足した
+ *
+ * 書き込み先でない、読むためだけの場所の [musicTrack] は、曲 PR 8 で足した（読み取りの入口 FirestoreReader も DocRef で場所を受け取るため）。
+ * [dailyPick] も同じ（組1）。
  */
 @JvmInline
 value class DocRef private constructor(val path: String) {
@@ -65,6 +68,13 @@ value class DocRef private constructor(val path: String) {
          */
         fun follow(followId: String): DocRef = DocRef("follows/${segment(followId)}")
 
+        /**
+         * `follows/{followerId}_{followeeId}`（フォロー・解除・フォロワー削除で使う）。2 つの uid と、つないだ後の ID の
+         * どれかが文書の ID に使えなければ止める。自分自身かどうかは見ない（作成は書き込み前の検証が止める）。
+         */
+        fun follow(follower: Uid, followee: Uid): DocRef =
+            DocRef("follows/${segment("${segment(follower.value)}_${segment(followee.value)}")}")
+
         /** `drafts/{draftId}`（下書き。タスク 31.2 の退会で消す）。ID はサーバーから取った文書の ID をそのまま渡す。 */
         fun draft(draftId: String): DocRef = DocRef("drafts/${segment(draftId)}")
 
@@ -75,9 +85,40 @@ value class DocRef private constructor(val path: String) {
         fun favorite(uid: Uid, favoriteId: String): DocRef =
             DocRef("users/${segment(uid.value)}/favorites/${segment(favoriteId)}")
 
-        /** パスの 1 つの区切りとして使える ID か（空でなく、`/` を含まない）を確かめて返す。 */
+        /**
+         * `musicTracks/{trackId}`（投稿に付いた曲。曲 PR 8）。**読むためだけ**の場所で、書くのは管理用スクリプトだけ
+         * （rules の musicTracks は write を全て拒否する。Android の書き込みの入口には、この場所を書く契約が無い）。
+         * ID の形（[com.yoshidometoru.soramoyou.data.model.MusicTrackId]）は呼び出し側が先に確かめる。
+         */
+        fun musicTrack(trackId: String): DocRef = DocRef("musicTracks/${segment(trackId)}")
+
+        /**
+         * `dailyPicks/{yyyy-MM-dd}`（今日のおすすめ。組1）。**読むためだけ**の場所で、書くのはサーバーだけ
+         * （rules は鍵を指定した get だけを許し、一覧と書き込みを拒否する。だから問い合わせの形〔QuerySpec〕は作らない）。
+         */
+        fun dailyPick(dateKey: String): DocRef = DocRef("dailyPicks/${segment(dateKey)}")
+
+        /** ドキュメント ID の長さの上限（UTF-8 のバイト数。Firestore の決まり）。 */
+        private const val MAX_ID_BYTES = 1_500
+
+        /** Firestore が自分用に取っている ID の形（`__` で始まり `__` で終わる）。改行を挟む値も当てる。 */
+        private val RESERVED_ID = Regex("__.*__", RegexOption.DOT_MATCHES_ALL)
+
+        /**
+         * Firestore のドキュメント ID に使える値か。空・`/` を含む・`.` と `..`・`__…__`・長すぎる値は使えない。
+         * 文書の値から読んだ ID を、読み取りに使う前に確かめるのにも使う（使えるかの決まりは、ここにだけ書く）。
+         */
+        fun isUsableId(id: String): Boolean =
+            id.isNotEmpty() &&
+                '/' !in id &&
+                id != "." &&
+                id != ".." &&
+                !RESERVED_ID.matches(id) &&
+                id.toByteArray(Charsets.UTF_8).size <= MAX_ID_BYTES
+
+        /** パスの 1 つの区切りとして使える ID か（[isUsableId]）を確かめて返す。 */
         private fun segment(id: String): String {
-            require(id.isNotEmpty() && '/' !in id) { "ドキュメント ID に使えない値: 空か、/ を含む" }
+            require(isUsableId(id)) { "ドキュメント ID に使えない値" }
             return id
         }
     }

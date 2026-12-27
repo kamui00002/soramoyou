@@ -403,7 +403,9 @@ struct GalleryDetailView: View {
     }
 
     /// 現在表示中の画像を共有シートで共有
-    /// 再編集: 元画像(originalImages)を order 順に DL し、元投稿の seed を付けてエディタを起動する。
+    /// 再編集: 投稿を読み直し、その元画像(originalImages)を order 順に DL して、読み直した投稿の seed を付けてエディタを起動する。
+    /// この画面の `post` は `let` で取り直さないので、再編集を保存した後にここから開き直すと古い値で控えを作ってしまう。
+    /// それを避けるため必ず読み直す（ReEditPreparation）。
     /// 失敗・元画像なしのときはエラーを表示して起動しない。
     @MainActor
     private func prepareReEdit() async {
@@ -411,23 +413,20 @@ struct GalleryDetailView: View {
         isPreparingEdit = true
         defer { isPreparingEdit = false }
 
-        let infos = (post.originalImages ?? []).sorted { $0.order < $1.order }
-        let urls = infos.map(\.url).filter { !$0.isEmpty }
-        guard !urls.isEmpty else {
-            saveResultMessage = "元画像が見つかりませんでした"
-            showingSaveResult = true
-            return
-        }
-        do {
-            let images = try await downloadService.downloadImages(from: urls)
-            guard !images.isEmpty else {
-                saveResultMessage = "元画像の読み込みに失敗しました"
-                showingSaveResult = true
-                return
+        let result = await ReEditPreparation.prepare(
+            shown: post,
+            fetchLatest: { await viewModel.refreshPost(postId: $0) },
+            downloadOriginals: { infos in
+                let urls = infos.map(\.url).filter { !$0.isEmpty }
+                guard !urls.isEmpty else { return nil }
+                return try await downloadService.downloadImages(from: urls)
             }
-            editLaunch = ReEditLaunchPayload(post: post, images: images)
-        } catch {
-            saveResultMessage = "元画像の読み込みに失敗しました"
+        )
+        switch result {
+        case let .success(payload):
+            editLaunch = payload
+        case let .failure(error):
+            saveResultMessage = error.message
             showingSaveResult = true
         }
     }

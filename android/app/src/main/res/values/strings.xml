@@ -53,6 +53,9 @@
     <string name="login_email_placeholder">メールアドレス</string>
     <!-- iOS: Views/LoginView.swift:100 -->
     <string name="login_password_placeholder">パスワード</string>
+    <!-- パスワードの欄の目のマークの TalkBack の説明。Android だけの文言（iOS の目のマークには説明が無い：SkyBackgroundView.swift の GlassInputField） -->
+    <string name="password_show">パスワードを表示</string>
+    <string name="password_hide">パスワードを隠す</string>
     <!-- iOS: Views/LoginView.swift:136 -->
     <string name="action_sign_in">ログイン</string>
     <!-- iOS: Views/SettingsView.swift:69 -->
@@ -119,6 +122,11 @@
     <!-- ── 投稿詳細（feature/detail・タスク 10.2・要件 5.2・5.4・5.5）── -->
     <!-- iOS: Views/GalleryDetailView.swift:602（Text("撮影: \(date.formatted(…))")。DetailStringsTest が突き合わせる） -->
     <string name="detail_captured_at">撮影: %1$s</string>
+    <!-- 投稿詳細の写真（横にめくる・全画面で見る）。読み上げの 2 つは iOS と同じ文（HomeView.swift の multiImageCarousel・PostPhotoViewer.swift）。
+         何枚目かは Android だけの文言（iOS は点の印を OS が読み上げる）。閉じるは action_close -->
+    <string name="detail_photo_description">空の写真</string>
+    <string name="detail_photo_open">全画面で表示します</string>
+    <string name="detail_photo_page">%1$d枚目、全%2$d枚</string>
     <!-- 以下 3 つは Android だけの文言（iOS の詳細は投稿日時を出さず、表示できない投稿の画面も無い。戻るはナビゲーションバーの矢印） -->
     <string name="detail_posted_at">投稿: %1$s</string>
     <string name="detail_unavailable">この投稿は表示できません</string>
@@ -132,6 +140,12 @@
     <!-- 以下 2 つは Android だけの文言（iOS は削除中の表示が無く、オフラインでも削除を押せる） -->
     <string name="detail_deleting">削除しています</string>
     <string name="detail_delete_offline">オフラインのため削除できません</string>
+    <!-- 投稿に付いた曲のボタン（曲 PR 8・設計書 docs/design-music.md §4.2）。iOS: Views/Components/PostMusicButton.swift の
+         失敗の文（failureMessage）と、TalkBack の読み上げ（accessibilityLabel・accessibilityValue）。MusicStringsTest が突き合わせる -->
+    <string name="music_load_failed">曲を読み込めませんでした。通信環境を確認してください</string>
+    <string name="music_action_play">曲 %1$s を再生</string>
+    <string name="music_action_stop">曲 %1$s を停止</string>
+    <string name="music_state_loading">読み込み中</string>
 
     <!-- ── プロフィール（feature/profile・タスク 15.2・要件 10.1〜10.4）── -->
     <!-- iOS: Views/MainTabView.swift:60（Tab.profile.title。フィードの見出しの入口と、自分のプロフィールの画面の名前） -->
@@ -140,6 +154,9 @@
     <string name="profile_posts_label">投稿</string>
     <!-- Android だけの文言（iOS の格子のサムネイルは読み上げの名前を持たない。画像だけのボタンなので TalkBack に読ませる） -->
     <string name="profile_open_post">投稿を開く</string>
+    <!-- 投稿の並べ方の切り替え。iOS: ProfileView.swift の「…」のメニューと同じ文言 -->
+    <string name="profile_show_list">リスト表示</string>
+    <string name="profile_show_grid">グリッド表示</string>
 
     <!-- ── プロフィール編集（feature/profile・タスク 16.3・要件 10.6・10.8・10.10）──
          iOS 版の同じ場面の文言をそのまま使う（SessionScreensStringsTest が iOS のソースと突き合わせる）。キャンセルは action_cancel -->
@@ -243,6 +260,14 @@
     <string name="compose_hashtag_hint">ハッシュタグは「#」で始まる単語で自動的に抽出されます</string>
     <string name="compose_hashtags_label">ハッシュタグ</string>
     <string name="compose_hashtags_none">ハッシュタグはありません</string>
+    <!-- 空の自動判定と選び直し（Kiro android-sky-analysis）。種類の名前は term_sky_type_* と同じ :contract の displayName -->
+    <string name="compose_sky_type_label">空の種類</string>
+    <string name="compose_sky_type_running">空の種類を判定しています…</string>
+    <string name="compose_sky_type_result">自動判定：%1$s（確度%2$d%%）</string>
+    <string name="compose_sky_type_failed">自動で判定できませんでした。下から選べます。</string>
+    <string name="compose_sky_type_manual">手で選択中</string>
+    <string name="compose_sky_type_reset">自動判定に戻す</string>
+    <string name="compose_sky_type_clear">選択を消す</string>
     <string name="compose_visibility_label">公開設定</string>
     <string name="compose_publish">投稿</string>
     <string name="compose_publishing">投稿中...</string>
@@ -320,8 +345,8 @@
     <!-- 通報・ブロック（feature/moderation・タスク 29.2・要件 11.1〜11.7）。iOS 版の投稿詳細の 2 つの画面
          （Views/HomeView.swift:794-815・:1138-1147、Views/GalleryDetailView.swift:180-292）の文言をそのまま使う
          （ModerationStringsTest が両方のファイルと突き合わせる）。ただしブロックの確認文（block_confirm_message）だけは、iOS の文の
-         画面の並び「ホーム・ギャラリー・そらとも」を、Android にある画面の「ホーム」にした（Android でブロックした人の投稿を除くのは
-         フィードだけで、ギャラリーとそらともの画面が無い。2026-11-06 の利用者の決定。iOS：HomeView.swift:1204・GalleryDetailView.swift:286。
+         画面の並び「ホーム・ギャラリー・そらとも」を、Android でブロックした人の投稿を除く画面の「ホーム・ギャラリー・検索」にした
+         （そらともの画面は無い。2026-12-24 の利用者の決定。iOS：HomeView.swift:1204・GalleryDetailView.swift:286。
          違いが画面の並びだけであることも ModerationStringsTest が確かめる）。通報理由の選択肢は :contract の ReportReason.displayName
          （term_report_reason_* と同じ。UiStringsTest が突き合わせる）。キャンセルは action_cancel、OK は action_ok -->
     <string name="action_report_post">この投稿を通報</string>
@@ -330,7 +355,7 @@
     <string name="report_done_title">通報しました</string>
     <string name="report_done_message">ご報告ありがとうございます。内容を確認いたします。</string>
     <string name="block_confirm_title">ユーザーをブロック</string>
-    <string name="block_confirm_message">この人の投稿が、ホームに表示されなくなります。お互いのフォローも外れます。ブロックしたことは相手に知らされません</string>
+    <string name="block_confirm_message">この人の投稿が、ホーム・ギャラリー・検索に表示されなくなります。お互いのフォローも外れます。ブロックしたことは相手に知らされません</string>
     <string name="action_block">ブロック</string>
     <!-- 以下は Android だけの文言。iOS は「…」をアイコン（ellipsis.circle）で出し、通報・ブロックの失敗を画面に出さず（reportError を
          どの画面も表示しない）、オフラインでも押せる。Android はアイコンの部品を依存に持たないので「…」を文字で出して TalkBack には
@@ -433,4 +458,199 @@
     <!-- 削除中に通信が切れたときの案内（レビュー F19）。フィードバックの送信中のオフライン（feedback_sending_offline）と同じ言い方。
          Firestore の削除は接続が戻るまで待って続きを消す（AccountDeletionService は再認証の後は取り消さない）。iOS に同じ場面は無い -->
     <string name="account_delete_deleting_offline">接続が戻ると削除を続けます</string>
+
+    <!-- ── 下のタブ（feature/root/MainTabBar.kt・組1）──
+         iOS: Views/MainTabView.swift:54-62（Tab.title）。ホームは feed_title、投稿は compose_title、プロフィールは profile_title を使う。
+         ここから下（組1 で足した文言）は、iOS に同じ場面があるものは iOS の文言のまま（TabFeatureStringsTest が iOS のソースと突き合わせる） -->
+    <string name="gallery_title">ギャラリー</string>
+    <string name="search_title">検索</string>
+
+    <!-- ── 色で探す（ui/theme/SkyColorPresets.kt。ギャラリーと検索で共有）── iOS: Views/SearchView.swift:363-372 -->
+    <string name="color_preset_blue">青</string>
+    <string name="color_preset_red">赤</string>
+    <string name="color_preset_green">緑</string>
+    <string name="color_preset_yellow">黄</string>
+    <string name="color_preset_purple">紫</string>
+    <string name="color_preset_orange">オレンジ</string>
+    <string name="color_preset_pink">ピンク</string>
+    <string name="color_preset_cyan">シアン</string>
+
+    <!-- ── ギャラリー（feature/gallery・組2 が使う）──
+         時間帯と空の種類は TimeOfDay・SkyType の displayName、最後まで出したときの文は feed_reached_end を使う -->
+    <!-- iOS: Views/Components/GalleryExploreHeader.swift:46-47, 66, 78 -->
+    <string name="gallery_sort_newest">新着</string>
+    <string name="gallery_sort_popular">人気</string>
+    <string name="gallery_shuffle">シャッフル</string>
+    <string name="gallery_layout_toggle">表示レイアウト切替</string>
+    <!-- iOS: Services/RankingAggregator.swift:39-52（RankingPeriod の displayName と windowDescription） -->
+    <string name="gallery_sort_weekly">週間</string>
+    <string name="gallery_sort_monthly">月間</string>
+    <string name="gallery_ranking_window_weekly">この1週間</string>
+    <string name="gallery_ranking_window_monthly">この30日間</string>
+    <!-- iOS: Views/GalleryView.swift:43-65, 228, 241。%1$s は gallery_ranking_window_* -->
+    <string name="gallery_empty_title">まだ投稿がありません</string>
+    <string name="gallery_empty_message">みんなの空の写真がここに表示されます</string>
+    <string name="gallery_filtered_empty_title">条件に合う投稿がありません</string>
+    <string name="gallery_filtered_empty_message">絞り込みや色の条件を変えてみてください</string>
+    <string name="gallery_ranking_empty_title">%1$sのランキングはまだありません</string>
+    <string name="gallery_ranking_empty_message">空の写真にいいねが集まると、ここに人気の空が並びます</string>
+    <string name="gallery_ranking_caption">%1$sに集まったいいねの数で順位を付けています</string>
+    <string name="gallery_ranking_limit">ランキングは上位%1$d件までです</string>
+    <!-- iOS: Views/Components/RankingListView.swift:649（TalkBack の読み上げ。順位・投稿者の名前・期間中のいいね数） -->
+    <string name="gallery_ranking_description">%1$d位 %2$s 期間中のいいね%3$d件</string>
+
+    <!-- ── 検索（feature/search・組2 が使う）── iOS: Views/SearchView.swift:100-297 -->
+    <string name="search_hashtag_label">ハッシュタグ</string>
+    <string name="search_hashtag_hint">ハッシュタグを入力（#なし）</string>
+    <string name="search_color_label">色</string>
+    <string name="search_color_selected">選択中: %1$s</string>
+    <string name="search_color_clear">クリア</string>
+    <string name="search_time_of_day_label">時間帯</string>
+    <string name="search_sky_type_label">空の種類</string>
+    <string name="search_action">検索</string>
+    <string name="search_searching">検索中...</string>
+    <string name="search_clear">検索条件をクリア</string>
+    <string name="search_prompt">検索条件を入力してください</string>
+    <!-- iOS: Views/Components/EmptyStateView.swift:41, 54, 67（.searchResults） -->
+    <string name="search_empty_title">検索結果がありません</string>
+    <string name="search_empty_message">検索条件を変更してみてください</string>
+    <string name="search_empty_action">条件をクリア</string>
+    <!-- Android だけの文言（iOS の×のボタンには読み上げの説明が無い） -->
+    <string name="search_hashtag_clear">入力を消す</string>
+    <!-- タグ詳細。iOS: Views/TagDetailView.swift:65, 186 -->
+    <string name="tag_detail_title">#%1$s</string>
+    <string name="tag_detail_empty">「#%1$s」の投稿はまだありません</string>
+
+    <!-- ── 今日のおすすめ（feature/dailypick・組2 が使う）── iOS: Views/DailyPickCardView.swift:49, 81, 107 -->
+    <string name="daily_pick_title">今日のおすすめのそらもよう</string>
+    <string name="daily_pick_action">そらに出会う</string>
+    <string name="daily_pick_hint">投稿の詳細を開きます</string>
+
+    <!-- ── 空カレンダー（feature/calendar・組2 が使う）── iOS: Views/SkyCalendarDiaryView.swift -->
+    <string name="calendar_title">空カレンダー</string>
+    <!-- iOS: Views/ProfileView.swift:444（プロフィールの入口） -->
+    <string name="calendar_open">空カレンダーを見る</string>
+    <string name="calendar_intro_title">空の日記</string>
+    <string name="calendar_intro_message">投稿した空が、撮った日のマスに写真で並びます。日付をタップするとその日の投稿を振り返れます。</string>
+    <string name="calendar_month_empty_title">この月はまだ空がありません</string>
+    <string name="calendar_month_empty_message">今日の空を投稿してみましょう。</string>
+    <string name="calendar_no_caption">キャプションなし</string>
+    <string name="calendar_post_images">%1$d枚の投稿</string>
+    <string name="calendar_day_title">%1$d年%2$d月%3$d日</string>
+    <!-- 日のマスの読み上げ。iOS と同じく、日・今日・投稿の件数をこの順につなげる -->
+    <string name="calendar_cell_day">%1$d日</string>
+    <string name="calendar_cell_today">、今日</string>
+    <string name="calendar_cell_posts">、投稿%1$d件</string>
+    <!-- iOS: Views/MonthCalendarGridView.swift:40, 79, 102, 158（月の題は yyyy年M月） -->
+    <string name="calendar_month_title">%1$d年%2$d月</string>
+    <string name="calendar_previous_month">前の月</string>
+    <string name="calendar_next_month">次の月</string>
+    <string name="calendar_weekday_sunday">日</string>
+    <string name="calendar_weekday_monday">月</string>
+    <string name="calendar_weekday_tuesday">火</string>
+    <string name="calendar_weekday_wednesday">水</string>
+    <string name="calendar_weekday_thursday">木</string>
+    <string name="calendar_weekday_friday">金</string>
+    <string name="calendar_weekday_saturday">土</string>
+    <!-- 連続日数。iOS: Views/Components/SkyStreakChipView.swift:28, 34 -->
+    <string name="streak_days">%1$d日連続</string>
+    <string name="streak_not_yet_today">今日も撮ろう</string>
+    <!-- iOS: 同じファイルの :50 -->
+    <string name="streak_description">%1$d日連続で投稿中。タップで空図鑑を開く</string>
+    <!-- 過去の今日。iOS: Views/OnThisDayCardView.swift:40, 53, 73 -->
+    <string name="on_this_day_title">%1$d年前の今日の空</string>
+    <string name="on_this_day_more">ほか %1$d 件のメモリー</string>
+    <string name="on_this_day_description">%1$d年前の今日の空を見る</string>
+
+    <!-- ── 空図鑑（feature/zukan）── iOS: Views/SkyZukanView.swift。案内の 2 つの文だけ、iOS の「季節・地域ごと」から「地域」を外した（位置情報を読まないため） -->
+    <string name="zukan_title">空図鑑</string>
+    <!-- iOS: Views/ProfileView.swift（プロフィールの入口） -->
+    <string name="zukan_open">空図鑑を見る</string>
+    <string name="zukan_intro_title">空を集めよう</string>
+    <string name="zukan_intro_message">投稿した空が、種類・時間帯・季節ごとに自動で集まります。いろいろな空を撮って図鑑を完成させ、バッジを獲得しましょう。</string>
+    <string name="zukan_empty_title">まだ空を集めていません</string>
+    <string name="zukan_empty_message">空を投稿すると、種類・時間帯・季節ごとにここへ集まります。</string>
+    <string name="zukan_total">集めた空 %1$d 枚</string>
+    <string name="zukan_progress">%1$d/%2$d</string>
+    <string name="zukan_stat_sky_types">空タイプ</string>
+    <string name="zukan_stat_times">時間帯</string>
+    <string name="zukan_stat_seasons">季節</string>
+    <string name="zukan_streak_none_title">空の記録をはじめよう</string>
+    <string name="zukan_streak_none_message">投稿した日がカレンダーに刻まれます</string>
+    <string name="zukan_streak_posted_today">今日も投稿済み。いい空を集めています</string>
+    <string name="zukan_streak_not_yet_today">今日投稿するとストリークが伸びます</string>
+    <string name="zukan_streak_longest">最長</string>
+    <string name="zukan_matrix_title">空 × 時間帯</string>
+    <string name="zukan_matrix_legend">色付き＝収集済み ／ うすい枠＝これから集める</string>
+    <string name="zukan_cell_collected">%1$s・%2$s 収集済み</string>
+    <string name="zukan_cell_missing">%1$s・%2$s 未収集</string>
+    <string name="zukan_badges_title">バッジ</string>
+    <string name="zukan_badges_message">条件を満たすと解放されます</string>
+    <!-- 月の表の日の読み上げ（calendar_cell_day・calendar_cell_today の後につなげる）。iOS: Views/SkyStreakCalendarView.swift -->
+    <string name="zukan_day_posted">、投稿あり</string>
+    <!-- バッジの読み上げ。iOS: Views/Components/SkyBadgeView.swift -->
+    <string name="zukan_badge_unlocked">%1$s。達成済み</string>
+    <string name="zukan_badge_locked">%1$s。未達成 %2$d/%3$d</string>
+    <!-- バッジの名前と説明。iOS: Models/SkyBadge.swift（都道府県の「全国の空」は載せない） -->
+    <string name="zukan_badge_first_sky">はじめての空</string>
+    <string name="zukan_badge_first_sky_description">初めて空を投稿した</string>
+    <string name="zukan_badge_collector_10">空コレクター</string>
+    <string name="zukan_badge_collector_10_description">10枚の空を集めた</string>
+    <string name="zukan_badge_all_sky_types">空模様コンプリート</string>
+    <string name="zukan_badge_all_sky_types_description">5種類の空（晴れ・曇り・夕焼け・朝焼け・嵐）をすべて集めた</string>
+    <string name="zukan_badge_all_times">一日の空</string>
+    <string name="zukan_badge_all_times_description">朝・昼・夕方・夜の空を集めた</string>
+    <string name="zukan_badge_all_seasons">四季の空</string>
+    <string name="zukan_badge_all_seasons_description">春・夏・秋・冬の空を集めた</string>
+    <string name="zukan_badge_sunset_hunter">夕焼けハンター</string>
+    <string name="zukan_badge_sunset_hunter_description">夕焼けの空を集めた</string>
+    <string name="zukan_badge_sunrise_hunter">朝焼けハンター</string>
+    <string name="zukan_badge_sunrise_hunter_description">朝焼けの空を集めた</string>
+    <string name="zukan_badge_streak_3">三日坊主卒業</string>
+    <string name="zukan_badge_streak_3_description">3日連続で空を投稿した</string>
+    <string name="zukan_badge_streak_7">七日間の空</string>
+    <string name="zukan_badge_streak_7_description">7日連続で空を投稿した</string>
+    <string name="zukan_badge_streak_30">ひと月の空</string>
+    <string name="zukan_badge_streak_30_description">30日連続で空を投稿した</string>
+    <!-- フォロー（android-follow）。ここから Android だけの文言の前までは iOS 版と同じ文言で、TabFeatureStringsTest が
+         iOS のソースと突き合わせる。行の「削除」は action_delete、「キャンセル」は action_cancel、「再試行」は action_retry を使う。
+         iOS: Views/UserProfileView.swift・ViewModels/FollowListViewModel.swift・Views/TagDetailView.swift -->
+    <string name="follow_action">フォロー</string>
+    <string name="follow_following">フォロー中</string>
+    <string name="follow_followers">フォロワー</string>
+    <string name="follow_back">フォローバック</string>
+    <!-- iOS: Views/FollowListView.swift（フォロワー削除の確認）。fallback は相手の名前が読めていないときに %1$s へ入れる -->
+    <string name="follow_remove_follower_action">フォロワーから削除</string>
+    <string name="follow_remove_confirm_title">%1$sさんをフォロワーから削除しますか？</string>
+    <string name="follow_remove_confirm_name_fallback">このユーザー</string>
+    <string name="follow_remove_confirm_message">相手に通知されません。相手はあなたを再びフォローできます。</string>
+    <!-- iOS: Views/Components/EmptyStateView.swift（一覧の 0 件） -->
+    <string name="follow_empty_followers_title">まだフォロワーがいません</string>
+    <string name="follow_empty_followers_message">投稿を続けると見つけてもらえます</string>
+    <string name="follow_empty_following_title">フォロー中のユーザーはいません</string>
+    <string name="follow_empty_following_message">気になるユーザーをフォローしましょう</string>
+    <!-- iOS: Services/FollowRepository.swift（.followNotAllowed）・ViewModels/TagDetailViewModel.swift（タグの上限） -->
+    <string name="follow_failed">フォローできませんでした</string>
+    <string name="tag_follow_limit">フォローできるタグは%1$d件までです。他のタグのフォローを解除してください。</string>
+    <!-- 読み上げ。%1$s は相手の名前かタグ。iOS: Views/Components/UserRowComponents.swift・FollowListView.swift・TagDetailView.swift -->
+    <string name="follow_a11y_follow">%1$s をフォロー</string>
+    <string name="follow_a11y_unfollow">%1$s をフォロー解除</string>
+    <string name="follow_a11y_remove">%1$s をフォロワーから削除</string>
+    <string name="tag_follow_a11y_follow">タグ %1$s をフォロー</string>
+    <string name="tag_follow_a11y_unfollow">タグ %1$s のフォローを解除</string>
+    <!-- 以下は Android だけの文言（android-follow の設計書「文言」の表） -->
+    <string name="follow_checking">確認中</string>
+    <string name="follow_unavailable">確認できません</string>
+    <string name="follow_load_failed">フォローの状態を読み込めませんでした</string>
+    <string name="follow_offline">オフラインのためフォローの操作はできません</string>
+    <string name="block_offline">オフラインのためブロックできません</string>
+    <string name="unfollow_failed_title">フォローを解除できませんでした</string>
+    <string name="follower_removed_a11y">%1$sさんをフォロワーから削除しました</string>
+    <string name="follower_remove_failed_title">フォロワーから削除できませんでした</string>
+    <string name="tag_follow_failed_title">タグをフォローできませんでした</string>
+    <string name="tag_unfollow_failed_title">タグのフォローを解除できませんでした</string>
+    <string name="follow_list_refresh_failed_title">一覧を更新できませんでした</string>
+    <string name="follow_in_progress">通信中</string>
+    <string name="followers_count_a11y">フォロワー %1$d人、一覧を開く</string>
+    <string name="following_count_a11y">フォロー中 %1$d人、一覧を開く</string>
 </resources>

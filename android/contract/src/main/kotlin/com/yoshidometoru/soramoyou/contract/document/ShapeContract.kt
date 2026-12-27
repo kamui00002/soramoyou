@@ -52,6 +52,12 @@ enum class ContractId {
      * 既存の値の序数を変えないよう、並びの末尾に置いた。
      */
     POST_COMMENT_COUNTER,
+
+    /** フォロー文書の作成（Kiro android-follow 1.1）。既存の値の序数を変えないよう、並びの末尾に置いた。 */
+    FOLLOW_CREATE,
+
+    /** フォロー中のタグの追加・削除（Kiro android-follow 1.2）。これも並びの末尾に置いた。 */
+    USER_FOLLOWED_TAGS,
 }
 
 /**

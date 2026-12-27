@@ -50,6 +50,8 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
  * @param sending 通報かブロックを送っているところか。
  * @param onReport 「この投稿を通報」を押した（理由の選択を出す）。
  * @param onBlock 「このユーザーをブロック」を押した（確認を出す）。
+ * @param offlineMessage オフラインの間にメニューへ出す理由。通報を出さないプロフィールは、ブロックだけの文を渡す。
+ * @param itemsLocked 画面の都合で項目を押せなくするか（プロフィールは、フォローの通信中に true にする）。
  */
 @Composable
 fun ModerationMenuButton(
@@ -59,11 +61,13 @@ fun ModerationMenuButton(
     onReport: () -> Unit,
     onBlock: () -> Unit,
     modifier: Modifier = Modifier,
+    @StringRes offlineMessage: Int = R.string.moderation_offline,
+    itemsLocked: Boolean = false,
 ) {
     if (actions.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
     val description = stringResource(R.string.action_more_description)
-    val enabled = isOnline && !sending
+    val enabled = isOnline && !sending && !itemsLocked
     // iOS の 2 つの項目は role: .destructive（赤）。押せないときの薄い色は MenuDefaults が入れる
     val itemColors = MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error)
     Box(modifier = modifier) {
@@ -95,7 +99,7 @@ fun ModerationMenuButton(
             }
             if (!isOnline) {
                 Text(
-                    text = stringResource(R.string.moderation_offline),
+                    text = stringResource(offlineMessage),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = DesignTokens.Spacing.md, vertical = DesignTokens.Spacing.sm),
                 )
@@ -131,8 +135,8 @@ fun ModerationSendingNotice(state: ModerationUiState, modifier: Modifier = Modif
 /**
  * 通報の理由の選択・ブロックの確認・「通報しました」・失敗のダイアログ。[state] が出すと決めたものだけを出す（同時には 1 つ）。
  * 文言は iOS と同じ（HomeView.swift:794-815。GalleryDetailView.swift も同じ。ModerationStringsTest が突き合わせる）。
- * ただしブロックの確認文は、iOS の文の画面の並び（ホーム・ギャラリー・そらとも）を Android にある「ホーム」だけにした
- * （ブロックした人の投稿を除くのはフィードだけ。2026-11-06 の利用者の決定。strings.xml の block_confirm_message の上の説明）。
+ * ただしブロックの確認文は、iOS の文の画面の並び（ホーム・ギャラリー・そらとも）を「ホーム・ギャラリー・検索」にした
+ * （Android でブロックした人の投稿を除く画面。2026-12-24 の利用者の決定。strings.xml の block_confirm_message の上の説明）。
  * 失敗の見出しは Android だけの文言で、理由の文言はフィードの取得の失敗と同じ対応（通信・権限・その他）。
  */
 @Composable
@@ -155,7 +159,7 @@ fun ModerationDialogs(state: ModerationUiState, handlers: ModerationHandlers) {
             confirmButton = { TextButton(onClick = handlers.onCancelReport) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
-    if (state.blockTarget != null) {
+    if (state.confirmingBlock) {
         AlertDialog(
             onDismissRequest = handlers.onCancelBlock,
             title = { Text(stringResource(R.string.block_confirm_title)) },

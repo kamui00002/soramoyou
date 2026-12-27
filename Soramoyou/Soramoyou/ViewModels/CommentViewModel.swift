@@ -5,8 +5,8 @@
 //  コメント一覧取得・投稿・削除のViewModel
 //
 
-import Foundation
 import FirebaseFirestore
+import Foundation
 
 /// コメントセクションのViewModel
 @MainActor
@@ -18,13 +18,22 @@ class CommentViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var hasMoreComments = true
 
+    /// コメントを送れた・消せたときに呼ぶ口（件数の増減。送れたら +1・消せたら −1）⭐️（sky-gaze 6.3・design.md「変えるファイル」）
+    ///
+    /// 「空を仰ぐ」のコメントのシートが、後ろの重ね表示のボタンの件数を変えるために使う。
+    /// 失敗したとき（ログインしていない・文字数の外・通信の失敗）は呼ばない（件数は変わっていないため）。
+    /// 既定は nil（ホーム・ギャラリーの詳細画面は渡さないので、今までの動きは変わらない）。
+    /// @Published にしないのは、画面に出す値ではなく、知らせの行き先だから。
+    var onCountChanged: ((Int) -> Void)?
+
     private let firestoreService: FirestoreServiceProtocol
     private let authService: AuthServiceProtocol
     private var lastDocument: DocumentSnapshot?
     private let pageSize = 20
 
     init(firestoreService: FirestoreServiceProtocol = FirestoreService(),
-         authService: AuthServiceProtocol = AuthService()) {
+         authService: AuthServiceProtocol = AuthService())
+    {
         self.firestoreService = firestoreService
         self.authService = authService
     }
@@ -59,7 +68,7 @@ class CommentViewModel: ObservableObject {
 
     /// 次のページのコメントを取得
     func loadMoreComments(postId: String) async {
-        guard !isLoadingMore && hasMoreComments else { return }
+        guard !isLoadingMore, hasMoreComments else { return }
 
         isLoadingMore = true
 
@@ -116,6 +125,8 @@ class CommentViewModel: ObservableObject {
             // 新しいコメントを先頭に追加（降順表示のため）
             comments.insert(comment, at: 0)
             isSending = false
+            // 件数の知らせ（+1）。一覧に入れた後に呼ぶ（失敗の道では呼ばない）
+            onCountChanged?(1)
             return true
         } catch {
             ErrorHandler.logError(error, context: "CommentViewModel.addComment", userId: userId)
@@ -136,6 +147,8 @@ class CommentViewModel: ObservableObject {
                 userId: userId
             )
             comments.removeAll { $0.id == comment.id }
+            // 件数の知らせ（−1）。一覧から抜いた後に呼ぶ（失敗の道では呼ばない）
+            onCountChanged?(-1)
         } catch {
             ErrorHandler.logError(error, context: "CommentViewModel.deleteComment", userId: userId)
             errorMessage = error.userFriendlyMessage

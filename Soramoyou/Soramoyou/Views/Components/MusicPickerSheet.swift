@@ -53,7 +53,7 @@ struct MusicPickerSheet: View {
         NavigationStack {
             content
                 .safeAreaInset(edge: .bottom) {
-                    Text("曲は AI で作成しています")
+                    Text("曲は AI で作ったオリジナルです")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)

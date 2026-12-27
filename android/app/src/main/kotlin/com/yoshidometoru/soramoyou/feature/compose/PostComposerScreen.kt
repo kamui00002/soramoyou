@@ -58,6 +58,7 @@ import com.yoshidometoru.soramoyou.contract.edit.EditTool
 import com.yoshidometoru.soramoyou.contract.edit.Loadout
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
 import com.yoshidometoru.soramoyou.data.edit.DraftId
@@ -158,6 +159,8 @@ fun PostComposerScreen(
     onBackToEditing: () -> Unit,
     onCaptionChange: (String) -> Unit,
     onSelectVisibility: (Visibility) -> Unit,
+    onSelectSkyType: (SkyType) -> Unit,
+    onResetSkyType: () -> Unit,
     onPublish: () -> Unit,
     onDismissPublishError: () -> Unit,
     onClose: () -> Unit,
@@ -312,6 +315,8 @@ fun PostComposerScreen(
                     isOnline = isOnline,
                     onCaptionChange = onCaptionChange,
                     onSelectVisibility = onSelectVisibility,
+                    onSelectSkyType = onSelectSkyType,
+                    onResetSkyType = onResetSkyType,
                     onPublish = onPublish,
                     onSaveDraft = onSaveDraft,
                 )
@@ -525,9 +530,9 @@ private fun EditingContent(
 }
 
 /**
- * 投稿情報の段：プレビュー・キャプション・ハッシュタグ・公開範囲・投稿ボタンと進み具合・下書きに保存
+ * 投稿情報の段：プレビュー・キャプション・ハッシュタグ・空の種類・公開範囲・投稿ボタンと進み具合・下書きに保存
  * （要件 5.6・7.5・7.6・7.8・7.9・7.21・7.22・8.1・16.2）。
- * 並びは iOS の PostInfoView（:114-146）のうち MVP にあるものだけ（気分・位置・空の種類・保存の選択肢は無い）。
+ * 並びは iOS の PostInfoView（:114-146）のうち MVP にあるものだけ（気分・位置・保存の選択肢は無い）。
  *
  * - プレビューは編集の段と同じ部品で、各写真の編集を全て掛けた絵を出す（要件 5.6）
  * - キャプションは上限を超えても入力でき、文字数（UTF-16）と案内を出して投稿ボタンを押せなくする（ユーザー判断）
@@ -541,6 +546,8 @@ private fun InfoContent(
     isOnline: Boolean,
     onCaptionChange: (String) -> Unit,
     onSelectVisibility: (Visibility) -> Unit,
+    onSelectSkyType: (SkyType) -> Unit,
+    onResetSkyType: () -> Unit,
     onPublish: () -> Unit,
     onSaveDraft: () -> Unit,
 ) {
@@ -581,6 +588,15 @@ private fun InfoContent(
                 stringResource(R.string.compose_count, state.hashtags.size, TextLimits.HASHTAGS_MAX) + "）",
         )
     }
+
+    SkyTypeSection(
+        analysis = state.skyAnalysis,
+        manual = state.manualSkyType,
+        effective = state.effectiveSkyType,
+        enabled = state.canEditSkyType,
+        onSelect = onSelectSkyType,
+        onReset = onResetSkyType,
+    )
 
     Text(text = stringResource(R.string.compose_visibility_label), style = MaterialTheme.typography.titleMedium)
     // iOS も 3 つを横に並べて 1 つ選ぶ（SegmentedPickerStyle：PostInfoView.swift:751-756）。表示名は :contract の displayName（要件 16.1）

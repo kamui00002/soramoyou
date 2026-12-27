@@ -274,15 +274,15 @@ private var resolvedMusicTrackId: String? {
 
 - 並び（L117-146）で、**気分／配置写真の節の下・ハッシュタグの上**に `musicSection` を足す。単写真・配置写真・パノラマのどれでも出す。
 - 一覧の取得は画面を開いたときに 1 回。**選べる曲が 0 件・取得に失敗 → 節ごと出さない**（投稿は今までどおりできる）。
-- 節の見た目（他の節と同じカード）:
+- 節の見た目（他の節と同じカード。枠の線だけ少し濃く・太くして目立たせる）。見出しは「空を奏でる」:
 
 ```
 ┌──────────────────────────────────────┐
-│ 曲                                    │
+│ 空を奏でる                            │
 │ ♪ 曲をつける                        › │   ← 未選択
 └──────────────────────────────────────┘
 ┌──────────────────────────────────────┐
-│ 曲                                    │
+│ 空を奏でる                            │
 │ ♪ あさやけ                    変更 › │   ← 選択中
 └──────────────────────────────────────┘
 ```
@@ -302,7 +302,7 @@ private var resolvedMusicTrackId: String? {
 │ ❚❚ ゆうなぎ            [切ない]        │  ← 試聴中
 │ …                                     │
 ├──────────────────────────────────────┤
-│ 曲は AI で作成しています              │
+│ 曲は AI で作ったオリジナルです        │
 └──────────────────────────────────────┘
 ```
 
@@ -388,14 +388,14 @@ final class MusicPlayer: ObservableObject {
 | `data/model/MusicTrackView.kt`（新規） | `data class MusicTrackView(trackId, title, storagePath, bytes: Long, isActive: Boolean)` と `object MusicTrackId { fun isValid(raw: String): Boolean }`（`[a-z0-9-]{1,64}`） |
 | `data/remote/read/StorageReadClient.kt`（新規） | `internal interface StorageReadClient { suspend fun getBytes(path: String, maxBytes: Long): ByteArray }` と Firebase の実装。**`FirebaseStorage` のインスタンスは `di/AppContainer.kt` からだけ取る**（`FirebaseInstanceCreationSiteTest` が見ている） |
 | `data/repository/MusicTrackRepository.kt`（新規） | 下の interface |
-| `platform/MusicPlayer.kt`（新規） | `MediaPlayer` を包む。`play(file, onCompleted)`・`stop()`。音声フォーカスを取って、止まったら手放す |
+| `platform/MusicPlayer.kt`（新規） | `MediaPlayer` を包む。`play(file, onStopped)`・`stop()`。`onStopped` は、最後まで流れた・音声フォーカスを失った・別の曲に替えた・`stop()` で止めた、のどれでも呼ぶ。音声フォーカスを取って、止まったら手放す |
 | `platform/AnalyticsFacade.kt` | `EventName.MUSIC_PLAYED`（`"music_played"`）を足し、`entries` にも足す |
 | `feature/detail/PostDetailViewModel.kt` | 曲の状態と `onToggleMusic()` を足す。`onCleared()` で止める |
 | `feature/detail/PostDetailScreen.kt` | `PostDetail` の中、`LikeButton`（L269-274）の上に `MusicButton` を足す。引数に `music: MusicUiState` と `onToggleMusic` を足す |
 | `feature/root/SoramoyouApp.kt`（L428-477） | ViewModel に `container.musicTrackRepository` と `container.musicPlayer` を渡す |
 | `di/AppContainer.kt` | `storageReadClient`・`musicTrackRepository`・`musicPlayer` を足す（完全修飾名で書く流儀） |
 | `android/contract/.../PostContractsTest.kt`（L199-212） | 「Android が書いてはいけないキー」の一覧に `musicTrackId` を足す |
-| `app/build.gradle.kts`（L63-64） | `versionCode = 3`・`versionName = "1.0.2"`（公開の PR で） |
+| `app/build.gradle.kts`（L63-64） | `versionCode = 4`・`versionName = "1.0.3"`（公開の PR で。3 / 1.0.2 は 2026-12-01 に曲なしの版で使用済み） |
 
 ```kotlin
 interface MusicTrackRepository {
@@ -430,10 +430,12 @@ sealed interface MusicUiState {
 
 1. **PR 1 をマージ → rules を deploy**（`firebase deploy --only firestore:rules,storage --project soramoyou-ios`。利用者の確認つき）。
 2. **PR 2 をマージ → 利用者が 10 曲を登録**（下書き）→ 開発ビルドで試聴 → 公開。
-3. **Android（聴ける版 1.0.2）を先に公開**。
+3. **Android（聴ける版 1.0.3）を先に公開**。（製品版の 1.0.2 は曲を聴けない版。1.0.2 が公開中でも、この段は済んでいない）
 4. **iOS（付けられる版）を公開**。What's New を更新する。
 
-1 と 2 は、アプリを出す前に済ませても何も見えない（曲つきの投稿がまだ無い。iOS の旧版は曲を選ぶ画面を持っていない）。
+2 の公開と 4 の順番は入れ替えない（2026-12-17 利用者の決定）。**10 曲そろう → 曲を公開 → すぐ 1.19.0 を審査に出す**。版は承認されると自動で公開され、What's New は 1 人 1 回しか出ない。版が先だと、「曲をつける」と知らされたのに欄がどこにも無い人が出る。曲が先なら、審査の人も曲の欄を見られる。代わりに、審査の間は 1.18.8 の人にも曲の欄が出る（見出しは古い「曲」のまま）。
+
+1 と、2 の下書きの登録までは、先に済ませても何も見えない。2 で曲を公開すると、1.18.7 以降の iOS にはその時点で曲の欄が出る（曲を選ぶ画面は 1.18.7 から入っている。1.18.6 以前には無い）。
 
 ## 6. PostHog のイベント（iOS・Android 共通の名前）
 

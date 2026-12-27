@@ -128,7 +128,7 @@ class AllowListShapeValidatorTest {
     @Test
     fun `契約に無いキーはUnexpectedKeyになる`() {
         // 要件 2.10・7.12・7.17・8.1 で「書かない」と決めたキーの代表
-        listOf("fcmToken", "editSettings", "editRecipeV1", "skyType", "externalEditInfo", "originalImages", "updatedAt").forEach { key ->
+        listOf("fcmToken", "editSettings", "editRecipeV1", "externalEditInfo", "originalImages", "updatedAt").forEach { key ->
             assertEquals(
                 listOf<Violation>(Violation.UnexpectedKey(key)),
                 validate(minimalPost() + (key to FsValue.Str("x"))),

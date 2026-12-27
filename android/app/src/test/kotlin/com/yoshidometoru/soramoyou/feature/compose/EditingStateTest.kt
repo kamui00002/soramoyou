@@ -9,6 +9,7 @@ import com.yoshidometoru.soramoyou.contract.edit.Loadout
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.data.edit.WorkingPhoto
 import kotlin.test.Test
@@ -334,5 +335,7 @@ class EditingStateTest {
         assertTrue(EditingState.hasWork(three(), "空", Visibility.PUBLIC))
         assertTrue(EditingState.hasWork(three(), "", Visibility.PRIVATE))
         assertFalse(EditingState.hasWork(three(), "   ", Visibility.PUBLIC))
+        // 空の種類を手で選んだだけでも、変更ありとみなす（android-sky-analysis・利用者の決定）
+        assertTrue(EditingState.hasWork(three(), "", Visibility.PUBLIC, SkyType.STORM))
     }
 }

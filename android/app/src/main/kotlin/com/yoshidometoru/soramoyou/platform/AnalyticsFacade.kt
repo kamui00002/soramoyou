@@ -7,7 +7,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
 /**
  * 分析イベントの名前。iOS 版の実際の文字列をそのまま使う（設計書「分析イベント一覧」）。
  *
- * コンストラクタを private にして、下の 4 つの定数しか作れないようにしている。
+ * コンストラクタを private にして、下の定数（[entries] の 6 つ）しか作れないようにしている。
  * 「iOS 版に無いイベントを新設しない」（タスク 4.1・要件 15.2）をコンパイルで守るためである。
  * 増やすときは、iOS 版と同時に名前を決めてから、ここと [entries] に足す。
  */
@@ -26,13 +26,86 @@ value class EventName private constructor(val value: String) {
         /** 読み込んだ投稿を 1 件変換できず飛ばしたとき（iOS: origin/main の PostDocumentDecoder.swift:83・PR #150）。 */
         val POST_DECODE_FAILED = EventName("post_decode_failed")
 
+        /**
+         * 投稿の詳細で、曲を鳴らし始める押下のたびに 1 回（止めるときは送らない。iOS: PostMusicButton.swift の `music_played`）。
+         * 項目は `track_id`・`track_title`・`is_own_post`（設計書 docs/design-music.md §6）。曲 PR 8 で足した。
+         */
+        val MUSIC_PLAYED = EventName("music_played")
+
+        /**
+         * 曲の音声を用意できなかった・鳴らせなかったとき（iOS: MusicPlayer.swift の `music_play_failed`）。
+         * 項目は `track_id`・`reason`（`network` / `size_mismatch` / `playback`）。曲 PR 8 で足した。
+         */
+        val MUSIC_PLAY_FAILED = EventName("music_play_failed")
+
+        /** ギャラリーで絞り込みを選んだとき（iOS: GalleryViewModel.swift:273, 284）。 */
+        val GALLERY_FILTER_SELECTED = EventName("gallery_filter_selected")
+
+        /** ギャラリーの並べ替えを変えたとき（iOS: GalleryViewModel.swift:298）。 */
+        val GALLERY_SORT_CHANGED = EventName("gallery_sort_changed")
+
+        /** ギャラリーを色で絞ったとき（iOS: GalleryViewModel.swift:313）。 */
+        val GALLERY_COLOR_SEARCHED = EventName("gallery_color_searched")
+
+        /** ギャラリーのシャッフルを切り替えたとき（iOS: GalleryViewModel.swift:325）。 */
+        val GALLERY_SHUFFLE_TOGGLED = EventName("gallery_shuffle_toggled")
+
+        /** ギャラリーの並べ方を切り替えたとき（iOS: GalleryViewModel.swift:341）。 */
+        val GALLERY_LAYOUT_TOGGLED = EventName("gallery_layout_toggled")
+
+        /** 期間のランキングを読み終えたとき（iOS: GalleryViewModel.swift:428）。 */
+        val RANKING_LOADED = EventName("ranking_loaded")
+
+        /** タグ詳細を開いたとき（iOS: TagDetailView.swift:119）。 */
+        val TAG_DETAIL_OPENED = EventName("tag_detail_opened")
+
+        /** 今日のおすすめのカードを出したとき（同じ日の鍵で 1 回）（iOS: DailyPickViewModel.swift:86）。 */
+        val DAILY_PICK_SHOWN = EventName("daily_pick_shown")
+
+        /** 今日のおすすめのカードを押したとき（iOS: DailyPickViewModel.swift:88）。 */
+        val DAILY_PICK_TAPPED = EventName("daily_pick_tapped")
+
+        /** 今日のおすすめを出せなかったとき（同じ日の鍵で 1 回）（iOS: DailyPickViewModel.swift:90）。 */
+        val DAILY_PICK_UNAVAILABLE = EventName("daily_pick_unavailable")
+
+        /** 自分の空カレンダーを開いたとき（iOS: SkyCalendarDiaryView.swift:111）。 */
+        val SKY_CALENDAR_VIEWED = EventName("sky_calendar_viewed")
+
+        /** 自分の空図鑑を読み終えたとき（iOS: SkyCollectionViewModel.swift の load）。項目は `total_posts`・`unlocked_badges`。 */
+        val SKY_ZUKAN_VIEWED = EventName("sky_zukan_viewed")
+
+        /** ホームの連続日数を押したとき（iOS: HomeView.swift:440）。 */
+        val STREAK_CHIP_TAPPED = EventName("streak_chip_tapped")
+
+        /** フォロワー一覧・フォロー中一覧を開いたとき（iOS: FollowListView.swift の `.task`）。項目は [FollowEventParam] の LIST_TYPE・IS_OWN_LIST。 */
+        val FOLLOW_LIST_OPENED = EventName("follow_list_opened")
+
+        /** 一覧の行からのフォローの成功（iOS: FollowListViewModel.swift の `toggleFollow`）。項目は LIST_TYPE・IS_OWN_LIST。 */
+        val FOLLOW_LIST_FOLLOWED = EventName("follow_list_followed")
+
+        /** 一覧の行からの解除の成功（iOS: FollowListViewModel.swift の `toggleFollow`）。項目は LIST_TYPE・IS_OWN_LIST。 */
+        val FOLLOW_LIST_UNFOLLOWED = EventName("follow_list_unfollowed")
+
+        /** フォロワーの削除の成功（iOS: FollowListViewModel.swift の `removeFollower`）。項目は無い。 */
+        val FOLLOWER_REMOVED = EventName("follower_removed")
+
+        /** タグのフォローと解除の成功（iOS: TagDetailViewModel.swift の `toggleFollowTag`）。項目は STATE だけ（タグの文字は送らない）。 */
+        val TAG_FOLLOW_TOGGLED = EventName("tag_follow_toggled")
+
         /** 送ってよいイベント名の全て。 */
-        val entries: List<EventName> = listOf(POST_COMPLETED, ERROR_OCCURRED, RETRY_OPERATION, POST_DECODE_FAILED)
+        val entries: List<EventName> =
+            listOf(
+                POST_COMPLETED, ERROR_OCCURRED, RETRY_OPERATION, POST_DECODE_FAILED, MUSIC_PLAYED, MUSIC_PLAY_FAILED,
+                GALLERY_FILTER_SELECTED, GALLERY_SORT_CHANGED, GALLERY_COLOR_SEARCHED, GALLERY_SHUFFLE_TOGGLED, GALLERY_LAYOUT_TOGGLED,
+                RANKING_LOADED, TAG_DETAIL_OPENED, DAILY_PICK_SHOWN, DAILY_PICK_TAPPED, DAILY_PICK_UNAVAILABLE,
+                SKY_CALENDAR_VIEWED, STREAK_CHIP_TAPPED, SKY_ZUKAN_VIEWED,
+                FOLLOW_LIST_OPENED, FOLLOW_LIST_FOLLOWED, FOLLOW_LIST_UNFOLLOWED, FOLLOWER_REMOVED, TAG_FOLLOW_TOGGLED,
+            )
     }
 }
 
 /**
- * PostHog に送る画面名。iOS 版が計測している 4 つの画面だけ（設計書「画面名」・Q10）。
+ * PostHog に送る画面名。iOS 版が計測している画面のうちの 11 だけ（設計書「画面名」・Q10）。
  * [EventName] と同じく、コンストラクタを private にして集合を閉じている。
  */
 @JvmInline
@@ -50,9 +123,49 @@ value class ScreenName private constructor(val value: String) {
         /** 自分のプロフィール（iOS: MainTabView.swift:33 の Tab.profile.title）。 */
         val PROFILE = ScreenName("プロフィール")
 
+        /** ギャラリー（iOS: MainTabView.swift:58 の Tab.gallery.title）。 */
+        val GALLERY = ScreenName("ギャラリー")
+
+        /** 検索（iOS: MainTabView.swift:59 の Tab.search.title）。 */
+        val SEARCH = ScreenName("検索")
+
+        /** タグ詳細（iOS: TagDetailView.swift:118）。 */
+        val TAG_DETAIL = ScreenName("タグ詳細")
+
+        /** 自分の空カレンダー（iOS: SkyCalendarDiaryView.swift:112）。 */
+        val SKY_CALENDAR = ScreenName("空カレンダー")
+
+        /** 自分の空図鑑（iOS: SkyZukanView.swift の `.task`）。 */
+        val SKY_ZUKAN = ScreenName("空図鑑")
+
+        /** フォロワー一覧（iOS: FollowListView.swift の `.task`）。 */
+        val FOLLOWERS_LIST = ScreenName("フォロワー一覧")
+
+        /** フォロー中一覧（iOS: FollowListView.swift の `.task`）。 */
+        val FOLLOWING_LIST = ScreenName("フォロー中一覧")
+
         /** 送ってよい画面名の全て。 */
-        val entries: List<ScreenName> = listOf(HOME, POST, EDIT, PROFILE)
+        val entries: List<ScreenName> = listOf(
+            HOME, POST, EDIT, PROFILE, GALLERY, SEARCH, TAG_DETAIL, SKY_CALENDAR, SKY_ZUKAN, FOLLOWERS_LIST, FOLLOWING_LIST,
+        )
     }
+}
+
+/** フォローのイベントの項目の名前と値（iOS 版の送り口と同じ）。uid・名前・文書 ID・タグの文字は項目にしない。 */
+object FollowEventParam {
+    /** 一覧の種類。値は `FollowListKind.analyticsValue`（`followers` か `following`）。 */
+    const val LIST_TYPE = "list_type"
+
+    /**
+     * 真偽値。意味はイベントで違う（iOS と同じ）。`follow_list_opened` では「自分の一覧か」、
+     * `follow_list_followed`・`follow_list_unfollowed` では「自分のフォロワー一覧か」。
+     */
+    const val IS_OWN_LIST = "is_own_list"
+
+    /** `tag_follow_toggled` の結果。値は [STATE_FOLLOWED] か [STATE_UNFOLLOWED]。 */
+    const val STATE = "state"
+    const val STATE_FOLLOWED = "followed"
+    const val STATE_UNFOLLOWED = "unfollowed"
 }
 
 /**

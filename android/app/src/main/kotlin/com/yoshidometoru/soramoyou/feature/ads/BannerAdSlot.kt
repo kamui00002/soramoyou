@@ -50,7 +50,8 @@ import com.yoshidometoru.soramoyou.platform.AdsState
  * 広告の View の作り方・読み込み・破棄は、広告 SDK の公式の手順（developers.google.com/admob/android/next-gen/banner の
  * Compose の例・2026-10-13 に確認）に従う。SDK 1.5.0 で非推奨の BannerAd.load・getView・アダプティブバナーの大きさの関数は使わない。
  *
- * ボトムナビゲーションは、いまの画面にまだ無い（フィードの注記）。できたら、この枠はその上へ移す。
+ * 下のタブ（MainTabBar）があるときは、そのすぐ上に置く。端末のナビゲーションバーの分の余白は、いちばん下にあるもの（タブが出ていれば
+ * タブ、出ていなければこの枠）が受け持つ。タブが出ているときは、呼び出し側が [BannerAdSlot] の modifier でこの枠の余白を消す。
  * 単体テストの対象外（広告 SDK の View を載せるため）。状態の遷移は [bannerSlotStateOf]・[BannerLoadTracker] が持ち、
  * 置き方は BannerAdSlotPlacementTest が検査する。見え方は端末で確かめる。
  */
@@ -110,9 +111,9 @@ private fun ReadyBannerSlot(ready: AdsState.Ready, activity: Activity, modifier:
 /** 広告の大きさ。iOS 版と同じ標準バナー（320x50）。 */
 private val BANNER_SIZE = AdSize.BANNER
 
-/** キーボード（IME）が出ているか。出入りのときだけ描き直す（アニメーション中の毎フレームは描き直さない）。 */
+/** キーボード（IME）が出ているか。出入りのときだけ描き直す（アニメーション中の毎フレームは描き直さない）。下のタブも同じ判定で隠す。 */
 @Composable
-private fun rememberImeVisible(): Boolean {
+internal fun rememberImeVisible(): Boolean {
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val visible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }

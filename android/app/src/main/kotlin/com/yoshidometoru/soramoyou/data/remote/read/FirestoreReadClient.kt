@@ -3,6 +3,7 @@ package com.yoshidometoru.soramoyou.data.remote.read
 
 import com.yoshidometoru.soramoyou.contract.AppError
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
+import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -36,6 +37,8 @@ internal interface FirestoreReadClient {
  *
  * @property collection コレクションのパス（`posts` のような名前、またはお気に入りの `users/{uid}/favorites`）。
  * @property equalTo 等値の条件（フィールド名と値）。空なら条件なしで全件。
+ * @property arrayContains 配列の項目に値が入っている条件（項目名と値）。Firestore は 1 つの問い合わせに 1 つしか許さないので、1 組だけ持つ。null なら付けない。
+ * @property range 日時の範囲の条件。null なら付けない。
  * @property orderByDescending この順に、新しい（大きい）方から並べるフィールド名。空なら並び順を付けない。
  * @property limit 取得する件数。null なら上限なしで全件（退会の全件取得。[QuerySpec.AllOwned]）。
  * @property after 続きの起点。null なら先頭から。
@@ -46,7 +49,12 @@ internal data class QueryPlan(
     val orderByDescending: List<String>,
     val limit: Int?,
     val after: RawCursor?,
+    val arrayContains: Pair<String, Any>? = null,
+    val range: InstantRange? = null,
 )
+
+/** [field] が [from] 以上 [to] 以下（両端を含む）という条件。並び順も同じ項目にすること（違う項目だと複合インデックスが要る）。 */
+internal data class InstantRange(val field: String, val from: Instant, val to: Instant)
 
 /**
  * [CountSpec] を展開した、SDK に渡す集計の中身。作るのは [DefaultFirestoreReader.countPlanOf] だけ（[QueryPlan] と同じ扱い）。

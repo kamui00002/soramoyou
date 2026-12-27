@@ -18,6 +18,8 @@ class DocRefTest {
         assertEquals("likes/U1_P1", DocRef.like(Uid("U1"), PostId("P1")).path)
         assertEquals("reports/R1", DocRef.report("R1").path)
         assertEquals("feedback/BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB", DocRef.feedback("BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB").path)
+        // 曲 PR 8：読むためだけの場所（設計書 docs/design-music.md §1.1）
+        assertEquals("musicTracks/sora-001", DocRef.musicTrack("sora-001").path)
     }
 
     @Test
@@ -38,5 +40,30 @@ class DocRefTest {
         assertFailsWith<IllegalArgumentException> { DocRef.report("R1/x") }
         assertFailsWith<IllegalArgumentException> { DocRef.feedback("") }
         assertFailsWith<IllegalArgumentException> { DocRef.feedback("F1/x") }
+        assertFailsWith<IllegalArgumentException> { DocRef.musicTrack("") }
+        assertFailsWith<IllegalArgumentException> { DocRef.musicTrack("../x") }
+    }
+
+    @Test
+    fun `フォロー文書の場所は、フォローする人、フォローされる人の順にuidをつないで作る`() {
+        assertEquals("follows/A1_B2", DocRef.follow(Uid("A1"), Uid("B2")).path)
+        assertEquals("follows/B2_A1", DocRef.follow(Uid("B2"), Uid("A1")).path)
+        assertEquals("A1_B2", DocRef.follow(Uid("A1"), Uid("B2")).documentId)
+    }
+
+    @Test
+    fun `フォロー文書の場所は、どちらかのuidが文書IDに使えなければ作れない`() {
+        for (bad in listOf("", "a/b", ".", "..", "__x__")) {
+            assertFailsWith<IllegalArgumentException>("フォローする人=$bad") { DocRef.follow(Uid(bad), Uid("B2")) }
+            assertFailsWith<IllegalArgumentException>("フォローされる人=$bad") { DocRef.follow(Uid("A1"), Uid(bad)) }
+        }
+    }
+
+    @Test
+    fun `フォロー文書の場所は、つないだ後のIDが使えなければ作れない`() {
+        // 片方ずつは使えるが、つなぐと Firestore が予約している形（__ で始まり __ で終わる）になる
+        assertFailsWith<IllegalArgumentException> { DocRef.follow(Uid("__a"), Uid("b__")) }
+        // 片方ずつは長さの上限（1500 バイト）の内側だが、つなぐと超える
+        assertFailsWith<IllegalArgumentException> { DocRef.follow(Uid("a".repeat(800)), Uid("b".repeat(800))) }
     }
 }

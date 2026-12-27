@@ -254,9 +254,9 @@ class DefaultAnalyticsFacadeLogErrorTest {
 
     @Test
     fun `投稿の変換の失敗の取得元はiOSと同じ値を使う`() {
-        // iOS: FirestoreService.swift（origin/main）:291 home_feed・:393 user_posts・:268 public_posts
+        // iOS: FirestoreService.swift（origin/main）:291 home_feed・:393 user_posts・:268 public_posts・:355 gallery・:894 search_color・:962 search_posts
         assertEquals(
-            listOf("home_feed", "user_posts", "public_posts"),
+            listOf("home_feed", "user_posts", "public_posts", "gallery", "search_color", "search_posts"),
             PostDecodeSource.entries.map { it.raw },
         )
     }

@@ -1,21 +1,25 @@
-// ⭐️ 投稿詳細の画面：全ての画像・キャプション・ハッシュタグ・投稿者・日時・時間帯・空の種類・いいね・自分の投稿の削除・他人の投稿の通報とブロック（タスク 10.2・18.4・24・29.2・要件 5.1・5.2・5.4・5.5・9.1・10.11・11.1〜11.4・11.6・11.7・16.1・16.2）（android-ui-ios-parity タスク 11.2・要件 2.1・2.6・5.1・5.2・8.3・8.4）
+// ⭐️ 投稿詳細の画面：全ての画像・キャプション・ハッシュタグ・投稿者・日時・時間帯・空の種類・投稿の曲・いいね・自分の投稿の削除・他人の投稿の通報とブロック（タスク 10.2・18.4・24・29.2・要件 5.1・5.2・5.4・5.5・9.1・10.11・11.1〜11.4・11.6・11.7・16.1・16.2）（android-ui-ios-parity タスク 11.2・要件 2.1・2.6・5.1・5.2・8.3・8.4）（曲 PR 8）
 package com.yoshidometoru.soramoyou.feature.detail
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,8 +28,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.contract.Uid
@@ -42,6 +56,7 @@ import com.yoshidometoru.soramoyou.feature.moderation.ModerationUiState
 import com.yoshidometoru.soramoyou.ui.component.ButtonLook
 import com.yoshidometoru.soramoyou.ui.component.EmptyContent
 import com.yoshidometoru.soramoyou.ui.component.ErrorContent
+import com.yoshidometoru.soramoyou.ui.component.GlassButton
 import com.yoshidometoru.soramoyou.ui.component.LikeButton
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
 import com.yoshidometoru.soramoyou.ui.component.OfflineContent
@@ -67,6 +82,9 @@ import java.time.ZoneId
  * @param moderationActions 表示している投稿に出す通報・ブロックの操作。他人の投稿を表示できたときだけ空でない（要件 11.7）。
  *   戻るの右に「…」のメニューで出す（iOS の ellipsis.circle の Menu。自分の投稿の削除とは同時に出ない）。
  * @param moderationHandlers 通報・ブロックの操作の入口。
+ * @param music 投稿に付いた曲のボタンの状態（曲 PR 8）。[MusicUiState.None] ならボタンを出さない。
+ * @param onToggleMusic 曲のボタンを押した（止まっていれば鳴らし、鳴っていれば止める）。
+ * @param onOpenTag ハッシュタグのタグ詳細を開く（`#` を含まないタグを渡す）。ハッシュタグの 1 つずつが押せる（iOS: HashtagChipRow.swift）。
  */
 @Composable
 fun PostDetailScreen(
@@ -75,8 +93,10 @@ fun PostDetailScreen(
     isOnline: Boolean,
     likes: LikeDisplay,
     deleteState: PostDeleteUiState,
+    music: MusicUiState,
     onRetry: () -> Unit,
     onToggleLike: () -> Unit,
+    onToggleMusic: () -> Unit,
     onBack: () -> Unit,
     onOpenAuthor: (Uid) -> Unit,
     onRequestDelete: () -> Unit,
@@ -87,6 +107,7 @@ fun PostDetailScreen(
     moderationActions: Set<ModerationAction>,
     moderationHandlers: ModerationHandlers,
     modifier: Modifier = Modifier,
+    onOpenTag: (String) -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -138,8 +159,11 @@ fun PostDetailScreen(
                 state.post,
                 authors[state.post.userId],
                 likes,
+                music,
                 onToggleLike = onToggleLike,
+                onToggleMusic = onToggleMusic,
                 onOpenAuthor = { onOpenAuthor(state.post.userId) },
+                onOpenTag = onOpenTag,
             )
         }
     }
@@ -203,10 +227,19 @@ private fun DeleteDialogs(state: PostDeleteUiState, onConfirm: () -> Unit, onCan
  * - 余白：カードの外は md（16dp）、カードの内側は cardPadding（16dp）、中の要素の間は md（16dp。作業の前は 12dp）
  * - ガラスの面は修飾子だけで描くので、意味の節が増えず、押せる塊（投稿者の行）と読み上げの順は今のまま（要件 6.3）
  * - 写真はカードの中身として、ガラスの面より手前に描かれる。半透明の面を写真に重ねない（要件 8.4）。
- *   写真の切り抜き・縦横の比・角丸 12dp は今のまま（要件 8.3。角丸 12dp はトークンに無い外した値として設計書の表にある）
+ *   写真は横にめくる並び（PostPhotoPager）に変えた。背景と角丸 12dp は今のまま（要件 8.3。角丸 12dp はトークンに無い外した値として設計書の表にある）
  */
 @Composable
-private fun PostDetail(post: PostView, author: AuthorDisplay?, likes: LikeDisplay, onToggleLike: () -> Unit, onOpenAuthor: () -> Unit) {
+private fun PostDetail(
+    post: PostView,
+    author: AuthorDisplay?,
+    likes: LikeDisplay,
+    music: MusicUiState,
+    onToggleLike: () -> Unit,
+    onToggleMusic: () -> Unit,
+    onOpenAuthor: () -> Unit,
+    onOpenTag: (String) -> Unit,
+) {
     val zone = ZoneId.systemDefault()
     // 縦に送る面は画面いっぱい。カードはその中で、外の余白の内側に置く（カードの高さは中身の量で決まる）
     Column(
@@ -240,22 +273,16 @@ private fun PostDetail(post: PostView, author: AuthorDisplay?, likes: LikeDispla
                 )
                 Text(text = author?.name.orEmpty(), style = MaterialTheme.typography.titleMedium)
             }
-            // 全ての画像を表示順に（images は order の昇順に並んでいる）。一覧と違い、サムネイルでなく本体を読む
-            post.images.forEach { image ->
-                AsyncImage(
-                    model = image.url,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                )
-            }
+            // 全ての画像を表示順に（images は order の昇順に並んでいる）、横にめくって見る。1 回押すと全画面で開く。
+            // 一覧と違い、サムネイルでなく本体を読む。縦に送るこの画面の中でも、縦の送りと横のめくりは両立する
+            PostPhotoPager(images = post.images)
             post.caption?.let { Text(text = it, style = MaterialTheme.typography.bodyLarge) }
             // ハッシュタグは # を外して保存されている（設計書：ハッシュタグ）ので、表示で付ける
+            // 1 つずつ押せる（押すとそのタグの詳細へ。空のタグは行き先の側が開かない）。折り返して全部出す（文字を大きくしても切れない）
             post.hashtags?.takeIf { it.isNotEmpty() }?.let { tags ->
-                Text(text = tags.joinToString(" ") { "#$it" }, color = MaterialTheme.colorScheme.primary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.sm)) {
+                    tags.forEach { tag -> HashtagChip(tag = tag, onClick = { onOpenTag(tag) }) }
+                }
             }
             // 空の種類・時間帯は iOS と同じ表示名（:contract の displayName。UiStringsTest が iOS と一致を確かめている）
             post.skyType?.let { Text(text = it.displayName, style = MaterialTheme.typography.bodyMedium) }
@@ -266,6 +293,8 @@ private fun PostDetail(post: PostView, author: AuthorDisplay?, likes: LikeDispla
             post.createdAt?.let {
                 Text(text = stringResource(R.string.detail_posted_at, detailDateText(it, zone)), style = MaterialTheme.typography.bodySmall)
             }
+            // 投稿に付いた曲（iOS と同じく、いいねの行のすぐ上）。曲なし・取り下げ済み・引けなかった投稿では何も描かない
+            MusicButton(music, onClick = onToggleMusic)
             LikeButton(
                 isLiked = post.postId in likes.liked,
                 count = likes.countOf(post),
@@ -275,3 +304,93 @@ private fun PostDetail(post: PostView, author: AuthorDisplay?, likes: LikeDispla
         }
     }
 }
+
+/**
+ * ハッシュタグ 1 つ（`#` を付けて出す。保存されたままの文字で、変えない）。押すとそのタグの詳細を開く。
+ * 押せる範囲は縦横とも 48dp 以上。長いタグは折り返す。TalkBack は「#タグ、ボタン」と読む。
+ */
+@Composable
+private fun HashtagChip(tag: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(text = "#$tag", color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+/**
+ * 投稿に付いた曲のボタン「♪ 曲名 ▶」と、失敗したときの文（曲 PR 8。iOS の PostMusicButton を写す）。[state] が None なら何も描かない
+ * （並びの間も空けない）。
+ *
+ * - 面はガラスのボタン（[GlassButton]。押せる大きさと読み上げの役割は Material 3 の Button のまま）。右端の印は、止まっている・失敗は ▶、
+ *   用意している間はくるくる、鳴っている間は ❚❚。印の幅をそろえて、切り替わっても曲名が動かないようにする。
+ *   記号は文字で描く（アイコンの部品は依存に無い）。▶ は絵文字の形にならないよう、文字の形を選ぶ印（U+FE0E）を付ける。
+ * - TalkBack は中の ♪・曲名・印を別々に読まず、「曲 あさやけ を再生」（鳴っている・用意している間は「を停止」）と読む。
+ *   用意している間は「読み込み中」を状態として添える（くるくるは目でしか分からないため。iOS の accessibilityValue と同じ）。
+ * - 失敗の文は、出たときに TalkBack が読み上げる（iOS は 3 秒で消える文を読み上げで伝える。Android は押し直すまで残す）。
+ */
+@Composable
+private fun MusicButton(state: MusicUiState, onClick: () -> Unit) {
+    val title = when (state) {
+        MusicUiState.None -> return
+        is MusicUiState.Ready -> state.title
+        is MusicUiState.Loading -> state.title
+        is MusicUiState.Playing -> state.title
+        is MusicUiState.Failed -> state.title
+    }
+    val stoppable = state is MusicUiState.Loading || state is MusicUiState.Playing
+    val label = stringResource(if (stoppable) R.string.music_action_stop else R.string.music_action_play, title)
+    val loadingText = stringResource(R.string.music_state_loading)
+    // 印の枠は文字の大きさに合わせて伸び縮みさせる（固定の dp だと、文字を大きくしたときに記号だけ枠からはみ出す。iOS の @ScaledMetric と同じ狙い）
+    val iconSide = with(LocalDensity.current) { MUSIC_STATE_ICON_SIDE.toDp() }
+    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.xs)) {
+        GlassButton(
+            onClick = onClick,
+            modifier = Modifier.semantics {
+                contentDescription = label
+                if (state is MusicUiState.Loading) stateDescription = loadingText
+            },
+        ) {
+            // 中の文字は読み上げに出さない（ボタンの説明 1 つにまとめて読む）
+            Row(
+                modifier = Modifier.clearAndSetSemantics {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.sm),
+            ) {
+                Text(text = "♪", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(modifier = Modifier.size(iconSide), contentAlignment = Alignment.Center) {
+                    when (state) {
+                        is MusicUiState.Loading -> CircularProgressIndicator(
+                            modifier = Modifier.size(iconSide),
+                            color = LocalContentColor.current,
+                            strokeWidth = 2.dp,
+                        )
+                        is MusicUiState.Playing -> Text(text = "❚❚", style = MaterialTheme.typography.labelMedium)
+                        else -> Text(text = "▶︎", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+        if (state is MusicUiState.Failed) {
+            Text(
+                text = stringResource(R.string.music_load_failed),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+    }
+}
+
+/** 曲のボタンの右端の印（▶・くるくる・❚❚）の枠の一辺。既定の文字の大きさで iOS と同じ 18。文字の大きさの設定に合わせて伸び縮みする。 */
+private val MUSIC_STATE_ICON_SIDE = 18.sp

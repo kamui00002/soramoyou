@@ -27,6 +27,9 @@ struct PostInfoView: View {
 
     private let locationService: LocationServiceProtocol
     private let userId: String?
+    /// 保存（投稿・再編集の更新）が終わり、完了の演出の後でこの画面を閉じる直前に呼ぶ。
+    /// 呼んだ側（EditView）がこれを受けて、新しい投稿も再編集も編集画面を閉じる（残った編集画面からもう一度保存させないため）
+    private let onPostSaved: () -> Void
 
     init(
         images: [UIImage],
@@ -41,7 +44,8 @@ struct PostInfoView: View {
         editingContext: PostEditingContext? = nil,
         postKind: PostKind = .single,
         photoSource: PhotoSource = .library,
-        locationService: LocationServiceProtocol = LocationService()
+        locationService: LocationServiceProtocol = LocationService(),
+        onPostSaved: @escaping () -> Void = {}
     ) {
         // ⚠️ PostViewModel の生成と初期設定は、必ずこの `wrappedValue:` の中で完結させること。
         //    `StateObject(wrappedValue:)` は @autoclosure @escaping であり、SwiftUI は
@@ -82,6 +86,7 @@ struct PostInfoView: View {
         }())
         self.locationService = locationService
         self.userId = userId
+        self.onPostSaved = onPostSaved
     }
 
     var body: some View {
@@ -160,7 +165,14 @@ struct PostInfoView: View {
                     Button("キャンセル") {
                         dismiss()
                     }
-                    .foregroundColor(.white)
+                    // 保存中は灰色にして、押せないことを見せる（白のままだと、押しても反応しないだけに見える）
+                    .foregroundColor(viewModel.isUploading ? .gray : .white)
+                    // 保存中は（新しい投稿も再編集も）キャンセルを押せなくする。
+                    // 保存（下の「投稿」「更新する」の Task）は画面を閉じても続くので、途中で閉じると保存は裏で成功するのに
+                    // 完了の演出が出ず `onPostSaved` が呼ばれない。すると編集画面が残り、「次へ」からもう一度保存できてしまう
+                    // （新しい投稿は同じ写真の投稿がもう 1 件でき、再編集は最初の控えの古い値で上書きする）。
+                    // ⚠️ アプリ側に保存の時間切れは無いので、通信が悪いと保存が終わるか失敗するまで待つことになる（利用者の決定）。
+                    .disabled(viewModel.isUploading)
                 }
             }
             .sheet(isPresented: $showMapView) {
@@ -236,7 +248,8 @@ struct PostInfoView: View {
                     // 文言は以前の alert の message と同じ（新規＝投稿が完了しました／再編集＝投稿を更新しました）
                     message: viewModel.editingPostId != nil ? "投稿を更新しました" : "投稿が完了しました",
                     onFinish: {
-                        // 完了後、画面を閉じる（以前の alert の OK と同じ）
+                        // 保存できたことを呼んだ側に知らせてから、画面を閉じる（以前の alert の OK と同じ）
+                        onPostSaved()
                         dismiss()
                     }
                 )
@@ -334,7 +347,7 @@ struct PostInfoView: View {
         if !viewModel.musicTracks.isEmpty {
             let selectedTitle = viewModel.selectedMusicTrack?.title
             VStack(alignment: .leading, spacing: 12) {
-                Text("曲")
+                Text("空を奏でる")
                     .font(.headline)
                     .foregroundColor(.white)
 
@@ -368,8 +381,9 @@ struct PostInfoView: View {
                 RoundedRectangle(cornerRadius: 12)
                     .fill(.white.opacity(0.15))
                     .background(
+                        // ほかの欄（0.3・太さ 1）より枠を少しだけ目立たせる。塗りは変えない（明るくすると白い文字が読みにくくなる）
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(.white.opacity(0.3), lineWidth: 1)
+                            .stroke(.white.opacity(0.75), lineWidth: 1.5)
                     )
             )
         }
@@ -457,7 +471,7 @@ struct PostInfoView: View {
                             )
                     )
                 }
-                // 投稿中は押せない（投稿・下書き保存のボタンと同じ）。完了の重ね表示は約 1.2 秒で画面ごと閉じるので、
+                // 投稿中は押せない（投稿のボタンと同じ）。完了の重ね表示は約 1.2 秒で画面ごと閉じるので、
                 // 投稿中に開いた地図や位置情報のエラーの下に隠れたまま閉じるのを防ぐ
                 .disabled(viewModel.isUploading)
             }
@@ -927,22 +941,6 @@ struct PostInfoView: View {
                 ProgressView(value: viewModel.uploadProgress)
                     .progressViewStyle(LinearProgressViewStyle(tint: .white))
             }
-
-            Button(action: {
-                Task {
-                    do {
-                        try await viewModel.saveDraft()
-                        // 下書き保存成功のメッセージを表示（簡易版）
-                    } catch {
-                        // エラーは既にviewModel.errorMessageに設定されている
-                    }
-                }
-            }) {
-                Text("下書き保存")
-                    .font(.body)
-                    .foregroundColor(.white.opacity(0.9))
-            }
-            .disabled(viewModel.isUploading)
         }
     }
 

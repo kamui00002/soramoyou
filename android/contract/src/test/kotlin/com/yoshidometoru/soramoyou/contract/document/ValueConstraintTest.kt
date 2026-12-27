@@ -186,6 +186,25 @@ class ValueConstraintTest {
         assertNotNull(ValueConstraint.EqualsAuthUid.violation(FsValue.Str("POST-DOC-ID")), "ドキュメント ID は uid ではない")
     }
 
+    // ---- DocumentIdIsAuthUidAndOther（フォローの相手） ----
+
+    @Test
+    fun `DocumentIdIsAuthUidAndOther は空と自分自身とドキュメントIDの不一致を、それぞれの説明で外す`() {
+        // 3 つとも同じキーの OutOfRange になるので、どの検査で外れたかは説明で見分ける
+        fun check(value: String, documentId: String): String? = ValueConstraint.DocumentIdIsAuthUidAndOther
+            .check(FsValue.Str(value), WriteTarget(documentId = documentId, authUid = Uid("auth-uid-1")), root)
+
+        assertNull(check("other-uid", "auth-uid-1_other-uid"))
+        // 空と自分自身は、ドキュメント ID の側を値に合わせておく（ID の不一致で偶然外れないように）
+        assertEquals("value is empty", check("", "auth-uid-1_"))
+        assertEquals("value is the authenticated uid itself", check("auth-uid-1", "auth-uid-1_auth-uid-1"))
+
+        val mismatch = "document id is not the authenticated uid joined with the value"
+        assertEquals(mismatch, check("other-uid", "auth-uid-1_third-uid"), "相手が違う")
+        assertEquals(mismatch, check("other-uid", "other-uid_auth-uid-1"), "向きが逆")
+        assertEquals(mismatch, check("other-uid", "other-uid"), "自分の uid が付いていない")
+    }
+
     // ---- MatchesAnyPattern（画像の URL の形：レビュー R14） ----
 
     /** 契約の画像の URL と同じ形（本番とエミュレータの Storage のダウンロード URL）。 */
@@ -250,9 +269,11 @@ class ValueConstraintTest {
             ValueConstraint.EqualsAuthUid to FsValue.Bool(true),
             ValueConstraint.BoolIs(true) to FsValue.Str("true"),
             ValueConstraint.DocumentIdIsAuthUidAndValue to FsValue.Int64(1L),
+            ValueConstraint.DocumentIdIsAuthUidAndOther to FsValue.Int64(1L),
             ValueConstraint.StoragePathUnder("posts", ".jpg") to FsValue.Int64(1L),
             ValueConstraint.NonBlankUtf16LengthAtMost(10) to FsValue.StrList(emptyList()),
             ValueConstraint.MatchesAnyPattern(listOf("a")) to FsValue.Int64(1L),
+            ValueConstraint.HexColors(1..5) to FsValue.Str("#000000"),
         )
         // 制約の種類を足したら、ここにも並べる。並べ忘れを、sealed の種類の一覧（JVM の PermittedSubclasses）との突き合わせで止める
         assertEquals(
@@ -288,8 +309,15 @@ class ValueConstraintTest {
             ValueConstraint.EqualsDocumentId.violation(FsValue.Str(leakProbe)) to listOf(leakProbe, target.documentId),
             // uid との不一致：実際の値と期待する uid のどちらも出さない
             ValueConstraint.EqualsAuthUid.violation(FsValue.Str(leakProbe)) to listOf(leakProbe, target.authUid.value),
+            // フォローの相手：ドキュメント ID との不一致と、自分自身。値・uid・ドキュメント ID のどれも出さない
+            ValueConstraint.DocumentIdIsAuthUidAndOther.violation(FsValue.Str(leakProbe)) to
+                listOf(leakProbe, target.authUid.value, target.documentId),
+            ValueConstraint.DocumentIdIsAuthUidAndOther.violation(FsValue.Str(target.authUid.value)) to
+                listOf(target.authUid.value, target.documentId),
             // 整数・加算の値
             ValueConstraint.IntIn(0L..0L).violation(FsValue.Int64(987654321L)) to listOf("987654321"),
+            // 色の値
+            ValueConstraint.HexColors(1..5).violation(FsValue.StrList(listOf("#000000", leakProbe))) to listOf(leakProbe),
             ValueConstraint.IncrementIn(setOf(1L, -1L)).violation(FsValue.Increment(987654321L)) to listOf("987654321"),
             // 画像の URL：パスの uid とクエリのダウンロードの token を出さない
             imageUrl.violation(FsValue.Str("https://example.com/o/LEAK-UID%2Fx.jpg?token=LEAK-TOKEN-1")) to

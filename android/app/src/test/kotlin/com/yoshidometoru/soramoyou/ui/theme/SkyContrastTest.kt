@@ -117,6 +117,15 @@ class SkyContrastTest {
         }
     }
 
+    @Test
+    fun `金・銀・銅のメダルの面の上で、順位の数字が4_5以上ある`() {
+        assertLayer("メダル") {
+            listOf("金" to palette.medals.gold, "銀" to palette.medals.silver, "銅" to palette.medals.bronze).map { (name, medal) ->
+                Background("${name}のメダルの面", medal.container) to Foreground("順位の数字と王冠", medal.content, TEXT)
+            }
+        }
+    }
+
     // MARK: - 層の組み立て
 
     /**
