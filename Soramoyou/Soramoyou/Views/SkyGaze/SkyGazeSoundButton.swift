@@ -292,12 +292,18 @@ enum SkyGazeSoundGate {
     /// 前の状況を知らないと、ページが変わったかどうかが分からない。例えば「裏から戻る → 音のボタンを押す → 払う」で、
     /// 戻ったことが配線に届いていなければ、払ったときに初めて状況が届く。合図を送らないだけだと、払ったのに前の曲が鳴り続ける（要件 9.5）。
     /// 次の曲を鳴らすのではなく止めるだけにするのは、戻っただけのときと見分けられないため（要件 9.9。黙る側にしか働かない）
+    ///
+    /// 前の状況を知っていても、合図を送れない状況でページが変わったら、同じ理由で止める。例えば、全面の画面を重ねた印が下りないまま
+    /// 音のボタンを押して払うと、合図は送られず、前の曲だけが残る。
+    /// ページが変わったときだけに絞るのは、覆いが外れただけで、音のボタンで鳴らした曲まで切らないため
     /// - Parameters:
     ///   - old: 前の状況（出た直後など、知らないときは nil）
     ///   - new: 新しい状況
-    /// - Returns: 前の状況を知らないまま、鳴らしてよい状況になったときだけ true
+    /// - Returns: 前の状況を知らなければ、鳴らしてよい状況になったときだけ true。
+    ///   知っていれば、ページが変わり、前か後のどちらかが鳴らしてはいけない状況のときだけ true（`shouldSignalSettle` と同時に true にはならない）
     static func shouldStopOwnPlayback(from old: Situation?, to new: Situation) -> Bool {
-        old == nil && new.canPlay
+        guard let old else { return new.canPlay }
+        return old.page != new.page && !(old.canPlay && new.canPlay)
     }
 
     /// 曲を用意できなかったことを、読み上げで伝えるか
@@ -455,7 +461,8 @@ struct SkyGazeSoundWiring: ViewModifier {
                 // 判定に使うのは、引数の新しい値と @State だけ（`situation` や `currentPage` をここで読み直さない）
                 let previous = lastSituation
                 lastSituation = newSituation
-                // 前の状況を知らないまま鳴らしてよい状況になったら、止めるだけにする（払ったのに前の曲が鳴り続けないため）。
+                // 前の状況を知らないまま鳴らしてよい状況になったときと、覆われているなど合図を送れない状況でページが変わったときは、
+                // 止めるだけにする（払ったのに前の曲が鳴り続けないため）。
                 // 最初に画面に出たときにもここを通るが、自分の曲がまだ無いので何も止まらない
                 if SkyGazeSoundGate.shouldStopOwnPlayback(from: previous, to: newSituation) {
                     sound.suspend()

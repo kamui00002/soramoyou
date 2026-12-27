@@ -59,7 +59,15 @@ struct PostView: View {
                     ZStack {
                         if viewModel.selectedImages.isEmpty {
                             // 写真選択画面
-                            photoSelectionView
+                            // 小さい画面では、広角合成などの中身が使える高さに入らない。そのまま置くと、上のバーに潜り、
+                            // 説明が「…」で切れ、広告もタブバーの下へ落ちるので、入らないときは送れるようにする。
+                            // 入るときは、最小の高さを使える高さにして、中央に置く
+                            GeometryReader { proxy in
+                                ScrollView {
+                                    photoSelectionView
+                                        .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                                }
+                            }
                         } else {
                             // 選択された写真のプレビュー
                             photoPreviewView

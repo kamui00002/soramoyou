@@ -101,6 +101,15 @@ final class SkyGazeTabUITests: XCTestCase {
             like.frame.maxY, homeTabFrame.minY,
             "重ね表示がタブバーに潜っている（いいね \(like.frame)・タブ \(homeTabFrame)）"
         )
+        // 右の列でいちばん下にあるのは、お気に入りのボタン。
+        // 前後のページのボタンも木に載るので、上のいいねと同じ投稿の ID で引く（画面の外の物と取り違えないため）
+        let postID = like.identifier.replacingOccurrences(of: "SkyGazeOverlay.likeButton.", with: "")
+        let favorite = app.buttons["SkyGazeOverlay.favoriteButton.\(postID)"]
+        XCTAssertTrue(favorite.exists, "お気に入りのボタンが無い（投稿 \(postID)）")
+        XCTAssertLessThanOrEqual(
+            favorite.frame.maxY, homeTabFrame.minY,
+            "重ね表示がタブバーに潜っている（お気に入り \(favorite.frame)・タブ \(homeTabFrame)）"
+        )
 
         // 写真を押す → 空だけ表示。
         // 要素は木に残す決め（SkyGazeChromeUITests と同じ見方）なので、「消えた」は押せないことで見る。
@@ -186,7 +195,14 @@ final class SkyGazeTabUITests: XCTestCase {
                 ?? app.images.matching(identifier: "heart").allElementsBoundByIndex.last(where: { $0.isHittable }),
             "いいねのボタンが見つからない"
         )
+        // いいね済みの絵（塗りつぶしのハート）の数。後ろの画面の物も木に残るので、有無でなく、押す前より増えたかで見る。
+        // 絵の名前はボタンの側に付くこともあるので、種類を絞らずに数える
+        let filledHearts = app.descendants(matching: .any).matching(identifier: "heart.fill")
+        let filledHeartCount = filledHearts.count
         like.tap()
+        // いいねが付いたのを見てから進む（押しても付いていないのに、下の「閉じていない」が緑になるのを防ぐ）
+        let isLiked = expectation(for: NSPredicate(format: "count > %d", filledHeartCount), evaluatedWith: filledHearts)
+        XCTAssertEqual(XCTWaiter.wait(for: [isLiked], timeout: 10), .completed, "いいねを押しても、いいね済みの絵が増えない")
         // 勝手に閉じるなら、いいねが保存されて画面が描き直された後なので、少し待ってから見る
         sleep(3)
         XCTAssertTrue(menu.exists, "いいねの後に詳細が閉じた")
