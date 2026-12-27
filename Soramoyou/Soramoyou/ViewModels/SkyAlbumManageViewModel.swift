@@ -224,6 +224,15 @@ final class SkyAlbumManageViewModel: ObservableObject {
         }
     }
 
+    /// VoiceOver で読む、区画の写真の呼び名（SkyAlbumCopy.photoLabel の頭・2026-12-27 に利用者が承認した言い方）
+    /// - Parameters:
+    ///   - section: 区画
+    ///   - kind: 一覧の種類
+    /// - Returns: 区画の見出し。見出しで分けていなければ、一覧の画面の題
+    static func photoName(of section: Section, kind: Kind) -> SkyAlbumCopy.Key {
+        section.title ?? title(of: kind)
+    }
+
     /// 1 枚の操作（種類で 1 つに決まる）
     /// - Parameter kind: 一覧の種類
     /// - Returns: 追加済みは外す、除外は戻す

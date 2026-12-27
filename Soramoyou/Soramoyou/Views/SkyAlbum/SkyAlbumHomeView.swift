@@ -163,14 +163,16 @@ struct SkyAlbumHomeView: View {
                     applied: viewModel.lastApplied,
                     extras: viewModel.overviewExtras
                 ),
-                actionsPending: !viewModel.actionsReady
+                actionsPending: !viewModel.actionsReady,
+                hidesActionsOnShift: true
             )
         case .starting:
             startingView
         case let .scanning(progress):
             overviewView(SkyAlbumHomeViewModel.scanningContent(progress))
         case let .storeUnavailable(error):
-            overviewView(SkyAlbumHomeViewModel.storeUnavailableContent(error))
+            // 「もう一度」の読み直しの間は、ボタンの代わりに回る印を出す（2026-12-27 の画面の直し）
+            overviewView(SkyAlbumHomeViewModel.storeUnavailableContent(error), actionsPending: viewModel.isRetrying)
         case .albumMissing:
             // 作り直しの間は全部の操作を押せない（タスク15.8）
             overviewView(SkyAlbumHomeViewModel.albumMissingContent(), actionsDisabled: viewModel.isRecreating)
@@ -185,11 +187,14 @@ struct SkyAlbumHomeView: View {
     ///   - content: ViewModel の readyContent・overviewContent・scanningContent・storeUnavailableContent・albumMissingContent が
     ///     決めた中身
     ///   - actionsDisabled: 全部の操作を押せなくするか（作り直しの間・アルバムが消えた画面だけが渡す）
-    ///   - actionsPending: 操作のボタンの代わりに回る印を出すか（後から届く行がそろうまで・件数の画面だけが渡す・2026-12-18 の画面の直し）
+    ///   - actionsPending: 操作のボタンの代わりに回る印を出すか（件数の画面は後から届く行がそろうまで・2026-12-18 の画面の直し。
+    ///     記録が読めない・書けない画面は「もう一度」の読み直しの間・2026-12-27 の画面の直し）
+    ///   - hidesActionsOnShift: 並びが変わったとき、一瞬ボタンを隠すか（件数の画面だけが渡す・2026-12-27 の画面の直し）
     private func overviewView(
         _ content: SkyAlbumHomeViewModel.ScanContent,
         actionsDisabled: Bool = false,
-        actionsPending: Bool = false
+        actionsPending: Bool = false,
+        hidesActionsOnShift: Bool = false
     ) -> some View {
         SkyAlbumOverviewView(
             content: content,
@@ -236,7 +241,12 @@ struct SkyAlbumHomeView: View {
             },
             isUnderTabBar: isUnderTabBar,
             actionsDisabled: actionsDisabled,
-            actionsPending: actionsPending
+            actionsPending: actionsPending,
+            hidesActionsOnShift: hidesActionsOnShift,
+            onRetry: {
+                // すぐ戻る。読めたら係の状態の購読で画面が替わる（待たない）
+                viewModel.retry()
+            }
         )
     }
 

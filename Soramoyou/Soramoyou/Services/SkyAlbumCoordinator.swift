@@ -425,6 +425,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     private var yieldGeneration = 0
     /// 自動追加を OFF にした番号（タスク21.3）。差分が、判定した写真を入れる前に見る。譲る番号と分けるのは、譲るときは入れてから譲るため
     private var autoAddGeneration = 0
+    /// 確認の画面で「入れない」を押して、まだ書き終えていない写真と、押した回数（同じ写真を続けて押すことがあるため）
+    private var droppingCounts: [SkyPhotoID: Int] = [:]
     /// まだ終わっていない差分スキャンの札（並んでいる物と走っている物）。譲らせた差分があるかと、受け取りを外す時機に使う
     private var diffTickets: [DiffTicket] = []
     /// 次の札の番号
@@ -514,13 +516,14 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - OFF は世代も進める（並んでいるスキャンを始めないため・タスク14.3）。OFF を保存できたら最後の回を消す
     /// - Parameter enabled: ON にするなら true
     func setEnabled(_ enabled: Bool) async {
+        var stopping: Task<Void, Never>?
         if !enabled {
             // 最初の await の前に世代を進める（並んでいるスキャンが、始める前にこれを見る・タスク14.3）
             requestStop(.stop)
-            // 走っていなければ何もしない（スキャンの決め事）
-            await scanner.stop()
+            stopping = deliverStop()
         }
-        await enqueue {
+        await enqueue { [stopping] in
+            await stopping?.value
             await self.applyEnabled(enabled)
         }
     }
@@ -763,18 +766,21 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   - choices: 確認の画面の選択（写真ごと）。候補でない写真の選択は捨てる
     ///   - shown: 確認の画面に出していた写真（空と保留の全部）。ここに無い写真は、加えも除外もせず、選択も書かず、数えない
     ///     （画面を開いている間に差分スキャンが空と判定した写真を、見せないまま加えないため・要件10.3・タスク20.1）
+    ///   - shownAsHold: そのうち、保留の区画に出していた写真。画面を開いている間に空へ変わっていても保留として扱い、
+    ///     採ったときだけ加える（要件7.5。画面では「入れる」を押していないので、入らないように見えているため）
     ///   - albumChoice: 同じ名前のアルバムから選んだ結果（needsAlbumChoice を受けて呼び直すときだけ渡す。
     ///     記録にアルバムの ID があるときは見ない）
     /// - Returns: 確定の結果
     func apply(
-        _ choices: [SkyPhotoID: SkyReviewChoice], shown: Set<SkyPhotoID>, albumChoice: SkyAlbumChoice?
+        _ choices: [SkyPhotoID: SkyReviewChoice], shown: Set<SkyPhotoID>, shownAsHold: Set<SkyPhotoID>,
+        albumChoice: SkyAlbumChoice?
     ) async -> SkyApplyOutcome {
         guard !scanInFlight else {
             return .notApplied(nil)
         }
         yieldDiff()
         return await enqueueReturning {
-            await self.applyInQueue(choices, shown: shown, albumChoice: albumChoice)
+            await self.applyInQueue(choices, shown: shown, shownAsHold: shownAsHold, albumChoice: albumChoice)
         }
     }
 
@@ -838,10 +844,10 @@ final class SkyAlbumCoordinator: ObservableObject {
     func eraseRecords() async -> SkyAlbumError? {
         // 最初の await の前に世代を進める（並んでいるスキャンが、始める前にこれを見る）
         requestStop(.stop)
-        // 走っていなければ何もしない（スキャンの決め事）
-        await scanner.stop()
+        let stopping = deliverStop()
         return await enqueueReturning {
-            await self.eraseInQueue()
+            await stopping.value
+            return await self.eraseInQueue()
         }
     }
 
@@ -887,6 +893,24 @@ final class SkyAlbumCoordinator: ObservableObject {
         return await enqueueReturning {
             await self.recordChoiceInQueue(choice, for: id)
         }
+    }
+
+    /// 確認の画面で「入れない」を押した（書き終わる前に、押したその場で呼ぶ・要件7.2・11.3）
+    ///
+    /// 差分スキャンは「判定できた分を自動で加えてから譲る」ので、書き込みを待つだけだと、外した写真が先に入ることがある。
+    /// 書き終わるまで、その写真を自動追加から外す。呼んだら、書き終わりに必ず endDropping を呼ぶ
+    /// - Parameter id: 外した写真
+    func beginDropping(_ id: SkyPhotoID) {
+        droppingCounts[id, default: 0] += 1
+    }
+
+    /// 「入れない」を書き終えた（書けなかった・何もしなかったときも呼ぶ）
+    /// - Parameter id: 外した写真
+    func endDropping(_ id: SkyPhotoID) {
+        guard let count = droppingCounts[id] else {
+            return
+        }
+        droppingCounts[id] = count > 1 ? count - 1 : nil
     }
 
     /// 確認の画面の縮小画像を取り出す（要件7.1・7.11）。列に並べない（記録に触れないので、スキャンや書き込みの後ろで待たせない）
@@ -1378,7 +1402,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         let ids = SkyAlbumRules.autoAddPlan(
             judged, kind: .diff, settings: stored.settings, configuration: configuration, builtVersion: version,
             album: .present(snapshot)
-        )
+        ).filter { droppingCounts[$0] == nil } // 「入れない」を押した写真は、まだ書き終えていなくても入れない
         // 読む間に、裏へ回った・OFF にしたかもしれないので、渡す直前にもう一度見る
         guard !ids.isEmpty, mayAutoAdd(ticket) else {
             return false
@@ -1548,7 +1572,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 追加の確定の本体（列の中で呼ぶ）
     /// - Returns: 確定の結果
     private func applyInQueue(
-        _ choices: [SkyPhotoID: SkyReviewChoice], shown: Set<SkyPhotoID>, albumChoice: SkyAlbumChoice?
+        _ choices: [SkyPhotoID: SkyReviewChoice], shown: Set<SkyPhotoID>, shownAsHold: Set<SkyPhotoID>,
+        albumChoice: SkyAlbumChoice?
     ) async -> SkyApplyOutcome {
         // 0. 前の確定の結果の覚えを消す（タスク15.7。この確定が成功したときだけ入れ直す）
         lastApplied = nil
@@ -1604,8 +1629,11 @@ final class SkyAlbumCoordinator: ObservableObject {
             return .notApplied(failure)
         }
         // 5. 計画と、計測の数（重ねた記録から数える＝画面と同じ写真だけ。非表示・消した写真の保留は excluded_count に入らない）
-        let plan = SkyAlbumRules.applyPlan(merged)
-        let holds = SkyAlbumRules.reviewList(merged).hold
+        //    保留として見せた写真は、今の判定が空でも保留として読む（採っていない写真を加えない・要件7.5）。
+        //    選択を保存した後の読み替えなので、記録の判定は変わらない
+        let asShown = SkyAlbumRules.readingAsHold(merged, shownAsHold: shownAsHold)
+        let plan = SkyAlbumRules.applyPlan(asShown)
+        let holds = SkyAlbumRules.reviewList(asShown).hold
         let adoptedHoldCount = holds.filter { $0.reviewChoice == .adopted }.count
         // excluded_count は、外した空（除外になる写真）と、採らなかった保留の合計（要件15 の補足）
         let excludedCount = plan.toExclude.count + (holds.count - adoptedHoldCount)
@@ -1985,6 +2013,11 @@ final class SkyAlbumCoordinator: ObservableObject {
         // 確定と同じ書き方（同じ値なら書かない・変わったら時刻も今にする）
         switch await saveChoices([id: choice], onto: [record]) {
         case .success:
+            // 選択を書いても件数は変わらない。件数を出せているなら数え直さない（1 枚押すたびに記録の全部を読むことになるため）。
+            // ほかの表示（まだ読んでいない・前の失敗・許可の不足など）からは、今までどおり今の状態に合わせる
+            if case .idle = state, permission.currentStatus() == .authorized {
+                return .recorded
+            }
             await refresh(stored: .success(stored))
             return .recorded
         case let .failure(failure):
@@ -2521,6 +2554,17 @@ final class SkyAlbumCoordinator: ObservableObject {
         case .pause:
             await scanner.pause()
         case .stop:
+            await scanner.stop()
+        }
+    }
+
+    /// OFF と記録の消去のために、スキャンへ止める知らせを届ける（ここでは待たない。走っていなければ何もしない）
+    ///
+    /// 届くのを待ってから操作を並べると、待つ間に後から来た操作が先に並び、オフ → オンと押した結果がオフで終わる。
+    /// 先に並べ、列の中で届き終わるのを待つ（遅れて届くと、次に始まるスキャンを止めるため）
+    private func deliverStop() -> Task<Void, Never> {
+        let scanner = scanner
+        return Task {
             await scanner.stop()
         }
     }

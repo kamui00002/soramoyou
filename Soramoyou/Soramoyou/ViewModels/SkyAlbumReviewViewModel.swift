@@ -160,6 +160,8 @@ final class SkyAlbumReviewViewModel: ObservableObject {
     private var latestPress: [SkyPhotoID: Int] = [:]
     /// 押した手の通し番号
     private var pressCount = 0
+    /// 確定が前の書き込みを待つ間に、書けなかった・何もしなかったせいで、画面の選択が記録の値に戻ったか
+    private var revertedWhileConfirming = false
 
     // MARK: - Init
 
@@ -244,6 +246,10 @@ final class SkyAlbumReviewViewModel: ObservableObject {
         if let confirmTask {
             return confirmTask
         }
+        // 一覧を出していなければ受けない（閉じかけのシートの 2 回目のタップで、もう一度渡さないため）
+        guard albumChoices != nil else {
+            return Task {}
+        }
         albumChoices = nil
         return startConfirm(albumChoice: choice)
     }
@@ -263,6 +269,18 @@ final class SkyAlbumReviewViewModel: ObservableObject {
     }
 
     // MARK: - 決め方（入出力の無い関数）
+
+    /// VoiceOver で読む、区画の写真の呼び名（SkyAlbumCopy.photoLabel の頭・2026-12-27 に利用者が承認した言い方）
+    /// - Parameter section: 区画
+    /// - Returns: 空は「空の写真」、保留は「保留の写真」
+    static func photoName(of section: Section) -> SkyAlbumCopy.Key {
+        switch section {
+        case .sky:
+            .skyPhotoName
+        case .hold:
+            .holdPhotoName
+        }
+    }
 
     /// 区画と選択から、1 枚の見た目とボタンを決める（6 マスの表・規則の applyPlan と同じ決め方）
     /// - Parameters:
@@ -352,10 +370,12 @@ final class SkyAlbumReviewViewModel: ObservableObject {
         if let confirmTask {
             return confirmTask
         }
-        guard case let .list(sky, hold) = display, Self.addCount(sky: sky, hold: hold) >= 1 else {
+        // 成功した後は受けない（画面が閉じるまでの間に押されても、もう一度渡さないため）
+        guard !finished, case let .list(sky, hold) = display, Self.addCount(sky: sky, hold: hold) >= 1 else {
             return Task {}
         }
         isConfirming = true
+        revertedWhileConfirming = false
         applyFailure = nil
         writeFailure = nil
         // 前の書き込みは、呼んだときに掴む（press と同じ。確定の間は選択のボタンを受けないので、後ろに並ぶ書き込みは無い）
@@ -373,7 +393,16 @@ final class SkyAlbumReviewViewModel: ObservableObject {
     /// 待った後の画面の選択を係に渡し、結果を写す（タスク15.7）
     /// - Parameter albumChoice: 同じ名前のアルバムから選んだ結果
     private func deliver(albumChoice: SkyAlbumChoice?) async {
-        // 待つ間に、前の書き込みの結果で表示が記録の値に戻ることがある。戻って 0 枚になったら渡さない（問1 と同じく、外した空だけでは確定しない）
+        // 待つ間に表示が記録の値に戻っていたら渡さない。利用者が見て確定した選択と違い、「入れない」を押した写真まで入るため。
+        // 書けなかったときは理由の文がもう出ている。何もしなかったときは理由が無いので、読み直して今の一覧を見せる
+        guard !revertedWhileConfirming else {
+            endConfirming()
+            if writeFailure == nil {
+                await reload()
+            }
+            return
+        }
+        // 外した空だけでは確定しない（問1）
         guard case let .list(sky, hold) = display else {
             endConfirming()
             return
@@ -387,8 +416,11 @@ final class SkyAlbumReviewViewModel: ObservableObject {
         for candidate in sky + hold {
             choices[candidate.id] = candidate.choice
         }
-        // 出している写真も渡す（開いている間に差分スキャンが空と判定した写真を、見せないまま加えないため・タスク20.1）
-        let outcome = await coordinator.apply(choices, shown: Set(choices.keys), albumChoice: albumChoice)
+        // 出している写真と、そのうち保留の区画の写真も渡す（開いている間に差分スキャンが空と判定した写真を、
+        // 見せないまま・「入れる」を押していないまま加えないため・要件7.5・タスク20.1）
+        let outcome = await coordinator.apply(
+            choices, shown: Set(choices.keys), shownAsHold: Set(hold.map(\.id)), albumChoice: albumChoice
+        )
         // 印を下ろしてから結果を写す
         endConfirming()
         await receive(outcome, count: count)
@@ -466,9 +498,17 @@ final class SkyAlbumReviewViewModel: ObservableObject {
         let previous = lastWrite
         // 係は強く持ち、自分は弱く持つ（閉じても書き終え、結果を写す先が無ければ写さない）
         let coordinator = coordinator
+        // 「入れない」は、書き終わりを待たずに、押したその場で係に知らせる。続けて押した 2 枚目からは前の書き込みを待つので、
+        // その間に差分スキャンの自動追加が先に入れてしまうため
+        if choice == .dropped {
+            coordinator.beginDropping(id)
+        }
         let task = Task { [weak self] in
             await previous?.value
             let outcome = await coordinator.recordReviewChoice(choice, for: id)
+            if choice == .dropped {
+                coordinator.endDropping(id)
+            }
             self?.settle(outcome, choice: choice, for: id, press: number)
         }
         lastWrite = task
@@ -493,6 +533,9 @@ final class SkyAlbumReviewViewModel: ObservableObject {
         // 後に押した手が待っているなら、その手の結果で合わせる（ここで戻すと、新しい手の表示を消す）
         guard latestPress[id] == press, let value = confirmed[id] else {
             return
+        }
+        if isConfirming, value != choice {
+            revertedWhileConfirming = true
         }
         set(value, for: id)
     }

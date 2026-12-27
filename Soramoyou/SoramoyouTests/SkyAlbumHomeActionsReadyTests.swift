@@ -298,6 +298,84 @@ final class SkyAlbumHomeActionsReadyTests: XCTestCase {
         XCTAssertEqual(problems, [])
     }
 
+    // MARK: - 「もう一度」（2026-12-27 の画面の直し。陽性対照は残していない）
+
+    /// R8：記録が読めない画面で「もう一度」を押し、読めたら件数の画面に替わる。2 回押しても読み直しは 1 回・読み終えるまでボタンを出さない
+    func testRetryRecoversToOverview() async {
+        let rig = makeRig(storeState: OpenScript.onState, records: [OpenScript.added(1)], albumTitle: HomeScript.renamedTitle)
+        rig.store.errors.loadState = .storeUnreadable
+        let hold = Hold()
+        rig.library.setCallHook { call in
+            guard case .album = call, hold.count() == 1 else {
+                return
+            }
+            await hold.stop()
+        }
+        let model = makeModel(rig)
+        await ScanScript.wait(model.open(), upTo: Script.streamTimeoutSeconds)
+
+        var problems: [String] = []
+        if model.display != .storeUnavailable(.storeUnreadable) || model.isRetrying {
+            problems.append("R8 前提：記録が読めない画面から始まっていない")
+        }
+        rig.store.errors.loadState = nil
+        let first = model.retry()
+        let second = model.retry()
+        await hold.reached.wait(upTo: Script.waitSeconds)
+        if !hold.arrived {
+            problems.append("R8 前提：読み直しを止められていない")
+        }
+        if !model.isRetrying || model.actionsReady {
+            problems.append("R8 読み直しの途中：回る印を出していない")
+        }
+        hold.release.fire()
+        await ScanScript.wait(first, upTo: Script.streamTimeoutSeconds)
+        await ScanScript.wait(second, upTo: Script.streamTimeoutSeconds)
+        await waitForDetails(model)
+        if !Self.isOverview(model.display) || model.isRetrying || !model.actionsReady {
+            problems.append("R8 読み直した後：件数の画面でボタンが出ていない")
+        }
+        let albumReads = rig.library.calls.filter { call in
+            if case .album = call { return true }
+            return false
+        }.count
+        if albumReads != 1 {
+            problems.append("R8 読み直した後：アルバムを読んだ回数が 1 でない")
+        }
+        rig.library.setCallHook(nil)
+        XCTAssertEqual(problems, [])
+    }
+
+    /// R9：「もう一度」でまた読めなければ、同じ画面のままで、回る印を下ろす（また押せる）
+    func testRetryFailingAgainStays() async {
+        let rig = makeRig(storeState: OpenScript.onState, records: [OpenScript.added(1)], albumTitle: HomeScript.renamedTitle)
+        rig.store.errors.loadState = .storeUnreadable
+        let model = makeModel(rig)
+        await ScanScript.wait(model.open(), upTo: Script.streamTimeoutSeconds)
+
+        let task = model.retry()
+        XCTAssertTrue(model.isRetrying, "押した直後に回る印を出していない")
+        await ScanScript.wait(task, upTo: Script.streamTimeoutSeconds)
+
+        XCTAssertEqual(model.display, .storeUnavailable(.storeUnreadable))
+        XCTAssertFalse(model.isRetrying)
+    }
+
+    /// R10：記録がオフのままなら、「もう一度」で説明の画面に戻る（オンを保存できなかった後など。不具合ではない）
+    func testRetryWithOffRecordShowsIntro() async {
+        let rig = makeRig(storeState: OpenScript.offState, records: [], albumTitle: nil)
+        rig.store.errors.loadState = .storeUnreadable
+        let model = makeModel(rig)
+        await ScanScript.wait(model.open(), upTo: Script.streamTimeoutSeconds)
+        XCTAssertEqual(model.display, .storeUnavailable(.storeUnreadable), "前提：記録が読めない画面から始まっていない")
+
+        rig.store.errors.loadState = nil
+        await ScanScript.wait(model.retry(), upTo: Script.streamTimeoutSeconds)
+
+        XCTAssertEqual(model.display, .intro)
+        XCTAssertFalse(model.isRetrying)
+    }
+
     // MARK: - 組み立て
 
     /// 場面の偽物と係

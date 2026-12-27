@@ -161,7 +161,7 @@ enum SkyAlbumCopyTable {
         }
     }
 
-    // MARK: - 文の表（名前を含まない 87 行）
+    // MARK: - 文の表（名前を含まない 90 行）
 
     static let textRows: [Row<SkyAlbumCopy.Key>] = [
         // 設定画面
@@ -197,6 +197,9 @@ enum SkyAlbumCopyTable {
         Row(.skySectionTitle, [.requirement("空")]), // 要件7.1
         Row(.holdSectionTitle, [.requirement("保留")]), // 要件7.1
         Row(.holdSectionNote),
+        // VoiceOver で読む呼び名（2026-12-27 に利用者が承認した言い方。つなげた文は SkyAlbumScreenFixTests が見る）
+        Row(.skyPhotoName),
+        Row(.holdPhotoName),
         Row(.dropButton, [.noDeletion]),
         Row(.dropHint, [.album, .noDeletion, .remains]),
         Row(.adoptButton),
@@ -251,6 +254,7 @@ enum SkyAlbumCopyTable {
         Row(.rescanAvailableMessage, [.album, .quotes(.rescanButton)]),
         Row(.storageUsageLabel),
         // 失敗したとき（タスク13.3）
+        Row(.retryButton),
         Row(.retryAddButton, [.album]),
         Row(.createFailedTitle, [.photosApp, .album]),
         Row(.removeFailedTitle, [.album, .noDeletion]),
@@ -302,13 +306,14 @@ enum SkyAlbumCopyTable {
         Row(.explainTiming),
     ]
 
-    // MARK: - 文の表（数を含む 5 行・タスク13.3）
+    // MARK: - 文の表（数を含む 6 行・タスク13.3）
 
     /// 文の表では、ためしの数（sampleCount）で描く
     static let countRows: [Row<SkyAlbumCopy.CountKey>] = [
         Row(.photoCount),
         Row(.awaitingReviewCount),
         Row(.addFailedCount, [.album]),
+        Row(.photoNumber),
     ]
 
     /// 文の表では、ためしの数と設定の名前で描く
@@ -329,7 +334,7 @@ enum SkyAlbumCopyTable {
 
     // MARK: - 行の名前（表の順）
 
-    /// 文の表の行の名前（名前を含まない 87 行・名前を含む 8 行・説明 6 行・数 3 行・数と名前 2 行・大きさ 1 行の順。107 行）
+    /// 文の表の行の名前（名前を含まない 90 行・名前を含む 8 行・説明 6 行・数 4 行・数と名前 2 行・大きさ 1 行の順。111 行）
     static var textLabels: [String] {
         var labels = textRows.map(\.label)
         labels += albumRows.map(\.label)
@@ -355,7 +360,7 @@ enum SkyAlbumCopyTable {
         albumLabels + countAlbumLabels
     }
 
-    /// 数の表の行の名前（数を含む 3 行のあとに、数と名前を含む 2 行）
+    /// 数の表の行の名前（数を含む 4 行のあとに、数と名前を含む 2 行）
     static var numberLabels: [String] {
         countRows.map(\.label) + countAlbumLabels
     }
@@ -619,7 +624,7 @@ enum SkyAlbumCopyTable {
         let make: (Int) -> String
     }
 
-    /// 数を含む 3 行と、数と名前を含む 2 行の破れ。ためしの数を含み（数を直書きしない）、
+    /// 数を含む 4 行と、数と名前を含む 2 行の破れ。ためしの数を含み（数を直書きしない）、
     /// 大きい数は 3 桁ごとに「,」を入れて書く（端末の言語に左右されない決まった書き方）。順は固定（渡した数 → 桁区切り）
     static func numberProblems(_ render: SkyAlbumCopyRender) -> [String] {
         let name = SkyAlbumConfiguration.current.albumTitle
@@ -795,7 +800,7 @@ enum SkyAlbumCopyTable {
 // MARK: - 本物の確かめ
 
 final class SkyAlbumCopyTests: XCTestCase {
-    /// 文の 107 行が、行ごとの項目（禁止語なし・約束の語なし・区・空でない・写・ア・別・削・残・ラ・要・引）を守る
+    /// 文の 111 行が、行ごとの項目（禁止語なし・約束の語なし・区・空でない・写・ア・別・削・残・ラ・要・引）を守る
     /// （要件13.1〜13.5・要件13.7・要件10.15）
     func testTextsHoldTheirChecks() {
         XCTAssertEqual(SkyAlbumCopyTable.textProblems(.real), [])
@@ -822,7 +827,7 @@ final class SkyAlbumCopyTests: XCTestCase {
         XCTAssertEqual(SkyAlbumCopyTable.explanationProblems(.real), [])
     }
 
-    /// 数を含む 5 行が、渡した数を含み、大きい数を 3 桁ごとに「,」で区切る（要件13.8）
+    /// 数を含む 6 行が、渡した数を含み、大きい数を 3 桁ごとに「,」で区切る（要件13.8）
     func testCountTextsUseTheGivenNumber() {
         XCTAssertEqual(SkyAlbumCopyTable.numberProblems(.real), [])
     }

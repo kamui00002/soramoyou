@@ -319,6 +319,40 @@ enum SkyImageFetchRules {
     static func thumbnail(request: (Stage) async -> Attempt) async -> UIImage? {
         await thumbnailImage(fetch(acceptsDegraded: true, request: request))
     }
+
+    // MARK: 返事を待つ
+
+    /// 1 回の頼みの返事を待つ長さ（秒・2026-12-27 の利用者の決定で時間切れを足した。長さは Claude が決め、測っていない）
+    static let answerTimeout: TimeInterval = 30
+
+    /// 1 回頼み、はじめに来た返事を返す。時間切れになったら、取り出しの失敗（loadFailed(other)）になる 1 回を返す
+    ///
+    /// 返事が来ないまま待ち続けると、スキャンの列が止まり、後ろに並ぶオフ・記録の消去・退会も進まない。
+    /// 時間切れの写真は未処理になり、次の回にまた試す
+    /// - 2 回目からの返事と、時間切れの後に来た返事は捨てる（継続を 2 回 resume すると落ちるため）
+    /// - 時間切れでも、頼みは取り消さない（取り消したときに結果が来ないことがあるため）
+    /// - Parameters:
+    ///   - seconds: 待つ長さ（テストは短くする）
+    ///   - start: 頼む処理。返事が来たら、渡された関数を呼ぶ
+    static func firstAnswer(
+        within seconds: TimeInterval = answerTimeout,
+        start: (@escaping @Sendable (Attempt) -> Void) -> Void
+    ) async -> Attempt {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Attempt, Never>) in
+            let once = SkyResumeOnce()
+            let timer = Task {
+                // 返事が先に来ると取り消され、すぐ起きる。そのときは旗が使われているので、何もしない
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                guard once.claim() else { return }
+                continuation.resume(returning: Attempt(image: nil, isInCloud: false, isCancelled: false, failure: .other))
+            }
+            start { attempt in
+                guard once.claim() else { return }
+                timer.cancel()
+                continuation.resume(returning: attempt)
+            }
+        }
+    }
 }
 
 // MARK: - アルバムを選ぶ規則（写真ライブラリに触れない・単体テストで呼ぶ）
@@ -534,22 +568,19 @@ private struct PhotoKitSkyLibraryReadingBackend: SkyPhotoKitReadingBackend {
     }
 
     /// PHImageManager で 1 回頼み、返ってきた 1 回を値に直して返す
-    /// - 受け取りは 1 回だけにする（どちらの形式も結果は 1 回だが、2 回目が来ても捨てる）
-    /// - 頼みを取り消さない。ヘッダーでは、取り消したときに結果が来ないことがある
+    /// - 受け取りは 1 回だけ・返事が来なければ時間切れにする（SkyImageFetchRules.firstAnswer）
     private static func requestImage(
         for asset: PHAsset,
         _ request: SkyImageFetchRules.ImageRequest
     ) async -> SkyImageFetchRules.Attempt {
-        await withCheckedContinuation { (continuation: CheckedContinuation<SkyImageFetchRules.Attempt, Never>) in
-            let once = SkyResumeOnce()
+        await SkyImageFetchRules.firstAnswer { answer in
             PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: request.targetSize,
                 contentMode: request.contentMode,
                 options: request.options
             ) { image, info in
-                guard once.claim() else { return }
-                continuation.resume(returning: SkyImageFetchRules.attempt(image: image, info: info))
+                answer(SkyImageFetchRules.attempt(image: image, info: info))
             }
         }
     }

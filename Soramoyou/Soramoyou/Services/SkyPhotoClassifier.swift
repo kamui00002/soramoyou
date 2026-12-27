@@ -202,6 +202,7 @@ struct SkyCombinedVerdictPolicy: SkyVerdictPolicy {
 /// - 版は規則の版をそのまま使う（判定の版を部品の組みと別に持たない）
 /// - 長辺は部品のうちいちばん大きいもの（その大きさで 1 枚取り、方式Bは中で解析の格子へ縮める）
 /// - 部品のエラーは包まずにそのまま投げる（未処理の理由に直すのはスキャンの仕事）
+/// - 端末に縮小版しか無い写真（isDegraded）は、区分はそのままで、高信頼度にはしない（自動追加に使わない）
 struct ComposedSkyPhotoClassifier: SkyPhotoClassifying {
     let extractors: [any SkySignalExtracting]
     let policy: any SkyVerdictPolicy
@@ -226,7 +227,12 @@ struct ComposedSkyPhotoClassifier: SkyPhotoClassifying {
             if merged.skyCoverage == nil { merged.skyCoverage = signals.skyCoverage }
             if merged.maskConfidence == nil { merged.maskConfidence = signals.maskConfidence }
         }
-        return policy.classify(merged)
+        let classification = policy.classify(merged)
+        guard image.isDegraded else {
+            return classification
+        }
+        // 縮小版の小さな画像の判定は、確認なしで入れる根拠にしない。空なら確認待ちに回る（2026-12-27 の利用者の決定）
+        return SkyClassification(verdict: classification.verdict, isHighConfidence: false)
     }
 }
 

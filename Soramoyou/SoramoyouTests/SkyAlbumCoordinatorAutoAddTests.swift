@@ -141,12 +141,15 @@ private enum SkyAutoAddScript {
                 events: [Judge.started(1), Scan.finished(.diff, .completed, sky: 1, ms: Scan.ms(200)), autoAdded1]
             )
         ),
-        // もう入っている写真は、記録だけを直し、加わった数に数えない
+        // もう入っている写真は、記録だけを「手」に直し、加わった数にも自動の数にも入れない（2026-12-27 に利用者が承認した）
         SkyAlbumDiffJudgeScene(
             label: "A4 もう入っている", records: records, highConfidence: [5], albums: [Diff.album(1, 5)],
             expected: SkyAlbumDiffOutcome(
-                state: .idle(addedCounts),
-                record: Diff.trace([nil, nil], state: Diff.state(1), records: records + [scanned4, auto5]),
+                state: .idle(Scan.counts(sky: 5, awaitingReview: 2, added: 2, excluded: 1)),
+                record: Diff.trace(
+                    [nil, nil], state: Diff.state(1),
+                    records: records + [scanned4, high(5, .added(automatically: false), at: Script.openClock)]
+                ),
                 calls: judgeCalls + [Apply.albumCall(1), Apply.albumCall(1)], events: Judge.fullEvents
             )
         ),
@@ -175,7 +178,8 @@ private enum SkyAutoAddScript {
             play: { stage in
                 await stage.diff()
                 _ = await stage.coordinator.apply(
-                    Apply.choices((5, .dropped)), shown: [SkyFixture.photo(2), SkyFixture.photo(5)], albumChoice: nil
+                    Apply.choices((5, .dropped)), shown: [SkyFixture.photo(2), SkyFixture.photo(5)], shownAsHold: [],
+                    albumChoice: nil
                 )
             },
             expected: SkyAlbumDiffOutcome(

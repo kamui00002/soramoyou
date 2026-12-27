@@ -12,8 +12,7 @@
 //    アルバムを読めないとき・見つからないときの照合（タスク 10.7・R2）と、アルバムを読めたときの比べ方（タスク 10.8・R3・R4）と、
 //    作り直した後に確認待ちへ戻す写真の決め方（タスク 10.9・R11）と、自動で加える写真の規則（タスク 21.1・21.2・R9）と、
 //    差分で判定する写真の規則（タスク 19.2・R8）と、変更履歴が使えないときの全件の突き合わせ（タスク 19.3・6.5）。
-//    呼ぶ所（差分スキャン）はまだ無い（タスク 20.1）
-//  - 自動で加える写真の規則は、18 の門より先に書いた（2026-12-23 の利用者の決定。呼ぶ所はまだ無い＝タスク 21.3）
+//    差分の規則と自動で加える写真の規則は、係の差分スキャンから呼ぶ（タスク 20.1・21.3）
 //  - タスク15.5 で、ほかの版で判定した写真があるか（hasOtherVersion・10.7）を足し、確認待ちに戻すとき（R10・R11）に
 //    非該当を保留に書き換えるようにした（2026-12-08 の 15.5 の問2 で利用者が決めた）
 //
@@ -242,6 +241,30 @@ enum SkyAlbumRules {
             }
         }
         return (sky: sky, hold: hold)
+    }
+
+    /// 保留として見せた写真を、確定の計画のために保留として読み替える（7.5）
+    ///
+    /// 確認の画面を開いている間に、差分スキャンが保留を空へ判定し直すことがある。空のまま計画に渡すと、
+    /// 画面で「入れる」を押していない写真が加わり、前に外した選択が残る写真は除外になる。どちらも画面の見た目と食い違う
+    /// - 読み替えるのは、保留として見せ、今の判定が空の写真だけ。並びは渡されたまま
+    /// - 返す記録は計画と計測の数にだけ使う（判定を書き換えているので、保存に使わない）
+    /// - Parameters:
+    ///   - records: 選択を重ねた後の記録
+    ///   - shownAsHold: 確認の画面で保留の区画に出していた写真
+    /// - Returns: 読み替えた記録
+    static func readingAsHold(_ records: [SkyPhotoRecord], shownAsHold: Set<SkyPhotoID>) -> [SkyPhotoRecord] {
+        records.map { record in
+            guard shownAsHold.contains(record.id),
+                  case let .judged(classification, version) = record.outcome,
+                  classification.verdict == .sky
+            else {
+                return record
+            }
+            var hold = record
+            hold.outcome = .judged(SkyClassification(verdict: .hold, isHighConfidence: false), version)
+            return hold
+        }
     }
 
     /// 追加を確定したときに、専用アルバムに加える写真と、除外として残す写真を決める（R7 の前半）

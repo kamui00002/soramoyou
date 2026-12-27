@@ -239,7 +239,8 @@ final class PhotosAlbumExit: SkyCandidateExit {
     /// deliver と同じ道を通す（アルバムを作らず・名前で探さず・もう入っている写真を飛ばし・1 回の変更で加える）。
     /// 違うのは 2 つ：除外が無い・記録に「自動で追加した」と残す。どの写真を入れてよいかは見ない（決めるのは規則 autoAddPlan）
     /// - Parameter ids: 加える写真（並びのまま加える）
-    /// - Returns: 渡した結果（deliver と同じ）。もう入っていた写真も「自動」と記録する
+    /// - Returns: 渡した結果（deliver と同じ）。もう入っていた写真は、自動で入れたのではないので「手」と記録する
+    ///   （前の自動追加で記録の保存だけが失敗した写真も「手」になる＝限り。2026-12-27 に利用者が承認した）
     func deliverAutomatically(_ ids: [SkyPhotoID]) async -> SkyDeliveryResult {
         await deliver(SkyApplyPlan(toAdd: ids, toExclude: []), automatically: true)
     }
@@ -263,7 +264,8 @@ final class PhotosAlbumExit: SkyCandidateExit {
         // 6. 結果を記録に残す（加える段で止まった回も、除外ともう入っていた写真は書く）
         let recordFailure = await recordResult(
             plan,
-            delivered: attempt.delivered.union(attempt.alreadyPresent),
+            delivered: attempt.delivered,
+            alreadyPresent: attempt.alreadyPresent,
             automatically: automatically,
             window: attempt.window
         )
@@ -433,14 +435,16 @@ final class PhotosAlbumExit: SkyCandidateExit {
 
     /// 渡した結果を記録に残す（deliver の 6）
     ///
-    /// - 計画の写真（加える写真と除外）の記録を読み、applyResult で書き換える。delivered（加えた写真ともう入っていた写真）だけを
-    ///   追加済みにし、除外は届き方によらず除外にする（要件8.17・タスク10.6）。時刻は時計の今
+    /// - 計画の写真（加える写真と除外）の記録を読み、applyResult で書き換える。加えた写真（delivered）ともう入っていた写真
+    ///   （alreadyPresent）だけを追加済みにし、除外は届き方によらず除外にする（要件8.17・タスク10.6）。時刻は時計の今
+    /// - もう入っていた写真は、自動追加の回でも「手」と記録する（利用者が写真アプリで入れた写真を、自動で入れた数に混ぜないため）
     /// - 書き込みの窓があれば、状態を読み直してから窓を足す（加えている間に書かれた状態の項目を消さないため）
     /// - 書き換えた記録と状態を 1 回の commit で書く（全部か無しか・要件5.7）。書くものが無ければ commit しない
     /// - Returns: 記録や状態を読めない・保存できなかったときのエラー（読めなければ保存しない）。書けた・書くものが無ければ nil
     private func recordResult(
         _ plan: SkyApplyPlan,
         delivered: Set<SkyPhotoID>,
+        alreadyPresent: Set<SkyPhotoID>,
         automatically: Bool,
         window: SkySelfWriteWindow?
     ) async -> SkyAlbumError? {
@@ -448,8 +452,15 @@ final class PhotosAlbumExit: SkyCandidateExit {
             let records = try await store.records(.ids(Set(plan.toAdd).union(plan.toExclude)))
             let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, later in later })
             let written = SkyAlbumRules.applyResult(
-                plan, delivered: delivered, automatically: automatically, records: index, at: now()
-            )
+                plan, delivered: delivered.union(alreadyPresent), automatically: automatically, records: index, at: now()
+            ).map { record -> SkyPhotoRecord in
+                guard alreadyPresent.contains(record.id) else {
+                    return record
+                }
+                var manual = record
+                manual.membership = .added(automatically: false)
+                return manual
+            }
             var nextState: SkyAlbumStoreState?
             if let window {
                 // 状態は読み直す（最初に読んだ状態を丸ごと書き戻さない）。前の窓は残し、今回の窓を後ろに足す

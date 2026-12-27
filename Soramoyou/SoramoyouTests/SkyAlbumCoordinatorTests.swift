@@ -91,7 +91,7 @@ extension SkyAlbumCoordinator: SkyAlbumCoordinatorUnderTest {
     ///
     /// 本番の口は、出していた写真（shown）を必ず渡す。絞ることの確かめは SkyAlbumShownPhotosTests
     func apply(_ choices: [SkyPhotoID: SkyReviewChoice], albumChoice: SkyAlbumChoice? = nil) async -> SkyApplyOutcome {
-        await apply(choices, shown: Set(SkyFixture.photos(0 ... 99)), albumChoice: albumChoice)
+        await apply(choices, shown: Set(SkyFixture.photos(0 ... 99)), shownAsHold: [], albumChoice: albumChoice)
     }
 }
 

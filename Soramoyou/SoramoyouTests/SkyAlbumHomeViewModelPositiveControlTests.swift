@@ -1082,10 +1082,10 @@ final class FlawedSkyAlbumHomeViewModel: SkyAlbumHomeModelUnderTest {
         switch (flaw, error) {
         case (.storeUnreadableWithoutErase, .storeUnreadable):
             // Z53 は読めない記録で記録の消去を出さない
-            return ScanContent(title: real.title, lines: real.lines, actions: [.disable])
+            return ScanContent(title: real.title, lines: real.lines, actions: real.actions.filter { $0 != .erase })
         case (.storageFullOffersErase, .storageFull):
             // Z54 は空き容量の不足でも記録の消去を出す
-            return ScanContent(title: real.title, lines: real.lines, actions: [.disable, .erase])
+            return ScanContent(title: real.title, lines: real.lines, actions: real.actions + [.erase])
         default:
             return real
         }

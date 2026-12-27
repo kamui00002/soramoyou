@@ -231,6 +231,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         /// 自動追加のスイッチ（要件3.8・11.1・タスク21.4）。オン・オフの値は isAutoAddEnabled が持つ。
         /// ここに値を入れないのは、画面が操作の値そのものを目印に並べるため（値が変わると、別の部品として作り直される）
         case autoAdd
+        /// 「もう一度」（記録が読めない・書けない画面で、記録を読み直す・2026-12-27 に利用者が選んだ）
+        case retry
     }
 
     /// 件数の画面に、件数の後から足すもの（タスク15.5・要件8.13・10.7・12.5・12.9）。表示（Display）の形は変えず、確定の結果と同じく
@@ -285,6 +287,10 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 作り直しの間か（押してから係が返るまで。アルバムが消えた画面のボタンを押せなくする・タスク15.8）
     @Published private(set) var isRecreating = false
 
+    /// 「もう一度」の読み直しの間か（画面はボタンの代わりに回る印を出す。同じ失敗がまた返ると画面が変わらず、押しても
+    /// 効いていないように見えるため・2026-12-27 に Claudeが決めた）
+    @Published private(set) var isRetrying = false
+
     /// 件数の画面のボタンを出してよいか（2026-12-18 の画面の直し・利用者が「ボタンだけ後から出す」を選んだ）。
     /// 添え物（記録の大きさ・判定のしかたが新しくなった知らせ）と、オンに戻した後のアルバムの今の名前は、件数の画面が出た後に届き、
     /// 札の行が増えてボタンが下へずれる（押したつもりと別のボタンを押す元）。届くまで、画面はボタンの場所に回る印を出す
@@ -324,6 +330,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private var openTask: Task<Void, Never>?
     /// 走っている作り直しの Task（作り直しの間の 2 回目は、これを返すだけにする・タスク15.8）
     private var recreateTask: Task<Void, Never>?
+    /// 走っている「もう一度」の Task（読み直しの間の 2 回目は、これを返すだけにする）
+    private var retryTask: Task<Void, Never>?
     /// 走っている自動追加の切り替えの Task（切り替えの間の 2 回目は、これを返すだけにする・タスク21.4）
     private var autoAddTask: Task<Void, Never>?
     /// 低電力の切り替えの知らせを読む Task（deinit で止める・タスク15.4）
@@ -509,6 +517,30 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             await comparing.value
             self?.finishComparing()
         }
+    }
+
+    /// 記録が読めない・書けない画面の「もう一度」（2026-12-27 に利用者が選んだ）。すぐ戻る
+    ///
+    /// - 開いたときと同じ比較（係の refreshOnOpen）をもう 1 回並べる。読めたら、係の状態の購読で今の画面に替わる
+    ///   （記録がオフのままなら説明の画面に戻る）。また失敗したら、同じ画面のまま（失敗の種類が変われば文も替わる）
+    /// - 読み直しの間なら、走っている Task を返すだけ（係を 2 回呼ばない）
+    /// - 比べている間は、件数の画面に替わってもボタンを出さない（戻ったときの比較と同じ決まり）
+    /// - Returns: 読み直しの終わりを待つ Task（画面は待たない。テストはこれで終わりを待つ）
+    @discardableResult
+    func retry() -> Task<Void, Never> {
+        if let retryTask {
+            return retryTask
+        }
+        isRetrying = true
+        comparesInFlight += 1
+        redecideExtras()
+        let comparing = coordinator.refreshOnOpen()
+        let task = Task { [weak self] in
+            await comparing.value
+            self?.finishRetry()
+        }
+        retryTask = task
+        return task
     }
 
     /// 許可の理由の画面の「続ける」（要件4.2・タスク15.2）
@@ -1034,20 +1066,43 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     ///
     /// 題なし・理由の文だけ。読めない記録は記録の消去を案内し、「記録を消す」を出す（確定の確認つき）。空き容量の不足は、
     /// 消去を勧めない（文言の errorStorageFull の注）。ほか（書けない・状態の行や件数の読みの失敗など）は、もう一度を促す文。
-    /// どれも「オフにする」を置く（読み直しは画面を開き直したとき・復帰の配線はタスク16.2）
+    /// どれも先頭に「もう一度」（読み直す）を置く。読めない記録では、「オフにする」を置かない（状態の行を読めないので、押しても
+    /// オフを保存できない）。ほかは「オフにする」も置く（どちらも 2026-12-27 に利用者が選んだ。先頭に置くことも利用者が承認した）
     /// - Parameter error: 係の storeUnavailable の理由
     /// - Returns: 題・行・操作
     static func storeUnavailableContent(_ error: SkyAlbumError) -> ScanContent {
         // default を書かない（エラーの種類が増えたら、ここが組めなくなる＝出す文を決める合図）
         switch error {
         case .storeUnreadable:
-            ScanContent(title: nil, lines: [.text(.errorStoreUnreadable)], actions: [.disable, .erase])
+            ScanContent(title: nil, lines: [.text(.errorStoreUnreadable)], actions: [.retry, .erase])
         case .storageFull:
-            ScanContent(title: nil, lines: [.text(.errorStorageFull)], actions: [.disable])
+            ScanContent(title: nil, lines: [.text(.errorStorageFull)], actions: [.retry, .disable])
         case .permissionInsufficient, .albumMissing, .historyUnavailable, .addFailed, .cancelled, .loadFailed,
              .createFailed, .removeFailed, .saveFailed, .classifierUnavailable:
-            ScanContent(title: nil, lines: [.text(.errorTryAgain)], actions: [.disable])
+            ScanContent(title: nil, lines: [.text(.errorTryAgain)], actions: [.retry, .disable])
         }
+    }
+
+    /// 中身から、ボタンの位置を決めるもの（題・行の種類・操作）だけを取り出す（2026-12-27 の画面の直し）
+    ///
+    /// 件数の画面を出したまま差分などで中身が変わると、行や操作が増減してボタンがずれ、押したつもりと別のボタンを押しうる。
+    /// 画面はこの値が変わったときだけ、一瞬ボタンを隠して出し直す（行の増減でも隠すことは利用者が選んだ）。
+    /// 枚数・名前・大きさの値だけが変わったときは同じ値を返す（隠さない）
+    /// - Parameter content: 画面の中身
+    /// - Returns: 値を抜いた中身
+    static func layout(of content: ScanContent) -> ScanContent {
+        let lines = content.lines.map { line -> ScanLine in
+            // default を書かない（行の種類が増えたら、ここが組めなくなる）
+            switch line {
+            case .text, .albumNameText: line
+            case let .count(key, _): .count(key, 0)
+            case let .reasonCount(key, _): .reasonCount(key, 0)
+            case let .countText(key, _): .countText(key, 0)
+            case let .countAlbumText(key, _): .countAlbumText(key, 0)
+            case let .labeledValue(key, _): .labeledValue(key, "")
+            }
+        }
+        return ScanContent(title: content.title, lines: lines, actions: content.actions)
     }
 
     /// この回の件数の行を作る（スキャン中と、初回の前の中断・止まった後で使う・タスク15.4）
@@ -1209,6 +1264,13 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     private func finishComparing() {
         comparesInFlight -= 1
         redecideExtras()
+    }
+
+    /// 「もう一度」の読み直しが返った（印を下ろし、件数の画面のボタンを出すかを決め直す）
+    private func finishRetry() {
+        isRetrying = false
+        retryTask = nil
+        finishComparing()
     }
 
     /// 作り直しが返った（窓に出す失敗だけを持ち、印を下ろす・タスク15.8）

@@ -129,6 +129,10 @@ enum SkyAlbumCopy {
         case holdSectionTitle
         /// 「保留」の区画の補足
         case holdSectionNote
+        /// VoiceOver で読む、「空」の区画の写真の呼び名（photoLabel の頭。2026-12-27 に利用者が承認した言い方）
+        case skyPhotoName
+        /// VoiceOver で読む、「保留」の区画の写真の呼び名（同上）
+        case holdPhotoName
         /// 候補から 1 枚外す操作（アルバムに入れないだけ。写真は残る）
         case dropButton
         /// 「入れない」の VoiceOver の補足
@@ -237,6 +241,8 @@ enum SkyAlbumCopy {
 
         // MARK: 失敗したとき（タスク15.5・タスク15.7・タスク15.8・タスク14.4・タスク13.3）
 
+        /// 記録が読めない・書けない画面で、記録を読み直す操作（2026-12-27 に利用者が選んだ）
+        case retryButton
         /// 追加に失敗した後のやり直しの操作（要件8.18）
         case retryAddButton
         /// 専用アルバムを作れなかったときの題（要件8.1・要件8.18）
@@ -347,6 +353,8 @@ enum SkyAlbumCopy {
         case awaitingReviewCount
         /// アルバムに入れられなかった写真の件数（要件8.18。下に errorKey の文を添える）
         case addFailedCount
+        /// 「{数}枚目」。VoiceOver で、区画の何枚目の写真かを読む（photoLabel の中・2026-12-27 に利用者が承認した言い方）
+        case photoNumber
     }
 
     /// 数とアルバムの名前を含む文のキー。数と名前は引数で受ける（どちらも直書きしない）
@@ -401,6 +409,8 @@ enum SkyAlbumCopy {
         // 空の面積の線を 0.50 にした（規則の版 3）ので、保留には「空が画面の半分より狭い写真」が多く入る。
         // その写真が保留にいる理由が分かるように、2 種類（空が狭い・空か自信がない）を両方言う（2026-12-18 の利用者の決定）
         case .holdSectionNote: "空が少しだけの写真や、空かもしれない写真"
+        case .skyPhotoName: "空の写真"
+        case .holdPhotoName: "保留の写真"
         case .dropButton: "入れない"
         case .dropHint: "この写真をアルバムに入れません。写真はそのまま残ります"
         case .adoptButton: "入れる"
@@ -456,6 +466,7 @@ enum SkyAlbumCopy {
             "判定のしかたが新しくなりました。「\(text(Key.rescanButton))」を押すと、前に判定した写真も判定し直します。途中で止まっていたときは、もう判定し直した写真を飛ばして、続きから判定します。アルバムに入れた写真と、入れないことにした写真は、そのままです。"
         case .storageUsageLabel: "この端末の判定の記録の大きさ"
         // 失敗したとき
+        case .retryButton: "もう一度"
         case .retryAddButton: "もう一度アルバムに入れる"
         case .createFailedTitle: "「写真」アプリにアルバムを作れませんでした"
         case .removeFailedTitle: "アルバムから外せませんでした"
@@ -542,7 +553,21 @@ enum SkyAlbumCopy {
         case .photoCount: "\(number)枚"
         case .awaitingReviewCount: "まだ確かめていない写真が\(number)枚あります"
         case .addFailedCount: "\(number)枚の写真を、アルバムに入れられませんでした。"
+        case .photoNumber: "\(number)枚目"
         }
+    }
+
+    /// VoiceOver で読む、写真 1 枚のボタンの文を返す。例：「空の写真、3枚目、入れない」
+    ///
+    /// 縮小画像は読み上げから隠していて、ボタンの文だけではどの写真か分からないため、区画の名前と何枚目かを頭に付ける
+    /// （2026-12-27 に利用者が選んだ。画面に見える文は変えない）
+    /// - Parameters:
+    ///   - group: 区画の呼び名のキー
+    ///   - number: 区画の中で何枚目か（1 から）
+    ///   - action: ボタンの文（画面に出しているもの）
+    /// - Returns: 読み上げの文
+    static func photoLabel(group: Key, number: Int, action: String) -> String {
+        [text(group), text(CountKey.photoNumber, count: number), action].joined(separator: "、")
     }
 
     /// 数とアルバムの名前を含む文を返す（タスク13.3・要件7.7・要件8.20）

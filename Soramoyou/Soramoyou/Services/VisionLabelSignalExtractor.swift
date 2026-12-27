@@ -64,14 +64,17 @@ struct VNSkyLabVisionClassifier: SkyLabVisionClassifying {
     }
 
     func classify(_ image: SkyClassificationImage, revision: Int) throws -> [SkyLabLabelScore] {
-        let request = VNClassifyImageRequest()
-        request.revision = revision
-        // 向きを渡す（回転した写真を横向きのまま分類して精度が落ちないように。1.4）
-        let handler = VNImageRequestHandler(cgImage: image.cgImage, orientation: image.orientation, options: [:])
-        // PoC は 1 枚ずつ順に流すので、同期の perform を呼んでよい
-        try handler.perform([request])
-        let observations = request.results ?? []
-        return observations.map { SkyLabLabelScore(identifier: $0.identifier, confidence: $0.confidence) }
+        // 1 枚ごとに、Vision の中の一時的な物を手放す（続けて何千枚も分類する間に溜めないため）
+        try autoreleasepool {
+            let request = VNClassifyImageRequest()
+            request.revision = revision
+            // 向きを渡す（回転した写真を横向きのまま分類して精度が落ちないように。1.4）
+            let handler = VNImageRequestHandler(cgImage: image.cgImage, orientation: image.orientation, options: [:])
+            // PoC は 1 枚ずつ順に流すので、同期の perform を呼んでよい
+            try handler.perform([request])
+            let observations = request.results ?? []
+            return observations.map { SkyLabLabelScore(identifier: $0.identifier, confidence: $0.confidence) }
+        }
     }
 }
 

@@ -99,7 +99,7 @@ struct SkyAlbumConfiguration: Equatable, Sendable {
     var scanScope: SkyScanScope
     /// スキャンの進め方（D14・D15）
     var scanPolicy: SkyScanPolicy
-    /// 専用アルバムの名前（8.2）。仮の名前で、決めるのはタスク 17.10（D22）
+    /// 専用アルバムの名前（8.2）。2026-12-03 に利用者が決めた（D22・タスク 17.10）
     var albumTitle: String
     /// 写真を加えるたびに OS の確認の表示が出るか（1.22 の結果）。
     /// true か nil の間は自動追加をしない（11.11）。2026-12-23 にタスク 5.2 の結果（出ない）を入れた（D17・タスク 18.3）

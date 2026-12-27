@@ -129,7 +129,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 壊した作り
 
-    /// 本物の文（107 行すべて。名前・数・大きさを含む文は入れた後の文）を変えた作り。印と写しはそのまま
+    /// 本物の文（111 行すべて。名前・数・大きさを含む文は入れた後の文）を変えた作り。印と写しはそのまま
     private static func mappingTexts(_ transform: @escaping (String) -> String) -> SkyAlbumCopyRender {
         let real = SkyAlbumCopyRender.real
         var render = real
@@ -184,7 +184,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 禁止語（要件13.2・要件13.3）
 
-    /// 陽性対照：全行に「フォルダ」を足した作りでは、107 行の禁止語と、要の 8 行と、引の 7 行が赤になる
+    /// 陽性対照：全行に「フォルダ」を足した作りでは、111 行の禁止語と、要の 8 行と、引の 7 行が赤になる
     func testTextPositiveControlFolderFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("フォルダ")),
@@ -267,7 +267,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 約束の語（要件13.7・要件10.15・タスク13.3）
 
-    /// 陽性対照：全行に「必ず」を足した作りでは、107 行の約束の語と、要の 8 行と、引の 7 行が赤になる（精度の約束）
+    /// 陽性対照：全行に「必ず」を足した作りでは、111 行の約束の語と、要の 8 行と、引の 7 行が赤になる（精度の約束）
     func testTextPositiveControlPromiseSurelyFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("必ず")),
@@ -359,7 +359,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 区：「お気に入り」は区別の行だけ（要件13.4）
 
-    /// 陽性対照：全行に「お気に入り」を足した作りでは、区別の行を除く 106 行と、要の 8 行と、引の 7 行が赤になる
+    /// 陽性対照：全行に「お気に入り」を足した作りでは、区別の行を除く 110 行と、要の 8 行と、引の 7 行が赤になる
     func testTextPositiveControlFavoritesOutsideDistinctionFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("お気に入り")),
@@ -495,7 +495,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照：全行の文を空にした作りでは、107 行の「文が空」と、含むべき語を当てた行（写・ア・別・残・ラ）と、
+    /// 陽性対照：全行の文を空にした作りでは、111 行の「文が空」と、含むべき語を当てた行（写・ア・別・残・ラ）と、
     /// 要の 8 行と、引の 7 行が赤になる（空の文の確かめが、pauseButton のほかの行でも効いていることを見る・タスク13.3）
     func testTextPositiveControlAllTextsEmptyFails() {
         SkyRuleTable.assertFlawCaught(

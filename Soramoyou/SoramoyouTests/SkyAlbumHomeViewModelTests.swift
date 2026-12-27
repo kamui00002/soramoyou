@@ -1826,25 +1826,26 @@ enum SkyAlbumHomeOverviewTable {
                 actions: [.newPhotos, .disable, .erase]
             )
         ),
-        // H18（P9）記録が読めない：読めない文と、オフ・記録を消す
+        // H18〜H20 の操作は、2026-12-27 に利用者の承認で変えた（旧：[オフ・記録を消す]・[オフ]・[オフ]）
+        // H18（P9）記録が読めない：読めない文と、もう一度・記録を消す（読めない記録ではオフを保存できないので、オフを置かない）
         SkyAlbumHomeOverviewContentRow(
             code: "H18", title: "記録が読めない", input: .storeUnavailable(.storeUnreadable),
             expected: SkyAlbumHomeViewModel.ScanContent(
-                title: nil, lines: [.text(.errorStoreUnreadable)], actions: [.disable, .erase]
+                title: nil, lines: [.text(.errorStoreUnreadable)], actions: [.retry, .erase]
             )
         ),
-        // H19（要件12.7）記録の空き容量の不足：空き容量の文とオフだけ（記録の消去を勧めない）
+        // H19（要件12.7）記録の空き容量の不足：空き容量の文と、もう一度・オフ（記録の消去を勧めない）
         SkyAlbumHomeOverviewContentRow(
             code: "H19", title: "記録の空き容量の不足", input: .storeUnavailable(.storageFull),
             expected: SkyAlbumHomeViewModel.ScanContent(
-                title: nil, lines: [.text(.errorStorageFull)], actions: [.disable]
+                title: nil, lines: [.text(.errorStorageFull)], actions: [.retry, .disable]
             )
         ),
-        // H20 記録に書けない：もう一度の文とオフだけ
+        // H20 記録に書けない：もう一度を促す文と、もう一度・オフ
         SkyAlbumHomeOverviewContentRow(
             code: "H20", title: "記録に書けない", input: .storeUnavailable(.saveFailed),
             expected: SkyAlbumHomeViewModel.ScanContent(
-                title: nil, lines: [.text(.errorTryAgain)], actions: [.disable]
+                title: nil, lines: [.text(.errorTryAgain)], actions: [.retry, .disable]
             )
         ),
     ]

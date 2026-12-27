@@ -178,9 +178,12 @@ struct SkyAlbumReviewView: View {
 
             // 3 列の格子（見えている分だけ作る＝縮小画像も見えている間だけ読む）
             LazyVGrid(columns: columns, spacing: DesignTokens.Spacing.sm) {
-                ForEach(items) { item in
+                // 何枚目かも渡す（VoiceOver で、どの写真のボタンかを読むため・2026-12-27 の画面の直し）
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     SkyAlbumReviewCell(
                         cell: SkyAlbumReviewViewModel.cell(section, item.choice),
+                        group: SkyAlbumReviewViewModel.photoName(of: section),
+                        number: index + 1,
                         loadThumbnail: { [viewModel] pixelSize in
                             await viewModel.thumbnail(for: item.id, pixelSize: pixelSize)
                         },
@@ -273,6 +276,10 @@ private struct SkyAlbumReviewCell: View {
 
     /// 見た目とボタン（ViewModel の cell が決めたもの）
     let cell: SkyAlbumReviewViewModel.Cell
+    /// VoiceOver で読む区画の呼び名のキー
+    let group: SkyAlbumCopy.Key
+    /// 区画の中で何枚目か（1 から）
+    let number: Int
     /// 縮小画像を読む（ViewModel の thumbnail）
     let loadThumbnail: (CGSize) async -> UIImage?
     /// ボタンを押したとき
@@ -301,12 +308,19 @@ private struct SkyAlbumReviewCell: View {
             // 小さいボタンは濃い字（空色の背景の上で読めるように。2026-12-18 の画面の直し）
             .skyAlbumSecondaryButton()
             .controlSize(.small)
+            // どの写真のボタンかを読む（例「空の写真、3枚目、入れない」。見える文は変えない・2026-12-27 に利用者が選んだ）
+            .accessibilityLabel(SkyAlbumCopy.photoLabel(group: group, number: number, action: Self.title(of: cell.action)))
             // 「入れない」だけ、写真が残ることを補足する（文言の dropHint）
             .accessibilityHint(cell.action == .drop ? SkyAlbumCopy.text(.dropHint) : "")
         }
         .task {
             // 見えたら読む（見えなくなると取り消され、手放した後にまた見えたら読み直す）
-            image = await loadThumbnail(Self.thumbnailPixelSize)
+            let loaded = await loadThumbnail(Self.thumbnailPixelSize)
+            // 待つ間に見えなくなっていたら入れない（下で手放した後に入ると、見えない 1 枚に残るため）
+            guard !Task.isCancelled else {
+                return
+            }
+            image = loaded
         }
         .onDisappear {
             // 見えなくなったら手放す（縮小画像を残さない・7.11）
@@ -338,7 +352,7 @@ private struct SkyAlbumReviewCell: View {
                 }
             }
             .opacity(cell.look == .dimmed ? 0.4 : 1)
-            // 写真の中身を説明する文のキーが無いので、VoiceOver から隠す（ボタンの文だけを読む）
+            // 写真の中身を説明する文のキーが無いので、VoiceOver から隠す（ボタンの方が、何枚目かと操作を読む）
             .accessibilityHidden(true)
     }
 

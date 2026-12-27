@@ -45,10 +45,10 @@ private enum SkyAutoDeliveryScript {
         SkyFixture.record(number, SkyFixture.judged(.sky, highConfidence: true))
     }
 
-    /// 自動の追加済みになった、高信頼度の空（選択は未決のまま）
-    static func autoAdded(_ number: Int) -> SkyPhotoRecord {
+    /// 自動の追加済みになった、高信頼度の空（選択は未決のまま。もう入っていた写真は automatically を false にする）
+    static func autoAdded(_ number: Int, automatically: Bool = true) -> SkyPhotoRecord {
         SkyFixture.record(
-            number, SkyFixture.judged(.sky, highConfidence: true), membership: .added(automatically: true),
+            number, SkyFixture.judged(.sky, highConfidence: true), membership: .added(automatically: automatically),
             updatedAt: SkyAlbumCoordinatorScript.openClock
         )
     }
@@ -79,12 +79,13 @@ private enum SkyAutoDeliveryScript {
                 records: [Apply.added(1), autoAdded(4), autoAdded(5)]
             )
         ),
+        // もう入っていた 4 は、自動で入れたのではないので「手」と記録する（2026-12-27 に利用者が承認した）
         SkyAutoDeliveryScene(
             label: "もう入っている写真", albums: [Diff.album(1, 4)], result: result([5], present: [4]),
             calls: [Apply.albumCall(1), Apply.existingCall(5), Apply.addCall([5], to: 1)],
             record: trace(
                 [Diff.state(nil, windows: [Apply.window(1, 2, 5)])], changes: 2,
-                records: [Apply.added(1), autoAdded(4), autoAdded(5)]
+                records: [Apply.added(1), autoAdded(4, automatically: false), autoAdded(5)]
             )
         ),
         SkyAutoDeliveryScene(

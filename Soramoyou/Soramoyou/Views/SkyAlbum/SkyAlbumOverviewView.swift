@@ -33,6 +33,8 @@
 //  - 自動追加のスイッチ（タスク21.4・要件3.8・11.1）は、操作の並びの中に、説明の文と一緒に札で出す。向きと「押したとき」は呼び手が渡す
 //  - 件数の画面では、後から届く行がそろうまで、ボタンの代わりに回る印を出す（呼び手が actionsPending を渡す）。確認の画面・一覧の画面
 //    から戻ったときは、離れている間に中身が変わっていれば先頭へ送る（どちらも 2026-12-18 の画面の直しで、利用者が選んだ）
+//  - 件数の画面で、行や操作が増減してボタンがずれるときは、一瞬ボタンを隠して回る印を出し、新しい並びで出し直す（2026-12-27 に
+//    利用者が選んだ。並びが変わったかは ViewModel の layout(of:) で比べる＝枚数だけが変わったときは隠さない）
 //  - 文言は SkyAlbumCopy からだけ読む（画面に日本語を直接書かない）
 //
 
@@ -76,18 +78,35 @@ struct SkyAlbumOverviewView: View {
     /// 操作のボタンの代わりに回る印を出すか（件数の画面で、後から届く行がそろうまで＝SkyAlbumHomeViewModel.actionsReady の逆。
     /// 2026-12-18 の画面の直し。件数の画面だけが渡し、ほかの画面は既定の false）
     var actionsPending = false
+    /// 行や操作が増減してボタンがずれるとき、一瞬ボタンを隠して出し直すか（件数の画面だけが渡す・2026-12-27 の画面の直し）
+    var hidesActionsOnShift = false
+    /// 「もう一度」を押したとき（記録が読めない・書けない画面。既定値を付けない＝渡し忘れると組めなくなる）
+    let onRetry: () -> Void
 
     /// 記録の消去の確定の確認を出しているか
     @State private var confirmingErase = false
+    /// 並びが変わったので、ボタンを隠して回る印を出しているか（2026-12-27 の画面の直し）
+    @State private var isShifting = false
+    /// 並びが変わった回数（変わるたびに、出し直すまでの待ちを始め直す）
+    @State private var shiftCount = 0
     /// 確認の画面・一覧の画面へ進んだときの中身（戻ったときに、離れている間に中身が変わったかを見る・2026-12-18 の画面の直し）
     @State private var contentWhenLeft: SkyAlbumHomeViewModel.ScanContent?
 
     /// 先頭の印（戻ったときに先頭へ送る的）
     private static let topAnchor = "skyAlbumOverviewTop"
+    /// 並びが変わったとき、ボタンを隠しておく長さ（ナノ秒。0.6 秒は Claudeが決めた・測っていない）
+    private static let shiftNanoseconds: UInt64 = 600_000_000
+
+    /// ボタンの位置を決めるものと、ボタンを出しているか（前の値と比べるための組）
+    private struct ActionsPlacement: Equatable {
+        let layout: SkyAlbumHomeViewModel.ScanContent
+        let isPending: Bool
+    }
 
     // MARK: - Body
 
     var body: some View {
+        let placement = ActionsPlacement(layout: SkyAlbumHomeViewModel.layout(of: content), isPending: actionsPending)
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
@@ -117,10 +136,25 @@ struct SkyAlbumOverviewView: View {
                             .padding(.vertical, DesignTokens.Spacing.md)
                     } else {
                         // 操作（中身の順に。作り直しの間は全部押せない＝タスク15.8）
-                        ForEach(content.actions, id: \.self) { action in
-                            actionButton(action)
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                            ForEach(content.actions, id: \.self) { action in
+                                actionButton(action)
+                            }
                         }
                         .disabled(actionsDisabled)
+                        // 並びが変わった直後は、見えなく・押せなく・読めなくして、回る印を重ねる（2026-12-27 に利用者が選んだ）。
+                        // 取り除かずに隠すのは、開いている確認の画面・一覧の画面の入口（NavigationLink）や、消去の確認の窓の
+                        // 根元が消えると、開いた画面や窓まで閉じうるため。disabled にしないのは、開いた画面のボタンまで
+                        // 押せなくなりうるため
+                        .allowsHitTesting(!isShifting)
+                        .opacity(isShifting ? 0 : 1)
+                        .accessibilityHidden(isShifting)
+                        .overlay(alignment: .top) {
+                            if isShifting {
+                                ProgressView()
+                                    .padding(.vertical, DesignTokens.Spacing.md)
+                            }
+                        }
                     }
                 }
                 .padding()
@@ -142,6 +176,26 @@ struct SkyAlbumOverviewView: View {
             .onDisappear {
                 // 進んだ先から戻ったときに比べる中身（画面ごと消えるときは、覚えも一緒に消える）
                 contentWhenLeft = content
+            }
+            // [placement] で前の値を取っておく（iOS 16 の onChange は新しい値しか渡さないため）
+            .onChange(of: placement) { [placement] next in
+                // 前も今もボタンを出していて、並びだけが変わったときに隠す（回る印から出し直すときは、もう隠れていたので重ねない）
+                guard hidesActionsOnShift, !placement.isPending, !next.isPending, placement.layout != next.layout else {
+                    return
+                }
+                isShifting = true
+                shiftCount += 1
+            }
+            .task(id: shiftCount) {
+                // また変わったら、この待ちは取り消されて始め直す（画面が隠れて取り消されたときは、また出たときに始まる）
+                guard shiftCount > 0 else {
+                    return
+                }
+                try? await Task.sleep(nanoseconds: Self.shiftNanoseconds)
+                guard !Task.isCancelled else {
+                    return
+                }
+                isShifting = false
             }
         }
     }
@@ -373,15 +427,17 @@ struct SkyAlbumOverviewView: View {
             break
         case .recreate:
             onRecreate()
+        case .retry:
+            onRetry()
         }
     }
 
-    /// 目立つボタンにするか（スキャンを始める 3 つと、候補の確認への入口と、作り直し。「もう一度ぜんぶ判定する」は重い操作なので
+    /// 目立つボタンにするか（スキャンを始める 3 つと、候補の確認への入口と、作り直しと、「もう一度」。「もう一度ぜんぶ判定する」は重い操作なので
     /// 目立たせない・タスク15.5）
     private static func isPrimary(_ action: SkyAlbumHomeViewModel.ScanAction) -> Bool {
         // default を書かない（操作が増えたら、ここが組めなくなる）
         switch action {
-        case .scan, .newPhotos, .resume, .review, .recreate:
+        case .scan, .newPhotos, .resume, .review, .recreate, .retry:
             true
         case .rescan, .pause, .disable, .erase, .addedList, .excludedList, .autoAdd:
             false
@@ -410,6 +466,8 @@ struct SkyAlbumOverviewView: View {
             SkyAlbumCopy.text(.reviewTitle)
         case .recreate:
             SkyAlbumCopy.text(.recreateButton)
+        case .retry:
+            SkyAlbumCopy.text(.retryButton)
         case .addedList:
             SkyAlbumCopy.text(.addedListTitle)
         case .excludedList:

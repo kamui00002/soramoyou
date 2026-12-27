@@ -352,6 +352,22 @@ final class SkyPhotoClassifierTests: XCTestCase {
         return problems
     }
 
+    /// 縮小版しか無い写真は、区分はそのままで高信頼度にしない（自動追加に使わない）。元の大きさの写真は高信頼度のまま
+    func testComposedNeverMarksDegradedImageHighConfidence() async throws {
+        let high = SkyClassification(verdict: .sky, isHighConfidence: true)
+        let classifier = ComposedSkyPhotoClassifier(
+            extractors: makeFourExtractors(), policy: RecordingPolicy(version: Self.recordingVersion, answer: high)
+        )
+        let full = try makeImage()
+        let degraded = SkyClassificationImage(cgImage: full.cgImage, orientation: full.orientation, isDegraded: true)
+
+        let fromFull = try await classifier.classify(full)
+        let fromDegraded = try await classifier.classify(degraded)
+
+        XCTAssertEqual(fromFull, high)
+        XCTAssertEqual(fromDegraded, SkyClassification(verdict: .sky, isHighConfidence: false))
+    }
+
     func testComposedMergesSignalsAndAttachesPolicyVersion() async throws {
         let extractors = makeFourExtractors()
         let policy = RecordingPolicy(version: Self.recordingVersion, answer: Self.recordingAnswer)
