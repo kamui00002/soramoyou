@@ -68,9 +68,8 @@ private enum StylePreset: String, CaseIterable, Identifiable {
 /// 2D スタイルパッド本体 (v2)
 ///
 /// 構成:
-/// 1. ヘッダー: 「トーン XX カラー XX ↺」の数値表示 + リセットボタン
-/// 2. 現在のプリセット名ラベル (近接判定で「標準」「リッチ」等を表示)
-/// 3. 横スクロールカルーセル: 左 3 サムネイル + 中央パッド + 右 3 サムネイル
+/// 1. ヘッダー: 現在のプリセット名 (近接判定で「標準」「リッチ」等を表示) + 「トーン XX カラー XX」の数値表示 + リセットボタン
+/// 2. 横スクロールカルーセル: 左 3 サムネイル + 中央パッド + 右 3 サムネイル
 struct Style2DPadView: View {
     // MARK: - 依存
 
@@ -82,8 +81,8 @@ struct Style2DPadView: View {
 
     // MARK: - レイアウト定数
 
-    /// パッドの一辺サイズ（pt）
-    private let padSize: CGFloat = 200
+    /// パッドの一辺サイズ（pt）。大きくすると、その分だけ上の写真が小さくなる
+    private let padSize: CGFloat = 150
     /// ハンドル（白丸）の直径（pt）
     private let thumbSize: CGFloat = 18
     /// ドット格子の縦横の数（奇数推奨で中心が点になる）
@@ -118,11 +117,10 @@ struct Style2DPadView: View {
             headerBar
                 .padding(.top, 8)
 
-            currentPresetLabel
-
+            // 下に Spacer は置かない。余った高さを上の写真と分け合って、写真が小さくなるため
             carouselView
-
-            Spacer(minLength: 0)
+                // つまみを下の端で狙って外しても、すぐ下のタブを押さないように少し空ける
+                .padding(.bottom, 8)
         }
         // 画像インデックス変化時に自動的に再生成（古いタスクは自動キャンセル）
         .task(id: viewModel.currentImageIndex) {
@@ -132,12 +130,15 @@ struct Style2DPadView: View {
 
     // MARK: - ヘッダー
 
-    /// 「トーン XX | カラー XX | ↺」のヘッダーバー
+    /// 「スタイル名 | トーン XX | カラー XX | ↺」のヘッダーバー
     ///
     /// 既存の improvedSliderView (EditView.swift) のヘッダー意匠に揃え、
     /// 半透明カプセル背景 + モノスペース数値で読みやすさを確保する。
     private var headerBar: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 8) {
+            // 今のスタイルの名前（高さを取らないよう、数値と同じ行に置く）
+            currentPresetLabel
+
             // トーン値
             valueChip(label: "トーン", value: currentToneInt)
 
@@ -154,7 +155,11 @@ struct Style2DPadView: View {
             .disabled(isAtZero)
             .accessibilityLabel("スタイルをリセット")
         }
-        .padding(.horizontal, 14)
+        // 字を縮めるのは横幅が足りないときだけにする（小さい画面では縦も詰まり、短い字まで縮んでしまうため）
+        .fixedSize(horizontal: false, vertical: true)
+        // これより大きい文字では、幅が足りず名前の末尾（ドラマ寒／ドラマ暖）が切れるので、上限を付ける
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(
             Capsule().fill(Color.white.opacity(0.08))
@@ -167,9 +172,13 @@ struct Style2DPadView: View {
             Text(label)
                 .font(.subheadline)
                 .foregroundColor(.white.opacity(0.7))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Text(formatValue(value))
                 .font(.subheadline.monospacedDigit())
                 .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .frame(minWidth: 32, alignment: .trailing)
         }
     }
@@ -185,11 +194,11 @@ struct Style2DPadView: View {
         Text(currentPresetName)
             .font(.subheadline.weight(.medium))
             .foregroundColor(.white.opacity(0.8))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill(Color.white.opacity(0.05))
-            )
+            // 文字サイズが大きいときは、折り返して高さを取らずに、文字を縮める
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            // 名前の長さが変わっても、右の数値が左右に動かないように幅をそろえる（いちばん長い「ドラマ寒」が入る幅）
+            .frame(width: 62)
             .accessibilityLabel("現在のスタイル: \(currentPresetName)")
     }
 

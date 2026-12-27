@@ -134,13 +134,19 @@ struct EditView: View {
                             }
                         }
 
-                    // 「あなたの定番」適用ボタン（柱1 v1）— 見つけやすいよう編集コントロール直上に配置
-                    if viewModel.hasPersonalDefault {
-                        personalDefaultBar
-                    }
+                    // スタイルのタブでは、色の変わり方を大きな写真で見ながら動かせるように、次の 2 つのバーを出さない。
+                    // 写真は残りの高さに収まる作りなので、下の段を減らした分だけ大きくなる。
+                    // 隠すのは操作の部品だけ（空補正の適用中は、強さのスライダーと解除ボタンも）で、
+                    // 適用済みの補正はそのまま効く（ほかのタブへ移れば、また出る）
+                    if selectedTab != .style {
+                        // 「あなたの定番」適用ボタン（柱1 v1）— 見つけやすいよう編集コントロール直上に配置
+                        if viewModel.hasPersonalDefault {
+                            personalDefaultBar
+                        }
 
-                    // 「空を整える」ワンタップ空補正バー
-                    skyCorrectionBar
+                        // 「空を整える」ワンタップ空補正バー
+                        skyCorrectionBar
+                    }
 
                     // 編集ツールの適用範囲（全体 / 空だけ）。直下の編集コントロールに
                     // 掛かる範囲を決めるので、操作対象のすぐ上に置く。
@@ -308,7 +314,7 @@ struct EditView: View {
     /// 「あなたの定番」を適用する目立つボタン。
     /// ツールバーのアイコンでは見つけにくかったため、編集コントロール直上に大きく配置する。
     /// 固定プリセットが最低4件（`minCandidateCount`）を保証するため、コーパスの学習データが
-    /// 無い新規ユーザー・未ログイン時でも候補は必ず出る＝実質常時表示になる
+    /// 無い新規ユーザー・未ログイン時でも候補は必ず出る＝実質常時表示になる（スタイルのタブを除く）
     /// （`EditViewModel.refreshPersonalDefaultAvailability()` 参照）。
     /// 押すと候補選択シートを開く（即適用は廃止・候補から選ぶ方式）。
     private var personalDefaultBar: some View {
