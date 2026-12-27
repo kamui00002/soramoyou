@@ -131,7 +131,8 @@
             // 計測の文字は左下（画面の上の段に出る、複数枚の投稿のドットに重ねないため）
             ZStack(alignment: .bottomLeading) {
                 if isScreenAttached {
-                    SkyGazeView(viewModel: viewModel, sound: sound, isChromeHidden: $isChromeHidden)
+                    // 見本には全面の画面を重ねるタブもタブバーも無いので、hostCover は .none・下の空きは 0（8.1）
+                    SkyGazeView(viewModel: viewModel, sound: sound, isChromeHidden: $isChromeHidden, hostCover: .none, bottomInset: 0)
                 } else {
                     // 外した後の地（何も読まない）
                     Color.black

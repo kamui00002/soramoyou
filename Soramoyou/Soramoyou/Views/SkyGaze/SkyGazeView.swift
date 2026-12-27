@@ -38,6 +38,8 @@
 //  ページが変わった・消えた・全面の画面を重ねた・アプリを閉じた、を音の部品へ伝えるのは `SkyGazeSoundWiring` 1 つ。
 //  重ね表示へは、曲名とボタンの見た目を値（`SkyGazeOverlaySound`）で渡す。画面に出た・戻っただけでは鳴らさない（要件 9.9）。
 //  コメントのシートを開いても止めない（要件 8.4）。ゲストにも同じように出す（要件 10.2）。
+//  全面の画面は、持ち主（タブの側）も重ねる（そらとも・お知らせ）。重ねられてもこの画面の onDisappear は呼ばれず、自分では気づけないので、
+//  「覆われているか」と「閉じ終わった回数」を `hostCover` で受け取り、自分の分と合わせて `SkyGazeSoundWiring` へ渡す（8.1・要件 9.8）。
 //
 //  先読み（`SkyGazePhotoPrefetcher`）はこの画面が持つ（5.2 から持ち越した仕事）:
 //  - 先読みする URL（`SkyGazePhotoPrefetchPlan.urls`）を、出たとき（onAppear）と、結果が変わるたび（onChange）に渡す
@@ -123,6 +125,18 @@ struct SkyGazeView: View {
     /// いつ消す・いつ戻すは `SkyGazeChromeRule` の 1 か所で決め、この画面は結果を書き込むだけ。
     @Binding var isChromeHidden: Bool
 
+    /// 持ち主（タブの側）が重ねている全面の画面の状態（そらとも・お知らせ。sky-gaze 8.1・要件 9.8）
+    ///
+    /// 全面で重ねてもこの画面の `onDisappear` は呼ばれないので、持ち主から受け取らないと、覆われても曲が鳴り続ける。
+    /// この画面は読むだけで書き戻さないので、Binding でなく値で受け取る。
+    let hostCover: SkyGazeHostCover
+
+    /// 写真・重ね表示と、文・ボタンの下に空ける量（pt。自作のタブバーに重ねないため。sky-gaze 8.1・要件 6.8）
+    ///
+    /// 写真にも掛ける（タブバーの裏に潜ると、そこが切れて見えるため）。空だけ表示でも同じ量なので、行き来で写真は動かない。
+    /// 余白の色と上下の幕には掛けない（画面いっぱいのまま）。
+    let bottomInset: CGFloat
+
     // MARK: - Initialization
 
     /// 初期化（ほかのファイルの持ち主から作れるよう、明示的に書く。private な状態を持つ型の自動の初期化子に頼らない）
@@ -130,10 +144,20 @@ struct SkyGazeView: View {
     ///   - viewModel: 並び・今のページ・読み込みの状態（持ち主は外。読み込みを始める `loadIfNeeded` も持ち主が呼ぶ）
     ///   - sound: 音オン・オフと、いつ鳴らすかを決める部品（持ち主は外。既定の値は付けない＝渡し忘れると組めない）
     ///   - isChromeHidden: 空だけ表示か（持ち主は外。既定の値は付けない＝渡し忘れると組めない。`isCurrentPage` と同じ考え）
-    init(viewModel: SkyGazeViewModel, sound: SkyGazeSoundController, isChromeHidden: Binding<Bool>) {
+    ///   - hostCover: 持ち主が重ねている全面の画面の状態（重ねる物が無ければ `.none`。既定の値は付けない＝渡し忘れると組めない）
+    ///   - bottomInset: 写真・重ね表示と、文・ボタンの下に空ける量（浮いたタブバーが無ければ 0。既定の値は付けない＝渡し忘れると組めない）
+    init(
+        viewModel: SkyGazeViewModel,
+        sound: SkyGazeSoundController,
+        isChromeHidden: Binding<Bool>,
+        hostCover: SkyGazeHostCover,
+        bottomInset: CGFloat
+    ) {
         _viewModel = ObservedObject(wrappedValue: viewModel)
         _sound = ObservedObject(wrappedValue: sound)
         _isChromeHidden = isChromeHidden
+        self.hostCover = hostCover
+        self.bottomInset = bottomInset
     }
 
     // MARK: - Body
@@ -212,9 +236,15 @@ struct SkyGazeView: View {
 
     /// 画面の動きを音の部品へ伝える配線（sky-gaze 7.3）
     ///
-    /// 全面の画面は、撮った人のプロフィールと「詳しく見る」の 2 つ。コメントのシートは入れない（開いても曲を止めない。要件 8.4）。
+    /// この画面が重ねる全面の画面は、撮った人のプロフィールと「詳しく見る」の 2 つ。コメントのシートは入れない（開いても曲を止めない。要件 8.4）。
+    /// 持ち主（タブの側）が重ねる分（`hostCover`）は、配線の口を増やさずに、ここで合わせてから渡す（8.1。合わせ方は `SkyGazeHostCover.merged`）。
     private var soundWiring: SkyGazeSoundWiring {
-        SkyGazeSoundWiring(
+        let cover = SkyGazeHostCover.merged(
+            ownIsCovered: profileUserId != nil || postMenuState.detailPost != nil,
+            ownDismissCount: coverDismissCount,
+            host: hostCover
+        )
+        return SkyGazeSoundWiring(
             sound: sound,
             currentPage: viewModel.currentPage,
             nearbyTrackIds: SkyGazeSoundPlan.nearbyTrackIds(
@@ -222,8 +252,8 @@ struct SkyGazeView: View {
                 currentPage: viewModel.currentPage,
                 post: { page in viewModel.post(for: page) }
             ),
-            isCovered: profileUserId != nil || postMenuState.detailPost != nil,
-            coverDismissCount: coverDismissCount,
+            isCovered: cover.isCovered,
+            coverDismissCount: cover.dismissCount,
             trackId: { [viewModel] page in viewModel.post(for: page)?.musicTrackId }
         )
     }
@@ -317,10 +347,15 @@ struct SkyGazeView: View {
                     isCurrentPage: page == viewModel.currentPage,
                     showsScrims: !isChromeHidden,
                     showsPhotoDots: !isChromeHidden,
+                    // タブバーの裏に潜ると、そこが切れて見えるため、写真もその上に収める。
+                    // 空だけ表示でも同じ量なので、行き来で写真は動かない
+                    photoBottomInset: bottomInset,
                     onTap: { toggleChrome() }
                 )
                 // 空だけ表示では重ね表示を消し、指も受けない（見えないボタンが押せないように。6.2）
                 reactionOverlay(for: post, page: page)
+                    // タブバーの分だけ、重ね表示を上げる（写真とは別の子なので、上の photoBottomInset と二重にはならない。要件 6.8）
+                    .padding(.bottom, bottomInset)
                     .modifier(SkyGazeChromeFade(isHidden: isChromeHidden))
             }
         case .blank:
@@ -336,6 +371,7 @@ struct SkyGazeView: View {
                     // 新しい順番を作って最初から読む（古い順番の読み込みは VM が世代で捨てる）
                     Task { await viewModel.startNewRound() }
                 }
+                .padding(.bottom, bottomInset)
             }
         case .loadFailed:
             ZStack {
@@ -349,6 +385,7 @@ struct SkyGazeView: View {
                     // 続きの読み込みだけをやり直す（読めている投稿と位置はそのまま）
                     Task { await viewModel.retryLoadMore() }
                 }
+                .padding(.bottom, bottomInset)
             }
         }
     }
@@ -492,6 +529,7 @@ struct SkyGazeView: View {
                 .tint(.white)
                 .accessibilityLabel("読み込み中")
                 .accessibilityIdentifier(Self.loadingIdentifier)
+                .padding(.bottom, bottomInset)
         }
     }
 
@@ -505,6 +543,7 @@ struct SkyGazeView: View {
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier(Self.emptyTextIdentifier)
                 .modifier(SkyGazeViewPlate())
+                .padding(.bottom, bottomInset)
         }
     }
 
@@ -522,6 +561,7 @@ struct SkyGazeView: View {
                 // 同じ順番の続きから読み直す（まだ 1 枚も見せていないので、順番は作り直さない）
                 Task { await viewModel.retry() }
             }
+            .padding(.bottom, bottomInset)
         }
     }
 

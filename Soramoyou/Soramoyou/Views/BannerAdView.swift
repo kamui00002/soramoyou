@@ -145,6 +145,9 @@ struct BannerAdContainer: View {
             BannerAdView(adUnitID: adUnitID)
                 .frame(height: getBannerHeight())
                 .frame(maxWidth: .infinity)
+                // 自作のタブバーは浮いていて安全領域を狭めないので、その分だけ下を空けて広告が裏に隠れないようにする
+                // （広告を出さないときに空きだけ残らないよう、この if の中で付ける）
+                .modifier(FloatingTabBarClearance())
         }
         // isAdsEnabled == false の場合は何も表示しない
     }

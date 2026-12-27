@@ -11,6 +11,17 @@ import SwiftUI
 struct SearchView: View {
     @StateObject private var viewModel = SearchViewModel()
     @State private var selectedPost: Post?
+    /// 「閉じる」を押したときの処理 ⭐️ sky-gaze 8.2
+    ///
+    /// ギャラリーの虫めがねから全面で開くときだけ渡す。nil なら「閉じる」を出さない
+    /// （ゲストのタブではタブの中身として出すので、閉じる先が無いため）
+    private let onClose: (() -> Void)?
+
+    /// 初期化（private な状態を持つ型の自動の初期化子は外から呼べないので、明示的に書く）
+    /// - Parameter onClose: 「閉じる」を押したときの処理（タブの中身として出すときは渡さない）
+    init(onClose: (() -> Void)? = nil) {
+        self.onClose = onClose
+    }
 
     var body: some View {
         NavigationView {
@@ -48,6 +59,12 @@ struct SearchView: View {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     GradientTitleView(title: "検索", fontSize: 20)
+                }
+                // 閉じる先があるときだけ出す（中身でなく項目ごと外す。空の項目の跡をバーに残さないため）⭐️ sky-gaze 8.2
+                if let onClose {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button("閉じる", action: onClose)
+                    }
                 }
             }
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
@@ -321,7 +338,9 @@ struct SearchView: View {
                 ScrollView {
                     LazyVStack(spacing: 16) {
                         ForEach(viewModel.searchResults) { post in
-                            PostCard(post: post)
+                            // PostCard の写真と本文は自分で指を受けて onCardTapped を呼ぶので、
+                            // 渡さないと押しても何も起きない。下の onTapGesture はそれ以外の余白の分。
+                            PostCard(post: post, onCardTapped: { selectedPost = post })
                                 .onTapGesture {
                                     selectedPost = post
                                 }
