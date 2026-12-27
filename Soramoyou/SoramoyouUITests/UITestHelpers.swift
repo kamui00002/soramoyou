@@ -21,7 +21,7 @@ extension XCUIElement {
     /// スクロールして要素を表示させてからタップ
     func scrollToAndTap() {
         var retries = 3
-        while !isHittable && retries > 0 {
+        while !isHittable, retries > 0 {
             swipeUp()
             retries -= 1
         }
@@ -50,9 +50,8 @@ extension XCUIElement {
 // MARK: - テストヘルパークラス
 
 class UITestHelpers {
-
     /// テスト用アカウント情報
-    struct TestAccount {
+    enum TestAccount {
         static let email = "uitest@example.com"
         static let password = "UITest1234"
         static let displayName = "UIテストユーザー"
@@ -63,7 +62,7 @@ class UITestHelpers {
 
     /// スプリングボード（システムアラート用）
     static var springboard: XCUIApplication {
-        return XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCUIApplication(bundleIdentifier: "com.apple.springboard")
     }
 
     /// アプリを再起動
