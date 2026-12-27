@@ -271,7 +271,8 @@ enum SkyAlbumCopy {
         case onboardingDescription
         /// What's New の 1 枚の題（2026-12-10 に利用者が承認した案）。写真アプリの言葉は本文が持つ
         case whatsNewTitle
-        /// What's New の 1 枚の本文（2026-12-10 に利用者が承認した案）
+        /// What's New の 1 枚の本文（2026-12-10 に利用者が承認した案。3 行目は、自動で入れることも書く文に
+        /// 2026-12-27 に利用者が変えた。1 行では iPhone の幅に入らないので「、」の後で改行する）
         case whatsNewDescription
     }
 
@@ -473,7 +474,7 @@ enum SkyAlbumCopy {
         case .onboardingDescription: "iPhoneの空の写真を見つけて\n写真アプリのアルバムに入れます\nプロフィールから始めよう"
         case .whatsNewTitle: "空の写真を\nアルバムにまとめる"
         case .whatsNewDescription:
-            "空の写真をこのiPhoneの中で探し\n「写真」アプリのアルバムに入れます\n入れる前に確かめられます\nプロフィールから"
+            "空の写真をこのiPhoneの中で探し\n「写真」アプリのアルバムに入れます\n確かめてから入れるか、\n自動で入れるか選べます\nプロフィールから"
         }
     }
 
