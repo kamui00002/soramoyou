@@ -10,7 +10,6 @@
 import XCTest
 
 final class ATTPermissionUITests: XCTestCase {
-
     var app: XCUIApplication!
 
     override func setUpWithError() throws {
@@ -142,6 +141,6 @@ final class ATTPermissionUITests: XCTestCase {
 
     /// スプリングボード（システムアラートにアクセスするため）
     private var springboard: XCUIApplication {
-        return XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCUIApplication(bundleIdentifier: "com.apple.springboard")
     }
 }
