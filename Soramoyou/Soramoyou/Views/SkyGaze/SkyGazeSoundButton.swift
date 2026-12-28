@@ -262,7 +262,8 @@ enum SkyGazeSoundGate {
         let page: SkyGazePage?
         /// 画面に出ているか（`onAppear` から `onDisappear` までの間）
         let isVisible: Bool
-        /// 全面の画面（プロフィール・詳しく見る）を重ねているか（閉じる動きが終わるまでは、重ねている扱い）
+        /// 全面の画面を重ねているか（閉じる動きが終わるまでは、重ねている扱い）。
+        /// 画面自身が重ねる分（プロフィール・詳しく見る）と、持ち主の側が重ねる分（そらとも・お知らせ）を合わせた値
         let isCovered: Bool
         /// アプリがバックグラウンドにいるか（通知センターなどを覗いた `.inactive` は含めない）
         let isBackground: Bool
@@ -291,12 +292,73 @@ enum SkyGazeSoundGate {
     /// 前の状況を知らないと、ページが変わったかどうかが分からない。例えば「裏から戻る → 音のボタンを押す → 払う」で、
     /// 戻ったことが配線に届いていなければ、払ったときに初めて状況が届く。合図を送らないだけだと、払ったのに前の曲が鳴り続ける（要件 9.5）。
     /// 次の曲を鳴らすのではなく止めるだけにするのは、戻っただけのときと見分けられないため（要件 9.9。黙る側にしか働かない）
+    ///
+    /// 前の状況を知っていても、合図を送れない状況でページが変わったら、同じ理由で止める。例えば、全面の画面を重ねた印が下りないまま
+    /// 音のボタンを押して払うと、合図は送られず、前の曲だけが残る。
+    /// ページが変わったときだけに絞るのは、覆いが外れただけで、音のボタンで鳴らした曲まで切らないため
     /// - Parameters:
     ///   - old: 前の状況（出た直後など、知らないときは nil）
     ///   - new: 新しい状況
-    /// - Returns: 前の状況を知らないまま、鳴らしてよい状況になったときだけ true
+    /// - Returns: 前の状況を知らなければ、鳴らしてよい状況になったときだけ true。
+    ///   知っていれば、ページが変わり、前か後のどちらかが鳴らしてはいけない状況のときだけ true（`shouldSignalSettle` と同時に true にはならない）
     static func shouldStopOwnPlayback(from old: Situation?, to new: Situation) -> Bool {
-        old == nil && new.canPlay
+        guard let old else { return new.canPlay }
+        return old.page != new.page && !(old.canPlay && new.canPlay)
+    }
+
+    /// 曲を用意できなかったことを、読み上げで伝えるか
+    ///
+    /// 画面に出ているかも見るのは、ゲストのタブが標準の TabView で、別のタブへ移っても画面が裏に残るため（sky-gaze 8.3）。
+    /// 再生の部品はアプリで 1 つなので、ほかのタブの詳細画面で同じ曲が失敗すると、裏の画面にも届く。
+    /// 詳細画面は自分で読み上げるので、ここでも読むと二重になる
+    /// - Parameters:
+    ///   - failedTrackId: 用意できなかった曲の ID
+    ///   - currentTrackId: 今のページの投稿の曲の ID（曲が無ければ nil）
+    ///   - isVisible: 画面に出ているか
+    ///   - isCovered: 全面の画面を重ねているか（閉じる動きが終わるまでは、重ねている扱い）
+    /// - Returns: 画面に出ていて、覆われておらず、今のページの曲のときだけ true
+    static func shouldAnnounceFailure(
+        failedTrackId: String,
+        currentTrackId: String?,
+        isVisible: Bool,
+        isCovered: Bool
+    ) -> Bool {
+        isVisible && !isCovered && failedTrackId == currentTrackId
+    }
+}
+
+// MARK: - 持ち主の側が重ねる全面の画面
+
+/// 画面の持ち主（タブの側）が重ねる全面の画面の状態 ⭐️（sky-gaze 8.1・要件 9.8）
+///
+/// そらとも・お知らせ（What's New）の全面の画面は、「空を仰ぐ」の画面でなくタブの側が重ねる。
+/// 全面で重ねても下の `onDisappear` は呼ばれない（2026-12-10 の実測）ので、画面は自分では気づけず、持ち主から受け取る。
+/// 「覆われているか」だけでなく回数も要るのは、閉じる動きの終わりが `onDismiss` でしか分からないため（`SkyGazeSoundWiring` の `isCoverLatched`）。
+/// 2 つを 1 つの値にまとめるのは、片方だけ渡し忘れるのを防ぐため
+struct SkyGazeHostCover: Equatable {
+    /// 全面の画面を重ねているか
+    let isCovered: Bool
+    /// 全面の画面が閉じ終わった（`onDismiss` が呼ばれた）回数。持ち主は数えて渡すだけでよい
+    let dismissCount: Int
+
+    /// 何も重ねていない（全面の画面を持たない持ち主が渡す）
+    static let none = SkyGazeHostCover(isCovered: false, dismissCount: 0)
+
+    /// 画面自身が重ねる分と、持ち主の側が重ねる分を合わせる（副作用なし）
+    ///
+    /// 音の配線の口は 1 組のままにし、合わせ方をここ 1 か所に置いて単体の試験で固定する。
+    /// 回数を和にするのは、配線が見るのは「数が変わったか」だけで、どちらが閉じ終わっても変わる必要があるため
+    /// （大きい方を取ると、小さい側が進んでも変わらず、閉じ終わったことが伝わらない）
+    /// - Parameters:
+    ///   - ownIsCovered: 画面自身が全面の画面（プロフィール・詳しく見る）を重ねているか
+    ///   - ownDismissCount: 画面自身の全面の画面が閉じ終わった回数
+    ///   - host: 持ち主の側の状態
+    /// - Returns: 合わせた状態
+    nonisolated static func merged(ownIsCovered: Bool, ownDismissCount: Int, host: SkyGazeHostCover) -> SkyGazeHostCover {
+        SkyGazeHostCover(
+            isCovered: ownIsCovered || host.isCovered,
+            dismissCount: ownDismissCount + host.dismissCount
+        )
     }
 }
 
@@ -328,7 +390,9 @@ struct SkyGazeSoundWiring: ViewModifier {
     let currentPage: SkyGazePage?
     /// 曲名を引いておく曲の ID（`SkyGazeSoundPlan.nearbyTrackIds` の結果）
     let nearbyTrackIds: [String]
-    /// 全面の画面（プロフィール・詳しく見る）を重ねているか。
+    /// 全面の画面を重ねているか。
+    /// 画面自身が重ねる分（プロフィール・詳しく見る）と、持ち主の側が重ねる分（そらとも・お知らせ）を合わせた値を受け取る
+    /// （合わせ方は `SkyGazeHostCover.merged`）。
     /// 全面で重ねても下の `onDisappear` は呼ばれない（2026-12-10 の実測）ので、画面の側から受け取る。
     /// 画面の側は、開いている物を持つ束縛が nil でないか、で決める（閉じる動きの終わりは下の `coverDismissCount` で知らせる）
     let isCovered: Bool
@@ -340,6 +404,8 @@ struct SkyGazeSoundWiring: ViewModifier {
     /// 値でなく口で受け取る。iOS 16 の形の `onChange` では、変わる前に作ったクロージャが動くことがあり、
     /// 「今のページの曲の ID」を値で持つと、前のページの曲を渡してしまうおそれがあるため。
     let trackId: (SkyGazePage) -> String?
+    /// ページの投稿が、見ている人の投稿かを引く口（計測の項目に使う。口で受け取る理由は、すぐ上と同じ）
+    let isOwnPost: (SkyGazePage) -> Bool
 
     /// アプリの状態（閉じたかを見る）
     @Environment(\.scenePhase) private var scenePhase
@@ -395,13 +461,17 @@ struct SkyGazeSoundWiring: ViewModifier {
                 // 判定に使うのは、引数の新しい値と @State だけ（`situation` や `currentPage` をここで読み直さない）
                 let previous = lastSituation
                 lastSituation = newSituation
-                // 前の状況を知らないまま鳴らしてよい状況になったら、止めるだけにする（払ったのに前の曲が鳴り続けないため）。
+                // 前の状況を知らないまま鳴らしてよい状況になったときと、覆われているなど合図を送れない状況でページが変わったときは、
+                // 止めるだけにする（払ったのに前の曲が鳴り続けないため）。
                 // 最初に画面に出たときにもここを通るが、自分の曲がまだ無いので何も止まらない
                 if SkyGazeSoundGate.shouldStopOwnPlayback(from: previous, to: newSituation) {
                     sound.suspend()
                 }
                 guard SkyGazeSoundGate.shouldSignalSettle(from: previous, to: newSituation) else { return }
-                sound.pageDidSettle(trackId: newSituation.page.flatMap(trackId))
+                sound.pageDidSettle(
+                    trackId: newSituation.page.flatMap(trackId),
+                    isOwnPost: newSituation.page.map(isOwnPost) ?? false
+                )
             }
             .onChange(of: isCovered) { covered in
                 if covered {
@@ -440,9 +510,13 @@ struct SkyGazeSoundWiring: ViewModifier {
     ///
     /// 重ね表示の中でなくここで伝えるのは、前後のページも木に載っていて、同じ曲の付いた投稿が隣にあると二重に読むため
     private func announceIfFailed(_ state: MusicPlayer.State) {
-        guard !isCoveredUntilDismissed,
-              case let .failed(failedTrackId) = state,
-              failedTrackId == currentPage.flatMap(trackId)
+        guard case let .failed(failedTrackId) = state,
+              SkyGazeSoundGate.shouldAnnounceFailure(
+                  failedTrackId: failedTrackId,
+                  currentTrackId: currentPage.flatMap(trackId),
+                  isVisible: isVisible,
+                  isCovered: isCoveredUntilDismissed
+              )
         else { return }
         UIAccessibility.post(notification: .announcement, argument: PostMusicButtonModel.failureMessage)
     }

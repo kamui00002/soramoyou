@@ -38,6 +38,8 @@
 //  ページが変わった・消えた・全面の画面を重ねた・アプリを閉じた、を音の部品へ伝えるのは `SkyGazeSoundWiring` 1 つ。
 //  重ね表示へは、曲名とボタンの見た目を値（`SkyGazeOverlaySound`）で渡す。画面に出た・戻っただけでは鳴らさない（要件 9.9）。
 //  コメントのシートを開いても止めない（要件 8.4）。ゲストにも同じように出す（要件 10.2）。
+//  全面の画面は、持ち主（タブの側）も重ねる（そらとも・お知らせ）。重ねられてもこの画面の onDisappear は呼ばれず、自分では気づけないので、
+//  「覆われているか」と「閉じ終わった回数」を `hostCover` で受け取り、自分の分と合わせて `SkyGazeSoundWiring` へ渡す（8.1・要件 9.8）。
 //
 //  先読み（`SkyGazePhotoPrefetcher`）はこの画面が持つ（5.2 から持ち越した仕事）:
 //  - 先読みする URL（`SkyGazePhotoPrefetchPlan.urls`）を、出たとき（onAppear）と、結果が変わるたび（onChange）に渡す
@@ -123,6 +125,21 @@ struct SkyGazeView: View {
     /// いつ消す・いつ戻すは `SkyGazeChromeRule` の 1 か所で決め、この画面は結果を書き込むだけ。
     @Binding var isChromeHidden: Bool
 
+    /// 持ち主（タブの側）が重ねている全面の画面の状態（そらとも・お知らせ。sky-gaze 8.1・要件 9.8）
+    ///
+    /// 全面で重ねてもこの画面の `onDisappear` は呼ばれないので、持ち主から受け取らないと、覆われても曲が鳴り続ける。
+    /// この画面は読むだけで書き戻さないので、Binding でなく値で受け取る。
+    let hostCover: SkyGazeHostCover
+
+    /// 写真・重ね表示と、文・ボタンの下に空ける量（pt。自作のタブバーに重ねないため。sky-gaze 8.1・要件 6.8）
+    ///
+    /// 写真にも掛ける（タブバーの裏に潜ると、そこが切れて見えるため）。空だけ表示でも同じ量なので、行き来で写真は動かない。
+    /// 余白の色と上下の幕には掛けない（画面いっぱいのまま）。
+    let bottomInset: CGFloat
+
+    /// 解析イベントの送り口（名前と項目。sky-gaze 8.4）
+    private let logEvent: (String, [String: Any]) -> Void
+
     // MARK: - Initialization
 
     /// 初期化（ほかのファイルの持ち主から作れるよう、明示的に書く。private な状態を持つ型の自動の初期化子に頼らない）
@@ -130,10 +147,25 @@ struct SkyGazeView: View {
     ///   - viewModel: 並び・今のページ・読み込みの状態（持ち主は外。読み込みを始める `loadIfNeeded` も持ち主が呼ぶ）
     ///   - sound: 音オン・オフと、いつ鳴らすかを決める部品（持ち主は外。既定の値は付けない＝渡し忘れると組めない）
     ///   - isChromeHidden: 空だけ表示か（持ち主は外。既定の値は付けない＝渡し忘れると組めない。`isCurrentPage` と同じ考え）
-    init(viewModel: SkyGazeViewModel, sound: SkyGazeSoundController, isChromeHidden: Binding<Bool>) {
+    ///   - hostCover: 持ち主が重ねている全面の画面の状態（重ねる物が無ければ `.none`。既定の値は付けない＝渡し忘れると組めない）
+    ///   - bottomInset: 写真・重ね表示と、文・ボタンの下に空ける量（浮いたタブバーが無ければ 0。既定の値は付けない＝渡し忘れると組めない）
+    ///   - logEvent: 解析イベントの送り口（省くと本物。DEBUG の見本は、計測に数を混ぜないよう、何もしない物を渡す）
+    init(
+        viewModel: SkyGazeViewModel,
+        sound: SkyGazeSoundController,
+        isChromeHidden: Binding<Bool>,
+        hostCover: SkyGazeHostCover,
+        bottomInset: CGFloat,
+        logEvent: @escaping (String, [String: Any]) -> Void = { name, parameters in
+            LoggingService.shared.logEvent(name, parameters: parameters)
+        }
+    ) {
         _viewModel = ObservedObject(wrappedValue: viewModel)
         _sound = ObservedObject(wrappedValue: sound)
         _isChromeHidden = isChromeHidden
+        self.hostCover = hostCover
+        self.bottomInset = bottomInset
+        self.logEvent = logEvent
     }
 
     // MARK: - Body
@@ -162,15 +194,20 @@ struct SkyGazeView: View {
         // （中身に付けると、読み込み中 → 投稿を出せる、の切り替えのたびに止めて始め直してしまう）
         .onAppear {
             // 出たとき: その時点の URL を渡す（最初のページは止まった知らせなしで届くので、ここと下の onChange で拾う）
+            prefetchOwner.isOnScreen = true
             prefetchOwner.prefetcher.update(targets: prefetchTargets)
         }
         .onChange(of: prefetchTargets) { newTargets in
             // 結果が変わったとき: 止まった・読み足した・並びを置き換えた、のどれでも、ここで部品へ渡す
             // （部品は、まだ要る先読みは止めずに、要らなくなった分だけ止める）
-            prefetchOwner.prefetcher.update(targets: newTargets)
+            // 画面が裏に残っている間（ゲストの標準の TabView）は渡さない。戻ったときは上の onAppear が渡す
+            prefetchOwner.prefetcher.update(
+                targets: SkyGazePhotoPrefetchPlan.targets(newTargets, isOnScreen: prefetchOwner.isOnScreen)
+            )
         }
         .onDisappear {
             // 消えるとき: 先読みを全部止める（画面から外れた後も通信を続けないため）
+            prefetchOwner.isOnScreen = false
             prefetchOwner.prefetcher.stopAll()
         }
         // 撮った人のプロフィール（要件 6.4）。開き方は HomeView の他ユーザープロフィールと同じ（全画面・NavigationView・「閉じる」）。
@@ -193,6 +230,11 @@ struct SkyGazeView: View {
             onCountChanged: { [viewModel] postID, delta in
                 // 送れたら +1・消せたら −1 を、VM が持つ投稿の写しへ足す（重ね表示の件数は post.commentsCount のまま変わる）
                 viewModel.applyCommentCountChange(postID: postID, delta: delta)
+                // 送れたときだけ記録する（消したときは送らない。決まりは SkyGazeAnalytics。要件 14.2）
+                send(SkyGazeAnalytics.commentAdded(
+                    delta: delta,
+                    isOwnPost: SkyGazeAnalytics.isOwnPost(viewModel.post(for: .post(postID)), viewerUserId: viewModel.viewerUserId)
+                ))
             }
         ))
         // 「…」のメニューの後のダイアログと詳細画面（sky-gaze 6.4・要件 6.9・11.1・11.2）。ページの中でなくこの画面に付ける
@@ -208,13 +250,31 @@ struct SkyGazeView: View {
         ))
         // 曲: ページが変わった・消えた・全面の画面を重ねた・閉じた、を音の部品へ伝える（sky-gaze 7.3）
         .modifier(soundWiring)
+        // 計測: 見ている 1 回の区切りと、その間の数（sky-gaze 8.4・要件 14.1）
+        .modifier(sessionWiring)
+    }
+
+    /// 見ている 1 回の区切りを計測へ伝える配線（sky-gaze 8.4。body の式を長くしないよう、`soundWiring` と同じく外へ出す）
+    private var sessionWiring: SkyGazeSessionWiring {
+        SkyGazeSessionWiring(
+            viewModel: viewModel,
+            sound: sound,
+            isChromeHidden: $isChromeHidden,
+            logEvent: logEvent
+        )
     }
 
     /// 画面の動きを音の部品へ伝える配線（sky-gaze 7.3）
     ///
-    /// 全面の画面は、撮った人のプロフィールと「詳しく見る」の 2 つ。コメントのシートは入れない（開いても曲を止めない。要件 8.4）。
+    /// この画面が重ねる全面の画面は、撮った人のプロフィールと「詳しく見る」の 2 つ。コメントのシートは入れない（開いても曲を止めない。要件 8.4）。
+    /// 持ち主（タブの側）が重ねる分（`hostCover`）は、配線の口を増やさずに、ここで合わせてから渡す（8.1。合わせ方は `SkyGazeHostCover.merged`）。
     private var soundWiring: SkyGazeSoundWiring {
-        SkyGazeSoundWiring(
+        let cover = SkyGazeHostCover.merged(
+            ownIsCovered: profileUserId != nil || postMenuState.detailPost != nil,
+            ownDismissCount: coverDismissCount,
+            host: hostCover
+        )
+        return SkyGazeSoundWiring(
             sound: sound,
             currentPage: viewModel.currentPage,
             nearbyTrackIds: SkyGazeSoundPlan.nearbyTrackIds(
@@ -222,9 +282,12 @@ struct SkyGazeView: View {
                 currentPage: viewModel.currentPage,
                 post: { page in viewModel.post(for: page) }
             ),
-            isCovered: profileUserId != nil || postMenuState.detailPost != nil,
-            coverDismissCount: coverDismissCount,
-            trackId: { [viewModel] page in viewModel.post(for: page)?.musicTrackId }
+            isCovered: cover.isCovered,
+            coverDismissCount: cover.dismissCount,
+            trackId: { [viewModel] page in viewModel.post(for: page)?.musicTrackId },
+            isOwnPost: { [viewModel] page in
+                SkyGazeAnalytics.isOwnPost(viewModel.post(for: page), viewerUserId: viewModel.viewerUserId)
+            }
         )
     }
 
@@ -239,10 +302,20 @@ struct SkyGazeView: View {
     ///
     /// VoiceOver が動いているかは、押したその時に読む（要件 7.4）。
     private func toggleChrome() {
-        isChromeHidden = SkyGazeChromeRule.isHidden(
+        let wasHidden = isChromeHidden
+        let isHidden = SkyGazeChromeRule.isHidden(
             after: .tap(pageKind: .post, isVoiceOverRunning: UIAccessibility.isVoiceOverRunning),
-            wasHidden: isChromeHidden
+            wasHidden: wasHidden
         )
+        isChromeHidden = isHidden
+        // 記録するのは、利用者が切り替えたここだけ（画面の都合で戻す `SkyGazeChromeAutoReveal` では送らない。要件 14.1）
+        send(SkyGazeAnalytics.cleanViewToggled(from: wasHidden, to: isHidden))
+    }
+
+    /// 解析イベントを送る（送る物が無ければ何もしない）
+    private func send(_ event: SkyGazeAnalytics.Event?) {
+        guard let event else { return }
+        logEvent(event.name, event.parameters)
     }
 
     // MARK: - 縦のページ送り
@@ -317,10 +390,15 @@ struct SkyGazeView: View {
                     isCurrentPage: page == viewModel.currentPage,
                     showsScrims: !isChromeHidden,
                     showsPhotoDots: !isChromeHidden,
+                    // タブバーの裏に潜ると、そこが切れて見えるため、写真もその上に収める。
+                    // 空だけ表示でも同じ量なので、行き来で写真は動かない
+                    photoBottomInset: bottomInset,
                     onTap: { toggleChrome() }
                 )
                 // 空だけ表示では重ね表示を消し、指も受けない（見えないボタンが押せないように。6.2）
                 reactionOverlay(for: post, page: page)
+                    // タブバーの分だけ、重ね表示を上げる（写真とは別の子なので、上の photoBottomInset と二重にはならない。要件 6.8）
+                    .padding(.bottom, bottomInset)
                     .modifier(SkyGazeChromeFade(isHidden: isChromeHidden))
             }
         case .blank:
@@ -336,6 +414,7 @@ struct SkyGazeView: View {
                     // 新しい順番を作って最初から読む（古い順番の読み込みは VM が世代で捨てる）
                     Task { await viewModel.startNewRound() }
                 }
+                .padding(.bottom, bottomInset)
             }
         case .loadFailed:
             ZStack {
@@ -349,6 +428,7 @@ struct SkyGazeView: View {
                     // 続きの読み込みだけをやり直す（読めている投稿と位置はそのまま）
                     Task { await viewModel.retryLoadMore() }
                 }
+                .padding(.bottom, bottomInset)
             }
         }
     }
@@ -424,10 +504,13 @@ struct SkyGazeView: View {
             },
             // 曲名と音のボタン（7.3）。曲が引けた投稿だけに出す。ゲストも同じ（要件 10.2）
             sound: SkyGazeOverlaySound.make(trackId: post.musicTrackId, controller: sound),
-            onSound: { [sound] in
+            onSound: { [sound, viewModel] in
                 // ボタンは曲が引けた投稿にしか出ないので、曲の ID は必ずある
                 guard let trackId = post.musicTrackId else { return }
-                sound.soundButtonTapped(trackId: trackId)
+                sound.soundButtonTapped(
+                    trackId: trackId,
+                    isOwnPost: SkyGazeAnalytics.isOwnPost(post, viewerUserId: viewModel.viewerUserId)
+                )
             }
         )
     }
@@ -492,6 +575,7 @@ struct SkyGazeView: View {
                 .tint(.white)
                 .accessibilityLabel("読み込み中")
                 .accessibilityIdentifier(Self.loadingIdentifier)
+                .padding(.bottom, bottomInset)
         }
     }
 
@@ -505,6 +589,7 @@ struct SkyGazeView: View {
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier(Self.emptyTextIdentifier)
                 .modifier(SkyGazeViewPlate())
+                .padding(.bottom, bottomInset)
         }
     }
 
@@ -522,6 +607,7 @@ struct SkyGazeView: View {
                 // 同じ順番の続きから読み直す（まだ 1 枚も見せていないので、順番は作り直さない）
                 Task { await viewModel.retry() }
             }
+            .padding(.bottom, bottomInset)
         }
     }
 
@@ -659,6 +745,9 @@ enum SkyGazeViewPageContent {
 private final class SkyGazePhotoPrefetchOwner: ObservableObject {
     /// 先読みの部品（縮め方と倍率は、表示と同じ `SkyGazePhotoLoading.current`）
     let prefetcher: SkyGazePhotoPrefetcher
+    /// 画面に出ているか（`onAppear` から `onDisappear` までの間）。
+    /// 変わっても描き直す物が無いので、画面の @State でなくここに置く
+    var isOnScreen = false
 
     init() {
         prefetcher = SkyGazePhotoPrefetcher()

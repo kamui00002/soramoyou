@@ -580,9 +580,9 @@ struct HomeView: View {
                     .padding(.vertical, DesignTokens.Spacing.xl)
                 }
 
-                // タブバー分の余白
+                // 並びの終わりと広告の間の余白（タブバーの分は、下の BannerAdContainer が空けるのでここでは足さない）
                 Spacer()
-                    .frame(height: 100)
+                    .frame(height: DesignTokens.Spacing.md)
             }
             .padding(.horizontal, DesignTokens.Spacing.screenMargin)
             .padding(.top, DesignTokens.Spacing.sm)
