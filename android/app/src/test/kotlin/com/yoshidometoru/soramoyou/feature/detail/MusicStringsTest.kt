@@ -18,7 +18,7 @@ class MusicStringsTest {
     fun `失敗の文と読み込み中の読み上げはiOSと同じ`() {
         UiTextSources.assertIosHasStrings(
             listOf(
-                "music_load_failed" to "private static let failureMessage = \"%s\"",
+                "music_load_failed" to "static let failureMessage = \"%s\"",
                 "music_state_loading" to "display == .loading ? \"%s\" : \"\"",
             ),
             iosFile,

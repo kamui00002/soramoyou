@@ -45,7 +45,7 @@
         "isLivePhoto": "boolean",
         "isPanorama": "boolean",
         "creationDate": "timestamp",   // PHAsset.creationDate（写真ライブラリの作成日時）
-        "modificationDate": "timestamp",
+        "modificationDate": "timestamp", // 旧版が書いた投稿にだけある。新しくは書かない（2026-12 廃止）
         "exifCapturedAt": "timestamp"  // 元ファイルの EXIF DateTimeOriginal（2026-09 追加）。posts.capturedAt の第一候補で、無ければ creationDate に補完
       }
     }
