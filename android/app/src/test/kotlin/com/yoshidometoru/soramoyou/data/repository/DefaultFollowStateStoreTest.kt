@@ -43,7 +43,8 @@ class DefaultFollowStateStoreTest {
 
     /** ブロックの知らせと人数の知らせを集めるスコープ。Unconfined なので、流した行が終わった時点で届いている。 */
     private val scope = CoroutineScope(Dispatchers.Unconfined + Job())
-    private val store = DefaultFollowStateStore(repository, { signedIn }, blockedUsers, sessionManager, scope)
+    private val edits = FollowEdits()
+    private val store = DefaultFollowStateStore(repository, { signedIn }, blockedUsers, sessionManager, scope, edits)
     private val changes = mutableListOf<FollowChange>()
 
     init {
@@ -140,6 +141,21 @@ class DefaultFollowStateStoreTest {
         assertEquals(FollowWriteOutcome.Done(FollowWrite.UNCHANGED), write.finish())
         assertEquals(true, state(a))
         assertTrue(changes.isEmpty())
+    }
+
+    @Test
+    fun `フォローを変えた回数は、成功（何も書かなかった成功も）で1つ進み、失敗では進まない`() = test {
+        val results = listOf(
+            AppResult.Ok(FollowWrite.CHANGED) to 1L,
+            AppResult.Ok(FollowWrite.UNCHANGED) to 2L,
+            AppResult.Err(AppError.Network) to 2L,
+        )
+        for ((result, expected) in results) {
+            val write = start { store.setFollowing(a, true) }
+            repository.writes.last().complete(result)
+            write.finish()
+            assertEquals(expected, edits.revision.value, "$result")
+        }
     }
 
     @Test

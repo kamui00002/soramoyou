@@ -18,6 +18,7 @@ import com.yoshidometoru.soramoyou.data.repository.MusicTrackRepository
 import com.yoshidometoru.soramoyou.data.repository.PostDeleter
 import com.yoshidometoru.soramoyou.data.repository.PostLookup
 import com.yoshidometoru.soramoyou.data.repository.PostReadRepository
+import com.yoshidometoru.soramoyou.data.repository.ShownPostsListener
 import com.yoshidometoru.soramoyou.feature.FakeWriteGate
 import com.yoshidometoru.soramoyou.feature.RecordingFeatureAnalytics
 import com.yoshidometoru.soramoyou.feature.feed.FakeAuthorProfileCache
@@ -120,6 +121,10 @@ class PostDetailViewModelTest {
     private val online = MutableStateFlow(true)
 
     private val likes = FakeLikeStateStore()
+
+    /** 表示した投稿の知らせ（お気に入りの確認に使う）で受け取った ID。 */
+    private val shown = mutableListOf<List<PostId>>()
+
     private var gate = FakeWriteGate(setOf(WriteCapability.LIKE, WriteCapability.POST_DELETE))
     private val deleter = FakePostDeleter()
     private var signedIn: Uid? = Uid("me")
@@ -146,6 +151,7 @@ class PostDetailViewModelTest {
             music,
             musicPlayer,
             deletedPosts.events,
+            ShownPostsListener { shown += it },
         )
 
     /** 公開中の曲（曲 PR 8）。 */
@@ -248,6 +254,7 @@ class PostDetailViewModelTest {
         viewModel()
         repository.pending.last().complete(AppResult.Err(AppError.Network))
         assertEquals(1, likes.refreshCalls.size)
+        assertEquals(likes.refreshCalls.toList(), shown.toList(), "表示した投稿の知らせも、読めた投稿だけ")
         assertTrue(found.state.value is PostDetailUiState.Loaded)
     }
 

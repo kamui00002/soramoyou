@@ -54,11 +54,20 @@ fun LoadingContent(modifier: Modifier = Modifier) {
  * 表示するものが 0 件のときの表示。
  *
  * @param message 0 件であることの説明。画面ごとに具体的な文言（例:「投稿がありません」）を渡す。既定は iOS の既定の 0 件の見出し
+ * @param description 見出しの下に添える説明。null なら出さない
+ * @param action 一番下に置くボタンなど。null なら出さない
  */
 @Composable
-fun EmptyContent(modifier: Modifier = Modifier, message: String = stringResource(R.string.state_empty_title)) {
+fun EmptyContent(
+    modifier: Modifier = Modifier,
+    message: String = stringResource(R.string.state_empty_title),
+    description: String? = null,
+    action: (@Composable () -> Unit)? = null,
+) {
     StateLayout(modifier) {
         StateTitle(message)
+        description?.let { StateMessage(it) }
+        action?.invoke()
     }
 }
 

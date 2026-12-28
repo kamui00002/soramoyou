@@ -17,13 +17,14 @@ plugins {
 }
 
 // ── 書き込みの可否を決めるマイルストーン（タスク 6.1・要件 2.2）──
-// gradle.properties の soramoyou.milestone（M1〜M7）を読み、下の defaultConfig で BuildConfig.WRITE_MILESTONE に焼き込む。
+// gradle.properties の soramoyou.milestone（M1〜M9）を読み、下の defaultConfig で BuildConfig.WRITE_MILESTONE に焼き込む。
 // 有効な書き込みの集合は、アプリの WriteGate がこの定数だけから決める（M1 は空集合）。実行時に変える経路は作らない。
-// 値が無い・M1〜M7 以外のときは、黙って既定値にせずビルドを止める（どのマイルストーンでビルドしたかを曖昧にしない）。
+// ⚠️ M10 を足すときは、下の検査だけでなく、大小の比べ方も変える（文字の並びで比べているので、"M10" は "M9" より小さくなる）。
+// 値が無い・M1〜M9 以外のときは、黙って既定値にせずビルドを止める（どのマイルストーンでビルドしたかを曖昧にしない）。
 fun milestoneProperty(name: String): String = providers.gradleProperty(name).orNull.let { value ->
-    if (value == null || !value.matches(Regex("M[1-7]"))) {
+    if (value == null || !value.matches(Regex("M[1-9]"))) {
         throw GradleException(
-            "gradle.properties の $name は M1〜M7 のどれかにしてください（今の値: $value）。" +
+            "gradle.properties の $name は M1〜M9 のどれかにしてください（今の値: $value）。" +
                 "書き込みの可否はこの値で決まります（設計書「マイルストーンと有効化の範囲」）。",
         )
     }

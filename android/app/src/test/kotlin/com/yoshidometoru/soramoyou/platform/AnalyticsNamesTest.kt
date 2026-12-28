@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
 class AnalyticsNamesTest {
 
     @Test
-    fun `イベント名はiOS版の24の文字列と一致する`() {
+    fun `イベント名はiOS版の30の文字列と一致する`() {
         assertEquals("post_completed", EventName.POST_COMPLETED.value)
         assertEquals("error_occurred", EventName.ERROR_OCCURRED.value)
         assertEquals("retry_operation", EventName.RETRY_OPERATION.value)
@@ -52,10 +52,16 @@ class AnalyticsNamesTest {
         assertEquals("follow_list_unfollowed", EventName.FOLLOW_LIST_UNFOLLOWED.value)
         assertEquals("follower_removed", EventName.FOLLOWER_REMOVED.value)
         assertEquals("tag_follow_toggled", EventName.TAG_FOLLOW_TOGGLED.value)
+        assertEquals("home_feed_segment_changed", EventName.HOME_FEED_SEGMENT_CHANGED.value)
+        assertEquals("for_you_feed_loaded", EventName.FOR_YOU_FEED_LOADED.value)
+        assertEquals("favorite_toggled", EventName.FAVORITE_TOGGLED.value)
+        assertEquals("favorites_viewed", EventName.FAVORITES_VIEWED.value)
+        assertEquals("comment_decode_failed", EventName.COMMENT_DECODE_FAILED.value)
+        assertEquals("reacted_users_loaded", EventName.REACTED_USERS_LOADED.value)
     }
 
     @Test
-    fun `イベント名は24だけで重複しない`() {
+    fun `イベント名は30だけで重複しない`() {
         // 増やすときは、iOS 版と同時に名前を決める（設計書の分析イベント一覧の注記）。増減したらここで気づく
         assertEquals(
             setOf(
@@ -64,10 +70,12 @@ class AnalyticsNamesTest {
                 "ranking_loaded", "tag_detail_opened", "daily_pick_shown", "daily_pick_tapped", "daily_pick_unavailable",
                 "sky_calendar_viewed", "streak_chip_tapped", "sky_zukan_viewed",
                 "follow_list_opened", "follow_list_followed", "follow_list_unfollowed", "follower_removed", "tag_follow_toggled",
+                "home_feed_segment_changed", "for_you_feed_loaded", "favorite_toggled", "favorites_viewed", "comment_decode_failed",
+                "reacted_users_loaded",
             ),
             EventName.entries.map { it.value }.toSet(),
         )
-        assertEquals(24, EventName.entries.size)
+        assertEquals(30, EventName.entries.size)
     }
 
     @Test
@@ -117,7 +125,58 @@ class AnalyticsNamesTest {
     }
 
     @Test
-    fun `画面名はiOS版の11の文字列と一致する`() {
+    fun `組4のイベント名・画面名・項目は、iOS版が送る文字列と同じ`() {
+        fun ios(path: String) = File(System.getProperty("user.dir"), "../../Soramoyou/Soramoyou/$path").readText()
+        val home = ios("Views/HomeView.swift")
+        val forYou = ios("ViewModels/ForYouFeedViewModel.swift")
+        val forYouSource = ios("Services/ForYouFeedSourceBuilder.swift")
+        val favorite = ios("ViewModels/FavoriteManager.swift")
+        val favorites = ios("ViewModels/FavoritesViewModel.swift")
+        val favoritesView = ios("Views/FavoritesView.swift")
+        val decoder = ios("Services/FirestoreDocumentDecoder.swift")
+        val comment = ios("Models/Comment.swift")
+        val reacted = ios("ViewModels/ReactedUsersViewModel.swift")
+        val reactedView = ios("Views/ReactedUsersView.swift")
+
+        val expected = listOf(
+            home to "logEvent(\"${EventName.HOME_FEED_SEGMENT_CHANGED.value}\"",
+            home to "\"${HomeFeedEventParam.SEGMENT}\": newSegment.analyticsValue",
+            home to "\"${HomeFeedEventParam.VIA}\": via.rawValue",
+            home to "case .all: \"${HomeFeedEventParam.SEGMENT_ALL}\"",
+            home to "case .forYou: \"${HomeFeedEventParam.SEGMENT_FOR_YOU}\"",
+            // iOS の via の値は、enum の case 名がそのまま rawValue になる
+            home to "case ${HomeFeedEventParam.VIA_TAP}\n",
+            home to "case ${HomeFeedEventParam.VIA_SWIPE}\n",
+            forYou to "logEvent(\"${EventName.FOR_YOU_FEED_LOADED.value}\"",
+            forYou to "\"${ForYouEventParam.POST_COUNT}\": posts.count",
+            forYou to "\"${ForYouEventParam.FOLLOWEE_COUNT}\": sources.followeeCount",
+            forYou to "\"${ForYouEventParam.TAG_COUNT}\": sources.tagCount",
+            forYou to "\"${ForYouEventParam.TAG_SOURCE}\": sources.tagSource",
+            forYouSource to "return (followedTags, \"${ForYouEventParam.TAG_SOURCE_FOLLOWED}\")",
+            forYouSource to "inferred.isEmpty ? \"${ForYouEventParam.TAG_SOURCE_NONE}\" : \"${ForYouEventParam.TAG_SOURCE_INFERRED}\"",
+            favorite to "logEvent(\"${EventName.FAVORITE_TOGGLED.value}\"",
+            favorite to "\"${FavoriteEventParam.IS_FAVORITED}\": willFavorite",
+            favorite to "\"${FavoriteEventParam.SOURCE}\": source",
+            favorite to "\"${FavoriteEventParam.IS_OWN_POST}\": post.userId == userId",
+            favorites to "logEvent(\"${EventName.FAVORITES_VIEWED.value}\"",
+            favorites to "\"${FavoriteEventParam.COUNT}\": posts.count",
+            favorites to "\"${FavoriteEventParam.UNAVAILABLE_COUNT}\": unavailableCount",
+            favorites to "\"${FavoriteEventParam.STALLED_WITH_MORE}\": stalledWithMore",
+            favoritesView to ": \"${ScreenName.FAVORITES.value}\")",
+            decoder to "case .comment: \"${EventName.COMMENT_DECODE_FAILED.value}\"",
+            comment to "throw CommentModelError.$COMMENT_DECODE_REASON_MISSING_REQUIRED_FIELDS",
+            reacted to "logEvent(\"${EventName.REACTED_USERS_LOADED.value}\"",
+            reacted to "\"${ReactedUsersEventParam.USER_COUNT}\": reactedUsers.count",
+            reacted to "\"${ReactedUsersEventParam.POST_WINDOW}\": postIds.count",
+            reacted to "\"${ReactedUsersEventParam.LIKE_COUNT}\": likes.count",
+            reacted to "\"${FollowEventParam.LIST_TYPE}\": \"${FollowEventParam.LIST_TYPE_REACTED_USERS}\"",
+            reactedView to "logScreen(\"${ScreenName.REACTED_USERS.value}\")",
+        )
+        assertEquals(emptyList(), expected.filterNot { (source, text) -> text in source }.map { it.second })
+    }
+
+    @Test
+    fun `画面名はiOS版の13の文字列と一致する`() {
         assertEquals("ホーム", ScreenName.HOME.value)
         assertEquals("投稿", ScreenName.POST.value)
         assertEquals("編集", ScreenName.EDIT.value)
@@ -129,14 +188,17 @@ class AnalyticsNamesTest {
         assertEquals("空図鑑", ScreenName.SKY_ZUKAN.value)
         assertEquals("フォロワー一覧", ScreenName.FOLLOWERS_LIST.value)
         assertEquals("フォロー中一覧", ScreenName.FOLLOWING_LIST.value)
+        assertEquals("私のお気に入りの空", ScreenName.FAVORITES.value)
+        assertEquals("反応してくれた人", ScreenName.REACTED_USERS.value)
     }
 
     @Test
-    fun `画面名は11だけで重複しない`() {
+    fun `画面名は13だけで重複しない`() {
         assertEquals(
-            setOf("ホーム", "投稿", "編集", "プロフィール", "ギャラリー", "検索", "タグ詳細", "空カレンダー", "空図鑑", "フォロワー一覧", "フォロー中一覧"),
+            setOf("ホーム", "投稿", "編集", "プロフィール", "ギャラリー", "検索", "タグ詳細", "空カレンダー", "空図鑑", "フォロワー一覧", "フォロー中一覧") +
+                setOf("私のお気に入りの空", "反応してくれた人"),
             ScreenName.entries.map { it.value }.toSet(),
         )
-        assertEquals(11, ScreenName.entries.size)
+        assertEquals(13, ScreenName.entries.size)
     }
 }

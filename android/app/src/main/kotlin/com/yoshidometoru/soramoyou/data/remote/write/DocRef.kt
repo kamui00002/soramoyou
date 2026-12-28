@@ -59,7 +59,10 @@ value class DocRef private constructor(val path: String) {
          */
         fun likeById(likeId: String): DocRef = DocRef("likes/${segment(likeId)}")
 
-        /** `comments/{commentId}`（コメント。タスク 31.3 の退会で消す）。ID はサーバーから取った文書の ID をそのまま渡す（iOS は自動 ID）。 */
+        /**
+         * `comments/{commentId}`（コメント。作成・削除と、タスク 31.3 の退会で使う）。作成では大文字の UUID（iOS と同じ）、
+         * 消すときはサーバーから取った文書の ID をそのまま渡す。
+         */
         fun comment(commentId: String): DocRef = DocRef("comments/${segment(commentId)}")
 
         /**
@@ -79,8 +82,8 @@ value class DocRef private constructor(val path: String) {
         fun draft(draftId: String): DocRef = DocRef("drafts/${segment(draftId)}")
 
         /**
-         * `users/{uid}/favorites/{favoriteId}`（お気に入り。タスク 31.2 の退会で消す）。ID はサーバーから取った文書の ID
-         * （iOS は投稿の ID にしている：firestore.rules の favorites の create）をそのまま渡す。持ち主の uid と ID の両方が 1 つの区切りであること。
+         * `users/{uid}/favorites/{favoriteId}`（お気に入り。保存・解除と、タスク 31.2 の退会で使う）。保存と解除では投稿の ID、退会ではサーバーから取った文書の ID
+         * （iOS は投稿の ID にしている：firestore.rules の favorites の create）を、そのまま渡す。持ち主の uid と ID の両方が 1 つの区切りであること。
          */
         fun favorite(uid: Uid, favoriteId: String): DocRef =
             DocRef("users/${segment(uid.value)}/favorites/${segment(favoriteId)}")

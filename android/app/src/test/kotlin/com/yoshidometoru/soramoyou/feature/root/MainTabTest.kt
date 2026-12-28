@@ -2,8 +2,10 @@
 package com.yoshidometoru.soramoyou.feature.root
 
 import com.yoshidometoru.soramoyou.feature.calendar.SkyCalendarRoute
+import com.yoshidometoru.soramoyou.feature.favorites.FavoritesRoute
 import com.yoshidometoru.soramoyou.feature.follow.FollowListRoute
 import com.yoshidometoru.soramoyou.feature.gallery.GalleryRoute
+import com.yoshidometoru.soramoyou.feature.reaction.ReactedUsersRoute
 import com.yoshidometoru.soramoyou.feature.search.SearchRoute
 import com.yoshidometoru.soramoyou.feature.search.TagDetailRoute
 import com.yoshidometoru.soramoyou.feature.search.tagDetailRouteOf
@@ -86,6 +88,8 @@ class MainTabTest {
             SkyCalendarRoute::class to true,
             SkyZukanRoute::class to true,
             FollowListRoute::class to true,
+            FavoritesRoute::class to true,
+            ReactedUsersRoute::class to true,
         )
         assertEquals(table, table.keys.associateWith { destination -> showsTabsAt(destination) { current, route -> current == route } })
     }

@@ -46,6 +46,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
 import com.yoshidometoru.soramoyou.data.model.PostView
 import com.yoshidometoru.soramoyou.feature.feed.LikeDisplay
+import com.yoshidometoru.soramoyou.feature.feed.PostBookmark
 import com.yoshidometoru.soramoyou.feature.feed.feedErrorMessageRes
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationDialogs
@@ -60,6 +61,7 @@ import com.yoshidometoru.soramoyou.ui.component.GlassButton
 import com.yoshidometoru.soramoyou.ui.component.LikeButton
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
 import com.yoshidometoru.soramoyou.ui.component.OfflineContent
+import com.yoshidometoru.soramoyou.ui.component.PostActionRow
 import com.yoshidometoru.soramoyou.ui.component.glassSurface
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
@@ -85,6 +87,8 @@ import java.time.ZoneId
  * @param music 投稿に付いた曲のボタンの状態（曲 PR 8）。[MusicUiState.None] ならボタンを出さない。
  * @param onToggleMusic 曲のボタンを押した（止まっていれば鳴らし、鳴っていれば止める）。
  * @param onOpenTag ハッシュタグのタグ詳細を開く（`#` を含まないタグを渡す）。ハッシュタグの 1 つずつが押せる（iOS: HashtagChipRow.swift）。
+ * @param bookmark いいねの隣に出す 🔖。null なら出さない。
+ * @param comments コメント（いいねの横の件数・カードの下の欄・ダイアログ）。null なら出さない。
  */
 @Composable
 fun PostDetailScreen(
@@ -108,6 +112,8 @@ fun PostDetailScreen(
     moderationHandlers: ModerationHandlers,
     modifier: Modifier = Modifier,
     onOpenTag: (String) -> Unit = {},
+    bookmark: PostBookmark? = null,
+    comments: PostCommentsSlot? = null,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -164,11 +170,15 @@ fun PostDetailScreen(
                 onToggleMusic = onToggleMusic,
                 onOpenAuthor = { onOpenAuthor(state.post.userId) },
                 onOpenTag = onOpenTag,
+                bookmark = bookmark,
+                comments = comments,
             )
         }
     }
     DeleteDialogs(deleteState, onConfirm = onConfirmDelete, onCancel = onCancelDelete, onDismissError = onDismissDeleteError)
     ModerationDialogs(moderation, moderationHandlers)
+    bookmark?.notice?.invoke()
+    comments?.overlay?.invoke()
 }
 
 /**
@@ -239,6 +249,8 @@ private fun PostDetail(
     onToggleMusic: () -> Unit,
     onOpenAuthor: () -> Unit,
     onOpenTag: (String) -> Unit,
+    bookmark: PostBookmark?,
+    comments: PostCommentsSlot?,
 ) {
     val zone = ZoneId.systemDefault()
     // 縦に送る面は画面いっぱい。カードはその中で、外の余白の内側に置く（カードの高さは中身の量で決まる）
@@ -295,13 +307,32 @@ private fun PostDetail(
             }
             // 投稿に付いた曲（iOS と同じく、いいねの行のすぐ上）。曲なし・取り下げ済み・引けなかった投稿では何も描かない
             MusicButton(music, onClick = onToggleMusic)
-            LikeButton(
-                isLiked = post.postId in likes.liked,
-                count = likes.countOf(post),
-                enabled = likes.canLike,
-                onClick = onToggleLike,
-            )
+            val likeButton: @Composable () -> Unit = {
+                LikeButton(
+                    isLiked = post.postId in likes.liked,
+                    count = likes.countOf(post),
+                    enabled = likes.canLike,
+                    onClick = onToggleLike,
+                )
+            }
+            if (bookmark == null && comments == null) {
+                likeButton()
+            } else {
+                // 並びは iOS と同じ：いいね → コメントの件数 → 🔖
+                PostActionRow {
+                    likeButton()
+                    comments?.count?.invoke()
+                    bookmark?.button?.invoke(post)
+                }
+            }
         }
+        // コメントの欄は、投稿のカードとは別の面にする。ガラスの面はここから渡す（ガラスの部品を参照できるのは、このファイルのような画面だけ）
+        comments?.section?.invoke(
+            Modifier
+                .padding(top = DesignTokens.Spacing.md)
+                .fillMaxWidth()
+                .glassSurface(LocalSkyPalette.current.glass.card),
+        )
     }
 }
 

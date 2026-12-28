@@ -128,6 +128,23 @@ data class FeedbackInput(
 )
 
 /**
+ * 新しいコメントの内容（組4）。
+ *
+ * @property content 前後の空白を取り除いた後の、空白だけでない本文。取り除くのは入力の段階の責任で、組み立ては直さずそのまま出し、契約が止める。
+ * @property createdAt 送信した時の端末の時刻。
+ * @property authorName 書いた時の自分の表示名。無ければ（空白だけも）`null` にして渡す（キーを書かない）。
+ * @property authorPhotoUrl 書いた時の自分のアイコンの URL。無ければ `null`。書き込むときのキー名は iOS の綴りの `authorPhotoURL`。
+ */
+data class NewComment(
+    val userId: Uid,
+    val postId: PostId,
+    val content: String,
+    val createdAt: Instant,
+    val authorName: String?,
+    val authorPhotoUrl: String?,
+)
+
+/**
  * ブロック中のユーザーの一覧への 1 件の変更（設計書 :555 の `BlockChange`）。1 回の書き込みで変えるのは 1 人だけ（要件 11.4・11.5）。
  */
 sealed interface BlockChange {
@@ -249,11 +266,36 @@ object DocumentBuilders {
     fun likeCounter(delta: Int): FsDocument = mapOf("likesCount" to FsValue.Increment(delta.toLong()))
 
     /**
-     * 投稿のコメント数の増減（契約 [ShapeContracts.POST_COMMENT_COUNTER]。退会でコメントを消すとき：タスク 31.3）。
+     * 投稿のコメント数の増減。同じ出力を 2 つの契約に使う：退会でコメントを消すとき（[ShapeContracts.POST_COMMENT_COUNTER]。-1 のみ。
+     * タスク 31.3）と、コメントの作成・削除の操作（[ShapeContracts.POST_COMMENT_DELTA]。±1）。
      * `commentsCount` の加算だけを出し、`updatedAt` は書かない（isCountOnlyUpdate が拒否するため）。
-     * [delta] が -1 以外でも直さずにそのまま出す。契約の「-1 のみ」が止める（取り違えを黙って直さない。[likeCounter] と同じ方針）。
+     * 範囲の外の [delta] でも直さずにそのまま出す。契約が止める（取り違えを黙って直さない。[likeCounter] と同じ方針）。
      */
     fun commentCounter(delta: Int): FsDocument = mapOf("commentsCount" to FsValue.Increment(delta.toLong()))
+
+    /**
+     * `users/{uid}/favorites/{postId}` の作成（契約 [ShapeContracts.FAVORITE_CREATE]）。2 項目だけを出す。
+     * 場所（文書の ID ＝投稿の ID）は書き込み先の側（`:app` の DocRef.favorite）が作る。
+     *
+     * @param now 端末の時刻。
+     */
+    fun favoriteCreate(postId: PostId, now: Instant): FsDocument = mapOf(
+        "postId" to FsValue.Str(postId.value),
+        "createdAt" to FsValue.Time(now),
+    )
+
+    /**
+     * `comments/{commentId}` の作成（契約 [ShapeContracts.COMMENT_CREATE]）。
+     * 名前とアイコンは `null` ならキーごと省略する。空文字は「無い」とは見なさず、そのまま出し、契約が止める（userCreate の email と同じ方針）。
+     */
+    fun commentCreate(input: NewComment): FsDocument = buildMap {
+        put("userId", FsValue.Str(input.userId.value))
+        put("postId", FsValue.Str(input.postId.value))
+        put("content", FsValue.Str(input.content))
+        put("createdAt", FsValue.Time(input.createdAt))
+        input.authorName?.let { put("authorName", FsValue.Str(it)) }
+        input.authorPhotoUrl?.let { put("authorPhotoURL", FsValue.Str(it)) }
+    }
 
     /**
      * `posts/{postId}` の作成（契約 [ShapeContracts.POST_CREATE]、画像は [ShapeContracts.POST_IMAGE]）。

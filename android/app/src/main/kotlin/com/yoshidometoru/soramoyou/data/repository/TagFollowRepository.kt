@@ -57,6 +57,7 @@ class DefaultTagFollowRepository(
     private val analytics: AnalyticsFacade,
     private val currentUid: () -> Uid?,
     private val clock: Clock = Clock.systemUTC(),
+    private val edits: FollowEdits = FollowEdits(),
 ) : TagFollowRepository {
 
     override suspend fun isFollowing(tag: String): AppResult<Boolean> {
@@ -102,7 +103,11 @@ class DefaultTagFollowRepository(
             is AppResult.Err -> result
             is AppResult.Ok -> result.value?.let { AppResult.Ok(it) } ?: AppResult.Err(AppError.NotFound)
         }
-        if (settled is AppResult.Err) analytics.recordForwardedWriteFailure(settled.error, context)
+        when (settled) {
+            is AppResult.Err -> analytics.recordForwardedWriteFailure(settled.error, context)
+            // 上限で断ったときは、フォローは変わっていない
+            is AppResult.Ok -> if (settled.value != TagFollowWrite.LIMIT_REACHED) edits.bump()
+        }
         return settled
     }
 

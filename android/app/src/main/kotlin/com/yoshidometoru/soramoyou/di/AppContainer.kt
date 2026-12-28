@@ -204,9 +204,9 @@ class AppContainer(context: Context) {
 
     /**
      * 画面で読み込んでよい画像の URL の形（全体レビュー 4 回目 R11）。ビルドの変種ごとに 1 つ：本番は本番の Storage、検証用はエミュレータの Storage。
-     * 画像の URL を読む部品（投稿の変換・投稿者の表示・プロフィール）は、作るときにこれを必ず受け取る。
+     * 画像の URL を読む部品（投稿の変換・投稿者の表示・プロフィール・コメント）は、作るときにこれを必ず受け取る。
      */
-    private val remoteImageUrls: com.yoshidometoru.soramoyou.data.remote.read.RemoteImageUrlPolicy =
+    internal val remoteImageUrls: com.yoshidometoru.soramoyou.data.remote.read.RemoteImageUrlPolicy =
         com.yoshidometoru.soramoyou.data.remote.read.RemoteImageUrlPolicy.forBuild(BuildConfig.USE_FIREBASE_EMULATOR)
 
     /**
@@ -622,6 +622,9 @@ class AppContainer(context: Context) {
             reportUnreadable = { kind, reason -> Log.w(LOG_TAG, "フォローの文書を読めないので飛ばした: ${kind.analyticsValue} reason=$reason") },
         )
 
+    /** 人かタグのフォロー・解除に成功した回数。アプリ全体で 1 つ。進める 2 つの部品（下の 2 つ）に同じものを渡す。 */
+    val followEdits = com.yoshidometoru.soramoyou.data.repository.FollowEdits()
+
     /** タグのフォローの読み書き。可否は [writeGate] の FOLLOW。 */
     val tagFollowRepository: com.yoshidometoru.soramoyou.data.repository.TagFollowRepository =
         com.yoshidometoru.soramoyou.data.repository.DefaultTagFollowRepository(
@@ -629,6 +632,7 @@ class AppContainer(context: Context) {
             reader = firestoreReader,
             analytics = analytics,
             currentUid = currentUid,
+            edits = followEdits,
         )
 
     /** フォローの状態を全画面で共有する。アプリ全体で 1 つ。作った時点で sessionManager へ登録し、ログアウトで捨てる。 */
@@ -639,7 +643,13 @@ class AppContainer(context: Context) {
             blockedUsers = blockedUsers,
             sessionManager = sessionManager,
             scope = appScope,
+            edits = followEdits,
         )
+
+    /** お気に入りの共有の部品（組4）。最初に使うときに作る。 */
+    val favorites: com.yoshidometoru.soramoyou.data.repository.FavoritesParts by lazy {
+        com.yoshidometoru.soramoyou.data.repository.FavoritesParts(this)
+    }
 
     /** 握りつぶした失敗を Logcat の警告に出す（各部品の reportFailure。[where] は「送信先.操作」の名前で、値を含まない）。 */
     private fun logFailure(where: String, error: Exception) {
