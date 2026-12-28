@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
+import com.yoshidometoru.soramoyou.contract.rules.TextLimits
 import com.yoshidometoru.soramoyou.data.model.AuthorDisplay
 import com.yoshidometoru.soramoyou.data.model.PostView
 import com.yoshidometoru.soramoyou.feature.feed.FeedContent
@@ -45,6 +46,13 @@ import com.yoshidometoru.soramoyou.feature.feed.LikeDisplay
 import com.yoshidometoru.soramoyou.feature.feed.PostCard
 import com.yoshidometoru.soramoyou.feature.feed.feedContentOf
 import com.yoshidometoru.soramoyou.feature.feed.feedErrorMessageRes
+import com.yoshidometoru.soramoyou.feature.follow.FollowButton
+import com.yoshidometoru.soramoyou.feature.follow.FollowButtonState
+import com.yoshidometoru.soramoyou.feature.follow.FollowFailureDialog
+import com.yoshidometoru.soramoyou.feature.follow.FollowLoadFailedNotice
+import com.yoshidometoru.soramoyou.feature.follow.FollowNoticeDialog
+import com.yoshidometoru.soramoyou.feature.follow.FollowOfflineNotice
+import com.yoshidometoru.soramoyou.feature.follow.FollowTargetKind
 import com.yoshidometoru.soramoyou.ui.component.EmptyContent
 import com.yoshidometoru.soramoyou.ui.component.ErrorContent
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
@@ -61,7 +69,7 @@ private const val TITLE_MAX_HEIGHT_FRACTION = 0.4f
  * タグ詳細の画面。上に戻る・題（`#タグ`）、その下に [FeedContent] で決めた表示を出す。
  * 状態は [viewModel] が持つので、回転・詳細からの戻りで失わず、読み直さない。
  *
- * タグのフォロー（iOS は右上のボタン）は書き込みなので、この画面には無い。
+ * タグのフォロー（iOS は右上のボタン）は題の下に置く。一覧とは別に動くので、一覧が読み込み中・0 件・失敗でも使える。
  *
  * エミュレータ（API 36）で確かめたこと：開いた直後の問い合わせが 1 回だけであること。
  * ⚠️ 未検証：描画の細部・スクロールでの続きの取得・引っ張って更新の手触り・実機・TalkBack。
@@ -94,8 +102,37 @@ fun TagDetailScreen(
         onLoadMore = viewModel::loadMore,
         onToggleLike = viewModel::toggleLike,
         onOpenPost = onOpenPost,
+        followControls = { TagFollowControls(tag, viewModel.tagFollow, isOnline) },
         modifier = modifier,
     )
+}
+
+/** タグのフォローのボタンと、読めなかったとき・オフラインの案内と、上限・失敗の知らせ。使えないビルドと未ログインでは何も出さない。 */
+@Composable
+private fun TagFollowControls(tag: String, controller: TagFollowController, isOnline: Boolean) {
+    val follow by controller.state.collectAsStateWithLifecycle()
+    val notice by controller.notice.collectAsStateWithLifecycle()
+    if (follow == FollowButtonState.Hidden) return
+    Column(modifier = Modifier.padding(horizontal = DesignTokens.Spacing.screenMargin)) {
+        FollowButton(
+            state = follow,
+            kind = FollowTargetKind.TAG,
+            name = tag,
+            isOnline = isOnline,
+            onSetFollowing = controller::setFollowing,
+        )
+        if (follow == FollowButtonState.Unavailable) FollowLoadFailedNotice(isOnline, controller::retry)
+        FollowOfflineNotice(isOnline)
+    }
+    when (val shown = notice) {
+        null -> Unit
+        TagFollowNotice.LimitReached -> FollowNoticeDialog(
+            title = null,
+            message = stringResource(R.string.tag_follow_limit, TextLimits.FOLLOWED_TAGS_MAX),
+            onDismiss = controller::dismissNotice,
+        )
+        is TagFollowNotice.Failed -> FollowFailureDialog(shown.text, onDismiss = controller::dismissNotice)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -111,6 +148,7 @@ private fun TagDetailBody(
     onLoadMore: () -> Unit,
     onToggleLike: (PostView) -> Unit,
     onOpenPost: (PostId) -> Unit,
+    followControls: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -129,6 +167,7 @@ private fun TagDetailBody(
                 .padding(horizontal = DesignTokens.Spacing.screenMargin, vertical = DesignTokens.Spacing.sm)
                 .semantics { heading() },
         )
+        followControls()
         // 引っ張って更新の表示は、投稿があるときの読み直しだけに出す（投稿が無いときは LoadingContent が出る）
         PullToRefreshBox(
             isRefreshing = state.isRefreshing && state.posts.isNotEmpty(),

@@ -5,6 +5,7 @@ import com.yoshidometoru.soramoyou.contract.AppError
 import com.yoshidometoru.soramoyou.contract.AppResult
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
+import com.yoshidometoru.soramoyou.data.model.FollowListKind
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
 import com.yoshidometoru.soramoyou.data.remote.write.DocRef
 import java.util.concurrent.CancellationException
@@ -244,6 +245,21 @@ class DefaultFirestoreReaderTest {
         reader.query(QuerySpec.UserPublicPosts(Uid("u2"), after = null), ReadSource.DEFAULT)
 
         assertEquals(List(3) { ReadSource.DEFAULT }, client.queries.map { it.second })
+    }
+
+    @Test
+    fun `フォローの一覧は、呼び出し側が既定の取得元を指定しても、必ずサーバーで取る`() = runBlocking {
+        // 既定の取得元は通信が切れるとキャッシュへ落ち、「0件で成功」になりうる
+        FollowListKind.entries.forEach { kind ->
+            val client = FakeFirestoreReadClient()
+            val reader = DefaultFirestoreReader(client)
+            val spec = QuerySpec.Follows(kind, Uid("u1"), after = null)
+
+            assertOk(reader.query(spec, ReadSource.DEFAULT))
+            assertOk(reader.query(spec))
+
+            assertEquals(listOf(ReadSource.SERVER, ReadSource.SERVER), client.queries.map { it.second }, "$kind")
+        }
     }
 
     @Test

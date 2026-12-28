@@ -1,6 +1,7 @@
 // ⭐️ 結合テストから開発機の Firebase エミュレータを操作する（データの初期化と、ルールを通さない投入・確認）（タスク 11.1・23.2・25.1）
 package com.yoshidometoru.soramoyou.integration
 
+import android.util.Log
 import com.yoshidometoru.soramoyou.di.FirebaseEmulator
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -32,9 +33,26 @@ object EmulatorBackend {
     /** Firestore の 1 回の commit に入れられる書き込みの上限。 */
     private const val COMMIT_LIMIT = 500
 
-    /** Firestore のデータを全て消す。テストごとに最初に呼ぶ。 */
+    /** Firestore の一括削除が 5xx で返ったときに送る回数の上限と、次に送るまでの間。 */
+    private const val RESET_ATTEMPTS = 3
+    private const val RESET_RETRY_MILLIS = 500L
+
+    /**
+     * Firestore のデータを全て消す。テストごとに最初に呼ぶ。
+     *
+     * 全体を通しで流すと、エミュレータの一括削除がまれに 500 を返す（2026-12-26 に 2 回の通しで 1 回ずつ。エミュレータの記録は
+     * 理由の無い UNKNOWN だけで、元の原因は未確認）。消すだけの操作は何度送っても結果が同じなので、5xx のときだけ送り直す。
+     * 4xx はやり直さず、上限まで 5xx なら失敗にする（消えていないデータのままテストを始めない）。やり直したことは Logcat に残す。
+     */
     fun reset() {
-        request("DELETE", "$firestoreBase/emulator/v1/projects/${FirebaseEmulator.PROJECT_ID}/databases/$DATABASE/documents")
+        val url = "$firestoreBase/emulator/v1/projects/${FirebaseEmulator.PROJECT_ID}/databases/$DATABASE/documents"
+        for (attempt in 1..RESET_ATTEMPTS) {
+            val code = send("DELETE", url)
+            if (code in 200..299) return
+            check(code >= 500 && attempt < RESET_ATTEMPTS) { "エミュレータの初期化が失敗した（HTTP $code・$attempt 回目）: $url" }
+            Log.w("EmulatorBackend", "初期化が HTTP $code。送り直す（$attempt 回目）")
+            Thread.sleep(RESET_RETRY_MILLIS)
+        }
     }
 
     /** Auth のアカウントを全て消す。ログインを使うテストごとに最初に呼ぶ（端末側のログイン状態は、テストがログアウトで消す）。 */
@@ -71,6 +89,15 @@ object EmulatorBackend {
             "POST",
             "$firestoreBase/v1/projects/${FirebaseEmulator.PROJECT_ID}/databases/$DATABASE/documents/$collection?documentId=$id",
             body = """{"fields":{$fieldsJson}}""",
+            owner = true,
+        )
+    }
+
+    /** [collection] の ID [id] の文書を、ルールを通さずに消す（別の端末が先に消したことにする。android-follow 4.2）。 */
+    fun remove(collection: String, id: String) {
+        request(
+            "DELETE",
+            "$firestoreBase/v1/projects/${FirebaseEmulator.PROJECT_ID}/databases/$DATABASE/documents/$collection/$id",
             owner = true,
         )
     }
@@ -239,6 +266,12 @@ object EmulatorBackend {
     }
 
     private fun request(method: String, url: String, body: String? = null, owner: Boolean = false) {
+        val code = send(method, url, body, owner)
+        check(code in 200..299) { "エミュレータへの $method が失敗した（HTTP $code）: $url" }
+    }
+
+    /** 送って、HTTP の状態コードを返す（成否は呼ぶ側が決める）。 */
+    private fun send(method: String, url: String, body: String? = null, owner: Boolean = false): Int {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = method
@@ -248,8 +281,7 @@ object EmulatorBackend {
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.outputStream.use { it.write(body.toByteArray()) }
             }
-            val code = connection.responseCode
-            check(code in 200..299) { "エミュレータへの $method が失敗した（HTTP $code）: $url" }
+            return connection.responseCode
         } finally {
             connection.disconnect()
         }

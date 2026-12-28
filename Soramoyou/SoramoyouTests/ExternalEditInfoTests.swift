@@ -8,12 +8,11 @@
 //  - `resolvedCapturedAt` の優先順位（EXIF → 写真ライブラリの作成日時 → nil）
 //
 
-import XCTest
 import FirebaseFirestore
 @testable import Soramoyou
+import XCTest
 
 final class ExternalEditInfoTests: XCTestCase {
-
     /// EXIF 由来の撮影日時（2026-03-16T07:30:00Z）
     private let exifDate = Date(timeIntervalSince1970: 1_773_646_200)
     /// 写真ライブラリの作成日時（EXIF より後＝保存時刻を模す）
@@ -46,14 +45,33 @@ final class ExternalEditInfoTests: XCTestCase {
         XCTAssertNil(data["exifCapturedAt"], "nil は省略し、旧ドキュメントと同じ形状を保つ")
     }
 
+    /// 編集日時は投稿に書かない。作成日時は残す（撮影日を補うため）
+    func testToFirestoreDataOmitsModificationDate() {
+        let data = ExternalEditInfo(
+            hasAdjustments: true, creationDate: assetDate, modificationDate: exifDate
+        ).toFirestoreData()
+
+        XCTAssertNil(data["modificationDate"], "写真の編集日時を投稿に書いている")
+        XCTAssertNotNil(data["creationDate"])
+    }
+
     // MARK: - 後方互換
+
+    /// 編集日時を書いていた頃の投稿は、今までどおり読める
+    func testInitFromLegacyDocumentKeepsModificationDate() throws {
+        let legacy: [String: Any] = ["hasAdjustments": true, "modificationDate": Timestamp(date: assetDate)]
+
+        let info = try XCTUnwrap(ExternalEditInfo(from: legacy))
+
+        XCTAssertEqual(try XCTUnwrap(info.modificationDate).timeIntervalSince1970, assetDate.timeIntervalSince1970, accuracy: 0.001)
+    }
 
     func testInitFromLegacyDocumentWithoutExifCapturedAt() throws {
         // 本 PR 以前に保存されたドキュメント（exifCapturedAt キーが無い）
         let legacy: [String: Any] = [
             "hasAdjustments": false,
             "isHDR": true,
-            "creationDate": Timestamp(date: assetDate)
+            "creationDate": Timestamp(date: assetDate),
         ]
 
         let info = try XCTUnwrap(ExternalEditInfo(from: legacy))

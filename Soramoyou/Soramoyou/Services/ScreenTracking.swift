@@ -30,11 +30,14 @@ enum AppScreen: String, CaseIterable {
     case home
     case gallery
     case post
-    case search
+    case skyGaze = "sky_gaze"
     case profile
+    /// 検索（ギャラリーの虫めがねから全面の画面で開く。以前はタブだった）
+    case search
 
     // タブ（ゲスト）
     case guestHome = "guest_home"
+    case guestSkyGaze = "guest_sky_gaze"
     case guestSearch = "guest_search"
     case guestSignupPrompt = "guest_signup_prompt"
 

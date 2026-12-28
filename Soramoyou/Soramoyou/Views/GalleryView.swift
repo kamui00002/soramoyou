@@ -17,6 +17,8 @@ struct GalleryView: View {
     @State private var isSaving = false
     @State private var saveResultMessage: String?
     @State private var showingSaveResult = false
+    /// 検索（全面の画面）を開いているか ⭐️ sky-gaze 8.2
+    @State private var isSearchPresented = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -115,6 +117,10 @@ struct GalleryView: View {
                 ToolbarItem(placement: .principal) {
                     GradientTitleView(title: "ギャラリー", fontSize: 20)
                 }
+                // 検索を開く虫めがね（検索はタブからここへ移した）⭐️ sky-gaze 8.2
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    searchButton
+                }
             }
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .refreshable {
@@ -170,6 +176,45 @@ struct GalleryView: View {
             }
         }
         .navigationViewStyle(.stack)
+        // 検索の全面の画面（要件 2.1・2.2）⭐️ sky-gaze 8.2
+        // ツールバーのボタンの側に付けると、検索の中のいいねでこの body が回ってツールバーの中身が作り直されたとき、
+        // 古い iOS（16〜18）で勝手に閉じたり環境の物が届かなかったりしないかを手元で確かめられない。そこで、ふつうのビューの木から出す。
+        // 投稿の詳細の `.sheet(item:)` は中の ZStack に付いているので、同じビューに 2 つ重ねないよう、いちばん外に付ける。
+        .fullScreenCover(isPresented: $isSearchPresented) {
+            SearchView(onClose: { isSearchPresented = false })
+                // 画面名 search（全面の画面なので、親.シート名ではなく自分の名前。camera と同じ扱い）
+                .trackScreen(.search)
+                .environmentObject(likeManager)
+                .environmentObject(favoriteManager)
+                // 検索にはタブバーが無い。タブの側が流した空きが全面の画面にも引き継がれ、広告が浮くのを防ぐ
+                .environment(\.floatingTabBarInset, 0)
+        }
+    }
+
+    // MARK: - 検索を開く ⭐️ sky-gaze 8.2
+
+    /// ギャラリーの右上の虫めがね（押すと、検索を全面の画面で開く。要件 2.1・2.2）
+    private var searchButton: some View {
+        Button {
+            openSearch()
+        } label: {
+            Image(systemName: "magnifyingglass")
+                // 絵の大きさのままだと押せる所が小さいので、44pt 四方まで広げる
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("検索")
+        .accessibilityIdentifier("Gallery.searchButton")
+    }
+
+    /// 検索を開く（要件 2.1・2.2）
+    ///
+    /// 画面名 search の記録は、開いた画面の `.trackScreen(.search)` が行う ⭐️（要件 2.4。旧: ここで logScreen("検索")）。
+    /// ScreenTracker は「今の画面が変わったときだけ」記録するので、onAppear が重なっても 1 回のまま。
+    /// 開く動きの間に続けて押されても 2 回開かないよう、開いていれば何もしない。
+    private func openSearch() {
+        guard !isSearchPresented else { return }
+        isSearchPresented = true
     }
 
     // MARK: - Save Method

@@ -77,6 +77,18 @@ enum SkyGazePhotoPrefetchPlan {
         }
         return urls
     }
+
+    /// 先読みの部品へ渡す URL（副作用なし。画面に出ている間だけ渡す）
+    ///
+    /// ゲストのタブは標準の TabView で、別のタブへ移っても画面が裏に残る。裏にいる間に読み込みが終わると先読みする URL が変わり、
+    /// 消えるときに止めた先読みが、見ていないのにまた始まってしまうため（sky-gaze 8.3）。
+    /// - Parameters:
+    ///   - urls: 先読みする URL（上の `urls` の結果）
+    ///   - isOnScreen: 画面に出ているか（`onAppear` から `onDisappear` までの間）
+    /// - Returns: 画面に出ていればそのまま、出ていなければ空
+    static func targets(_ urls: [URL], isOnScreen: Bool) -> [URL] {
+        isOnScreen ? urls : []
+    }
 }
 
 // MARK: - 先読みを回す

@@ -5,6 +5,7 @@ import com.yoshidometoru.soramoyou.contract.AppError
 import com.yoshidometoru.soramoyou.contract.AppResult
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.data.model.FollowListKind
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
 import com.yoshidometoru.soramoyou.data.remote.write.DocRef
 import kotlin.coroutines.cancellation.CancellationException
@@ -18,7 +19,8 @@ import kotlinx.coroutines.flow.map
  * 1. 形の展開：[planOf] で [QuerySpec] を [QueryPlan]（コレクション・等値の条件・並び順・件数・起点）に展開する。
  *    形を決めるのはここだけで、SDK の実装（[FirebaseFirestoreReadClient]）はそれをそのまま適用する
  * 2. 実行：[sourceOf] で決めた取得元で [client] を呼ぶ。退会の取得（[QuerySpec.DrainByField]・[QuerySpec.AllOwned]）は、
- *    呼び出し側が何を渡しても SERVER にする（通信が切れたときにキャッシュの一部を「全件」と誤認させないため。要件 12.3）
+ *    呼び出し側が何を渡しても SERVER にする（通信が切れたときにキャッシュの一部を「全件」と誤認させないため。要件 12.3）。
+ *    フォローの一覧（[QuerySpec.Follows]）も SERVER にする
  * 3. カーソル：結果の最後の 1 件（変換前の生のもの）を、続きの起点にする。0 件なら null
  * 4. 失敗の写し：[FirestoreReadFailure] は写した種類で、写せない例外は `Unknown`（例外の型名だけを載せる）で返す
  *
@@ -193,6 +195,19 @@ class DefaultFirestoreReader internal constructor(
                 limit = QuerySpec.OwnPostsForCalendar.LIMIT,
                 after = null,
             )
+            // 複合インデックス followeeId+createdAt・followerId+createdAt。持ち主を照合する項目は一覧の向きで変わる
+            is QuerySpec.Follows -> QueryPlan(
+                collection = FOLLOWS,
+                equalTo = listOf(
+                    when (spec.kind) {
+                        FollowListKind.FOLLOWERS -> FIELD_FOLLOWEE_ID
+                        FollowListKind.FOLLOWING -> FIELD_FOLLOWER_ID
+                    } to spec.owner.value,
+                ),
+                orderByDescending = listOf(FIELD_CREATED_AT),
+                limit = QuerySpec.Follows.PAGE_SIZE,
+                after = spec.after,
+            )
         }
 
         /**
@@ -224,13 +239,13 @@ class DefaultFirestoreReader internal constructor(
         )
 
         /**
-         * [spec] を実行する取得元を決める。退会の取得は [requested] によらず SERVER に固定する。
+         * [spec] を実行する取得元を決める。退会の取得とフォローの一覧は [requested] によらず SERVER に固定する。
          * 既定の取得元は通信が切れるとキャッシュへ落ち、キャッシュにある一部だけを「全件」と誤認して、残りを消さずに退会を終えてしまうため
          * （iOS FirestoreService.swift:960-965）。
          * 他の形は呼び出し側の指定のままにする。新しい形を [QuerySpec] に足すと、この when が網羅でなくなりコンパイルが止まる。
          */
         internal fun sourceOf(spec: QuerySpec, requested: ReadSource): ReadSource = when (spec) {
-            is QuerySpec.DrainByField, is QuerySpec.AllOwned -> ReadSource.SERVER
+            is QuerySpec.DrainByField, is QuerySpec.AllOwned, is QuerySpec.Follows -> ReadSource.SERVER
             is QuerySpec.PublicFeed, is QuerySpec.OwnPosts, is QuerySpec.UserPublicPosts,
             is QuerySpec.GalleryPosts, is QuerySpec.GalleryPopular, is QuerySpec.GalleryColor, is QuerySpec.LikesInPeriod,
             is QuerySpec.SearchPosts, is QuerySpec.TagPosts, is QuerySpec.OwnPostsForCalendar,

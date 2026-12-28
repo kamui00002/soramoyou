@@ -39,7 +39,7 @@ struct PostView: View {
         _viewModel = StateObject(wrappedValue: PhotoSelectionViewModel(maxSelectionCount: 10))
         _entryAction = entryAction
     }
-    
+
     var body: some View {
         NavigationView {
             ZStack {
@@ -48,7 +48,7 @@ struct PostView: View {
                     colors: [
                         Color(red: 0.68, green: 0.85, blue: 0.90),
                         Color(red: 0.53, green: 0.81, blue: 0.98),
-                        Color(red: 0.39, green: 0.58, blue: 0.93)
+                        Color(red: 0.39, green: 0.58, blue: 0.93),
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -59,13 +59,21 @@ struct PostView: View {
                     ZStack {
                         if viewModel.selectedImages.isEmpty {
                             // 写真選択画面
-                            photoSelectionView
+                            // 小さい画面では、広角合成などの中身が使える高さに入らない。そのまま置くと、上のバーに潜り、
+                            // 説明が「…」で切れ、広告もタブバーの下へ落ちるので、入らないときは送れるようにする。
+                            // 入るときは、最小の高さを使える高さにして、中央に置く
+                            GeometryReader { proxy in
+                                ScrollView {
+                                    photoSelectionView
+                                        .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                                }
+                            }
                         } else {
                             // 選択された写真のプレビュー
                             photoPreviewView
                         }
                     }
-                    
+
                     // 画面下部に固定表示されるバナー広告
                     BannerAdContainer()
                 }
@@ -118,7 +126,7 @@ struct PostView: View {
             .fullScreenCover(isPresented: $showStitch, onDismiss: {
                 if let stitched = pendingStitched {
                     pendingStitched = nil
-                    viewModel.selectedImages = [stitched]   // 合成済み1枚を投稿パイプラインへ
+                    viewModel.selectedImages = [stitched] // 合成済み1枚を投稿パイプラインへ
                     // 合成画像は端末内で生成した新規画像で、特定の素材 1 枚に紐づかない。
                     // 素材 1 枚目の外部編集情報（EXIF 撮影日時を含む）を合成画像に付けないよう空にする。
                     viewModel.pickedMetadata = []
@@ -146,7 +154,7 @@ struct PostView: View {
             updateMaxSelectionCount()
         }
     }
-    
+
     /// 配置写真・広角合成は「ちょうど4枚」が要件（判定は PostKind.isComposite に集約）。
     private var requiresFourPhotos: Bool {
         postKind.isComposite
@@ -187,7 +195,7 @@ struct PostView: View {
             //    次に開いて閉じた瞬間に古い写真で編集画面が開いてしまう。開く前に必ず空にする。
             pendingCaptured = nil
             // 未決定の場合のシステムプロンプトは SkyCameraView 側で出す
-            //（プレビューを見せながら要求した方が許可率が高い）。
+            // （プレビューを見せながら要求した方が許可率が高い）。
             showCamera = true
         }
     }
@@ -228,9 +236,9 @@ struct PostView: View {
     /// プレビューで「この写真たちがどうなるか」を伝えるヒント（通常モードは無し）。
     private var previewModeHint: String? {
         switch postKind {
-        case .collage:  return "この4枚をタイル状に並べて1枚にします"
-        case .panorama: return "この4枚を1枚の広い空に合成します（上下左右に少しずつ振って、重ねて撮るのがコツ）"
-        case .single:   return nil
+        case .collage: "この4枚をタイル状に並べて1枚にします"
+        case .panorama: "この4枚を1枚の広い空に合成します（上下左右に少しずつ振って、重ねて撮るのがコツ）"
+        case .single: nil
         }
     }
 
@@ -238,48 +246,48 @@ struct PostView: View {
 
     private var modeIconName: String {
         switch postKind {
-        case .collage:  return "square.grid.2x2"
-        case .panorama: return "pano"
-        case .single:   return "photo.on.rectangle"
+        case .collage: "square.grid.2x2"
+        case .panorama: "pano"
+        case .single: "photo.on.rectangle"
         }
     }
 
     private var modeTitle: String {
         switch postKind {
-        case .collage:  return "配置写真をつくる"
-        case .panorama: return "広角合成をつくる"
-        case .single:   return "写真を選択"
+        case .collage: "配置写真をつくる"
+        case .panorama: "広角合成をつくる"
+        case .single: "写真を選択"
         }
     }
 
     private var modeDescription: String {
         switch postKind {
-        case .collage:  return "好きな空を4枚選んで1枚に並べます。同じ空の朝・昼・夕・夜で「空の一日」も（合成はしません）"
-        case .panorama: return "上下左右に少しずつ振って、重ねながら撮った空4枚を、1枚の広い空に合成します（順番は自動）"
-        case .single:   return "空の写真を選択して投稿しましょう"
+        case .collage: "好きな空を4枚選んで1枚に並べます。同じ空の朝・昼・夕・夜で「空の一日」も（合成はしません）"
+        case .panorama: "上下左右に少しずつ振って、重ねながら撮った空4枚を、1枚の広い空に合成します（順番は自動）"
+        case .single: "空の写真を選択して投稿しましょう"
         }
     }
 
     /// モード別のアクセントカラー（選択チップの淡い色分け用・主役は写真なので控えめに）。
     private func modeAccent(_ kind: PostKind) -> Color {
         switch kind {
-        case .single:   return Color(red: 0.39, green: 0.58, blue: 0.93)  // 空の青
-        case .collage:  return Color(red: 0.30, green: 0.70, blue: 0.60)  // タイル＝青緑
-        case .panorama: return Color(red: 0.95, green: 0.62, blue: 0.36)  // 横長＝夕焼けオレンジ
+        case .single: Color(red: 0.39, green: 0.58, blue: 0.93) // 空の青
+        case .collage: Color(red: 0.30, green: 0.70, blue: 0.60) // タイル＝青緑
+        case .panorama: Color(red: 0.95, green: 0.62, blue: 0.36) // 横長＝夕焼けオレンジ
         }
     }
 
     /// モード別アイコン（チップ用・「並べる」と「横に繋ぐ」を形で区別）。
     private func modeChipIcon(_ kind: PostKind) -> String {
         switch kind {
-        case .single:   return "photo"
-        case .collage:  return "square.grid.2x2"
-        case .panorama: return "pano"
+        case .single: "photo"
+        case .collage: "square.grid.2x2"
+        case .panorama: "pano"
         }
     }
-    
+
     // MARK: - Photo Selection View
-    
+
     private var photoSelectionView: some View {
         VStack(spacing: 24) {
             // 投稿モード選択（配置写真・広角合成はログイン必須＝未ログインでは表示しない）
@@ -372,7 +380,7 @@ struct PostView: View {
             // 空カメラ（アプリ内カメラ）への導線。
             // 単写モードのときだけ出す（配置写真・広角合成は複数枚が前提のため）。
             // 背面カメラが無い環境（シミュレータ）では導線ごと隠す。
-            if postKind == .single && SkyCameraAvailability.isAvailable {
+            if postKind == .single, SkyCameraAvailability.isAvailable {
                 Button(action: { startCamera() }) {
                     HStack {
                         Image(systemName: "camera.fill")
@@ -441,14 +449,14 @@ struct PostView: View {
                 Text("選択可能な枚数")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.8))
-                
+
                 Text(requiresFourPhotos
-                     ? "ちょうど4枚を選んでください"
-                     : (authViewModel.isAuthenticated ? "最大10枚" : "最大3枚（ログインで10枚まで）"))
+                    ? "ちょうど4枚を選んでください"
+                    : (authViewModel.isAuthenticated ? "最大10枚" : "最大3枚（ログインで10枚まで）"))
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.8))
 
-                if postKind == .single && !authViewModel.isAuthenticated {
+                if postKind == .single, !authViewModel.isAuthenticated {
                     Text("配置写真・広角合成はログインで使えます")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.7))
@@ -458,9 +466,9 @@ struct PostView: View {
         }
         .padding()
     }
-    
+
     // MARK: - Photo Preview View
-    
+
     private var photoPreviewView: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -489,7 +497,7 @@ struct PostView: View {
                 // 選択された写真のグリッド表示
                 LazyVGrid(columns: [
                     GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8)
+                    GridItem(.flexible(), spacing: 8),
                 ], spacing: 8) {
                     ForEach(Array(viewModel.selectedImages.enumerated()), id: \.offset) { index, image in
                         PhotoPreviewItem(
@@ -502,9 +510,9 @@ struct PostView: View {
                     }
                 }
                 .padding()
-                
+
                 // 4枚モードで枚数不足のときのガイド
-                if requiresFourPhotos && !isPhotoCountReady {
+                if requiresFourPhotos, !isPhotoCountReady {
                     Text("ちょうど4枚を選んでください（今 \(viewModel.selectedImages.count) 枚）")
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.9))
@@ -540,7 +548,7 @@ struct PostView: View {
                         .shadow(color: .black.opacity(0.1), radius: 8, x: 0, y: 4)
                     }
                     .disabled(viewModel.isLoading || viewModel.selectedImages.isEmpty || !isPhotoCountReady)
-                    
+
                     Button(action: {
                         viewModel.clearSelection()
                     }) {
@@ -548,7 +556,7 @@ struct PostView: View {
                             .font(.body)
                             .foregroundColor(.white.opacity(0.9))
                     }
-                    
+
                     Button(action: {
                         viewModel.startPhotoSelection()
                     }) {
@@ -570,7 +578,7 @@ struct PhotoPreviewItem: View {
     let image: UIImage
     let index: Int
     let onRemove: () -> Void
-    
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Image(uiImage: image)
@@ -579,7 +587,7 @@ struct PhotoPreviewItem: View {
                 .frame(height: 150)
                 .clipped()
                 .cornerRadius(8)
-            
+
             Button(action: onRemove) {
                 Image(systemName: "xmark.circle.fill")
                     .font(.title3)
@@ -640,5 +648,3 @@ struct PostView_Previews: PreviewProvider {
             .environmentObject(AuthViewModel())
     }
 }
-
-

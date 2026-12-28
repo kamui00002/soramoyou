@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -108,12 +107,15 @@ private fun LoadMoreEffect(nearEnd: Boolean, state: FeedUiState, onLoadMore: () 
 /**
  * 投稿の格子。末尾付近が見えたら [onLoadMore] を呼ぶ。末尾には [footer]（続きの読み込み中・失敗と再試行）を出す。
  * 末尾の表示はガラスのボタンを使うので、ガラスの画面のファイル（ProfileScreen.kt）から渡してもらう。
+ *
+ * @param header 一覧の先頭の項目として、投稿と一緒に送る見出し（横向き・大きな文字で、見出しが画面をふさがないように）。左右の余白は自分で持つ。
  */
 @Composable
 internal fun ProfilePostGrid(
     state: FeedUiState,
     onLoadMore: () -> Unit,
     onOpenPost: (PostId) -> Unit,
+    header: @Composable () -> Unit,
     footer: @Composable () -> Unit,
 ) {
     val gridState = rememberLazyGridState()
@@ -125,6 +127,8 @@ internal fun ProfilePostGrid(
     }
     LoadMoreEffect(nearEnd, state, onLoadMore)
     LazyVerticalGrid(columns = GridCells.Fixed(PROFILE_GRID_COLUMNS), state = gridState, modifier = Modifier.fillMaxSize()) {
+        // 見出しは 3 列ぶんの幅で出す
+        item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
         items(state.posts, key = { it.postId.value }) { post -> PostTile(post, onClick = { onOpenPost(post.postId) }) }
         item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
     }
@@ -135,6 +139,7 @@ internal fun ProfilePostGrid(
  *
  * @param likeCountOf 投稿に出すいいね数（押した結果の数があればそれ）。
  * @param cardModifier カードの面の修飾子。ガラスの面は ProfileScreen.kt（ガラスの画面）が渡す。
+ * @param header 先頭の見出し（格子と同じもの）。
  * @param footer 末尾の表示（格子と同じもの）。
  */
 @Composable
@@ -144,6 +149,7 @@ internal fun ProfilePostList(
     onOpenPost: (PostId) -> Unit,
     likeCountOf: (PostView) -> Long,
     cardModifier: Modifier,
+    header: @Composable () -> Unit,
     footer: @Composable () -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -156,20 +162,16 @@ internal fun ProfilePostList(
     LoadMoreEffect(nearEnd, state, onLoadMore)
     // 余白の付け方はフィードの一覧と同じ（上の余白とカードの間は、一覧の設定でなく各カードの外側の上に付ける。
     // 一覧の設定に入れると、TalkBack が 1 ページ送った後に通り過ぎたカードが残る：FeedScreen の注記）
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = DesignTokens.Spacing.screenMargin,
-            end = DesignTokens.Spacing.screenMargin,
-        ),
-    ) {
+    // 左右の余白も各カードに付ける。見出しは自分の余白を持つので、一覧の設定に入れると見出しだけ二重に内側へ寄る
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+        item(key = "header") { header() }
         itemsIndexed(state.posts, key = { _, post -> post.postId.value }) { index, post ->
             ProfilePostCard(
                 post = post,
                 likeCount = likeCountOf(post),
                 onClick = { onOpenPost(post.postId) },
                 modifier = Modifier
+                    .padding(horizontal = DesignTokens.Spacing.screenMargin)
                     .padding(top = if (index == 0) DesignTokens.Spacing.sm else DesignTokens.Spacing.lg)
                     .then(cardModifier),
             )

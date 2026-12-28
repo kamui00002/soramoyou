@@ -71,10 +71,19 @@ import com.yoshidometoru.soramoyou.feature.feed.LikeDisplay
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackMetadata
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackScreen
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackViewModel
+import com.yoshidometoru.soramoyou.feature.follow.FollowButtonState
+import com.yoshidometoru.soramoyou.feature.follow.FollowFailureDialog
+import com.yoshidometoru.soramoyou.feature.follow.FollowListRoute
+import com.yoshidometoru.soramoyou.feature.follow.followGraph
 import com.yoshidometoru.soramoyou.feature.gallery.galleryGraph
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationDialogs
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationMenuButton
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationSendingNotice
 import com.yoshidometoru.soramoyou.feature.profile.ProfileDestination
 import com.yoshidometoru.soramoyou.feature.profile.ProfileEditScreen
 import com.yoshidometoru.soramoyou.feature.profile.ProfileEditViewModel
+import com.yoshidometoru.soramoyou.feature.profile.ProfileFollow
 import com.yoshidometoru.soramoyou.feature.profile.ProfileScreen
 import com.yoshidometoru.soramoyou.feature.profile.ProfileViewModel
 import com.yoshidometoru.soramoyou.feature.profile.UserProfileViewModel
@@ -87,6 +96,9 @@ import com.yoshidometoru.soramoyou.feature.settings.BlockListScreen
 import com.yoshidometoru.soramoyou.feature.settings.BlockListViewModel
 import com.yoshidometoru.soramoyou.feature.settings.SettingsScreen
 import com.yoshidometoru.soramoyou.feature.settings.SettingsViewModel
+import com.yoshidometoru.soramoyou.feature.zukan.SkyZukanRoute
+import com.yoshidometoru.soramoyou.feature.zukan.skyZukanProfileEntry
+import com.yoshidometoru.soramoyou.feature.zukan.zukanGraph
 import com.yoshidometoru.soramoyou.ui.component.BackdropKind
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
 import com.yoshidometoru.soramoyou.ui.component.SkyBackdrop
@@ -344,7 +356,7 @@ private fun LoginRoute(viewModel: AuthViewModel, modifier: Modifier) {
  * 自動の閉じる（LaunchedEffect の中の 3 か所）も守りを通す。処理の途中で下のタブを替えられるので、終わったときに、この画面が一番上とは
  * 限らないため。一番上でなければ閉じずに残し、そのタブへ戻って画面がまた描かれたときに、同じ LaunchedEffect が閉じる。
  *
- * 機能ごとの行き先（ギャラリー・検索とタグ詳細・空カレンダー）は、feature/<機能>/XxxNavGraph.kt が組み立てる。ここでは 1 行ずつ呼ぶだけ。
+ * 機能ごとの行き先（ギャラリー・検索とタグ詳細・空カレンダー・空図鑑）は、feature/<機能>/XxxNavGraph.kt が組み立てる。ここでは 1 行ずつ呼ぶだけ。
  * 下のタブの切り替えは [pressTab]（MainTabNavigation.kt）が行う。
  */
 @Composable
@@ -392,12 +404,12 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     }
                 }
                 val openPost: (PostId) -> Unit = { postId -> navController.navigateFrom(entry, PostDetailRoute(postId.value)) }
-                val openCalendar: () -> Unit = { navController.navigateFrom(entry, SkyCalendarRoute) }
+                val openZukan: () -> Unit = { navController.navigateFrom(entry, SkyZukanRoute) }
                 // 引っ張って更新した回数。一覧の上のカードも、これが増えたら読み直す
                 var refreshCount by rememberSaveable { mutableIntStateOf(0) }
                 // 一覧の上のカード（iOS の並び：連続日数 → 今日のおすすめ → 過去の今日。HomeView.swift:438-462）。出すものが無ければ null
                 val topCards = listOfNotNull(
-                    streakHomeCard(container, refreshCount, openCalendar)?.let { HomeTopCard("streak", it) },
+                    streakHomeCard(container, refreshCount, openZukan)?.let { HomeTopCard("streak", it) },
                     dailyPickHomeCard(container, refreshCount, openPost)?.let { HomeTopCard("dailyPick", it) },
                     onThisDayHomeCard(container, refreshCount, openPost)?.let { HomeTopCard("onThisDay", it) },
                 )
@@ -626,6 +638,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     } else {
                         { navController.navigateFrom(entry, SettingsRoute) }
                     },
+                    zukanEntry = skyZukanProfileEntry { navController.navigateFrom(entry, SkyZukanRoute) },
                     calendarEntry = skyCalendarProfileEntry { navController.navigateFrom(entry, SkyCalendarRoute) },
                     // 編集の書き込みが有効なビルドだけ、編集の導線を出す（要件 10.6・M1 では出さない）
                     onEdit = if (viewModel.canEdit) {
@@ -634,6 +647,10 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                         null
                     },
                     likeCountOf = { post -> displayedLikeCount(likeCountOverrides[post.postId], post.likesCount) },
+                    // 一覧の持ち主は、いまログインしている人（自分のプロフィール）
+                    onOpenFollowList = { kind ->
+                        container.currentUid()?.let { navController.navigateFrom(entry, FollowListRoute(kind, it.value)) }
+                    },
                 )
             }
             composable<ProfileEditRoute> { entry ->
@@ -677,6 +694,11 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.profileRepository,
                                 container.analytics,
                                 container.networkMonitor.isOnline,
+                                container.followStateStore,
+                                container.writeGate,
+                                container.currentUid,
+                                container.moderationRepository,
+                                container.blockedUsers,
                                 mainScope(),
                             )
                         }
@@ -685,6 +707,12 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val header by viewModel.header.collectAsStateWithLifecycle()
                 val posts by viewModel.posts.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                val follow by viewModel.follow.collectAsStateWithLifecycle()
+                val followLocked by viewModel.followLocked.collectAsStateWithLifecycle()
+                val followFailure by viewModel.followFailure.collectAsStateWithLifecycle()
+                val blocking by viewModel.moderation.state.collectAsStateWithLifecycle()
+                // ブロックできたらプロフィールを閉じる（投稿詳細と同じ）。一覧の行と投稿は、知らせ（BlockedUsers）で除かれている
+                LaunchedEffect(blocking.blockedAuthor) { if (blocking.blockedAuthor != null) navController.popFrom(backStackEntry) }
                 ProfileScreen(
                     title = null,
                     header = header,
@@ -695,7 +723,34 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onRetryHeader = viewModel::retryHeader,
                     onOpenPost = { postId -> navController.navigateFrom(backStackEntry, PostDetailRoute(postId.value)) },
                     onBack = { navController.popFrom(backStackEntry) },
+                    onOpenFollowList = { kind -> navController.navigateFrom(backStackEntry, FollowListRoute(kind, route.uid)) },
+                    // フォローとブロックは、片方の通信中（ブロックは確認中と、できた後も）にもう片方を押せなくする（ViewModel の側でも止める）
+                    follow = ProfileFollow(
+                        state = follow,
+                        locked = followLocked,
+                        onSetFollowing = viewModel::setFollowing,
+                        onRetry = viewModel::retryFollow,
+                    ),
+                    moderationMenu = if (viewModel.canBlock) {
+                        {
+                            ModerationSendingNotice(blocking)
+                            ModerationMenuButton(
+                                actions = setOf(ModerationAction.BLOCK),
+                                isOnline = isOnline,
+                                sending = blocking.sending,
+                                // 通報は投稿からだけ（ここでは項目を出さない）
+                                onReport = {},
+                                onBlock = viewModel::requestBlock,
+                                offlineMessage = R.string.block_offline,
+                                itemsLocked = (follow as? FollowButtonState.Ready)?.busy == true,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                 )
+                ModerationDialogs(blocking, viewModel.moderation.handlers)
+                FollowFailureDialog(followFailure, onDismiss = viewModel::dismissFollowFailure)
             }
             composable<SettingsRoute> { entry ->
                 val viewModel: SettingsViewModel = viewModel(
@@ -812,6 +867,8 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
             galleryGraph(container, navController)
             searchGraph(container, navController)
             calendarGraph(container, navController)
+            zukanGraph(container, navController)
+            followGraph(container, navController)
         }
     }
 }

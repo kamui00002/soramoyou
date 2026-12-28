@@ -4,9 +4,11 @@ package com.yoshidometoru.soramoyou.feature.root
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import com.yoshidometoru.soramoyou.feature.calendar.SkyCalendarRoute
+import com.yoshidometoru.soramoyou.feature.follow.FollowListRoute
 import com.yoshidometoru.soramoyou.feature.gallery.GalleryRoute
 import com.yoshidometoru.soramoyou.feature.search.SearchRoute
 import com.yoshidometoru.soramoyou.feature.search.TagDetailRoute
+import com.yoshidometoru.soramoyou.feature.zukan.SkyZukanRoute
 import com.yoshidometoru.soramoyou.ui.component.BackdropKind
 import com.yoshidometoru.soramoyou.ui.component.cloudRects
 import com.yoshidometoru.soramoyou.ui.theme.CloudSpec
@@ -54,6 +56,8 @@ class BackdropTest {
         SearchRoute::class,
         TagDetailRoute::class,
         SkyCalendarRoute::class,
+        SkyZukanRoute::class,
+        FollowListRoute::class,
     )
 
     /**
@@ -81,6 +85,8 @@ class BackdropTest {
             SearchRoute::class to BackdropKind.SKY,
             TagDetailRoute::class to BackdropKind.SKY,
             SkyCalendarRoute::class to BackdropKind.SKY,
+            SkyZukanRoute::class to BackdropKind.SKY,
+            FollowListRoute::class to BackdropKind.SKY,
         ),
     )
 

@@ -136,4 +136,6 @@ module.exports = {
   // ご意見の知らせ（feedbackMail.js・feedbackDiscord.js）も同じ形のリンクと、同じプロジェクト ID の確かめを使う
   firestoreConsoleUrl,
   PROJECT_ID_PATTERN,
+  // 通報にすぐ対応する道具（scripts/post-admin.js）も、引数の投稿 ID を同じ形で確かめる
+  POST_ID_PATTERN,
 };

@@ -44,6 +44,13 @@
 //    guest のときは、いいね・お気に入り・コメント・通報・ブロックを押すと、本番と同じ部品（`SkyGazeGuestNoticePresenter`）で
 //    「ログインが必要です」の案内を出し、書き込まない（sky-gaze 6.5。いいね・お気に入りの見本の集合も切り替えない）
 //  - `-SkyGazePhotoSampleMenuFail report|block`: 偽の保存を失敗させる（通報か、ブロックか。知らない値・無いときは失敗させない）
+//  - `-SkyGazePhotoSampleSound silent|audible`: 重ね表示の見本の投稿に曲を付け、曲名と音のボタンを出す（sky-gaze 7.3。
+//    `-SkyGazePhotoSampleOverlay` と一緒に付ける。知らない値・無いときは曲を付けない＝今までと同じ木）。
+//    silent は音を出さない（UI テスト用）・audible はその場で作った短い音を本物の再生の部品で鳴らす（7.4 の実機用）。
+//    曲が付くのは multi-10（曲 1）・multi-fail（一覧に無い ID）・white-cloud（曲 1）・night（曲 2）。部品は SkyGazeSoundSampleView.swift
+//    この引数があるときだけ、「詳しく見る」の板に「後ろを次の空へ」のボタンが出る（板を開いたまま、後ろの今のページを次へ移す。
+//    本番で、詳細の中でブロックすると後ろのページが移るのと同じ道。覆われている間に移っても鳴らないことを見る）。
+//    同じときに「閉じて、少し後に後ろを次の空へ」のボタンも出る（閉じる動きの途中で後ろのページを移す。それでも鳴らないことを見る）
 //
 //  左上の小さい文字が計測。UI テスト（SkyGazePhotoUITests）は、ここを識別子（SkyGazePhotoSample.*）で読む。
 //  - current: 今のページ（`onSettle` で変わる）
@@ -80,6 +87,9 @@
         /// 「Publishing changes from within view updates」の警告が出た（12/24 に 4 件）。本番と同じ持ち方にそろえる。
         @State private var postMenuState = SkyGazePostMenuState()
 
+        /// 詳細の板が閉じ終わった回数（7.3。本番の SkyGazeView と同じく、数えて音の配線へ渡すだけ）
+        @State private var coverDismissCount = 0
+
         /// ゲストに出している「ログインが必要です」の案内（6.5。本番の SkyGazeView と同じく画面の @State で、ほかの状態とは別に持つ）
         ///
         /// モデルの @Published には置かない（メニューの状態と同じく、実行時の警告を避けるため）。
@@ -115,11 +125,29 @@
                             .modifier(SkyGazePostMenuPresenter(
                                 state: $postMenuState,
                                 makeViewModel: { [model] in model.makePostDetailViewModel() },
-                                makeDetail: { post in SkyGazeSampleDetailBoard(post: post) },
-                                onDetailClosed: { [model] postID in model.recordDetailClosed(postID: postID) }
+                                makeDetail: { [model] post in
+                                    // 音の見本のときだけ、板に「後ろを次の空へ」を足す（7.3。ほかの見本の板は今までと同じ木のまま）
+                                    SkyGazeSampleDetailBoard(
+                                        post: post,
+                                        // クロージャに `@MainActor in` を書く。書かないと、`nil` との三項演算子の型が決まらず組めない
+                                        onAdvance: model.sound == nil ? nil : { @MainActor in model.advanceCurrentPage() }
+                                    )
+                                },
+                                onDetailClosed: { [model] postID in model.recordDetailClosed(postID: postID) },
+                                // 閉じる動きが終わった（7.3。本番と同じ口）
+                                onDetailDismissed: { coverDismissCount += 1 }
                             ))
                             // ゲストへの案内（6.5）: 本番の SkyGazeView と同じ部品で付ける。見る人がゲストのときだけ入る
                             .modifier(SkyGazeGuestNoticePresenter(notice: $guestNotice))
+                            // 曲（7.3）: 本番の SkyGazeView と同じ配線を付ける。音の見本の引数が無ければ、何も付けない
+                            .modifier(SkyGazeSampleSoundAttachment(
+                                sound: model.sound,
+                                pages: model.pages,
+                                currentPage: model.currentPage,
+                                isCovered: postMenuState.detailPost != nil,
+                                coverDismissCount: coverDismissCount,
+                                post: { [model] page in model.post(for: page) }
+                            ))
                     } else {
                         // 引数が無いときは今までと同じ
                         pager
@@ -280,6 +308,22 @@
             }
         }
 
+        /// 投稿に付ける見本の曲の ID（音の見本の引数があるときだけ使う。sky-gaze 7.3。曲を付けない種類は nil）
+        ///
+        /// 並びの最後の 3 枚は、一覧に無い ID → 曲 1 → 曲 2 の順になる（白い雲と夜が、曲つきの連続）
+        var sampleTrackID: String? {
+            switch self {
+            case .multi10, .whiteCloud:
+                SkyGazeSampleMusicCatalog.firstTrackID
+            case .night:
+                SkyGazeSampleMusicCatalog.secondTrackID
+            case .multiFail:
+                SkyGazeSampleMusicCatalog.withdrawnTrackID
+            default:
+                nil
+            }
+        }
+
         /// 余白の色（投稿に保存された空の色の代わり。写真の地の色と見分けられる色にする）
         var skyColors: [String] {
             switch self {
@@ -413,6 +457,8 @@
         static let viewerArgument = "-SkyGazePhotoSampleViewer"
         /// 重ね表示の見本で、偽の通報・ブロックの保存を失敗させる起動の引数（後ろに report か block。sky-gaze 6.4）
         static let menuFailArgument = "-SkyGazePhotoSampleMenuFail"
+        /// 重ね表示の見本の投稿に曲を付ける起動の引数（後ろに silent か audible。sky-gaze 7.3）
+        static let soundArgument = "-SkyGazePhotoSampleSound"
         /// 偽の保存を失敗させたときの理由の文（「エラー」の本文に出る）
         static let sampleFailureMessage = "見本の失敗です"
 
@@ -460,6 +506,11 @@
         private var safetyService: SkyGazeSampleSafetyService?
         /// `.userBlocked` の購読
         private var userBlockedObserver: NSObjectProtocol?
+        /// 音の部品と、その偽の曲の一覧（起動の引数 `-SkyGazePhotoSampleSound` があるときだけ。sky-gaze 7.3）
+        let sound: SkyGazeSoundController?
+        let soundCatalog: SkyGazeSampleMusicCatalog?
+        /// 音の部品の変化の購読
+        private var soundObserver: AnyCancellable?
 
         /// 遅いページの待つ秒数
         private let slowSeconds: Double
@@ -473,6 +524,17 @@
         /// 初期化
         /// - Parameter arguments: 起動の引数（遅いページの秒数・最初のページを読む）
         init(arguments: [String] = ProcessInfo.processInfo.arguments) {
+            // 音の見本（7.3）。重ね表示の見本のときだけ（ボタンが重ね表示の中にあるため）
+            let soundMode = arguments.contains(Self.overlayArgument)
+                ? Self.argumentValue(after: Self.soundArgument, in: arguments).flatMap(SkyGazeSampleSoundMode.init(rawValue:))
+                : nil
+            let catalog = soundMode.map { SkyGazeSampleMusicCatalog(mode: $0) }
+            soundCatalog = catalog
+            if let soundMode, let catalog {
+                sound = soundMode.makeController(catalog: catalog)
+            } else {
+                sound = nil
+            }
             var postsByID: [String: (kind: SkyGazePhotoSampleKind, post: Post)] = [:]
             for kind in SkyGazePhotoSampleKind.allCases {
                 // 写真の情報の中身は使わない（読み先は見本の口で差し替える）。枚数だけは本番と同じく `images.count` で伝えるので、
@@ -489,6 +551,8 @@
                         id: kind.postID,
                         userId: Self.sampleAuthorID,
                         images: images,
+                        // 曲は、音の見本の引数があるときだけ付ける（無いときの投稿は今までと同じ）
+                        musicTrackId: soundMode == nil ? nil : kind.sampleTrackID,
                         location: details?.location,
                         skyColors: kind.skyColors,
                         timeOfDay: details?.timeOfDay,
@@ -527,6 +591,11 @@
                         self?.blockedNotices.append(uid)
                     }
                 }
+            }
+            // 音の部品の変化でも画面を描き直す（ページの中のボタンは、縦のページ送りの更新で作り直されるため。
+            // 本番では SkyGazeView が音の部品を直に観測している）
+            soundObserver = sound?.objectWillChange.sink { [weak self] _ in
+                self?.objectWillChange.send()
             }
         }
 
@@ -708,8 +777,31 @@
                 onMenuItem: { item in
                     // 押した項目と投稿を画面へ渡す（状態は画面の @State が持つ）
                     onMenuItem(item, post)
+                },
+                // 曲名と音のボタン（7.3）。音の見本の引数が無ければ nil（今までと同じ木）
+                sound: sound.flatMap { SkyGazeOverlaySound.make(trackId: post.musicTrackId, controller: $0) },
+                onSound: { [weak self] in
+                    guard let trackId = post.musicTrackId else { return }
+                    self?.sound?.soundButtonTapped(trackId: trackId)
                 }
             )
+        }
+
+        /// ページから投稿を引く（音の配線が、曲の ID を引くのに使う。7.3）
+        func post(for page: SkyGazePage) -> Post? {
+            guard case let .post(id) = page else { return nil }
+            return postsByID[id]?.post
+        }
+
+        /// 今のページを、並びの次へ移す（音の見本の詳細の板が、覆われたまま呼ぶ。7.3）
+        ///
+        /// 本番で、詳細の中のブロックにより後ろの今のページが次へ移るのと同じ「外から今のページが変わった」道を通す。
+        /// 次が無い・今のページが無いときは何もしない。
+        func advanceCurrentPage() {
+            guard let currentPage,
+                  let index = pages.firstIndex(of: currentPage),
+                  pages.indices.contains(index + 1) else { return }
+            self.currentPage = pages[index + 1]
         }
 
         // MARK: - 「…」のメニュー（6.4）
@@ -1112,12 +1204,13 @@
     struct SkyGazeSampleDetailBoard: View {
         /// 開いた投稿
         let post: Post
+        /// 板を開いたまま、後ろの今のページを次へ移す（音の見本だけ。nil ならボタンを出さない。7.3）
+        var onAdvance: (@MainActor () -> Void)?
         @Environment(\.dismiss) private var dismiss
 
         var body: some View {
             NavigationView {
-                Text("見本の詳細: \(post.id)")
-                    .accessibilityIdentifier(Self.boardIdentifier)
+                content
                     .navigationTitle("投稿詳細")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -1129,8 +1222,54 @@
             .navigationViewStyle(.stack)
         }
 
+        /// 板の中身（ボタンを出さないときは、今までと同じく文字だけ）
+        @ViewBuilder
+        private var content: some View {
+            if let onAdvance {
+                VStack(spacing: 24) {
+                    boardText
+                    Button("後ろを次の空へ") { onAdvance() }
+                        .accessibilityIdentifier(Self.advanceButtonIdentifier)
+                    Button("閉じて、少し後に後ろを次の空へ") { dismissThenAdvance(onAdvance) }
+                        .accessibilityIdentifier(Self.dismissThenAdvanceButtonIdentifier)
+                }
+            } else {
+                boardText
+            }
+        }
+
+        /// 板の文字
+        private var boardText: some View {
+            Text("見本の詳細: \(post.id)")
+                .accessibilityIdentifier(Self.boardIdentifier)
+        }
+
+        /// 板を閉じ始め、少し待ってから、後ろの今のページを次へ移す（7.3）
+        ///
+        /// 本番で、詳細の中のブロックの後に「閉じ始める → 後の Task でページが移る」となる順を真似る。
+        /// 約 0.1 秒の待ちを入れるのは、閉じる動きの途中（始まりより後・終わりより前）でページが移る形を必ず作るため。
+        /// 本番は待ちなしの Task の 1 跳びで、閉じ始めるのと同じ画面更新にまとまるかは未確認。
+        /// - Parameter onAdvance: 後ろの今のページを次へ移す口
+        private func dismissThenAdvance(_ onAdvance: @escaping @MainActor () -> Void) {
+            dismiss()
+            // 板が消えても取り消されない Task にする（`.task` だと、板と一緒に取り消されてページが移らないため）
+            Task { @MainActor in
+                do {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                } catch {
+                    // この Task を取り消す所は無いので、ここには来ない見込み。来たら移さない（UI テストの前提の確かめで分かる）
+                    return
+                }
+                onAdvance()
+            }
+        }
+
         /// 板の文字の識別子（UI テストが読む）
         static let boardIdentifier = "SkyGazeSampleDetail.board"
+        /// 「後ろを次の空へ」のボタンの識別子（UI テストが押す。7.3）
+        static let advanceButtonIdentifier = "SkyGazeSampleDetail.advanceButton"
+        /// 「閉じて、少し後に後ろを次の空へ」のボタンの識別子（UI テストが押す。7.3）
+        static let dismissThenAdvanceButtonIdentifier = "SkyGazeSampleDetail.dismissThenAdvanceButton"
     }
 
     // MARK: - 絵を描く
@@ -1270,6 +1409,10 @@
                 if model.showsOverlay {
                     // 「…」のメニューの見本の計測（6.4）。識別子は DEBUG の入口の起動の引数の文字を含まない形にする
                     row("メニュー", menuText, identifier: Self.menuCountsIdentifier)
+                }
+                if let sound = model.sound, let catalog = model.soundCatalog {
+                    // 音の部品の計測（7.3。音の見本の引数があるときだけ出す）
+                    SkyGazeSampleSoundHUD(sound: sound, catalog: catalog)
                 }
             }
             .font(.caption2.monospacedDigit())

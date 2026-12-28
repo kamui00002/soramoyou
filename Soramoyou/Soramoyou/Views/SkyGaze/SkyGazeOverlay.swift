@@ -6,7 +6,7 @@
 //
 //  置き場所（design.md「画面の形 — 要件 6・7」の絵）:
 //  - 右の縦の列: いいね（件数つき）→ コメント（件数つき）→ お気に入り（件数なし）
-//  - 左下: 撮った人（丸いアイコン＋名前）→ その下に札（時間帯・空の種類・場所）
+//  - 左下: 撮った人（丸いアイコン＋名前）→ その下に札（時間帯・空の種類・場所）→ その下に曲名と音のボタン（7.3。部品は `SkyGazeSoundButton.swift`）
 //  全部を安全領域の中に置く（タブバー・ノッチ・ホームバーに重ねない。要件 6.8）。上の段（何枚目かのドット ●○○・6.4 の「…」）には置かない。
 //
 //  何を出すか（撮った人を出すか・名前・札の並び・場所の文字・読み上げの名前）は、純関数 `SkyGazeOverlayContent` の 1 か所で決める
@@ -228,6 +228,10 @@ struct SkyGazeOverlay: View {
     let menuItems: [SkyGazePostMenuItem]
     /// 「…」のメニューの項目を押したとき（sky-gaze 6.4）
     let onMenuItem: (SkyGazePostMenuItem) -> Void
+    /// 曲名と音のボタンに出す値（曲が無い・取り下げ済み・引けなかった投稿は nil＝何も出さない。sky-gaze 7.3）
+    let sound: SkyGazeOverlaySound?
+    /// 音のボタンを押したとき（sky-gaze 7.3）
+    let onSound: () -> Void
 
     /// 文字の大きさの設定（アクセシビリティの大きさのときは、札を 1 行に減らす）
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -275,7 +279,7 @@ struct SkyGazeOverlay: View {
         .frame(maxHeight: maxHeight, alignment: .bottomLeading)
     }
 
-    /// 撮った人と札を縦に並べたもの
+    /// 撮った人・札・曲名と音のボタンを縦に並べたもの
     private var leftStack: some View {
         VStack(alignment: .leading, spacing: SkyGazeOverlayMetrics.leftColumnSpacing) {
             if let author = content.author {
@@ -283,6 +287,10 @@ struct SkyGazeOverlay: View {
             }
             if !content.tags.isEmpty {
                 tagRow
+            }
+            // 曲名と音のボタン（sky-gaze 7.3）。曲を出せない投稿では、並びの間も空けない
+            if let sound {
+                SkyGazeSoundRow(postID: postID, sound: sound, onTap: onSound)
             }
         }
     }

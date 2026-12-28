@@ -518,10 +518,10 @@ class AppContainer(context: Context) {
 
     /**
      * ブロックしたユーザーの知らせ（タスク 29.2）。フィード・投稿詳細の通報・ブロックの操作がブロックに成功したら流し、
-     * フィードがその投稿者の投稿を表示中の一覧から除く。溜めないので SessionManager に登録しない。
+     * フィードがその投稿者の投稿を表示中の一覧から除く。送っている途中の相手も持つので、sessionManager へ登録し、ログアウトで捨てる。
      */
     val blockedUsers: com.yoshidometoru.soramoyou.data.repository.BlockedUsers =
-        com.yoshidometoru.soramoyou.data.repository.BlockedUsers()
+        com.yoshidometoru.soramoyou.data.repository.BlockedUsers().also(sessionManager::register)
 
     // ── アプリ内フィードバック（タスク 30）。ここでも完全修飾名で書く ──
 
@@ -609,6 +609,37 @@ class AppContainer(context: Context) {
     /** いまログインしている人の uid（ログインしていなければ null）。呼ぶたびにいまの認証状態から読む。 */
     val currentUid: () -> com.yoshidometoru.soramoyou.contract.Uid? =
         { (authRepository.session.value as? com.yoshidometoru.soramoyou.data.repository.SessionState.SignedIn)?.uid }
+
+    // ── フォロー（Kiro android-follow 3.4）。ここでも完全修飾名で書く ──
+
+    /** フォローの読み書き。可否は [writeGate] の FOLLOW。読めずに飛ばしたフォロー文書は、一覧の種類と理由だけを Logcat の警告に出す（ID は 2 人の uid なので出さない）。 */
+    val followRepository: com.yoshidometoru.soramoyou.data.repository.FollowRepository =
+        com.yoshidometoru.soramoyou.data.repository.DefaultFollowRepository(
+            gateway = firestoreWriteGateway,
+            reader = firestoreReader,
+            analytics = analytics,
+            currentUid = currentUid,
+            reportUnreadable = { kind, reason -> Log.w(LOG_TAG, "フォローの文書を読めないので飛ばした: ${kind.analyticsValue} reason=$reason") },
+        )
+
+    /** タグのフォローの読み書き。可否は [writeGate] の FOLLOW。 */
+    val tagFollowRepository: com.yoshidometoru.soramoyou.data.repository.TagFollowRepository =
+        com.yoshidometoru.soramoyou.data.repository.DefaultTagFollowRepository(
+            gateway = firestoreWriteGateway,
+            reader = firestoreReader,
+            analytics = analytics,
+            currentUid = currentUid,
+        )
+
+    /** フォローの状態を全画面で共有する。アプリ全体で 1 つ。作った時点で sessionManager へ登録し、ログアウトで捨てる。 */
+    val followStateStore: com.yoshidometoru.soramoyou.data.repository.FollowStateStore =
+        com.yoshidometoru.soramoyou.data.repository.DefaultFollowStateStore(
+            repository = followRepository,
+            currentUid = currentUid,
+            blockedUsers = blockedUsers,
+            sessionManager = sessionManager,
+            scope = appScope,
+        )
 
     /** 握りつぶした失敗を Logcat の警告に出す（各部品の reportFailure。[where] は「送信先.操作」の名前で、値を含まない）。 */
     private fun logFailure(where: String, error: Exception) {

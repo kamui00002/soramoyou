@@ -10,6 +10,7 @@ import kotlin.test.assertTrue
 
 /**
  * [writeCapabilitiesOf] が、設計書「マイルストーンと有効化の範囲」（design.md:260-267）の表のとおりの集合を返すことを確かめる。
+ * M7 だけは android-follow の設計書「決定4」の表による。
  * 期待値は表から書き写したもので、実装の書き方（前のマイルストーンに足していく）には頼らない。
  */
 class WriteCapabilitiesOfTest {
@@ -34,6 +35,8 @@ class WriteCapabilitiesOfTest {
             Milestone.M5 to m5,
             // M6（クローズドテスト・本番公開）は M5 と同じ
             Milestone.M6 to m5,
+            // M7（フォロー）は M6 に FOLLOW を足す（android-follow の設計書「決定4」）
+            Milestone.M7 to m5 + WriteCapability.FOLLOW,
         )
 
         // 表の行がマイルストーンの全てを覆っていること（マイルストーンを足したのに表を足し忘れたら失敗させる）
@@ -44,10 +47,10 @@ class WriteCapabilitiesOfTest {
     }
 
     @Test
-    fun `M5までに全ての書き込みの種類が有効になる（どのマイルストーンにも入らない種類を作らない）`() {
+    fun `M7までに全ての書き込みの種類が有効になる（どのマイルストーンにも入らない種類を作らない）`() {
         // WriteCapability に種類を足したのに、どのマイルストーンにも入れ忘れると、その書き込みは永久に遮断される。
         // 上の表のテストは表に書いた種類しか見ないので、列挙の全体と突き合わせてこれを検出する
-        assertEquals(WriteCapability.entries.toSet(), writeCapabilitiesOf(Milestone.M5))
+        assertEquals(WriteCapability.entries.toSet(), writeCapabilitiesOf(Milestone.M7))
     }
 
     @Test

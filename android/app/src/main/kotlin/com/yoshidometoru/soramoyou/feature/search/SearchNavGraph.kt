@@ -78,6 +78,7 @@ fun NavGraphBuilder.searchGraph(container: AppContainer, navController: NavHostC
                         container.authRepository.session,
                         mainScope(),
                         container.blockedUsers,
+                        container.tagFollowRepository,
                         container.deletedPosts.events,
                     )
                 }

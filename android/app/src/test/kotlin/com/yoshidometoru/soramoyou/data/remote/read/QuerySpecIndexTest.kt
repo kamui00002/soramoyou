@@ -4,6 +4,7 @@ package com.yoshidometoru.soramoyou.data.remote.read
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
+import com.yoshidometoru.soramoyou.data.model.FollowListKind
 import java.io.File
 import java.time.Instant
 import kotlin.test.Test
@@ -80,6 +81,7 @@ class QuerySpecIndexTest {
         add(QuerySpec.SearchPosts(SearchCondition.BySkyType(SkyType.SUNSET)))
         add(QuerySpec.TagPosts("空", after = null))
         add(QuerySpec.OwnPostsForCalendar(uid))
+        FollowListKind.entries.forEach { add(QuerySpec.Follows(it, uid, after = null)) }
     }
 
     /** 形の名前。新しい形を足すと、この when が網羅でなくなりコンパイルが止まる（上の一覧にも足させるため）。 */
@@ -96,6 +98,7 @@ class QuerySpecIndexTest {
         is QuerySpec.SearchPosts -> "SearchPosts"
         is QuerySpec.TagPosts -> "TagPosts"
         is QuerySpec.OwnPostsForCalendar -> "OwnPostsForCalendar"
+        is QuerySpec.Follows -> "Follows"
     }
 
     /**
@@ -131,7 +134,7 @@ class QuerySpecIndexTest {
 
     @Test
     fun `全ての問い合わせの形が、今あるインデックスで動く`() {
-        assertEquals(12, specs.map(::nameOf).toSet().size, "確かめていない形がある")
+        assertEquals(13, specs.map(::nameOf).toSet().size, "確かめていない形がある")
 
         val unserved = specs.filterNot { isServed(DefaultFirestoreReader.planOf(it)) }
         assertEquals(emptyList(), unserved, "インデックスの無い問い合わせの形がある")
@@ -233,6 +236,22 @@ class QuerySpecIndexTest {
             QueryPlan("posts", listOf("userId" to "u1"), listOf("createdAt"), limit = 1000, after = null),
             plan(QuerySpec.OwnPostsForCalendar(uid)),
         )
+    }
+
+    @Test
+    fun `フォロワーの一覧はfolloweeId、フォロー中の一覧はfollowerIdが持ち主のものを、30件ずつ新しい順に読む`() {
+        // iOS の fetchFollowers・fetchFollowing と同じ向き。項目名は、取り違えに気づけるようにここへ直接書く
+        val cursor = RawCursor("前のページの最後の1件")
+        assertEquals(
+            QueryPlan("follows", listOf("followeeId" to "u1"), listOf("createdAt"), limit = 30, after = cursor),
+            plan(QuerySpec.Follows(FollowListKind.FOLLOWERS, uid, cursor)),
+        )
+        assertEquals(
+            QueryPlan("follows", listOf("followerId" to "u1"), listOf("createdAt"), limit = 30, after = null),
+            plan(QuerySpec.Follows(FollowListKind.FOLLOWING, uid, after = null)),
+        )
+        // follows の list は 50 件を超える取得を断られる
+        assertTrue(QuerySpec.Follows.PAGE_SIZE <= 50)
     }
 
     private companion object {

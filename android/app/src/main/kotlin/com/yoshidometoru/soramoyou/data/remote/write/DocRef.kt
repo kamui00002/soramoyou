@@ -68,6 +68,13 @@ value class DocRef private constructor(val path: String) {
          */
         fun follow(followId: String): DocRef = DocRef("follows/${segment(followId)}")
 
+        /**
+         * `follows/{followerId}_{followeeId}`（フォロー・解除・フォロワー削除で使う）。2 つの uid と、つないだ後の ID の
+         * どれかが文書の ID に使えなければ止める。自分自身かどうかは見ない（作成は書き込み前の検証が止める）。
+         */
+        fun follow(follower: Uid, followee: Uid): DocRef =
+            DocRef("follows/${segment("${segment(follower.value)}_${segment(followee.value)}")}")
+
         /** `drafts/{draftId}`（下書き。タスク 31.2 の退会で消す）。ID はサーバーから取った文書の ID をそのまま渡す。 */
         fun draft(draftId: String): DocRef = DocRef("drafts/${segment(draftId)}")
 
