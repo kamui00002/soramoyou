@@ -34,6 +34,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 認証のUI操作テスト: ウェルカム画面の表示
     func testWelcomeView_Display() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: アプリが起動
 
         // When: ウェルカム画面が表示される
@@ -52,6 +54,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 認証のUI操作テスト: ログイン画面への遷移
     func testAuthenticationFlow_NavigateToLogin() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: ウェルカム画面が表示されている
 
         // When: ログインボタンをタップ
@@ -70,6 +74,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 認証のUI操作テスト: 新規登録画面への遷移
     func testAuthenticationFlow_NavigateToSignUp() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: ウェルカム画面が表示されている
 
         // When: 新規登録ボタンをタップ
@@ -207,6 +213,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// フィード表示のUI操作テスト: ホーム画面の表示
     func testHomeView_Display() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: ホームタブが選択されている
 
         // When: ホーム画面が表示される
@@ -246,6 +254,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 投稿のUI操作テスト: 投稿画面の表示
     func testPostView_Display() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: 投稿タブが選択されている
 
         // When: 投稿画面が表示される
@@ -257,6 +267,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 投稿のUI操作テスト: 写真選択ボタンの表示
     func testPostView_PhotoSelectionButton() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: 投稿画面が表示されている
 
         // When: 写真選択ボタンが表示される
@@ -270,6 +282,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 検索のUI操作テスト: 検索画面の表示
     func testSearchView_Display() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: 検索タブが選択されている
 
         // When: 検索画面が表示される
@@ -320,6 +334,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// プロフィールのUI操作テスト: プロフィール画面の表示
     func testProfileView_Display() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: プロフィールタブが選択されている
 
         // When: プロフィール画面が表示される
@@ -331,6 +347,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// プロフィールのUI操作テスト: プロフィール編集メニュー
     func testProfileView_EditMenu() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: プロフィール画面が表示されている（自分のプロフィール）
 
         // When: 編集メニューを開く
@@ -348,6 +366,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 投稿フローのE2Eテスト: ログインから投稿まで
     func testPostFlow_LoginAndPost() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: アプリが起動している
 
         // Step 1: ログイン

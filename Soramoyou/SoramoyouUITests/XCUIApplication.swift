@@ -34,4 +34,14 @@ class XCUIApplication: XCUIAutomation.XCUIApplication {
         launchEnvironment[Self.firebaseEmulatorKey] = "1"
         super.activate()
     }
+
+    /// 初回の案内（オンボーディング）を飛ばして、起動し直す
+    ///
+    /// 作りたてのシミュレーターでは案内の 1 枚目から始まるので、案内の先の画面を見る試験の先頭で呼ぶ。
+    /// 引数で渡すので端末には残らない（「スキップ」を押すと既読が残り、後に流れる別の試験の始まり方まで変わる）。
+    func relaunchSkippingOnboarding() {
+        // ContentView.swift の @AppStorage("hasCompletedOnboarding") を、この起動の間だけ true にする
+        launchArguments += ["-hasCompletedOnboarding", "YES"]
+        launch()
+    }
 }
