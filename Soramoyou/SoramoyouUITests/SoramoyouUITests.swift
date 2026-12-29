@@ -171,7 +171,7 @@ final class SoramoyouUITests: XCTestCase {
         // Then: 各タブが表示されることを確認
         let homeTab = app.tabBars.buttons["ホーム"]
         let postTab = app.tabBars.buttons["投稿"]
-        let searchTab = app.tabBars.buttons["検索"]
+        let skyGazeTab = app.tabBars.buttons["空を仰ぐ"]
         let profileTab = app.tabBars.buttons["プロフィール"]
 
         // タブが存在するか確認（認証済みの場合のみ）
@@ -185,7 +185,7 @@ final class SoramoyouUITests: XCTestCase {
         // When: 各タブをタップ
         let homeTab = app.tabBars.buttons["ホーム"]
         let postTab = app.tabBars.buttons["投稿"]
-        let searchTab = app.tabBars.buttons["検索"]
+        let skyGazeTab = app.tabBars.buttons["空を仰ぐ"]
         let profileTab = app.tabBars.buttons["プロフィール"]
 
         if homeTab.waitForExistence(timeout: 2.0) {
@@ -198,9 +198,9 @@ final class SoramoyouUITests: XCTestCase {
             XCTAssertTrue(postTab.isSelected, "投稿タブが選択される")
         }
 
-        if searchTab.waitForExistence(timeout: 2.0) {
-            searchTab.tap()
-            XCTAssertTrue(searchTab.isSelected, "検索タブが選択される")
+        if skyGazeTab.waitForExistence(timeout: 2.0) {
+            skyGazeTab.tap()
+            XCTAssertTrue(skyGazeTab.isSelected, "空を仰ぐタブが選択される")
         }
 
         if profileTab.waitForExistence(timeout: 2.0) {
@@ -281,20 +281,25 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 検索のUI操作テスト: 検索画面の表示
     func testSearchView_Display() throws {
-        // Given: ログイン済みで、検索タブが選択されている
+        // Given: ログイン済み
         try app.signInAsTester()
 
-        // When: 検索画面が表示される
-        app.buttons["検索"].firstMatch.tap()
+        // When: ギャラリーの虫めがねから検索を開く（検索のタブは無い）
+        UITestHelpers.navigateToSearch(app: app)
 
         // Then: 検索画面の要素が表示されることを確認（題名はバーの中の文字）
         let searchTitle = app.navigationBars.staticTexts["検索"]
         XCTAssertTrue(searchTitle.waitForExistence(timeout: 5.0) || searchTitle.exists, "検索画面のタイトルが表示される")
+        // 「閉じる」は、ギャラリーから開いた検索にだけある（欄を消す × も同じ読み上げ名なので外す）
+        let closeButton = app.buttons
+            .matching(NSPredicate(format: "label == '閉じる' AND identifier != 'xmark.circle.fill'")).firstMatch
+        XCTAssertTrue(closeButton.exists, "検索画面の「閉じる」が表示される")
     }
 
     /// 検索のUI操作テスト: ハッシュタグ検索
     func testSearchView_HashtagSearch() throws {
-        // Given: 検索画面が表示されている
+        // Given: ギャラリーの虫めがねから検索を開く（検索のタブは無い）
+        UITestHelpers.navigateToSearch(app: app)
 
         // When: ハッシュタグを入力して検索
         let hashtagField = app.textFields["ハッシュタグ"]
@@ -302,7 +307,9 @@ final class SoramoyouUITests: XCTestCase {
             hashtagField.tap()
             hashtagField.typeText("sky")
 
-            let searchButton = app.buttons["検索"]
+            // 後ろのギャラリーの虫めがねも同じ読み上げ名「検索」で木に残るので、識別子で除く
+            let searchButton = app.buttons
+                .matching(NSPredicate(format: "label == '検索' AND identifier != 'Gallery.searchButton'")).firstMatch
             if searchButton.waitForExistence(timeout: 2.0) {
                 searchButton.tap()
             }
@@ -313,14 +320,17 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 検索のUI操作テスト: 時間帯検索
     func testSearchView_TimeOfDaySearch() throws {
-        // Given: 検索画面が表示されている
+        // Given: ギャラリーの虫めがねから検索を開く（検索のタブは無い）
+        UITestHelpers.navigateToSearch(app: app)
 
         // When: 時間帯を選択して検索
         let morningChip = app.buttons["朝"]
         if morningChip.waitForExistence(timeout: 2.0) {
             morningChip.tap()
 
-            let searchButton = app.buttons["検索"]
+            // 後ろのギャラリーの虫めがねも同じ読み上げ名「検索」で木に残るので、識別子で除く
+            let searchButton = app.buttons
+                .matching(NSPredicate(format: "label == '検索' AND identifier != 'Gallery.searchButton'")).firstMatch
             if searchButton.waitForExistence(timeout: 2.0) {
                 searchButton.tap()
             }

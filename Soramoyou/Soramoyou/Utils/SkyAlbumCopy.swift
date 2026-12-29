@@ -442,7 +442,8 @@ enum SkyAlbumCopy {
         // スキャンの進み具合・件数・止まったとき
         case .initialScanHint: "「\(text(Key.scanButton))」を押すと、写真ライブラリの写真を、新しいものから順に判定します。"
         case .scanningTitle: "写真を判定しています"
-        case .scanningNote: "判定の間に、ほかの画面へ移っても続きます。アプリを閉じると止まります。"
+        // 「ほかの画面」を、ほかのアプリのことと読んで止まってしまう人がいたので、どこまで続くかを書き分けた（2026-12-28 に利用者が選んだ）
+        case .scanningNote: "そらもようの中なら、ほかの画面へ移っても続きます。ほかのアプリやホーム画面に移ると止まります。"
         case .progressTotalLabel: "対象の写真"
         case .progressJudgedLabel: "判定した写真"
         case .nonSkyLabel: "空ではない"
@@ -454,7 +455,8 @@ enum SkyAlbumCopy {
         case .pendingInterrupted: "判定の途中で止まった写真"
         case .iCloudOnlyNote: "iCloudにだけある写真は、通信量を使わないよう、ダウンロードせずに後回しにします。"
         case .pausedTitle: "中断しました"
-        case .resumeHint: "「\(text(Key.resumeButton))」を押すと、続きから判定します。"
+        // 再開すると件数が 0 から始まり、最初からに見えるので、数え直すことを足した（2026-12-28 に利用者が選んだ）
+        case .resumeHint: "「\(text(Key.resumeButton))」を押すと、続きから判定します。枚数は、残りの写真で数え直します。"
         case .pausedThermalMessage: "iPhoneが熱くなっているため、判定を一時止めています。温度が下がったら、続きから判定します。"
         case .scanStoppedTitle: "判定を止めました"
         case .lowPowerNotice: "低電力モードがオンです。判定を始めると、電池の減りが早くなることがあります。"

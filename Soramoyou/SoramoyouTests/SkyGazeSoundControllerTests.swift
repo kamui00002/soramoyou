@@ -36,9 +36,12 @@ final class SkyGazeSoundControllerTests: XCTestCase {
     /// 今、通話中に見えるか。
     /// 省いたときの既定は本物の音声セッションを読み、試験を流す端末の様子で結果が変わりうるので、ここで固定する
     private var isCallVisible = false
+    /// 音の部品が送った解析イベント（送られた順。sky-gaze 8.4）
+    private var events: [(name: String, parameters: [String: Any])] = []
 
     override func setUp() async throws {
         isCallVisible = false
+        events = []
         catalog = ManualSkyGazeCatalog()
         delay = ManualDelay()
         session = RecordingAudioSession()
@@ -70,7 +73,9 @@ final class SkyGazeSoundControllerTests: XCTestCase {
         return SkyGazeSoundController(
             catalog: catalog,
             player: player,
-            waitForDelay: { try await delay.hold($0) }
+            waitForDelay: { try await delay.hold($0) },
+            // 省くと本物の送り口になり、試験のたびに計測へ数が入ってしまう
+            logEvent: { [unowned self] in events.append(($0, $1)) }
         )
     }
 
@@ -1186,6 +1191,154 @@ final class SkyGazeSoundControllerTests: XCTestCase {
 
         XCTAssertEqual(controller.track(id: "sora-001")?.title, "曲 sora-001")
         XCTAssertNil(controller.track(id: "sora-002"))
+    }
+
+    // MARK: - 計測（sky-gaze 8.4・要件 14.1〜14.3）
+
+    /// 音のボタンで鳴ったら、音オンと `music_played`（今の項目 + source）が 1 回ずつ送られること
+    func testボタンで鳴るとmusic_playedを送る() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        XCTAssertTrue(events.isEmpty, "曲名を引いただけで送った")
+
+        controller.soundButtonTapped(trackId: "sora-001", isOwnPost: true)
+        XCTAssertEqual(events.map(\.name), ["sky_gaze_sound_toggled"], "鳴る前に再生を数えた")
+        await controller.playbackTask?.value
+
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"), "前提: 鳴っている")
+        XCTAssertEqual(events.map(\.name), ["sky_gaze_sound_toggled", "music_played"])
+        XCTAssertEqual(events.first?.parameters["is_on"] as? Bool, true)
+        XCTAssertEqual(
+            events.last.map { $0.parameters as NSDictionary },
+            ["track_id": "sora-001", "track_title": "曲 sora-001", "is_own_post": true, "source": "sky_gaze"] as NSDictionary
+        )
+    }
+
+    /// 払って自動で鳴った分は `music_autoplayed` だけに入り、`music_played` にも音のボタンにも混ざらないこと
+    func test払って鳴るとmusic_autoplayedだけを送る() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        events = []
+
+        try await settleAndFinish("sora-002", on: controller)
+
+        XCTAssertEqual(player.state, .playing(trackId: "sora-002"), "前提: 鳴っている")
+        XCTAssertEqual(events.map(\.name), ["music_autoplayed"])
+        XCTAssertEqual(
+            events.last.map { $0.parameters as NSDictionary },
+            ["track_id": "sora-002", "track_title": "曲 sora-002", "is_own_post": false] as NSDictionary
+        )
+
+        // 自分の投稿かは、止まったページの分を送る
+        controller.pageDidSettle(trackId: "sora-001", isOwnPost: true)
+        let task = try XCTUnwrap(controller.playbackTask)
+        try await waitUntil("待ちに入る") { delay.requested.count == 2 }
+        delay.releaseNext()
+        await task.value
+        XCTAssertEqual(events.map(\.name), ["music_autoplayed", "music_autoplayed"])
+        XCTAssertEqual(events.last?.parameters["is_own_post"] as? Bool, true)
+    }
+
+    /// 押して止めたら音オフだけ、待ちのときに押し直したら音オンと再生が送られること
+    func testボタンを押すたびに押した後の状態を送る() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        events = []
+
+        controller.soundButtonTapped(trackId: "sora-001")
+        XCTAssertEqual(events.map(\.name), ["sky_gaze_sound_toggled"])
+        XCTAssertEqual(events.last?.parameters["is_on"] as? Bool, false)
+
+        try await turnOn("sora-001", on: controller)
+        controller.suspend()
+        events = []
+        try await turnOn("sora-001", on: controller)
+        XCTAssertEqual(events.map(\.name), ["sky_gaze_sound_toggled", "music_played"])
+        XCTAssertEqual(events.first?.parameters["is_on"] as? Bool, true)
+    }
+
+    /// 引けていない曲のボタンは何も起きないので、何も送らないこと
+    func test引けていない曲のボタンは送らない() async throws {
+        let controller = makeController()
+        controller.soundButtonTapped(trackId: "sora-001")
+        XCTAssertTrue(events.isEmpty)
+
+        // 陽性対照: 引けた後なら送る
+        try await lookUp(["sora-001"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        XCTAssertEqual(events.map(\.name), ["sky_gaze_sound_toggled", "music_played"])
+    }
+
+    /// 音声を用意できず鳴らなかったら、再生を数えないこと（ボタンを押したことは数える）
+    func test鳴らなかったら再生を数えない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        catalog.audioError = FakeSkyGazeError()
+
+        controller.soundButtonTapped(trackId: "sora-001")
+        await controller.playbackTask?.value
+        XCTAssertEqual(player.state, .failed(trackId: "sora-001"), "前提: 失敗している")
+        XCTAssertEqual(events.map(\.name), ["sky_gaze_sound_toggled"])
+
+        try await settleAndFinish("sora-002", on: controller)
+        XCTAssertEqual(player.state, .failed(trackId: "sora-002"), "前提: 失敗している")
+        XCTAssertEqual(events.map(\.name), ["sky_gaze_sound_toggled"])
+    }
+
+    /// 音声を用意している間に着信が始まり、再生の部品が黙ってやめた分は数えないこと
+    func test用意の間に着信が来て鳴らなかった分は数えない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001", "sora-002"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        events = []
+        catalog.holdsAudio = true
+        let task = try await settle("sora-002", on: controller)
+        delay.releaseNext()
+        try await waitUntil("音声を頼む") { catalog.audioRequestedIds == ["sora-001", "sora-002"] }
+
+        isCallVisible = true
+        catalog.finishNextAudio()
+        await task.value
+
+        XCTAssertEqual(player.state, .idle, "前提: 鳴っていない")
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    /// 追い越された処理が、後から来た合図で鳴っている同じ曲を、自分の分と取り違えて数えないこと
+    func test追い越された分は同じ曲が鳴っていても数えない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        catalog.holdsAudio = true
+        controller.soundButtonTapped(trackId: "sora-001")
+        let pressed = try XCTUnwrap(controller.playbackTask)
+        try await waitUntil("音声を頼む") { catalog.audioRequestedIds == ["sora-001"] }
+
+        // 用意が終わらないうちに、同じ曲の付いた次の投稿へ進み、そちらが先に鳴る
+        let settled = try await settle("sora-001", on: controller)
+        catalog.holdsAudio = false
+        delay.releaseNext()
+        await settled.value
+        XCTAssertEqual(player.state, .playing(trackId: "sora-001"), "前提: 後から来た方が鳴っている")
+
+        catalog.finishNextAudio()
+        await pressed.value
+
+        XCTAssertEqual(events.map(\.name), ["sky_gaze_sound_toggled", "music_autoplayed"])
+    }
+
+    /// イヤホンが外れて音オフになったのは、利用者が押したのではないので数えないこと
+    func testイヤホンが外れた音オフは数えない() async throws {
+        let controller = makeController()
+        try await lookUp(["sora-001"], on: controller)
+        try await turnOn("sora-001", on: controller)
+        events = []
+
+        postOutputDeviceLost()
+
+        XCTAssertFalse(controller.isSoundOn, "前提: 音オフになっている")
+        XCTAssertTrue(events.isEmpty)
     }
 
     // MARK: - 画面への知らせ

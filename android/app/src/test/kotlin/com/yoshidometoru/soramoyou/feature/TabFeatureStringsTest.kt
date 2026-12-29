@@ -27,7 +27,10 @@ class TabFeatureStringsTest {
     private val expectations: Map<String, List<Form>> = mapOf(
         "Views/MainTabView.swift" to listOf(
             Form("gallery_title", """case .gallery: return "%s""""),
-            Form("search_title", """case .search: return "%s""""),
+        ),
+        // iOS のログイン後のタブには検索が無い（ギャラリーの虫めがねへ移した）ので、検索のタブが残るゲストのタブと比べる
+        "Views/GuestTabView.swift" to listOf(
+            Form("search_title", """case .search: "%s""""),
         ),
         "Views/Components/GalleryExploreHeader.swift" to listOf(
             Form("gallery_sort_newest", """sortChip(title: "%s", order: .newest)"""),

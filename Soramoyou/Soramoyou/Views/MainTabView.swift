@@ -44,40 +44,64 @@ struct MainTabView: View {
     /// そらともへの遷移を決めるルーター（全画面のカバーの表示と、通知の保留の行き先を持つ）
     @ObservedObject private var soratomoRouter = SoratomoRouter.shared
 
+    // 空を仰ぐ（空の写真を 1 枚ずつ全画面でめくるタブ）⭐️ sky-gaze 8.1
+    /// 並び・今のページ・読み込みの状態。
+    /// タブの中身は `switch selectedTab` で作り直されるので、画面でなくここが持つ（別のタブから戻っても続きから見るため。要件 5.5）
+    @StateObject private var skyGazeViewModel = SkyGazeViewModel()
+    /// 音オン・オフと、いつ鳴らすかを決める部品（音オンをタブの行き来で保つため、ここが持つ。要件 9.9）
+    @StateObject private var skyGazeSound = SkyGazeSoundController()
+    /// 空だけ表示か（タブバーも一緒に消すため、ここが持つ。いつ消す・いつ戻すを決めるのは「空を仰ぐ」の画面の側）
+    @State private var isSkyGazeChromeHidden = false
+    /// この画面が重ねる全面の画面（そらとも・お知らせ）が閉じ終わった回数。
+    /// 進めないと「空を仰ぐ」の側の「覆われている扱い」が下りず、閉じた後に次の空へ進んでも曲が鳴らない（要件 9.8・9.9）
+    @State private var hostCoverDismissCount = 0
+    /// 自作のタブバーの高さ（下の余白も含む）。「空を仰ぐ」の重ね表示を、タブバーに重ねないために測る（要件 6.8）
+    @State private var tabBarHeight: CGFloat = 0
+    /// 見ている人の uid を読むため（ContentView の分岐と同じ物。通信はしない）
+    @EnvironmentObject private var authViewModel: AuthViewModel
+    /// いいねの状態（「空を仰ぐ」で読み込んだ投稿の分も、全画面で共有する同じ物へ読み込む。要件 6.2）
+    @EnvironmentObject private var likeManager: LikeManager
+    /// お気に入り（🔖）の状態（likeManager と同じ理由）
+    @EnvironmentObject private var favoriteManager: FavoriteManager
+
+    /// 中央の投稿ボタンが、タブバーの上へ出る量（pt）。
+    /// ずらす所（`postButton`）と、「空を仰ぐ」の下に空ける量の両方で使う（片方だけ変わって重なるのを防ぐため）
+    private nonisolated static let postButtonLift: CGFloat = 10
+
     enum Tab: Int, CaseIterable {
         case home = 0
         case gallery = 1
         case post = 2
-        case search = 3
+        case skyGaze = 3
         case profile = 4
 
         var title: String {
             switch self {
-            case .home: return "ホーム"
-            case .post: return "投稿"
-            case .gallery: return "ギャラリー"
-            case .search: return "検索"
-            case .profile: return "プロフィール"
+            case .home: "ホーム"
+            case .post: "投稿"
+            case .gallery: "ギャラリー"
+            case .skyGaze: "空を仰ぐ"
+            case .profile: "プロフィール"
             }
         }
 
         var icon: String {
             switch self {
-            case .home: return "house"
-            case .post: return "plus"
-            case .gallery: return "photo.on.rectangle.angled"
-            case .search: return "magnifyingglass"
-            case .profile: return "person"
+            case .home: "house"
+            case .post: "plus"
+            case .gallery: "photo.on.rectangle.angled"
+            case .skyGaze: "sun.haze"
+            case .profile: "person"
             }
         }
 
         var selectedIcon: String {
             switch self {
-            case .home: return "house.fill"
-            case .post: return "plus"
-            case .gallery: return "photo.on.rectangle.angled.fill"
-            case .search: return "magnifyingglass"
-            case .profile: return "person.fill"
+            case .home: "house.fill"
+            case .post: "plus"
+            case .gallery: "photo.on.rectangle.angled.fill"
+            case .skyGaze: "sun.haze.fill"
+            case .profile: "person.fill"
             }
         }
     }
@@ -100,22 +124,35 @@ struct MainTabView: View {
                     GalleryView()
                 case .post:
                     PostView(entryAction: $pendingPostEntry)
-                case .search:
-                    SearchView()
+                case .skyGaze:
+                    skyGazeTab
                 case .profile:
                     ProfileView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // タブの中の広告を、タブバーと投稿ボタンのはみ出しより上に出すための空き（タブバーは浮いているので、広告が裏に潜るため）。
+            // そらともの全面の画面にはタブバーが無いので、下の fullScreenCover より内側に付けて、そちらへは流さない
+            .environment(\.floatingTabBarInset, Self.skyGazeBottomInset(tabBarHeight: tabBarHeight))
             // そらともの根の画面を全画面で出す口 ⭐️ tasks 14.1
             // ⚠️ What's New の fullScreenCover（外側の ZStack に付いている）とは別の階層（タブの中身の Group）に付ける。
             //    同じビューに 2 つ付けると片方しか出ないため。What's New の表示中は canPresent を false にして待つ
-            .fullScreenCover(isPresented: $soratomoRouter.isPresented) {
+            .fullScreenCover(isPresented: $soratomoRouter.isPresented, onDismiss: {
+                // 閉じる動きが終わった（「空を仰ぐ」の曲が、覆われている扱いをここまで保つ。sky-gaze 8.1）
+                hostCoverDismissCount += 1
+            }) {
                 SoratomoRootView(router: .shared, dependencies: .live)
             }
 
             // カスタムフローティングタブバー
             floatingTabBar
+                .background(tabBarHeightReader)
+                // 「空を仰ぐ」で空だけ表示のときは、タブバーも消す（要件 7.1・7.2）⭐️ sky-gaze 8.1
+                // 重ね表示と同じ部品を使い、消え方をそろえる（濃さだけを変え、指を受けず、読み上げからも外す。位置は動かさない）
+                .modifier(SkyGazeChromeFade(isHidden: Self.isTabBarHidden(
+                    selectedTab: selectedTab,
+                    isSkyGazeChromeHidden: isSkyGazeChromeHidden
+                )))
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .task {
@@ -205,6 +242,8 @@ struct MainTabView: View {
             "whats_new_dismissed",
             parameters: ["version": version]
         )
+        // 閉じる動きが終わった（そらともの全面の画面と同じ回数に足す。sky-gaze 8.1）
+        hostCoverDismissCount += 1
         // What's New の表示中に待たせていた、そらともの通知の行き先をもう一度試す ⭐️ tasks 14.1
         // （onDismiss は閉じるアニメーションの後に呼ばれるので、ここなら次の全画面を出せる）
         resolveSoratomoPending()
@@ -228,6 +267,92 @@ struct MainTabView: View {
             gate: soratomoGate.state,
             canPresent: !showWhatsNew
         )
+    }
+
+    // MARK: - 空を仰ぐ ⭐️ sky-gaze 8.1
+
+    /// この画面が重ねている全面の画面の状態を、「空を仰ぐ」へ渡す形にする（副作用なし。単体の試験で固定する）
+    ///
+    /// 全面で重ねても「空を仰ぐ」の `onDisappear` は呼ばれないので、ここから伝えないと、覆われても曲が鳴り続ける（要件 9.8）。
+    /// - Parameters:
+    ///   - isSoratomoPresented: そらともの全面の画面を出しているか
+    ///   - isWhatsNewPresented: お知らせ（What's New）の全面の画面を出しているか
+    ///   - dismissCount: どちらかが閉じ終わった回数（数えたままを渡す）
+    /// - Returns: どちらかが出ていれば「覆われている」。回数はそのまま
+    nonisolated static func skyGazeHostCover(
+        isSoratomoPresented: Bool,
+        isWhatsNewPresented: Bool,
+        dismissCount: Int
+    ) -> SkyGazeHostCover {
+        SkyGazeHostCover(
+            isCovered: isSoratomoPresented || isWhatsNewPresented,
+            dismissCount: dismissCount
+        )
+    }
+
+    /// タブバーを隠すか（副作用なし。単体の試験で固定する）
+    ///
+    /// 空だけ表示かだけでなくタブも見るのは、ほかのタブでタブバーが消えたまま動けなくなるのを防ぐため。
+    /// - Parameters:
+    ///   - selectedTab: 選んでいるタブ
+    ///   - isSkyGazeChromeHidden: 「空を仰ぐ」が空だけ表示か
+    /// - Returns: 「空を仰ぐ」のタブで空だけ表示のときだけ true
+    nonisolated static func isTabBarHidden(selectedTab: Tab, isSkyGazeChromeHidden: Bool) -> Bool {
+        selectedTab == .skyGaze && isSkyGazeChromeHidden
+    }
+
+    /// 「空を仰ぐ」の画面の下に空ける量（副作用なし。単体の試験で固定する）。ほかのタブの広告の下に空ける量にも、同じ物を使う
+    ///
+    /// 投稿ボタンは `.offset` で上へずらしているので、はみ出す分は、測ったタブバーの高さに入らない。その分を足す。
+    /// - Parameter tabBarHeight: 測ったタブバーの高さ（下の余白も含む）
+    /// - Returns: 空ける量（pt）
+    nonisolated static func skyGazeBottomInset(tabBarHeight: CGFloat) -> CGFloat {
+        tabBarHeight + postButtonLift
+    }
+
+    /// 「空を仰ぐ」のタブの中身（画面に、下の空きと、最初の読み込みを付けた物）
+    private var skyGazeTab: some View {
+        SkyGazeView(
+            viewModel: skyGazeViewModel,
+            sound: skyGazeSound,
+            isChromeHidden: $isSkyGazeChromeHidden,
+            hostCover: Self.skyGazeHostCover(
+                isSoratomoPresented: soratomoRouter.isPresented,
+                isWhatsNewPresented: showWhatsNew,
+                dismissCount: hostCoverDismissCount
+            ),
+            // 重ね表示をタブバーに重ねないための空き（要件 6.8）。
+            // 外から safeAreaInset を付けても、UIKit のページ送りに載るページの中までは届かなかったので、値で渡す。
+            // 空だけ表示でタブバーが消えても、量は変えない（戻るときに重ね表示の位置が動かないように）
+            bottomInset: Self.skyGazeBottomInset(tabBarHeight: tabBarHeight)
+        )
+        .task {
+            // 最初に開いたときだけ読む（2 回目からは VM が何もしないので、戻っても同じ並び・同じ位置のまま。要件 5.5）。
+            // 別のタブへ移ってこの task が取り消されても、読み込みは VM の中の Task で最後まで走る
+            await skyGazeViewModel.loadIfNeeded(
+                viewerId: authViewModel.currentUser?.id,
+                checkReactions: { [likeManager, favoriteManager] posts in
+                    await likeManager.checkLikeStatus(for: posts)
+                    await favoriteManager.checkFavoriteStatus(for: posts)
+                }
+            )
+        }
+    }
+
+    /// タブバーの高さを測る部品（タブバーの背景に敷く。見た目には何も足さない）
+    ///
+    /// PreferenceKey で親へ渡さず、その場で書き込む。背景の中に置いた preference が親へ届かなかった実測が
+    /// このリポジトリにあるため（`HorizontalScrollEdgeFade.swift` の冒頭）。
+    private var tabBarHeightReader: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear {
+                    tabBarHeight = proxy.size.height
+                }
+                .onChange(of: proxy.size.height) { newHeight in
+                    tabBarHeight = newHeight
+                }
+        }
     }
 
     // MARK: - Floating Tab Bar ☀️
@@ -258,7 +383,7 @@ struct MainTabView: View {
                         LinearGradient(
                             colors: [
                                 Color.white.opacity(0.4),
-                                Color.white.opacity(0.1)
+                                Color.white.opacity(0.1),
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -310,8 +435,15 @@ struct MainTabView: View {
                             ? DesignTokens.Colors.selectionAccent
                             : DesignTokens.Colors.textTertiary
                     )
+                    // 幅 375pt の画面では「プロフィール」が 2 行に折り返したので、1 行に収まるまで少し縮める（全タブ共通）
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
+            // 押せる範囲をボタン全体に広げる。
+            // `.plain` のボタンは描いてある所しか指を受けず、絵と文字の間を押しても反応しなかった
+            // （「空を仰ぐ」はボタンの真ん中がちょうどそこに当たる）。
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -334,7 +466,7 @@ struct MainTabView: View {
                         RadialGradient(
                             colors: [
                                 DesignTokens.Colors.accentGradient[0].opacity(0.4),
-                                Color.clear
+                                Color.clear,
                             ],
                             center: .center,
                             startRadius: 15,
@@ -367,7 +499,7 @@ struct MainTabView: View {
             .scaleEffect(selectedTab == .post ? 1.1 : 1.0)
         }
         .buttonStyle(.plain)
-        .offset(y: -10)
+        .offset(y: -Self.postButtonLift)
     }
 }
 
@@ -375,6 +507,9 @@ struct MainTabView_Previews: PreviewProvider {
     static var previews: some View {
         MainTabView()
             .environmentObject(AuthViewModel())
+            // 「空を仰ぐ」のタブと、その中の画面が読む ⭐️ sky-gaze 8.1
+            .environmentObject(LikeManager())
+            .environmentObject(FavoriteManager())
             // そらともの判定（Preview では常に未ログイン扱いの窓口。入口もカバーも出ない）⭐️
             .environmentObject(SoratomoFeatureGate(provider: SoratomoEntryMainTabPreviewProvider()))
     }
@@ -385,5 +520,3 @@ struct MainTabView_Previews: PreviewProvider {
 private struct SoratomoEntryMainTabPreviewProvider: SoratomoAccountProviding {
     func currentAccountKind() -> SoratomoAccountKind? { nil }
 }
-
-

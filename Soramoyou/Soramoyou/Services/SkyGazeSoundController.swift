@@ -44,6 +44,7 @@ final class SkyGazeSoundController: ObservableObject {
     private let player: MusicPlayer
     private let settleDelay: Duration
     private let waitForDelay: @MainActor (Duration) async throws -> Void
+    private let logEvent: (String, [String: Any]) -> Void
 
     // MARK: - State（private）
 
@@ -110,19 +111,24 @@ final class SkyGazeSoundController: ObservableObject {
     ///   - player: 曲を鳴らす部品。省くと `MusicPlayer.shared`（詳細画面・曲を選ぶシートと同じもの）
     ///   - settleDelay: ページが止まってから鳴らすまでの待ち
     ///   - waitForDelay: 待ち方。試験では、合図するまで止まる偽物を渡す（実時間に頼らないため）
+    ///   - logEvent: 解析イベントの送り口（名前と項目。`MusicPlayer` と同じ形）
     init(
         catalog: any MusicCatalogServiceProtocol = MusicCatalogService(),
         // 引数の初期値の式は MainActor の外で評価されるため、そこでは `.shared` を読めない（Swift 6 では誤り）。
         // nil を受けて、MainActor の中の init 本体で選ぶ（PostMusicButtonModel と同じ形）
         player: MusicPlayer? = nil,
         settleDelay: Duration = .milliseconds(300),
-        waitForDelay: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        waitForDelay: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        logEvent: @escaping (String, [String: Any]) -> Void = { name, parameters in
+            LoggingService.shared.logEvent(name, parameters: parameters)
+        }
     ) {
         let resolvedPlayer: MusicPlayer = player ?? .shared
         self.catalog = catalog
         self.player = resolvedPlayer
         self.settleDelay = settleDelay
         self.waitForDelay = waitForDelay
+        self.logEvent = logEvent
         // 再生の部品はアプリで 1 つなので、この部品を作る前に無くなった分は数えない
         handledOutputDeviceLostCount = resolvedPlayer.outputDeviceLostCount
 
@@ -163,8 +169,10 @@ final class SkyGazeSoundController: ObservableObject {
     }
 
     /// 今のページが変わって止まった。音オンなら、前の曲をその場で止め、少し待ってからこのページの曲を鳴らす
-    /// - Parameter trackId: そのページの投稿の曲の ID（曲が無い・投稿でないページは nil）
-    func pageDidSettle(trackId: String?) {
+    /// - Parameters:
+    ///   - trackId: そのページの投稿の曲の ID（曲が無い・投稿でないページは nil）
+    ///   - isOwnPost: 見ている人の投稿か（計測の項目にだけ使う）
+    func pageDidSettle(trackId: String?, isOwnPost: Bool = false) {
         // 念のため、出力先が無くなった分の音オフがまだなら、先に済ませる（要件 9.16）
         turnOffIfOutputDeviceWasLost()
         // 音オフなら何も始めない（音声を 1 回も読まない。要件 12.2）
@@ -189,7 +197,7 @@ final class SkyGazeSoundController: ObservableObject {
                 return
             }
             guard let self else { return }
-            await playSettledTrack(trackId, number: number)
+            await playSettledTrack(trackId, number: number, isOwnPost: isOwnPost)
         }
     }
 
@@ -197,8 +205,10 @@ final class SkyGazeSoundController: ObservableObject {
     ///
     /// - その曲を自分が鳴らしている（用意している途中も）: 止めて、音オフにする（要件 9.7）
     /// - それ以外（音オフ・音オンだが鳴っていない・失敗して止まっている）: 音オンにして、待たずに頭から鳴らす（要件 9.3）
-    /// - Parameter trackId: 押された投稿の曲の ID。覚えていない ID なら何もしない
-    func soundButtonTapped(trackId: String) {
+    /// - Parameters:
+    ///   - trackId: 押された投稿の曲の ID。覚えていない ID なら何もしない
+    ///   - isOwnPost: 見ている人の投稿か（計測の項目にだけ使う）
+    func soundButtonTapped(trackId: String, isOwnPost: Bool = false) {
         guard let track = track(id: trackId) else { return }
 
         let wasPlaying = isOwnPlaybackActive(trackId: trackId)
@@ -208,6 +218,7 @@ final class SkyGazeSoundController: ObservableObject {
             isSoundOn = false
             // 待ちの間に続けて 2 回押したときは、まだ頼んでいないので上では止まらず、持ったままの分が残る（要件 9.15）
             player.releaseKeptSession()
+            send(SkyGazeAnalytics.soundToggled(isOn: false))
             return
         }
 
@@ -215,8 +226,10 @@ final class SkyGazeSoundController: ObservableObject {
         ownPlayback = OwnPlayback(track: track, hasBegun: false)
         playbackTask = Task { [weak self] in
             guard let self else { return }
-            await play(track, number: number, userInitiated: true)
+            await play(track, number: number, userInitiated: true, isOwnPost: isOwnPost)
         }
+        // 送るのは押したときだけ。イヤホンが外れて音オフになった分は、利用者の操作ではないので送らない
+        send(SkyGazeAnalytics.soundToggled(isOn: true))
     }
 
     /// 別のタブへ移った・全面の画面を重ねた・アプリを閉じた
@@ -260,7 +273,7 @@ final class SkyGazeSoundController: ObservableObject {
     }
 
     /// 待った後に、止まったページの曲を鳴らす。まだ引いていなければ、引いてから鳴らす
-    private func playSettledTrack(_ trackId: String, number: Int) async {
+    private func playSettledTrack(_ trackId: String, number: Int, isOwnPost: Bool) async {
         // 待っている間に次の合図が来ていたら、曲も引かない
         guard number == requestNumber else { return }
         await startLookUpIfNeeded(trackId)?.value
@@ -273,7 +286,7 @@ final class SkyGazeSoundController: ObservableObject {
             }
             return
         }
-        await play(track, number: number, userInitiated: false)
+        await play(track, number: number, userInitiated: false, isOwnPost: isOwnPost)
     }
 
     /// 頭から繰り返しで鳴らす（要件 9.6）。別の合図が後から来ていたら鳴らさない
@@ -282,8 +295,10 @@ final class SkyGazeSoundController: ObservableObject {
     ///    再生の部品が追い越しを見分けるのは、`play` の中身が動き始めた後だけ。Task を作ってから動き出すまでの間や、
     ///    待っている間・曲を引いている間に止めた分は、ここで確かめないと後から鳴り出す。
     ///    電話などの割り込みやアプリを閉じた通知では番号が変わらないので、外から止められた回数も見比べる。
-    /// - Parameter userInitiated: 音のボタンを押した分か。ページが止まった分（false）は、割り込みの間、または通話中に見えた間は鳴らない（要件 9.14）
-    private func play(_ track: MusicTrack, number: Int, userInitiated: Bool) async {
+    /// - Parameters:
+    ///   - userInitiated: 音のボタンを押した分か。ページが止まった分（false）は、割り込みの間、または通話中に見えた間は鳴らない（要件 9.14）
+    ///   - isOwnPost: 見ている人の投稿か（計測の項目にだけ使う）
+    private func play(_ track: MusicTrack, number: Int, userInitiated: Bool, isOwnPost: Bool) async {
         // 念のため、出力先が無くなった分の音オフがまだなら済ませる。番号が進むので、すぐ下で捨てられる（要件 9.16）
         turnOffIfOutputDeviceWasLost()
         // 後から別の合図が来ている。`ownPlayback` はその合図のものなので触らない
@@ -305,6 +320,17 @@ final class SkyGazeSoundController: ObservableObject {
         }
         ownPlayback = OwnPlayback(track: track, hasBegun: true)
         await player.play(track, catalog: catalog, loops: true, userInitiated: userInitiated)
+
+        // 再生の部品は、失敗・通話中・追い越しのどれでも、結果を返さずに戻る。本当に鳴っているかを見てから数える。
+        // 番号も見るのは、追い越された後に、次の合図が同じ曲を鳴らしていることがあるため（状態だけだと二重に数える）。
+        // 繰り返しはこの口を通らないので、1 回だけになる（要件 14.3）
+        guard number == requestNumber, player.state == .playing(trackId: track.id) else { return }
+        send(SkyGazeAnalytics.musicStarted(track, isOwnPost: isOwnPost, userInitiated: userInitiated))
+    }
+
+    /// 解析イベントを送る
+    private func send(_ event: SkyGazeAnalytics.Event) {
+        logEvent(event.name, event.parameters)
     }
 
     /// 自分が鳴らした曲が、今も鳴っている（用意している・これから頼む）か

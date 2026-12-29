@@ -132,5 +132,10 @@ enum SkyAlbumAssembly {
 
 extension SkyAlbumCoordinator {
     /// 本番の係（最初に触ったときに 1 回だけ組む。作るときは何も読まない・要件10.16）
-    static let shared = SkyAlbumAssembly.coordinator(configuration: .current, parts: .live())
+    static let shared: SkyAlbumCoordinator = {
+        let coordinator = SkyAlbumAssembly.coordinator(configuration: .current, parts: .live())
+        // 判定の間だけ、画面が自動で消えないようにする（SkyAlbumScreenAwake.swift）
+        SkyAlbumScreenAwake.shared.follow(coordinator.$state)
+        return coordinator
+    }()
 }
