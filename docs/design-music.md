@@ -447,6 +447,7 @@ sealed interface MusicUiState {
 | `music_track_previewed` | iOS・シートで ▶ を押した（止めるときは送らない） | `track_id`・`track_title`・`track_mood`（無ければ `"none"`） |
 | `post_completed`（既存・`PostViewModel.swift` L623-662） | iOS・投稿が完了した | 追加: `has_music: Bool`（常に）。曲つきのときだけ `music_track_id`・`music_track_title`・`music_track_mood` |
 | `music_played` | iOS・Android・詳細で再生を始めた（止めるときは送らない） | `track_id`・`track_title`・`is_own_post: Bool` |
+| `onboarding_music_previewed` | iOS・初回の案内「空を奏でる」で ▶ を押した（止めるときは送らない） | `track_id`・`track_title` |
 | `music_play_failed` | iOS・Android・再生の用意に失敗した | `track_id`・`reason`（`network` / `size_mismatch` / `playback`） |
 | `music_track_decode_failed` | iOS・一覧の 1 件が壊れていた | `path`・`error` |
 

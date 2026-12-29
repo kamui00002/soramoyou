@@ -237,6 +237,18 @@ final class OnboardingMusicPreviewTests: XCTestCase {
         XCTAssertEqual(audioPlayers.map(\.isPlaying), [false])
     }
 
+    /// 案内を終えた後に、消えていく途中の画面に残ったボタンを押されても、鳴らさず、何も送らないこと
+    func testPressAfterFinishDoesNothing() async throws {
+        try await openPreviewPage()
+        model.finish()
+
+        await model.toggle()
+
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertEqual(catalog.audioRequestCount, 0)
+        XCTAssertTrue(events.isEmpty)
+    }
+
     /// 音声を用意している途中に案内を終えると、用意ができても鳴らないこと
     func testFinishWhileLoadingNeverPlays() async throws {
         try await openPreviewPage()
