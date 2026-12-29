@@ -9,9 +9,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -115,7 +121,15 @@ fun PostDetailScreen(
     bookmark: PostBookmark? = null,
     comments: PostCommentsSlot? = null,
 ) {
-    Column(modifier = modifier.fillMaxSize()) {
+    // コメントの入力欄をキーボードに隠さない。下の余白のうちナビゲーションバーの分は画面の外が空けているので、二重にしない
+    val keyboardPadding = if (comments == null) {
+        Modifier
+    } else {
+        Modifier
+            .consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+            .imePadding()
+    }
+    Column(modifier = modifier.fillMaxSize().then(keyboardPadding)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
