@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -146,6 +147,13 @@ fun FeedScreen(
 
 /**
  * フィードの見出しの下：引っ張って更新と、[feedContentOf] で決めた表示。「あなた向け」も、失敗・オフライン・続きの表示をそろえるために使う。
+ *
+ * 最後の 4 つは「あなた向け」のための口で、「すべて」は既定値のまま呼ぶ。
+ *
+ * @param content 出すもの。失敗の表示を渡すときは、[state] の error も入れる（文を決めるのに使う）。
+ * @param empty 0 件の表示。null なら「投稿がありません」。
+ * @param listState 一覧の位置。null なら、この中で作って覚える。
+ * @param active この一覧が選ばれているか。false の間（めくりの途中で組み立てられただけの間）は、続きを読まない。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -162,6 +170,10 @@ internal fun FeedBody(
     topCards: List<HomeTopCard>,
     bookmark: PostBookmark?,
     modifier: Modifier = Modifier,
+    content: FeedContent = feedContentOf(state),
+    empty: (@Composable () -> Unit)? = null,
+    listState: LazyListState? = null,
+    active: Boolean = true,
 ) {
     // 引っ張って更新の表示は、投稿があるときの読み直しだけに出す（投稿が無いときは LoadingContent が出る）
     PullToRefreshBox(
@@ -170,7 +182,7 @@ internal fun FeedBody(
         modifier = modifier.fillMaxSize(),
     ) {
         // 状態の表示の再試行は、ガラスのボタンで出す（android-ui-ios-parity 要件 2.1。文言と読み上げは同じ）
-        when (feedContentOf(state)) {
+        when (content) {
             FeedContent.LOADING -> LoadingContent()
             FeedContent.ERROR -> ErrorContent(
                 onRetry = onRefresh,
@@ -178,8 +190,20 @@ internal fun FeedBody(
                 buttonLook = ButtonLook.GLASS,
             )
             FeedContent.OFFLINE -> OfflineContent(isOnline = isOnline, onRetry = onRefresh, buttonLook = ButtonLook.GLASS)
-            FeedContent.EMPTY -> EmptyContent(message = stringResource(R.string.feed_empty_title))
-            FeedContent.LIST -> PostList(state, authors, likes, onLoadMore, onToggleLike, onOpenPost, moderationMenu, topCards, bookmark)
+            FeedContent.EMPTY -> if (empty == null) EmptyContent(message = stringResource(R.string.feed_empty_title)) else empty()
+            FeedContent.LIST -> PostList(
+                state,
+                authors,
+                likes,
+                onLoadMore,
+                onToggleLike,
+                onOpenPost,
+                moderationMenu,
+                topCards,
+                bookmark,
+                listState ?: rememberLazyListState(),
+                active,
+            )
         }
     }
 }
@@ -196,8 +220,9 @@ private fun PostList(
     moderationMenu: @Composable (PostView) -> Unit,
     topCards: List<HomeTopCard>,
     bookmark: PostBookmark?,
+    listState: LazyListState,
+    active: Boolean,
 ) {
-    val listState = rememberLazyListState()
     // 一覧の先頭を見ている間に上のカードが届いたら、先頭に留める。一覧は、見えていた項目を鍵で追いかけて動かないので、
     // 何もしないと、カードが画面の上の外に入って気づけない
     val cardKeys = topCards.map { it.key }
@@ -208,7 +233,7 @@ private fun PostList(
             if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) listState.requestScrollToItem(0)
         }
     }
-    val nearEnd by remember {
+    val nearEnd by remember(listState) {
         derivedStateOf {
             // 項目が 0 なのは、まだ 1 度も配置していないとき（一覧には末尾の表示が必ずある）。末尾が見えたと取り違えて続きを読まない
             val info = listState.layoutInfo
@@ -217,9 +242,10 @@ private fun PostList(
         }
     }
     // 件数が増えた・読み込みが終わったときにも判定し直す（末尾が見えたままでも続きを読む。0 件の先読みを上限で止めたときの経路）。
-    // 失敗の後は自動で読み直さない（再試行のボタンを押したときだけ）
-    LaunchedEffect(nearEnd, state.posts.size, state.isLoadingMore, state.isRefreshing) {
-        if (nearEnd && state.error == null) onLoadMore()
+    // 失敗の後は自動で読み直さない（再試行のボタンを押したときだけ）。
+    // active も鍵に入れる。入れないと、選ばれる前に組み立てた短い一覧が、選ばれた後も続きを読まないまま止まる
+    LaunchedEffect(nearEnd, state.posts.size, state.isLoadingMore, state.isRefreshing, active) {
+        if (active && nearEnd && state.error == null) onLoadMore()
     }
     // 余白は iOS のフィード（HomeView の LazyVStack）と同じ選び方にする（android-ui-ios-parity 要件 5.1）。
     // 画面の端は screenMargin（20dp）・上は sm（8dp）・カードの間は lg（24dp）。末尾の表示も同じ端の余白の内側に置く。
