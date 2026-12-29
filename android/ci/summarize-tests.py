@@ -18,6 +18,9 @@ from report import publish, table
 
 LABELS = {"success": "成功", "failure": "失敗", "cancelled": "中断", "skipped": "流していない"}
 MAX_FAILURES = 50
+# 仮想端末のテストの結果では、テスト自身が「前提が無いので飛ばす」（JUnit の Assume）とした物も <failure> と書かれる
+# （Gradle は成功と判定する）。例外の型で見分けて、失敗でなく飛ばしに数える。飛ばした名前は要約に出す
+ASSUMPTIONS = ("org.junit.AssumptionViolatedException:", "org.junit.internal.AssumptionViolatedException:")
 
 
 def pair(text):
@@ -49,7 +52,9 @@ def read_group(folder):
             for case in cases:
                 name = f"{case.get('classname')}.{case.get('name')}"
                 bad = case.find("failure") if case.find("failure") is not None else case.find("error")
-                if bad is not None:
+                if bad is not None and (bad.text or "").lstrip().startswith(ASSUMPTIONS):
+                    skipped.append(name)
+                elif bad is not None:
                     failures.append((name, reason(bad)))
                 elif case.find("skipped") is not None:
                     skipped.append(name)

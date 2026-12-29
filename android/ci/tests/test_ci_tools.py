@@ -123,6 +123,19 @@ class SummarizeTestsTest(TempCase):
         self.assertEqual(1, self.summarize("--group", f"app={self.dir}/x").returncode)
         self.assertIn("boom happened", self.text)
 
+    def test_assumption_recorded_as_failure_is_a_skip(self):
+        # 仮想端末のテストの XML の実物の形
+        assumed = ('<testcase name="写真" classname="a.B"><failure>org.junit.AssumptionViolatedException: 無いので飛ばす\n'
+                   '\tat org.junit.Assume.assumeTrue(Assume.java:68)</failure></testcase>')
+        self.write("x/TEST-a.xml", suite(PASS, assumed))
+        self.assertEqual(0, self.summarize("--group", f"app={self.dir}/x").returncode, self.text)
+        self.assertIn("| app | 1 | 0 | 1 |", self.text)
+        self.assertIn("a.B.写真", self.text)
+        # 本文の途中にその名前があるだけの失敗は、失敗のまま
+        real = assumed.replace("<failure>", "<failure>java.lang.AssertionError: ")
+        self.write("x/TEST-a.xml", suite(PASS, real))
+        self.assertEqual(1, self.summarize("--group", f"app={self.dir}/x").returncode)
+
     def test_zero_tests_fail_per_group(self):
         self.write("x/TEST-a.xml", suite(PASS))
         self.write("y/TEST-b.xml", suite())
