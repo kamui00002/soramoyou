@@ -55,7 +55,11 @@ internal class FirebaseFirestoreReadClient(private val firestore: () -> Firebase
     override suspend fun count(plan: CountPlan): Long = sdk { db ->
         var query: Query = db.collection(plan.collection)
         plan.equalTo.forEach { (field, value) -> query = query.whereEqualTo(field, value) }
-        plan.documentId?.let { query = query.whereEqualTo(FieldPath.documentId(), it) }
+        // 等値（==）にしない。ID を 1 つに絞ると、rules は 1 件の読み取りと同じに扱い、無い文書を「0 件」でなく拒否にする
+        // （2026-12-29 に Emulator で確認）。同じ ID だけの範囲なら一覧の検索になり、無ければ 0 件と返る
+        plan.documentId?.let { id ->
+            query = query.whereGreaterThanOrEqualTo(FieldPath.documentId(), id).whereLessThanOrEqualTo(FieldPath.documentId(), id)
+        }
         // 集計はサーバーだけで行える（SDK の AggregateSource は SERVER だけ。firebase-firestore 26.6.0 を javap で確認）
         query.count().get(AggregateSource.SERVER).await().count
     }

@@ -62,7 +62,7 @@ internal data class InstantRange(val field: String, val from: Instant, val to: I
  *
  * @property collection コレクション名。
  * @property equalTo 等値の条件（フィールド名と値）。
- * @property documentId 文書 ID の等値の条件。null なら絞らない。
+ * @property documentId この ID の文書だけを数える。null なら絞らない。
  */
 internal data class CountPlan(
     val collection: String,
