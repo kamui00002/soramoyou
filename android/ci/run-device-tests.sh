@@ -40,7 +40,7 @@ step() {
 
 case $KIND in
   ui)
-    step "テスト" ui "notPackage=$PACKAGE.integration"
+    step "テスト" ui "package=$PACKAGE.nothing"
     ;;
   integration)
     step "接続先の確認" target \

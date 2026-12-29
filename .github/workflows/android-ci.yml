@@ -241,6 +241,10 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: 壊す試験（接続先の ID を変える）
+        run: |
+          sed -i 's/"project_id": "demo-soramoyou"/"project_id": "demo-soramoyou-break"/' android/app/src/emulator/google-services.json
+          grep -n 'demo-soramoyou-break' android/app/src/emulator/google-services.json
       - name: ビルド（端末を起こす前に済ませる）
         id: build
         working-directory: android
