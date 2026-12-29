@@ -231,7 +231,8 @@ struct OnboardingView: View {
         /// アイコン・タイトル・説明文のあいだの間隔
         let spacing: CGFloat
 
-        /// 今までの見た目（iPhone SE の標準の表示でも、この形で全部入る）
+        /// 今までの見た目（iPhone SE の標準の表示でも、この形で入る。
+        /// ただし試し聴きのボタンがある「空を奏でる」だけは、SE では下の compact になる＝利用者の決定 2026-12-30）
         static let regular = PageLayout(iconScale: 1, spacing: DesignTokens.Spacing.xl)
         /// 小さい画面（文字を大きく見せる「拡大表示」の SE＝幅 320pt など）
         static let compact = PageLayout(iconScale: 0.6, spacing: DesignTokens.Spacing.md)
