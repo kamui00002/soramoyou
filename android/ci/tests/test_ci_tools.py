@@ -1,0 +1,326 @@
+# ☀️ android/ci の台本の試験。Gradle・仮想端末・本物の Firebase Emulator は使わない。
+# 使い方: python3 -m unittest discover -s android/ci/tests -t android/ci/tests
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+CI = Path(__file__).resolve().parents[1]
+REPO = CI.parents[1]
+
+
+def run(name, *args, stdin=None, env=None):
+    """台本を別のプロセスで流す（終了コードまで確かめるため）。"""
+    return subprocess.run(
+        [sys.executable, str(CI / name), *map(str, args)],
+        input=stdin, capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONUTF8": "1", **(env or {})}, timeout=60,
+    )
+
+
+class TempCase(unittest.TestCase):
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.dir = Path(holder.name)
+
+    def write(self, name, text):
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+class PlaceholderTest(TempCase):
+    def test_makes_demo_config_for_production_package(self):
+        out = self.dir / "google-services.json"
+        result = run("make-placeholder-google-services.py", out)
+        self.assertEqual(0, result.returncode, result.stderr)
+        made = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual("demo-soramoyou", made["project_info"]["project_id"])
+        names = [c["client_info"]["android_client_info"]["package_name"] for c in made["client"]]
+        self.assertEqual(["com.yoshidometoru.soramoyou"], names)
+
+    def test_never_overwrites_existing_file(self):
+        out = self.write("google-services.json", "本物のつもり")
+        result = run("make-placeholder-google-services.py", out)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("本物のつもり", out.read_text(encoding="utf-8"))
+
+    def test_stops_when_source_is_not_demo(self):
+        source = self.write("source.json", json.dumps({"project_info": {"project_id": "real-project"}, "client": []}))
+        out = self.dir / "google-services.json"
+        result = run("make-placeholder-google-services.py", out, "--source", source)
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse(out.exists())
+
+
+class VersionTest(TempCase):
+    def check(self, base, head):
+        return run("check-version.py", self.write("base.kts", base), self.write("head.kts", head))
+
+    @staticmethod
+    def script(code, name="1.1.0"):
+        return f'  // versionCode = 99\n  versionCode = {code}\n  versionName = "{name}"\n  versionNameSuffix = "-x"\n'
+
+    def test_same_and_larger_pass(self):
+        self.assertEqual(0, self.check(self.script(5), self.script(5)).returncode)
+        self.assertEqual(0, self.check(self.script(9), self.script(10)).returncode)
+
+    def test_smaller_fails(self):
+        result = self.check(self.script(10), self.script(9))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("10", result.stderr)
+
+    def test_unreadable_fails(self):
+        self.assertNotEqual(0, self.check(self.script(5), "versionCode = fromEnv()\n").returncode)
+        self.assertNotEqual(0, self.check(self.script(5), self.script(5) + self.script(6)).returncode)
+        self.assertNotEqual(0, self.check("", self.script(5)).returncode)
+
+    def test_reads_the_real_build_file(self):
+        real = REPO / "android/app/build.gradle.kts"
+        result = run("check-version.py", real, real)
+        self.assertEqual(0, result.returncode, result.stderr)
+
+
+PASS = '<testcase name="ok" classname="a.B"/>'
+SKIP = '<testcase name="later" classname="a.B"><skipped/></testcase>'
+FAIL = ('<testcase name="だめ" classname="a.B"><failure message="expected &lt;1&gt; | but\nwas 2">'
+        'stack trace line</failure></testcase>')
+
+
+def suite(*cases):
+    return f'<testsuite name="a.B" tests="{len(cases)}">{"".join(cases)}</testsuite>'
+
+
+class SummarizeTestsTest(TempCase):
+    def summarize(self, *args):
+        self.summary = self.dir / "summary.md"
+        result = run("summarize-tests.py", "--title", "単体テスト", "--summary", self.summary, *args)
+        self.text = self.summary.read_text(encoding="utf-8") if self.summary.exists() else ""
+        return result
+
+    def test_all_pass(self):
+        self.write("x/TEST-a.xml", suite(PASS, PASS, SKIP))
+        result = self.summarize("--group", f"app={self.dir}/x")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("| app | 2 | 0 | 1 |", self.text)
+        self.assertIn("a.B.later", self.text)  # 飛ばしたテストの名前も隠さない
+
+    def test_failure_is_listed_with_escaped_reason(self):
+        self.write("x/TEST-a.xml", suite(PASS, FAIL))
+        self.assertEqual(1, self.summarize("--group", f"app={self.dir}/x").returncode)
+        row = next(line for line in self.text.splitlines() if "a.B.だめ" in line)
+        self.assertIn("&lt;1&gt; \\| but was 2", row)
+
+    def test_failure_reason_falls_back_to_body(self):
+        self.write("x/TEST-a.xml", suite('<testcase name="n" classname="a.B"><error>\nboom happened\nat x</error></testcase>'))
+        self.assertEqual(1, self.summarize("--group", f"app={self.dir}/x").returncode)
+        self.assertIn("boom happened", self.text)
+
+    def test_zero_tests_fail_per_group(self):
+        self.write("x/TEST-a.xml", suite(PASS))
+        self.write("y/TEST-b.xml", suite())
+        result = self.summarize("--group", f"app={self.dir}/x", "--group", f"contract={self.dir}/y")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("contract: 実行したテストが 0 件", self.text)
+
+    def test_missing_directory_and_only_skipped_fail(self):
+        self.assertEqual(1, self.summarize("--group", f"app={self.dir}/none").returncode)
+        self.write("z/TEST-a.xml", suite(SKIP))
+        self.assertEqual(1, self.summarize("--group", f"app={self.dir}/z").returncode)
+
+    def test_broken_xml_fails(self):
+        self.write("x/TEST-a.xml", suite(PASS))
+        self.write("x/TEST-b.xml", "<testsuite><testcase")
+        self.assertEqual(1, self.summarize("--group", f"app={self.dir}/x").returncode)
+        self.assertIn("TEST-b.xml", self.text)
+
+    def test_count_mismatch_fails(self):
+        self.write("x/TEST-a.xml", f'<testsuite tests="3">{PASS}</testsuite>')
+        self.assertEqual(1, self.summarize("--group", f"app={self.dir}/x").returncode)
+        self.assertIn("件数が合わない", self.text)
+
+    def test_build_failure_is_not_called_a_test_failure(self):
+        result = self.summarize("--stage", "ビルド=failure", "--group", f"app={self.dir}/none")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("止まった段階: ビルド", self.text)
+        self.assertNotIn("0 件", self.text)
+
+    def test_failed_stage_with_passing_xml_still_fails(self):
+        self.write("x/TEST-a.xml", suite(PASS))
+        self.assertEqual(1, self.summarize("--stage", "テスト=failure", "--group", f"app={self.dir}/x").returncode)
+
+    def test_cancelled_stage_fails(self):
+        self.write("x/TEST-a.xml", suite(PASS))
+        self.assertEqual(1, self.summarize("--stage", "テスト=cancelled", "--group", f"app={self.dir}/x").returncode)
+
+    def test_stages_file_shows_device_did_not_boot(self):
+        result = self.summarize(
+            "--stage", "ビルド=success", "--stages-file", self.dir / "none.tsv",
+            "--expect-stage", "端末の起動", "--expect-stage", "テスト", "--group", f"ui={self.dir}/none")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("止まった段階: 端末の起動", self.text)
+        self.assertIn("| テスト | 流していない |", self.text)
+
+    def test_stages_file_order_and_success(self):
+        self.write("x/TEST-a.xml", suite(PASS))
+        stages = self.write("stages.tsv", "端末の起動\tsuccess\nテスト\tsuccess\n")
+        result = self.summarize("--stages-file", stages, "--expect-stage", "端末の起動", "--expect-stage", "テスト",
+                                "--group", f"ui={self.dir}/x")
+        self.assertEqual(0, result.returncode, self.text)
+
+
+class SummarizeLintTest(TempCase):
+    def summarize(self, xml):
+        path = self.dir / "lint.xml"
+        if xml is not None:
+            path.write_text(xml, encoding="utf-8")
+        summary = self.dir / "summary.md"
+        result = run("summarize-lint.py", path, "--summary", summary)
+        return result, summary.read_text(encoding="utf-8")
+
+    def test_counts_and_fails_only_on_errors(self):
+        issue = '<issue id="{}" severity="{}" message="m &lt;b&gt;"><location file="/r/android/app/A.kt" line="3"/></issue>'
+        warn = issue.format("Old", "Warning")
+        result, text = self.summarize(f"<issues>{warn}{warn}</issues>")
+        self.assertEqual(0, result.returncode)
+        self.assertIn("エラー 0 件・警告 2 件", text)
+        result, text = self.summarize(f"<issues>{warn}{issue.format('Bad', 'Error')}{issue.format('Worse', 'Fatal')}</issues>")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("エラー 2 件・警告 1 件", text)
+        self.assertIn("A.kt:3", text)
+
+    def test_missing_or_broken_report_fails(self):
+        self.assertEqual(1, self.summarize(None)[0].returncode)
+        self.assertEqual(1, self.summarize("<issues>")[0].returncode)
+        self.assertEqual(1, self.summarize("<other/>")[0].returncode)
+
+
+class NeedsDeviceTest(unittest.TestCase):
+    def need(self, *paths):
+        result = run("needs-device-tests.py", stdin="".join(p + "\0" for p in paths))
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout.strip()
+
+    def test_related_changes_need_devices(self):
+        for path in ("android/app/A.kt", "firestore.rules", "storage.rules", "firebase.json",
+                     ".github/workflows/android-ci.yml"):
+            self.assertEqual("true", self.need("README.md", path), path)
+
+    def test_unrelated_changes_do_not(self):
+        self.assertEqual("false", self.need("Soramoyou/空.swift", "docs/android-cicd.md", "androidx.txt",
+                                            ".github/workflows/security-tests.yml"))
+
+    def test_unknown_falls_to_the_safe_side(self):
+        self.assertEqual("true", self.need())
+
+
+class VerdictTest(unittest.TestCase):
+    def verdict(self, device="success", needed="true", **override):
+        needs = {name: {"result": "success", "outputs": {}} for name in ("changes", "static", "unit")}
+        needs["changes"]["outputs"] = {"device": needed}
+        needs |= {name: {"result": device, "outputs": {}} for name in ("device-ui", "device-integration")}
+        for name, result in override.items():
+            needs[name.replace("_", "-")]["result"] = result
+        return run("verdict.py", env={"NEEDS": json.dumps(needs)}).returncode
+
+    def test_success(self):
+        self.assertEqual(0, self.verdict())
+        self.assertEqual(0, self.verdict(device="skipped", needed="false"))
+
+    def test_unexplained_skip_fails(self):
+        self.assertEqual(1, self.verdict(device="skipped", needed="true"))
+        self.assertEqual(1, self.verdict(device="skipped", needed=""))
+        self.assertEqual(1, self.verdict(unit="skipped", needed="false", device="skipped"))
+
+    def test_failure_and_cancel_fail(self):
+        for name in ("changes", "static", "unit", "device_ui", "device_integration"):
+            for result in ("failure", "cancelled"):
+                self.assertEqual(1, self.verdict(**{name: result}), (name, result))
+        self.assertEqual(1, self.verdict(device="failure", needed="false"))
+
+    def test_missing_job_fails(self):
+        self.assertEqual(1, run("verdict.py", env={"NEEDS": "{}"}).returncode)
+
+
+FAKE_SERVER = """
+import signal, socket, sys, time
+from pathlib import Path
+signal.signal(signal.SIGINT, lambda *_: (Path(sys.argv[1]).write_text("stopped"), sys.exit(0)))
+keep = []
+for port in sys.argv[2:]:
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", int(port))); s.listen(); keep.append(s)
+while True: time.sleep(0.1)
+"""
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class WithFirebaseEmulatorsTest(TempCase):
+    def setUp(self):
+        super().setUp()
+        self.server = self.write("server.py", FAKE_SERVER)
+        self.stopped = self.dir / "stopped"
+        self.stages = self.dir / "stages.tsv"
+        self.ports = [free_port(), free_port()]
+
+    def wrap(self, *command, start=None, ports=None):
+        # 起動の台本の代わりに、ポートを開くだけの偽物を使う
+        fake = self.write("start.sh", "#!/bin/bash\n" + (
+            start or f'"{sys.executable}" "{self.server}" "{self.stopped}" {" ".join(map(str, self.ports))}') + "\n")
+        fake.chmod(0o755)
+        return subprocess.run(
+            ["bash", str(CI / "with-firebase-emulators.sh"), *map(str, command)],
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+            env={**os.environ, "FIREBASE_START_SCRIPT": str(fake), "FIREBASE_WAIT_SECONDS": "5",
+                 "FIREBASE_PORTS": " ".join(map(str, ports or self.ports)),
+                 "FIREBASE_LOG": str(self.dir / "firebase.log"), "STAGES_FILE": str(self.stages)})
+
+    def test_runs_command_after_start_and_stops(self):
+        probe = f"import socket; [socket.create_connection(('127.0.0.1', p)) for p in {self.ports}]"
+        result = self.wrap(sys.executable, "-c", probe)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual("stopped", self.stopped.read_text())
+        self.assertIn("Firebase Emulator の起動\tsuccess", self.stages.read_text(encoding="utf-8"))
+
+    def test_keeps_the_exit_code_and_stops(self):
+        self.assertEqual(7, self.wrap("bash", "-c", "exit 7").returncode)
+        self.assertTrue(self.stopped.exists())
+
+    def assert_start_failure(self, result):
+        self.assertEqual(70, result.returncode, result.stdout + result.stderr)
+        self.assertIn("起動の失敗", result.stdout + result.stderr)
+        self.assertFalse((self.dir / "ran").exists(), "起動していないのに命令を流した")
+        self.assertIn("Firebase Emulator の起動\tfailure", self.stages.read_text(encoding="utf-8"))
+
+    def test_busy_port_is_a_start_failure(self):
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", self.ports[0]))
+            busy.listen()
+            self.assert_start_failure(self.wrap("touch", self.dir / "ran"))
+
+    def test_early_exit_is_a_start_failure_without_waiting(self):
+        began = time.monotonic()
+        result = self.wrap("touch", self.dir / "ran", start="echo 壊れた設定; exit 0")
+        self.assert_start_failure(result)
+        self.assertIn("壊れた設定", result.stdout + result.stderr)
+        self.assertLess(time.monotonic() - began, 4)
+
+    def test_port_never_opens_is_a_start_failure(self):
+        self.assert_start_failure(self.wrap("touch", self.dir / "ran", ports=[*self.ports, free_port()]))
+        self.assertTrue(self.stopped.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
