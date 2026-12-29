@@ -77,11 +77,13 @@ jobs:
       - name: 形だけの google-services.json を作る
         run: python3 android/ci/make-placeholder-google-services.py android/app/google-services.json
       - name: ビルド（prodDebug）
+        id: build
         working-directory: android
         run: ./gradlew :app:assembleProdDebug --console=plain
       - name: Android lint
         id: lint
-        if: ${{ !cancelled() }}
+        # ビルドが失敗しても流す。版の照合などで止まり、ビルドまで進まなかったときは流さない（lint の失敗に見えてしまうため）
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         working-directory: android
         run: ./gradlew :app:lintProdDebug --console=plain
       - name: lint の要約
