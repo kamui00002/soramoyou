@@ -8,6 +8,8 @@ import com.yoshidometoru.soramoyou.contract.StoragePath
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.data.remote.read.FirestoreReader
+import com.yoshidometoru.soramoyou.data.remote.read.OwnedCollection
+import com.yoshidometoru.soramoyou.data.remote.read.QuerySpec
 import com.yoshidometoru.soramoyou.data.remote.read.ReadSource
 import com.yoshidometoru.soramoyou.data.remote.write.DocRef
 import com.yoshidometoru.soramoyou.data.remote.write.FirestoreWriteGateway
@@ -34,6 +36,7 @@ interface PostDeleter {
      * 5. 消したことを一覧へ知らせる（[DeletedPosts]）
      *
      * - 1 か 2 に失敗したら、その先は行わずに `Err` を返す（画像には触らない）
+     * - 2 を断られても、サーバーに投稿がもう無いと確かめられたら、消えたものとして 3 へ進む（iOS に無い＝差）
      * - 3 の失敗（`Err`）と 4 の失敗は削除の成功を覆さない（要件 7.20。画像の失敗は記録して残りを続ける）
  * - 4 は画像 1 つごとに待つ時間に上限がある（返事の無い 1 本で、削除が終わらないままにしない）
      * - 2 から先は取り消さない。呼んだ画面を離れて取り消されても最後まで行い、消し残しを作らない。
@@ -99,7 +102,7 @@ class DefaultPostDeleter(
             withContext(NonCancellable) {
                 // 2. 文書の削除
                 val deleted = gateway.delete(WriteCapability.POST_DELETE, ref)
-                if (deleted is AppResult.Err) {
+                if (deleted is AppResult.Err && !(deleted.error == AppError.PermissionDenied && isGone(postId, uid))) {
                     analytics.recordForwardedWriteFailure(deleted.error, "$CONTEXT.document")
                     return@withContext deleted
                 }
@@ -112,6 +115,19 @@ class DefaultPostDeleter(
             }
         }
     }
+
+    /**
+     * 断られた削除が、実は届いていたか。返事だけが失われると、SDK が同じ削除を送り直し、もう無い文書の削除は rules が断るため。
+     *
+     * 文書を 1 つ読み直す方法は使わない。無い文書の読み取りも rules が断るので、ログイン切れなどの本当の拒否と見分けられず、
+     * 残っている投稿の画像を消しかねない。自分の投稿の一覧なら、読めたうえで載っていないことが「もう無い」の証拠になる。
+     * 全件を読むのは断られたときだけ。読めなければ false（消えたとはみなさない）。
+     */
+    private suspend fun isGone(postId: PostId, uid: Uid): Boolean =
+        when (val own = reader.query(QuerySpec.AllOwned(OwnedCollection.POSTS, uid), ReadSource.SERVER)) {
+            is AppResult.Ok -> own.value.documents.none { it.id == postId.value }
+            is AppResult.Err -> false
+        }
 
     /**
      * [paths] を並列に消す（iOS も並列：StorageService.swift:333）。1 つ失敗しても残りを消し、失敗は記録の取り決めに従って記録する。

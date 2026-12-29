@@ -7,6 +7,9 @@ import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
+import com.yoshidometoru.soramoyou.data.remote.read.OwnedCollection
+import com.yoshidometoru.soramoyou.data.remote.read.QuerySpec
+import com.yoshidometoru.soramoyou.data.remote.read.RawPage
 import com.yoshidometoru.soramoyou.data.remote.read.ReadSource
 import com.yoshidometoru.soramoyou.data.remote.write.DefaultStorageGateway
 import com.yoshidometoru.soramoyou.data.remote.write.DocRef
@@ -88,8 +91,19 @@ class DefaultPostDeleterTest {
 
     private fun downloadUrl(encoded: String) = "https://firebasestorage.googleapis.com/v0/b/bucket/o/$encoded?alt=media&token=t"
 
-    private fun reader(document: AppResult<RawDocument?> = AppResult.Ok(ownDocument)) =
-        FakeFirestoreReader(documents = mapOf("posts/POST-1" to document))
+    /** [remaining] は、削除を断られた後に取り直す「自分の投稿の全件」。何も渡さなければ、投稿はまだ残っている。 */
+    private fun reader(
+        document: AppResult<RawDocument?> = AppResult.Ok(ownDocument),
+        remaining: AppResult<List<RawDocument>> = AppResult.Ok(listOf(ownDocument)),
+    ) = FakeFirestoreReader(
+        documents = mapOf("posts/POST-1" to document),
+        pages = listOf(
+            when (remaining) {
+                is AppResult.Ok -> AppResult.Ok(RawPage(remaining.value, cursor = null))
+                is AppResult.Err -> remaining
+            },
+        ),
+    )
 
     private fun deleter(
         reader: FakeFirestoreReader = reader(),
@@ -292,6 +306,55 @@ class DefaultPostDeleterTest {
         assertEquals(emptyList(), counter.calls)
         assertEquals(emptyList(), storage.calls)
         assertEquals(emptyList(), received)
+    }
+
+    // ── 削除は届いたのに、返事だけが失われた（SDK の送り直しは、もう無い文書への削除として断られる） ──
+
+    @Test
+    fun `削除を断られても、サーバーに投稿がもう無ければ、消えたものとして後始末を最後まで行う`() = runBlocking {
+        denyDelete()
+        val other = RawDocument("POST-2", mapOf("userId" to "UID-1"))
+        val reader = reader(remaining = AppResult.Ok(listOf(other)))
+
+        val result = deleter(reader).delete(postId)
+
+        assertEquals(AppResult.Ok(Unit), result)
+        assertEquals(listOf<Pair<QuerySpec, ReadSource>>(QuerySpec.AllOwned(OwnedCollection.POSTS, uid) to ReadSource.SERVER), reader.queries)
+        assertEquals(1, firestore.attempts.size) // 削除は送り直さない
+        assertEquals(listOf(uid), counter.calls.map { it.uid })
+        assertEquals(expectedPaths.sorted(), storageDeletes().sorted())
+        assertEquals(listOf(postId to expectedPaths.size), received)
+        assertEquals(emptyList(), analytics.errors)
+    }
+
+    @Test
+    fun `残っているかを確かめられなければ、消えたとはみなさず、画像に触らない`() = runBlocking {
+        for (failure in listOf(AppError.PermissionDenied, AppError.Network)) {
+            denyDelete()
+            analytics.errors.clear()
+
+            val result = deleter(reader(remaining = AppResult.Err(failure))).delete(postId)
+
+            assertEquals(AppResult.Err(AppError.PermissionDenied), result)
+            assertEquals(listOf(RecordingAnalytics.LoggedError(AppError.PermissionDenied, "PostDeleter.delete.document")), analytics.errors)
+            assertNothingWritten()
+        }
+    }
+
+    @Test
+    fun `断られたのでない失敗では、残っているかを調べに行かない`() = runBlocking {
+        firestore.failOn = "delete"
+        firestore.failure = FirestoreWriteFailure(AppError.Network, RuntimeException("偽物の通信の失敗"))
+        val reader = reader(remaining = AppResult.Ok(emptyList()))
+
+        assertEquals(AppResult.Err(AppError.Network), deleter(reader).delete(postId))
+        assertEquals(emptyList(), reader.queries)
+        assertNothingWritten()
+    }
+
+    private fun denyDelete() {
+        firestore.failOn = "delete"
+        firestore.failure = FirestoreWriteFailure(AppError.PermissionDenied, RuntimeException("偽物の拒否"))
     }
 
     @Test

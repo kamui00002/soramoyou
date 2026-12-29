@@ -18,6 +18,9 @@ import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
+import com.yoshidometoru.soramoyou.data.remote.write.DocRef
+import com.yoshidometoru.soramoyou.data.remote.write.FirestoreWriteGateway
+import com.yoshidometoru.soramoyou.data.repository.DefaultPostDeleter
 import com.yoshidometoru.soramoyou.data.repository.FeedPage
 import com.yoshidometoru.soramoyou.data.repository.PostDraft
 import com.yoshidometoru.soramoyou.data.repository.PostPhoto
@@ -218,6 +221,43 @@ class PostM4EmulatorTest {
         for (path in paths) assertNull("消えているはず: $path", storageObject(path))
         assertEquals("0", EmulatorBackend.readFields("users", owner.value)?.int("postsCount"))
         assertEquals("0", EmulatorBackend.readFields("publicProfiles", owner.value)?.int("postsCount"))
+    }
+
+    @Test
+    fun 削除が届いた後に返事だけが失われても_画像が消えて投稿数が数え直される() = runBlocking {
+        val owner = createAccount(EMAIL_A)
+        assertEquals(AppResult.Ok(Unit), container.accountBootstrapper.bootstrap(owner, EMAIL_A))
+        val kept = publish(EMAIL_A, Visibility.PUBLIC, photos = 1)
+        val postId = publish(EMAIL_A, Visibility.FOLLOWERS, photos = 1)
+        val paths = requireNotNull(EmulatorBackend.readFields("posts", postId.value)).imagePaths()
+        assertEquals(listOf(true, true), paths.map { storageObject(it) != null })
+
+        // 返事が失われた後の SDK の送り直しと同じ場面：文書がもう無い所へ、本物の入口から削除を送る
+        val denied = mutableListOf<AppResult<Unit>>()
+        val real = container.firestoreWriteGateway
+        val lostReply = object : FirestoreWriteGateway by real {
+            override suspend fun delete(cap: WriteCapability, ref: DocRef): AppResult<Unit> {
+                EmulatorBackend.remove("posts", postId.value)
+                return real.delete(cap, ref).also { denied += it }
+            }
+        }
+        val deleter = DefaultPostDeleter(
+            reader = container.firestoreReader,
+            gateway = lostReply,
+            storage = container.storageGateway,
+            countSynchronizer = container.postsCountSynchronizer,
+            deletedPosts = container.deletedPosts,
+            analytics = container.analytics,
+            currentUid = { owner },
+            inFlight = container.inFlightWrites,
+        )
+
+        assertEquals(AppResult.Ok(Unit), deleter.delete(postId))
+
+        assertEquals("rules は、もう無い投稿の削除を断る", listOf<AppResult<Unit>>(AppResult.Err(AppError.PermissionDenied)), denied)
+        for (path in paths) assertNull("消えているはず: $path", storageObject(path))
+        assertNotNull("ほかの投稿は残る", EmulatorBackend.readFields("posts", kept.value))
+        assertEquals("1", EmulatorBackend.readFields("users", owner.value)?.int("postsCount"))
     }
 
     @Test
