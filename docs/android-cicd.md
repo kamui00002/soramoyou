@@ -48,7 +48,7 @@ main 向けの PR を作るか更新すると、`.github/workflows/android-ci.ym
    | テスト | テストが 0 件（絞り込みの間違い・アプリの入れ込みの失敗）か、途中の異常終了 |
 
 3. 「失敗したテスト」の表に、名前と理由の先頭が出る。
-4. 詳しくは、実行の画面の下の Artifacts から報告書を落とす（7 日で消える）。Logcat と Firebase Emulator のログは `device-*-reports` に入っている。
+4. 詳しくは、実行の画面の下の Artifacts から報告書を落とす（7 日で消える）。Logcat と Firebase Emulator のログは `device-*-reports` に入っている。Emulator が理由の無いエラー（UNKNOWN）を返したときは、`firestore-debug.log` を見る。
 
 ### 一時的に赤になったことがあるもの（2026-12-29）
 

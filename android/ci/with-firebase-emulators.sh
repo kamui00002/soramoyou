@@ -33,11 +33,17 @@ for port in $PORTS; do
   if is_open "$port"; then start_failed "ポート $port は既に使われている"; fi
 done
 
+# 起動の台本の作業場所。ほかの Firebase Emulator の記録と取り違えないよう、専用の場所に作らせる
+OWN=$(mktemp -d "${TMPDIR:-/tmp}/with-firebase-emulators.XXXXXX")
+
 # 台本の子（firebase と Java）まで止められるよう、1 つのプロセスの組にする
 set -m
-"$START" > "$LOG" 2>&1 &
+TMPDIR=$OWN "$START" > "$LOG" 2>&1 &
 EMULATORS=$!
 set +m
+
+# 失敗の元の原因は firestore-debug.log にしか出ないことがある。起動の台本が止まるときに消すので、その前に写す
+keep_records() { cp "$OWN"/soramoyou-emulators.*/*-debug.log "$(dirname "$LOG")/" 2> /dev/null || true; }
 
 stop() {
   local signal
@@ -50,7 +56,7 @@ stop() {
     done
   done
 }
-trap stop EXIT
+trap 'keep_records; stop; rm -rf "$OWN"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 

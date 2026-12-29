@@ -401,6 +401,16 @@ class WithFirebaseEmulatorsTest(TempCase):
         self.assertEqual("stopped", self.stopped.read_text())
         self.assertIn("Firebase Emulator の起動\tsuccess", self.stages.read_text(encoding="utf-8"))
 
+    def test_keeps_the_emulator_records(self):
+        """起動の台本は、止まるときに作業場所ごと記録を消す。その前に、起動のログの隣へ写す。"""
+        server = f'"{sys.executable}" "{self.server}" "{self.stopped}" {" ".join(map(str, self.ports))}'
+        start = f"""work=$(mktemp -d "$TMPDIR/soramoyou-emulators.XXXXXX"); trap 'rm -r "$work"' EXIT
+echo 記録 > "$work/firestore-debug.log"; echo 別 > "$work/rules.txt"; {server}"""
+        self.assertEqual(7, self.wrap("bash", "-c", "exit 7", start=start).returncode)
+        self.assertEqual("記録\n", (self.dir / "firestore-debug.log").read_text(encoding="utf-8"))
+        self.assertFalse((self.dir / "rules.txt").exists())
+        self.assertTrue(self.stopped.exists())
+
     def test_keeps_the_exit_code_and_stops(self):
         self.assertEqual(7, self.wrap("bash", "-c", "exit 7").returncode)
         self.assertTrue(self.stopped.exists())
