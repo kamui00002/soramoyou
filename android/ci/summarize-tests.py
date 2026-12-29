@@ -14,20 +14,14 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from report import publish, table
+from report import pair, publish, stopped_stage, table
 
 LABELS = {"success": "成功", "failure": "失敗", "cancelled": "中断", "skipped": "流していない"}
 MAX_FAILURES = 50
+TEST_STAGES = ("接続先の確認", "テスト")  # テストそのものを流す段階。ここより前で止まれば、テストの失敗ではない
 # 仮想端末のテストの結果では、テスト自身が「前提が無いので飛ばす」（JUnit の Assume）とした物も <failure> と書かれる
 # （Gradle は成功と判定する）。例外の型で見分けて、失敗でなく飛ばしに数える。飛ばした名前は要約に出す
 ASSUMPTIONS = ("org.junit.AssumptionViolatedException:", "org.junit.internal.AssumptionViolatedException:")
-
-
-def pair(text):
-    name, separator, value = text.partition("=")
-    if not (name and separator and value):
-        raise argparse.ArgumentTypeError(f"名前=値 の形ではない: {text}")
-    return name, value
 
 
 def reason(node):
@@ -45,7 +39,10 @@ def read_group(folder):
         except (ET.ParseError, OSError) as error:
             problems.append(f"読めない XML: {path.name}（{error}）")
             continue
-        for suite in root.iter("testsuite"):
+        suites = list(root.iter("testsuite"))
+        if not suites:
+            problems.append(f"テストの結果ではない XML: {path.name}（{root.tag}）")
+        for suite in suites:
             cases = suite.findall("testcase")
             if suite.get("tests") != str(len(cases)):
                 problems.append(f"件数が合わない: {path.name}（記録 {suite.get('tests')}・実際 {len(cases)}）")
@@ -89,23 +86,29 @@ def main():
     args = parser.parse_args()
 
     stages = read_stages(args)
-    stopped = next((name for name, result in stages if result != "success"), None)
-    rows, failures, skipped, problems = [], [], [], []
+    stopped = stopped_stage(stages)
+    rows, failures, skipped, problems, empty = [], [], [], [], []
     for name, folder in args.group:
         passed, group_failures, group_skipped, group_problems = read_group(folder)
         rows.append([name, passed, len(group_failures), len(group_skipped)])
         failures += group_failures
         skipped += group_skipped
         problems += [f"{name}: {problem}" for problem in group_problems]
-        # 途中の段階で止まったときの 0 件は結果でしかないので、原因のように並べない
-        if passed + len(group_failures) == 0 and not group_problems and stopped is None:
-            problems.append(f"{name}: 実行したテストが 0 件")
+        if passed + len(group_failures) == 0 and not group_problems:
+            empty.append(f"{name}: 実行したテストが 0 件")
+    # 途中で止まったときの 0 件は、結果でしかないことが多い。原因でありうるのは、テストの段階で止まり、
+    # 失敗の記録も無いときの最初の組だけ（後ろの組は、流していないので 0 件）
+    if stopped is None:
+        problems += empty
+    elif stopped in TEST_STAGES and not failures:
+        problems += empty[:1]
 
     failed = bool(stopped or failures or problems)
     lines = [f"## {'❌' if failed else '✅'} {args.title}", ""]
     # テストが失敗していれば、段階の失敗はその結果なので、名前と理由の表を先に見てもらう
     if stopped and not failures:
-        lines += [f"**止まった段階: {stopped}**（テストの失敗ではない。この段階のログを見る）", ""]
+        note = "失敗したテストの記録が無い。0 件か、途中で異常終了した見込み" if stopped in TEST_STAGES else "テストの失敗ではない"
+        lines += [f"**止まった段階: {stopped}**（{note}。この段階のログを見る）", ""]
     if stages:
         lines += table(["段階", "結果"], [[name, LABELS.get(result, result or "不明")] for name, result in stages]) + [""]
     lines += table(["組", "成功", "失敗", "飛ばし"], rows)

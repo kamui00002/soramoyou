@@ -181,6 +181,32 @@ class SummarizeTestsTest(TempCase):
         self.assertIn("止まった段階: 端末の起動", self.text)
         self.assertIn("| テスト | 流していない |", self.text)
 
+    def test_no_tests_in_the_test_stage_says_so(self):
+        # 端末のテストが 0 件だと、台本は段階「テスト」を failure と書く
+        result = self.summarize("--stage", "ビルド=success", "--stage", "テスト=failure", "--group", f"ui={self.dir}/none")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("止まった段階: テスト", self.text)
+        self.assertIn("ui: 実行したテストが 0 件", self.text)
+        self.assertNotIn("テストの失敗ではない", self.text)
+
+    def test_target_check_failure_does_not_blame_the_rest(self):
+        self.write("t/TEST-a.xml", suite(FAIL))
+        self.summarize("--stage", "接続先の確認=failure", "--stage", "テスト=skipped",
+                       "--group", f"接続先の確認={self.dir}/t", "--group", f"integration={self.dir}/none")
+        self.assertIn("a.B.だめ", self.text)
+        self.assertNotIn("0 件", self.text)
+
+    def test_skipped_build_means_setup_failed(self):
+        result = self.summarize("--stage", "ビルド=skipped", "--stage", "テスト=skipped", "--group", f"app={self.dir}/none")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("止まった段階: 準備（ビルドの前）", self.text)
+
+    def test_xml_without_testsuite_fails(self):
+        self.write("x/TEST-a.xml", suite(PASS))
+        self.write("x/TEST-b.xml", "<other/>")
+        self.assertEqual(1, self.summarize("--group", f"app={self.dir}/x").returncode)
+        self.assertIn("TEST-b.xml", self.text)
+
     def test_stages_file_order_and_success(self):
         self.write("x/TEST-a.xml", suite(PASS))
         stages = self.write("stages.tsv", "端末の起動\tsuccess\nテスト\tsuccess\n")
@@ -190,12 +216,12 @@ class SummarizeTestsTest(TempCase):
 
 
 class SummarizeLintTest(TempCase):
-    def summarize(self, xml):
+    def summarize(self, xml, *stages):
         path = self.dir / "lint.xml"
         if xml is not None:
             path.write_text(xml, encoding="utf-8")
         summary = self.dir / "summary.md"
-        result = run("summarize-lint.py", path, "--summary", summary)
+        result = run("summarize-lint.py", path, "--summary", summary, *(x for stage in stages for x in ("--stage", stage)))
         return result, summary.read_text(encoding="utf-8")
 
     def test_counts_and_fails_only_on_errors(self):
@@ -213,6 +239,74 @@ class SummarizeLintTest(TempCase):
         self.assertEqual(1, self.summarize(None)[0].returncode)
         self.assertEqual(1, self.summarize("<issues>")[0].returncode)
         self.assertEqual(1, self.summarize("<other/>")[0].returncode)
+
+
+    def test_names_the_stage_that_stopped(self):
+        # lint の報告が無いのは結果でしかないので、止まった段階だけを出す
+        for stages, name in ((("版の照合=failure", "ビルド=skipped"), "版の照合"), (("版の照合=success", "ビルド=failure"), "ビルド"),
+                             (("版の照合=success", "ビルド=skipped"), "準備（ビルドの前）")):
+            result, text = self.summarize(None, *stages)
+            self.assertEqual(1, result.returncode)
+            self.assertIn(f"止まった段階: {name}", text)
+            self.assertNotIn("報告を読めない", text)
+
+    def test_build_failure_with_clean_lint_is_not_green(self):
+        result, text = self.summarize("<issues/>", "ビルド=failure")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("止まった段階: ビルド", text)
+        self.assertNotIn("✅", text)
+        self.assertEqual(0, self.summarize("<issues/>", "ビルド=success")[0].returncode)
+
+
+FAKE_GRADLEW = '''
+import json, os, sys
+from pathlib import Path
+kind = "target" if any("#" in a for a in sys.argv) else "main"
+with open(os.environ["CALLS"], "a") as calls: calls.write(kind + "\\n")
+code, xml = json.loads(os.environ["PLAN"])[kind]
+if xml:
+    out = Path(os.environ["RESULTS"]); out.mkdir(parents=True, exist_ok=True)
+    (out / "TEST-a.xml").write_text(xml, encoding="utf-8")
+sys.exit(code)
+'''
+
+
+class RunDeviceTestsTest(TempCase):
+    def device(self, kind, **plan):
+        # Gradle の代わりに、決めた終了コードと XML を返すだけの偽物を使う
+        script = self.write("gradlew.py", FAKE_GRADLEW)
+        fake = self.write("gradlew", f'#!/bin/bash\nexec "{sys.executable}" "{script}" "$@"\n')
+        fake.chmod(0o755)
+        result = subprocess.run(
+            ["bash", str(CI / "run-device-tests.sh"), kind], capture_output=True, text=True, encoding="utf-8", timeout=60,
+            env={**os.environ, "PYTHONUTF8": "1", "GRADLEW": str(fake), "RESULTS": str(self.dir / "results"),
+                 "OUT": str(self.dir / "out"), "STAGES_FILE": str(self.dir / "stages.tsv"),
+                 "CALLS": str(self.dir / "calls"), "PLAN": json.dumps(plan)})
+        self.stages = (self.dir / "stages.tsv").read_text(encoding="utf-8")
+        self.calls = (self.dir / "calls").read_text().split()
+        return result.returncode
+
+    def test_success(self):
+        self.assertEqual(0, self.device("integration", target=[0, suite(PASS)], main=[0, suite(PASS, PASS)]))
+        self.assertEqual("接続先の確認\tsuccess\nテスト\tsuccess\n", self.stages)
+        self.assertEqual(["target", "main"], self.calls)
+
+    def test_zero_tests_fail_even_if_gradle_succeeds(self):
+        self.assertNotEqual(0, self.device("ui", main=[0, None]))
+        self.assertEqual("テスト\tfailure\n", self.stages)
+
+    def test_old_results_are_not_counted(self):
+        self.write("results/TEST-old.xml", suite(PASS))
+        self.assertNotEqual(0, self.device("ui", main=[0, None]))
+
+    def test_gradle_failure_fails_even_if_xml_passes(self):
+        self.assertNotEqual(0, self.device("ui", main=[1, suite(PASS)]))
+        self.assertEqual("テスト\tfailure\n", self.stages)
+
+    def test_wrong_target_stops_the_rest(self):
+        self.assertNotEqual(0, self.device("integration", target=[1, suite(FAIL)], main=[0, suite(PASS)]))
+        self.assertEqual(["target"], self.calls)
+        self.assertEqual("接続先の確認\tfailure\n", self.stages)
 
 
 class NeedsDeviceTest(unittest.TestCase):

@@ -60,10 +60,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - name: CI の台本の試験
+        id: tools
         run: |
           python3 --version
           python3 -m unittest discover -s android/ci/tests -t android/ci/tests
       - name: versionCode が main より小さくないか
+        id: version
         run: |
           git show HEAD^1:android/app/build.gradle.kts > "$RUNNER_TEMP/base.gradle.kts"
           python3 android/ci/check-version.py "$RUNNER_TEMP/base.gradle.kts" android/app/build.gradle.kts
@@ -86,9 +88,15 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         working-directory: android
         run: ./gradlew :app:lintProdDebug --console=plain
-      - name: lint の要約
-        if: ${{ !cancelled() && steps.lint.outcome != 'skipped' }}
-        run: python3 android/ci/summarize-lint.py android/app/build/reports/lint-results-prodDebug.xml --summary "$GITHUB_STEP_SUMMARY"
+      - name: 要約
+        if: ${{ !cancelled() }}
+        env:
+          TOOLS: ${{ steps.tools.outcome }}
+          VERSION: ${{ steps.version.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+        run: |
+          python3 android/ci/summarize-lint.py android/app/build/reports/lint-results-prodDebug.xml --summary "$GITHUB_STEP_SUMMARY" \
+            --stage "台本の試験=$TOOLS" --stage "版の照合=$VERSION" --stage "ビルド=$BUILD"
       - name: 報告書を残す
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2

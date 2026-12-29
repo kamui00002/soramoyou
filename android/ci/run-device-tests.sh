@@ -11,7 +11,9 @@ KIND=${1:?使い方: run-device-tests.sh <ui|integration>}
 : "${OUT:?結果を集めるフォルダを OUT で渡す}" "${STAGES_FILE:?段階の記録の場所を STAGES_FILE で渡す}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 PACKAGE=com.yoshidometoru.soramoyou
-RESULTS=app/build/outputs/androidTest-results/connected
+# 下の 2 つは、試験で差し替える（既定のままでよい）
+RESULTS=${RESULTS:-app/build/outputs/androidTest-results/connected}
+GRADLEW=${GRADLEW:-./gradlew}
 cd "$HERE/.."
 mkdir -p "$OUT"
 
@@ -24,7 +26,7 @@ trap 'adb logcat -d > "$OUT/logcat.txt" 2>&1 || true' EXIT
 connected() {
   local name=$1 code=0
   rm -rf "$RESULTS"   # 前の回の XML を今回の結果と読まないように
-  ./gradlew :app:connectedEmulatorDebugAndroidTest --console=plain \
+  "$GRADLEW" :app:connectedEmulatorDebugAndroidTest --console=plain \
     "-Pandroid.testInstrumentationRunnerArguments.$2" || code=$?
   mkdir -p "$OUT/$name"
   if [ -d "$RESULTS" ]; then cp -R "$RESULTS/." "$OUT/$name/"; fi
