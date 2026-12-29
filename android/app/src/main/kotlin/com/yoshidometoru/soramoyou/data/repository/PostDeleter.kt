@@ -7,6 +7,7 @@ import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.StoragePath
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
+import com.yoshidometoru.soramoyou.data.remote.read.CountSpec
 import com.yoshidometoru.soramoyou.data.remote.read.FirestoreReader
 import com.yoshidometoru.soramoyou.data.remote.read.ReadSource
 import com.yoshidometoru.soramoyou.data.remote.write.DocRef
@@ -34,6 +35,7 @@ interface PostDeleter {
      * 5. 消したことを一覧へ知らせる（[DeletedPosts]）
      *
      * - 1 か 2 に失敗したら、その先は行わずに `Err` を返す（画像には触らない）
+     * - 2 を断られても、サーバーに投稿がもう無いと確かめられたら、消えたものとして 3 へ進む（iOS に無い＝差）
      * - 3 の失敗（`Err`）と 4 の失敗は削除の成功を覆さない（要件 7.20。画像の失敗は記録して残りを続ける）
  * - 4 は画像 1 つごとに待つ時間に上限がある（返事の無い 1 本で、削除が終わらないままにしない）
      * - 2 から先は取り消さない。呼んだ画面を離れて取り消されても最後まで行い、消し残しを作らない。
@@ -63,6 +65,7 @@ interface PostDeleter {
  * @param inFlight 走っている取り消さない書き込みの数（アプリ全体で 1 つ。ログアウトの [DefaultAuthRepository] と同じもの）
  * @param imageDeleteTimeout 画像 1 つの削除を待つ上限（2026-10-11 ユーザー判断）。端末確認で、Storage が返事をしない削除が
  *   10 分以上「削除しています」のまま続いたため（Storage の SDK は返事の無い要求を打ち切らない）。単体テストでは短くする
+ * @param existenceCheckTimeout 断られた削除の後に、投稿が残っているかの答えを待つ上限。過ぎたら、残っているものとして扱う
  */
 class DefaultPostDeleter(
     private val reader: FirestoreReader,
@@ -74,6 +77,7 @@ class DefaultPostDeleter(
     private val currentUid: () -> Uid?,
     private val inFlight: InFlightWrites,
     private val imageDeleteTimeout: Duration = IMAGE_DELETE_TIMEOUT,
+    private val existenceCheckTimeout: Duration = EXISTENCE_CHECK_TIMEOUT,
 ) : PostDeleter {
 
     override suspend fun delete(postId: PostId): AppResult<Unit> {
@@ -99,7 +103,7 @@ class DefaultPostDeleter(
             withContext(NonCancellable) {
                 // 2. 文書の削除
                 val deleted = gateway.delete(WriteCapability.POST_DELETE, ref)
-                if (deleted is AppResult.Err) {
+                if (deleted is AppResult.Err && !(deleted.error == AppError.PermissionDenied && isGone(postId, uid))) {
                     analytics.recordForwardedWriteFailure(deleted.error, "$CONTEXT.document")
                     return@withContext deleted
                 }
@@ -112,6 +116,15 @@ class DefaultPostDeleter(
             }
         }
     }
+
+    /**
+     * 断られた削除が、実は届いていたか。返事だけが失われると、SDK が同じ削除を送り直し、もう無い文書の削除は rules が断るため。
+     *
+     * サーバーが「自分の投稿に、この ID のものは 0 件」と答えたときだけ true。1 件ある・読めない・返事が無いは、どれも false
+     * （投稿が残っているかもしれないうちは、画像に触らない）。文書の読み直しや一覧の取り直しを使わない理由は [CountSpec.OwnPost]。
+     */
+    private suspend fun isGone(postId: PostId, uid: Uid): Boolean =
+        withTimeoutOrNull(existenceCheckTimeout) { reader.count(CountSpec.OwnPost(uid, postId)) } == AppResult.Ok(0L)
 
     /**
      * [paths] を並列に消す（iOS も並列：StorageService.swift:333）。1 つ失敗しても残りを消し、失敗は記録の取り決めに従って記録する。
@@ -147,5 +160,8 @@ class DefaultPostDeleter(
 
         /** 画像 1 つの削除を待つ上限。遅い回線で 30 本（10 枚の本体・サムネイル・元画像）を並列に消しても足りる長さにする。 */
         val IMAGE_DELETE_TIMEOUT: Duration = 30.seconds
+
+        /** 投稿が残っているかの答えを待つ上限。ログアウトが書き込みの終わりを待つ上限（10 秒）より短くする。 */
+        val EXISTENCE_CHECK_TIMEOUT: Duration = 8.seconds
     }
 }

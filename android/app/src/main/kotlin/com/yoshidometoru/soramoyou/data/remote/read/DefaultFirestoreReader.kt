@@ -267,6 +267,12 @@ class DefaultFirestoreReader internal constructor(
                 collection = POSTS,
                 equalTo = listOf(FIELD_USER_ID to spec.uid.value, FIELD_VISIBILITY to Visibility.PUBLIC.raw),
             )
+            // 等値と文書 ID だけ（複合インデックスは要らない）。userId の条件は、rules（isOwner）を通すために要る
+            is CountSpec.OwnPost -> CountPlan(
+                collection = POSTS,
+                equalTo = listOf(FIELD_USER_ID to spec.uid.value),
+                documentId = spec.postId.value,
+            )
         }
     }
 }

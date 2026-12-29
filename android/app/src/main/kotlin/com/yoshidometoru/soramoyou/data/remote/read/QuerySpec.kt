@@ -1,6 +1,7 @@
 // ⭐️ 読み取り口が受け付けるクエリと集計の形の閉じた集合（タスク 7.1・15.1・23.1・31.1・要件 1.4・4.1・4.2・7.19・10.2・10.4・10.5・12.3）
 package com.yoshidometoru.soramoyou.data.remote.read
 
+import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
@@ -282,6 +283,15 @@ sealed interface CountSpec {
      * @property uid ログイン中のユーザーの uid。
      */
     data class OwnPublicPosts(val uid: Uid) : CountSpec
+
+    /**
+     * 自分の投稿 1 件がサーバーにあるか（1 か 0）：`posts` の `userId == uid` かつ文書 ID が [postId] のものを数える。
+     * 文書を読む方法（get）では、無い文書の読み取りも rules が断るので、「無い」と「読めない」を区別できない。
+     * 集計なら、無ければ 0、読めなければ失敗になる。端末のキャッシュや、まだ送っていない書き込みも結果に混ざらない。
+     *
+     * @property uid ログイン中のユーザーの uid。
+     */
+    data class OwnPost(val uid: Uid, val postId: PostId) : CountSpec
 }
 
 /**
