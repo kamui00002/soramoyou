@@ -245,6 +245,8 @@ jobs:
         id: build
         working-directory: android
         run: ./gradlew :app:assembleEmulatorDebug :app:assembleEmulatorDebugAndroidTest --console=plain
+      - name: 壊す試験（ポート 8080 をふさぐ）
+        run: nohup python3 -m http.server 8080 --bind 127.0.0.1 > /dev/null 2>&1 &
       - name: 仮想端末と Firebase Emulator でテスト
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d   # v2.38.0
         with:
