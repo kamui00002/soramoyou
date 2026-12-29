@@ -186,6 +186,7 @@ a にしたときに、このリポジトリで実際に当たる点（コード
 | `music_track_previewed` | シートで試聴した | `track_id` / `track_title` / `track_mood` | 5 |
 | `post_completed`（既存） | 投稿が完了した | `music_track_id` / `music_track_title` / `music_track_mood`（曲なしなら付けない）。既存の `is_reedit` と合わせて読む | 5 |
 | `music_played` | 詳細画面で再生ボタンを押した | `track_id` / `track_title` / `is_own_post` | 6 |
+| `onboarding_music_previewed` | 初回の案内「空を奏でる」で試し聴きした（止めるときは送らない）。下のグラフ 3 の割合を崩さないよう、`music_track_previewed` とは分ける | `track_id` / `track_title` | 案内の試し聴き（全 8 PR の後） |
 
 ### ダッシュボード「曲」に置くグラフ
 

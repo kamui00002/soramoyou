@@ -13,6 +13,8 @@ import SwiftUI
 struct OnboardingView: View {
     @Binding var hasCompletedOnboarding: Bool
     @State private var currentPage = 0
+    /// 「空を奏でる」の試し聴き（曲を読む・鳴らす・止める）
+    @StateObject private var musicPreview = OnboardingMusicPreviewModel()
 
     /// What's New 既読バージョン（新規ユーザーは完了時に既読化して二重紹介を防ぐ）
     @AppStorage(WhatsNewContent.lastSeenKey) private var lastSeenWhatsNewVersion = ""
@@ -80,7 +82,10 @@ struct OnboardingView: View {
             gradientColors: [
                 Color(red: 0.97, green: 0.68, blue: 0.72),
                 Color(red: 0.48, green: 0.40, blue: 0.78),
-            ]
+            ],
+            // 試し聴きの曲「うろこ雲の帰り道」（利用者が聴いて決めた 2026-12-30）。
+            // ⚠️ この曲を取り下げると、試し聴きのボタンが出なくなる。替えるときは、ここの ID を直して新しい版を出す
+            previewTrackID: "sora-014"
         ),
         OnboardingPage(
             icon: "square.and.arrow.up",
@@ -175,6 +180,7 @@ struct OnboardingView: View {
     /// 新規ユーザーは新機能をオンボで知るため、What's New を既読扱いにして
     /// 二重紹介を防ぐ（lastSeen を先に書いてから完了フラグを立て、順序依存を排除）。
     private func completeOnboarding() {
+        musicPreview.finish()
         lastSeenWhatsNewVersion = WhatsNewContent.currentID
         withAnimation {
             hasCompletedOnboarding = true
@@ -208,6 +214,11 @@ struct OnboardingView: View {
                 // ページインジケーターとボタン
                 bottomControls
             }
+        }
+        // 「次へ」でも指で払っても currentPage が変わるので、ここ 1 か所で止める・読むを決める。
+        // ページの側の onAppear / onDisappear は、TabView が隣のページを先に作るので当てにしない
+        .task(id: currentPage) {
+            await musicPreview.showPage(previewTrackID: pages[currentPage].previewTrackID)
         }
     }
 
@@ -273,6 +284,10 @@ struct OnboardingView: View {
                 .lineSpacing(6)
                 .fixedSize(horizontal: false, vertical: true)
                 .shadow(DesignTokens.Shadow.text)
+
+            if page.previewTrackID != nil {
+                OnboardingMusicPreviewButton(model: musicPreview)
+            }
 
             Spacer(minLength: 0)
             Spacer(minLength: 0)
@@ -442,6 +457,8 @@ struct OnboardingPage {
     let gradientColors: [Color]
     /// true の場合、SF Symbol の代わりに空カメラのガイド図解（SkyCameraGuideIllustration）を表示する。
     var showsCameraGuide: Bool = false
+    /// このページで試し聴きできる曲の ID（`musicTracks` のドキュメント ID）。nil なら試し聴きのボタンを出さない。
+    var previewTrackID: String?
 }
 
 // MARK: - Preview ☀️
