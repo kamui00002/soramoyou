@@ -34,6 +34,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 認証のUI操作テスト: ウェルカム画面の表示
     func testWelcomeView_Display() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: アプリが起動
 
         // When: ウェルカム画面が表示される
@@ -52,6 +54,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 認証のUI操作テスト: ログイン画面への遷移
     func testAuthenticationFlow_NavigateToLogin() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: ウェルカム画面が表示されている
 
         // When: ログインボタンをタップ
@@ -70,6 +74,8 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 認証のUI操作テスト: 新規登録画面への遷移
     func testAuthenticationFlow_NavigateToSignUp() throws {
+        app.relaunchSkippingOnboarding()
+
         // Given: ウェルカム画面が表示されている
 
         // When: 新規登録ボタンをタップ
@@ -80,7 +86,7 @@ final class SoramoyouUITests: XCTestCase {
 
         // Then: 新規登録画面が表示されることを確認
         let emailField = app.textFields["メールアドレス"]
-        let passwordField = app.secureTextFields["パスワード"]
+        let passwordField = app.secureTextFields["パスワード（6文字以上）"]
         let confirmPasswordField = app.secureTextFields["パスワード確認"]
 
         XCTAssertTrue(emailField.waitForExistence(timeout: 2.0), "メールアドレス入力欄が表示される")
@@ -207,12 +213,13 @@ final class SoramoyouUITests: XCTestCase {
 
     /// フィード表示のUI操作テスト: ホーム画面の表示
     func testHomeView_Display() throws {
-        // Given: ホームタブが選択されている
+        // Given: ログイン済みで、ホームタブが選択されている
+        try app.signInAsTester()
 
         // When: ホーム画面が表示される
 
-        // Then: ホーム画面の要素が表示されることを確認
-        let homeTitle = app.navigationBars["そらもよう"]
+        // Then: ホーム画面の要素が表示されることを確認（題名はバーの中のロゴ画像で、読み上げの名前が「そらもよう」）
+        let homeTitle = app.navigationBars.images["そらもよう"]
         XCTAssertTrue(homeTitle.waitForExistence(timeout: 5.0) || homeTitle.exists, "ホーム画面のタイトルが表示される")
     }
 
@@ -246,23 +253,27 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 投稿のUI操作テスト: 投稿画面の表示
     func testPostView_Display() throws {
-        // Given: 投稿タブが選択されている
+        // Given: ログイン済みで、投稿タブが選択されている
+        try app.signInAsTester()
 
         // When: 投稿画面が表示される
+        app.buttons["plus"].firstMatch.tap()
 
-        // Then: 投稿画面の要素が表示されることを確認
-        let postTitle = app.navigationBars["投稿"]
+        // Then: 投稿画面の要素が表示されることを確認（題名はバーの中の文字）
+        let postTitle = app.navigationBars.staticTexts["投稿"]
         XCTAssertTrue(postTitle.waitForExistence(timeout: 5.0) || postTitle.exists, "投稿画面のタイトルが表示される")
     }
 
     /// 投稿のUI操作テスト: 写真選択ボタンの表示
     func testPostView_PhotoSelectionButton() throws {
-        // Given: 投稿画面が表示されている
+        // Given: ログイン済みで、投稿画面が表示されている
+        try app.signInAsTester()
+        app.buttons["plus"].firstMatch.tap()
 
         // When: 写真選択ボタンが表示される
 
-        // Then: 写真選択ボタンが表示されることを確認
-        let photoButton = app.buttons["写真を選択"]
+        // Then: 写真選択ボタンが表示されることを確認（絵と文字で 1 つのボタンなので、文字を含むもので探す）
+        let photoButton = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "写真を選択")).firstMatch
         XCTAssertTrue(photoButton.waitForExistence(timeout: 2.0) || photoButton.exists, "写真選択ボタンが表示される")
     }
 
@@ -270,14 +281,19 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 検索のUI操作テスト: 検索画面の表示
     func testSearchView_Display() throws {
-        // Given: ギャラリーの虫めがねから検索を開く（検索のタブは無い）
+        // Given: ログイン済み
+        try app.signInAsTester()
+
+        // When: ギャラリーの虫めがねから検索を開く（検索のタブは無い）
         UITestHelpers.navigateToSearch(app: app)
 
-        // When: 検索画面が表示される
-
-        // Then: 検索画面の要素が表示されることを確認
-        let searchTitle = app.navigationBars["検索"]
+        // Then: 検索画面の要素が表示されることを確認（題名はバーの中の文字）
+        let searchTitle = app.navigationBars.staticTexts["検索"]
         XCTAssertTrue(searchTitle.waitForExistence(timeout: 5.0) || searchTitle.exists, "検索画面のタイトルが表示される")
+        // 「閉じる」は、ギャラリーから開いた検索にだけある（欄を消す × も同じ読み上げ名なので外す）
+        let closeButton = app.buttons
+            .matching(NSPredicate(format: "label == '閉じる' AND identifier != 'xmark.circle.fill'")).firstMatch
+        XCTAssertTrue(closeButton.exists, "検索画面の「閉じる」が表示される")
     }
 
     /// 検索のUI操作テスト: ハッシュタグ検索
@@ -327,24 +343,27 @@ final class SoramoyouUITests: XCTestCase {
 
     /// プロフィールのUI操作テスト: プロフィール画面の表示
     func testProfileView_Display() throws {
-        // Given: プロフィールタブが選択されている
+        // Given: ログイン済みで、プロフィールタブが選択されている
+        try app.signInAsTester()
 
         // When: プロフィール画面が表示される
+        app.buttons["プロフィール"].firstMatch.tap()
 
-        // Then: プロフィール画面の要素が表示されることを確認
-        let profileTitle = app.navigationBars["プロフィール"]
+        // Then: プロフィール画面の要素が表示されることを確認（題名はバーの中の文字）
+        let profileTitle = app.navigationBars.staticTexts["プロフィール"]
         XCTAssertTrue(profileTitle.waitForExistence(timeout: 5.0) || profileTitle.exists, "プロフィール画面のタイトルが表示される")
     }
 
     /// プロフィールのUI操作テスト: プロフィール編集メニュー
     func testProfileView_EditMenu() throws {
-        // Given: プロフィール画面が表示されている（自分のプロフィール）
+        // Given: ログイン済みで、プロフィール画面が表示されている（自分のプロフィール）
+        try app.signInAsTester()
+        app.buttons["プロフィール"].firstMatch.tap()
 
-        // When: 編集メニューを開く
-        let menuButton = app.buttons["ellipsis.circle"]
-        if menuButton.waitForExistence(timeout: 2.0) {
-            menuButton.tap()
-        }
+        // When: 編集メニューを開く（目印は ProfileView.swift の accessibilityIdentifier）
+        let menuButton = app.buttons["ProfileMenuButton"]
+        XCTAssertTrue(menuButton.waitForExistence(timeout: 10.0), "プロフィールの「…」メニューが表示される")
+        menuButton.tap()
 
         // Then: 編集メニューが表示されることを確認
         let editProfileButton = app.buttons["プロフィール編集"]
@@ -355,51 +374,31 @@ final class SoramoyouUITests: XCTestCase {
 
     /// 投稿フローのE2Eテスト: ログインから投稿まで
     func testPostFlow_LoginAndPost() throws {
-        // Given: アプリが起動している
+        // Given: Emulator にアカウントがあり、アプリが起動している
+        _ = try UITestEmulatorSeeder.resetAndSeed()
+        app.relaunchSkippingOnboarding()
 
         // Step 1: ログイン
-        let loginButton = app.buttons["ログイン"]
-        if loginButton.waitForExistence(timeout: 5.0) {
-            loginButton.tap()
+        app.submitLogin(UITestEmulatorSeeder.tester)
 
-            // メールアドレスとパスワードを入力
-            let emailField = app.textFields["メールアドレス"]
-            let passwordField = app.secureTextFields["パスワード"]
-
-            if emailField.waitForExistence(timeout: 3.0) {
-                emailField.tap()
-                emailField.typeText("test@example.com")
-            }
-
-            if passwordField.waitForExistence(timeout: 3.0) {
-                passwordField.tap()
-                passwordField.typeText("testpassword123")
-            }
-
-            // ログインボタンをタップ
-            let submitButton = app.buttons["ログイン"].firstMatch
-            if submitButton.waitForExistence(timeout: 2.0) {
-                submitButton.tap()
-            }
-        }
-
-        // Step 2: ホーム画面が表示されるのを待つ
-        let homeTab = app.tabBars.buttons["ホーム"]
+        // Step 2: ホーム画面が表示されるのを待つ（タブは自作の帯なので、tabBars では見つからない）
+        let homeTab = app.buttons["ホーム"].firstMatch
         XCTAssertTrue(homeTab.waitForExistence(timeout: 10.0), "ログイン後、ホーム画面が表示される")
+        // ログインの後にかぶさる案内を閉じる（パスワードの保存は、お知らせの後から出ることもある）
+        app.dismissSavePasswordSheetIfShown()
+        app.dismissWhatsNewIfShown()
+        app.dismissSavePasswordSheetIfShown()
 
-        // Step 3: 投稿タブをタップ
-        let postTab = app.tabBars.buttons["投稿"]
-        if postTab.waitForExistence(timeout: 3.0) {
-            postTab.tap()
-        }
+        // Step 3: 投稿タブをタップ（帯の真ん中の「＋」）
+        let postTab = app.buttons["plus"].firstMatch
+        XCTAssertTrue(postTab.waitForExistence(timeout: 3.0), "投稿タブが表示される")
+        postTab.tap()
 
         // Step 4: 写真選択画面が表示される
         // 注意: 実際の写真選択はシステムのPhotosピッカーを使用するため、
         // XCUITestでの自動化には制限があります
-        let photoButton = app.buttons["写真を選択"]
-        if photoButton.waitForExistence(timeout: 3.0) {
-            XCTAssertTrue(photoButton.exists, "写真選択ボタンが表示される")
-        }
+        let photoButton = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "写真を選択")).firstMatch
+        XCTAssertTrue(photoButton.waitForExistence(timeout: 3.0), "写真選択ボタンが表示される")
     }
 
     /// 投稿フローのテスト: 写真選択から編集画面への遷移
