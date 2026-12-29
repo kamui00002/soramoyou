@@ -446,7 +446,8 @@ sealed interface MusicUiState {
 | `music_picker_opened` | iOS・シートを開いた | `available_count: Int`・`post_mood: String`（無ければ `"none"`）・`is_reedit: Bool` |
 | `music_track_previewed` | iOS・シートで ▶ を押した（止めるときは送らない） | `track_id`・`track_title`・`track_mood`（無ければ `"none"`） |
 | `post_completed`（既存・`PostViewModel.swift` L623-662） | iOS・投稿が完了した | 追加: `has_music: Bool`（常に）。曲つきのときだけ `music_track_id`・`music_track_title`・`music_track_mood` |
-| `music_played` | iOS・Android・詳細で再生を始めた（止めるときは送らない） | `track_id`・`track_title`・`is_own_post: Bool` |
+| `music_played` | iOS・Android・詳細で再生を始めた（止めるときは送らない）。iOS は「空を仰ぐ」で音のボタンを押して鳴らした分も送る | `track_id`・`track_title`・`is_own_post: Bool`・`source`（「空を仰ぐ」の分だけに付く。値は `sky_gaze`） |
+| `music_autoplayed` | iOS・「空を仰ぐ」で、音オンのまま進んで自動で鳴った | `track_id`・`track_title`・`is_own_post: Bool`（`source` は付けない。押した数と混ぜないため、別のイベントにしている） |
 | `music_play_failed` | iOS・Android・再生の用意に失敗した | `track_id`・`reason`（`network` / `size_mismatch` / `playback`） |
 | `music_track_decode_failed` | iOS・一覧の 1 件が壊れていた | `path`・`error` |
 
@@ -458,8 +459,8 @@ sealed interface MusicUiState {
 
 | こと | 決定 |
 |---|---|
-| 曲の長さ | 30 秒の切り出しを 1 回流す。繰り返さない |
-| 自動再生 | しない。フィードでも詳細でも、押したときだけ |
+| 曲の長さ | 30 秒の切り出しを 1 回流す。繰り返さない。例外は「空を仰ぐ」だけ＝同じ空を見ている間は、頭から繰り返す（sky-gaze 要件 9.6） |
+| 自動再生 | しない。フィードでも詳細でも、押したときだけ。例外は「空を仰ぐ」だけ＝音のボタンで音オンにした後は、曲のついた空へ進んで止まると自動で鳴る。アプリを起動した後は、いつも音オフから始まる（sky-gaze 要件 9.1・9.4） |
 | 消音スイッチ | 入っていても、押せば鳴る |
 | バックグラウンド再生 | しない |
 | 下書き | 曲を持たせない |
