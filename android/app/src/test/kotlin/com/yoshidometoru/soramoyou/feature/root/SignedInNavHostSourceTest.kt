@@ -51,7 +51,7 @@ class SignedInNavHostSourceTest {
     /** 機能ごとの NavGraph のファイルと、守りを通す（戻る・閉じる, 開く）の数。 */
     private val featureGraphCounts = mapOf(
         "calendar/CalendarNavGraph.kt" to (1 to 1), // 空カレンダーの戻る・投稿の詳細
-        "favorites/FavoritesNavGraph.kt" to (0 to 0), // 組4 の土台では空の画面
+        "favorites/FavoritesNavGraph.kt" to (1 to 1), // お気に入りの一覧の戻る・投稿の詳細
         "follow/FollowNavGraph.kt" to (1 to 1), // フォローの一覧の戻る・行の人のプロフィール
         "gallery/GalleryNavGraph.kt" to (0 to 1), // 投稿の詳細
         "reaction/ReactionNavGraph.kt" to (0 to 0), // 組4 の土台では空の画面
