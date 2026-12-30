@@ -47,7 +47,16 @@
             // 計測は左上（左下は重ね表示が使うため。見本の投稿は写真が無いので、上の段のドットは出ない）
             ZStack(alignment: .topLeading) {
                 if isScreenAttached {
-                    SkyGazeView(viewModel: model.viewModel, sound: model.sound, isChromeHidden: $isChromeHidden)
+                    // 見本には全面の画面を重ねるタブもタブバーも無いので、hostCover は .none・下の空きは 0（8.1）
+                    // 見本の操作を、本番の計測に混ぜない（logEvent は何もしない）
+                    SkyGazeView(
+                        viewModel: model.viewModel,
+                        sound: model.sound,
+                        isChromeHidden: $isChromeHidden,
+                        hostCover: .none,
+                        bottomInset: 0,
+                        logEvent: { _, _ in }
+                    )
                 } else {
                     Color.black
                         .ignoresSafeArea()
@@ -221,10 +230,12 @@
                         session: SkyGazeSampleSilentAudioSession(),
                         makePlayer: { _ in SkyGazeSampleSilentAudioPlayer() },
                         logEvent: { _, _ in }
-                    )
+                    ),
+                    // 見本の操作を、本番の計測に混ぜない（下の .audible も同じ）
+                    logEvent: { _, _ in }
                 )
             case .audible:
-                SkyGazeSoundController(catalog: catalog, player: MusicPlayer.shared)
+                SkyGazeSoundController(catalog: catalog, player: MusicPlayer.shared, logEvent: { _, _ in })
             }
         }
     }
@@ -486,7 +497,9 @@
                     nearbyTrackIds: SkyGazeSoundPlan.nearbyTrackIds(pages: pages, currentPage: currentPage, post: post),
                     isCovered: isCovered,
                     coverDismissCount: coverDismissCount,
-                    trackId: { page in post(page)?.musicTrackId }
+                    trackId: { page in post(page)?.musicTrackId },
+                    // 見本は計測を送らないので、いつも false でよい
+                    isOwnPost: { _ in false }
                 ))
             } else {
                 content

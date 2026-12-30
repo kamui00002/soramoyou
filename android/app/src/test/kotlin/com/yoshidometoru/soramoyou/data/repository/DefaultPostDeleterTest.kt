@@ -7,6 +7,8 @@ import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
+import com.yoshidometoru.soramoyou.data.remote.read.CountSpec
+import com.yoshidometoru.soramoyou.data.remote.read.FirestoreReader
 import com.yoshidometoru.soramoyou.data.remote.read.ReadSource
 import com.yoshidometoru.soramoyou.data.remote.write.DefaultStorageGateway
 import com.yoshidometoru.soramoyou.data.remote.write.DocRef
@@ -26,9 +28,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -88,15 +93,22 @@ class DefaultPostDeleterTest {
 
     private fun downloadUrl(encoded: String) = "https://firebasestorage.googleapis.com/v0/b/bucket/o/$encoded?alt=media&token=t"
 
-    private fun reader(document: AppResult<RawDocument?> = AppResult.Ok(ownDocument)) =
-        FakeFirestoreReader(documents = mapOf("posts/POST-1" to document))
+    /** [remaining] は、削除を断られた後に数える「サーバーに残っている、この投稿の件数」。何も渡さなければ、まだ残っている。 */
+    private fun reader(
+        document: AppResult<RawDocument?> = AppResult.Ok(ownDocument),
+        remaining: AppResult<Long> = AppResult.Ok(1L),
+    ) = FakeFirestoreReader(
+        documents = mapOf("posts/POST-1" to document),
+        countResults = mapOf(CountSpec.OwnPost(uid, postId) to remaining),
+    )
 
     private fun deleter(
-        reader: FakeFirestoreReader = reader(),
+        reader: FirestoreReader = reader(),
         enabled: Set<WriteCapability> = ALL_WRITES_ENABLED,
         signedIn: Uid? = uid,
         storageClient: StorageWriteClient = storage,
         imageDeleteTimeout: Duration = 30.seconds,
+        existenceCheckTimeout: Duration = 8.seconds,
     ) = DefaultPostDeleter(
         reader = reader,
         gateway = realWriteGateway(firestore, analytics, enabled, signedIn),
@@ -107,6 +119,7 @@ class DefaultPostDeleterTest {
         currentUid = { signedIn },
         inFlight = inFlight,
         imageDeleteTimeout = imageDeleteTimeout,
+        existenceCheckTimeout = existenceCheckTimeout,
     )
 
     private fun storageDeletes() = storage.calls.filter { it.operation == "delete" }.map { it.path }
@@ -292,6 +305,93 @@ class DefaultPostDeleterTest {
         assertEquals(emptyList(), counter.calls)
         assertEquals(emptyList(), storage.calls)
         assertEquals(emptyList(), received)
+    }
+
+    // ── 削除は届いたのに、返事だけが失われた（SDK の送り直しは、もう無い文書への削除として断られる） ──
+
+    @Test
+    fun `削除を断られても、サーバーに投稿がもう無ければ、消えたものとして後始末を最後まで行う`() = runBlocking {
+        denyDelete()
+        val reader = reader(remaining = AppResult.Ok(0L))
+
+        val result = deleter(reader).delete(postId)
+
+        assertEquals(AppResult.Ok(Unit), result)
+        assertEquals(listOf<CountSpec>(CountSpec.OwnPost(uid, postId)), reader.counts)
+        assertEquals(1, firestore.attempts.size) // 削除は送り直さない
+        assertEquals(listOf(uid), counter.calls.map { it.uid })
+        assertEquals(expectedPaths.sorted(), storageDeletes().sorted())
+        assertEquals(listOf(postId to expectedPaths.size), received)
+        assertEquals(emptyList(), analytics.errors)
+    }
+
+    @Test
+    fun `残っているかを確かめられなければ、消えたとはみなさず、画像に触らない`() = runBlocking {
+        for (failure in listOf(AppError.PermissionDenied, AppError.Network, AppError.Unknown("FAILED_PRECONDITION"))) {
+            denyDelete()
+            analytics.errors.clear()
+
+            val result = deleter(reader(remaining = AppResult.Err(failure))).delete(postId)
+
+            assertDeniedAndUntouched(result)
+        }
+    }
+
+    @Test
+    fun `残っているかの返事が無ければ、上限で打ち切り、消えたとはみなさず、画像に触らない`() = runBlocking {
+        denyDelete()
+        val silent = object : FirestoreReader by reader() {
+            override suspend fun count(spec: CountSpec): AppResult<Long> = awaitCancellation()
+        }
+
+        // 見張り：上限が効かない改変を当てても、5 秒でテストを赤で終わらせる
+        val result = CoroutineScope(Dispatchers.Default).async { deleter(silent, existenceCheckTimeout = 50.milliseconds).delete(postId) }
+
+        assertDeniedAndUntouched(withTimeout(5.seconds) { result.await() })
+    }
+
+    @Test
+    fun `断られたのでない失敗では、残っているかを調べず、画像に触らない`() = runBlocking {
+        firestore.failOn = "delete"
+        firestore.failure = FirestoreWriteFailure(AppError.Network, RuntimeException("偽物の通信の失敗"))
+        val reader = reader(remaining = AppResult.Ok(0L))
+
+        assertEquals(AppResult.Err(AppError.Network), deleter(reader).delete(postId))
+        assertEquals(emptyList(), reader.counts)
+        assertNothingWritten()
+    }
+
+    @Test
+    fun `成功した削除では、残っているかを調べない`() = runBlocking {
+        val reader = reader()
+
+        assertEquals(AppResult.Ok(Unit), deleter(reader).delete(postId))
+        assertEquals(emptyList(), reader.counts)
+    }
+
+    @Test
+    fun `後始末を2回行っても、画像がもう無いことは失敗にせず、同じ結果で終わる`() = runBlocking {
+        denyDelete()
+        val target = deleter(reader(remaining = AppResult.Ok(0L)))
+
+        assertEquals(AppResult.Ok(Unit), target.delete(postId))
+        storage.failWhen = { StorageWriteFailure(AppError.NotFound, RuntimeException("偽物の不在")) }
+        assertEquals(AppResult.Ok(Unit), target.delete(postId))
+
+        assertEquals(expectedPaths.toSet(), storageDeletes().toSet()) // この投稿の画像のほかには触らない
+        assertEquals(listOf(uid, uid), counter.calls.map { it.uid }) // 足し引きでなく数え直しなので、2 回でもずれない
+        assertEquals(emptyList(), analytics.errors)
+    }
+
+    private fun denyDelete() {
+        firestore.failOn = "delete"
+        firestore.failure = FirestoreWriteFailure(AppError.PermissionDenied, RuntimeException("偽物の拒否"))
+    }
+
+    private fun assertDeniedAndUntouched(result: AppResult<Unit>) {
+        assertEquals(AppResult.Err(AppError.PermissionDenied), result)
+        assertEquals(listOf(RecordingAnalytics.LoggedError(AppError.PermissionDenied, "PostDeleter.delete.document")), analytics.errors)
+        assertNothingWritten()
     }
 
     @Test

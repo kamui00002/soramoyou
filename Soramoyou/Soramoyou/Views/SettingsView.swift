@@ -53,6 +53,9 @@ struct SettingsView: View {
                         // 通知セクション
                         notificationSection
 
+                        // 空写真の自動アルバムの区画（Kiro sky-photo-auto-album タスク15.1・要件3.1。通知の次）
+                        SkyAlbumSettingsEntry()
+
                         // 法的情報セクション
                         legalSection
 
@@ -64,6 +67,11 @@ struct SettingsView: View {
 
                         // バージョン情報
                         versionSection
+
+                        #if DEBUG
+                            // 空写真の自動アルバムの試作の入口（段階0・Debug だけ・Kiro sky-photo-auto-album タスク 2.2）
+                            SkyAlbumLabSettingsEntry()
+                        #endif
                     }
                     .padding()
                 }
@@ -742,7 +750,7 @@ struct PrivacyPolicyView: View {
         """
         プライバシーポリシー
 
-        最終更新日: 2026年12月26日
+        最終更新日: 2026年12月28日
 
         「そらもよう」（以下、「本アプリ」）は、ユーザーのプライバシーを尊重し、個人情報の保護に努めています。本プライバシーポリシーは、本アプリが収集する情報とその利用方法について説明します。本ポリシーは iOS 版（App Store）と Android 版（Google Play）の両方に適用されます。両者で異なる点は、その都度記載します。
 
@@ -765,7 +773,7 @@ struct PrivacyPolicyView: View {
         - Android 版には投稿に位置情報を付ける機能がなく、アプリが端末の位置情報を取得することはありません。ただし、広告と分析のサービス（Google AdMob・Google Analytics for Firebase・PostHog）は、通信の IP アドレスからおおよその地域を推定します
 
         4. 写真のメタデータ
-        - 撮影日時（EXIF情報）
+        - 撮影日時（EXIF 情報。EXIF 情報の無い写真では、写真ライブラリに保存された作成日時）と、HDR・Live Photo・パノラマ・編集の有無（iOS 版で、写真へのアクセスを許可している場合）
         - カメラ情報
         - Android 版は撮影日時だけを使い、写真に含まれる撮影位置・カメラ情報などの EXIF 情報は、送信する前に画像から取り除きます
 
@@ -799,6 +807,11 @@ struct PrivacyPolicyView: View {
         10. ご意見・ご要望（アプリの「フィードバック」）
         - 種別・本文・アプリのバージョン・端末の情報
         - 返信用のメールアドレス（任意。iOS 版で入力した場合のみ）
+
+        11. 空の写真を写真アプリのアルバムへ（iOS 版のみ）
+        - 写真が空かどうかの判定は、お使いの端末の中だけで行い、写真は送信しません
+        - 判定の結果は端末の中に記録し、アプリの画面から消せます
+        - 利用状況の分析と不具合の調査のため、判定した枚数・結果ごとの枚数・アルバムに入れた枚数と外した枚数・処理にかかった時間・機能のオンとオフ・写真へのアクセスの許可の状態・エラーの種類を送信します。写真を特定する情報は送信しません
 
         ■ 情報の利用目的
 

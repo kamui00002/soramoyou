@@ -18,15 +18,22 @@ import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
+import com.yoshidometoru.soramoyou.data.remote.read.CountSpec
+import com.yoshidometoru.soramoyou.data.remote.write.DocRef
+import com.yoshidometoru.soramoyou.data.remote.write.FirestoreWriteGateway
+import com.yoshidometoru.soramoyou.data.repository.DefaultPostDeleter
 import com.yoshidometoru.soramoyou.data.repository.FeedPage
 import com.yoshidometoru.soramoyou.data.repository.PostDraft
 import com.yoshidometoru.soramoyou.data.repository.PostPhoto
 import com.yoshidometoru.soramoyou.di.AppContainer
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.tasks.await
@@ -219,6 +226,110 @@ class PostM4EmulatorTest {
         assertEquals("0", EmulatorBackend.readFields("users", owner.value)?.int("postsCount"))
         assertEquals("0", EmulatorBackend.readFields("publicProfiles", owner.value)?.int("postsCount"))
     }
+
+    @Test
+    fun 削除が届いた後に返事だけが失われても_画像が消えて投稿数が数え直される() = runBlocking {
+        val owner = createAccount(EMAIL_A)
+        assertEquals(AppResult.Ok(Unit), container.accountBootstrapper.bootstrap(owner, EMAIL_A))
+        val kept = publish(EMAIL_A, Visibility.PUBLIC, photos = 1)
+        val keptPaths = requireNotNull(EmulatorBackend.readFields("posts", kept.value)).imagePaths()
+        val postId = publish(EMAIL_A, Visibility.FOLLOWERS, photos = 1)
+        val paths = requireNotNull(EmulatorBackend.readFields("posts", postId.value)).imagePaths()
+        assertEquals(listOf(true, true), paths.map { storageObject(it) != null })
+
+        // 返事が失われた後の SDK の送り直しと同じ場面：文書がもう無い所へ、本物の入口から削除を送る
+        val answers = mutableListOf<AppResult<Unit>>()
+        val deleter = deleterWith(owner) { cap, ref ->
+            EmulatorBackend.remove("posts", postId.value)
+            container.firestoreWriteGateway.delete(cap, ref).also { answers += it }
+        }
+
+        assertEquals(AppResult.Ok(Unit), deleter.delete(postId))
+
+        assertEquals("rules は、もう無い投稿の削除を断る", listOf<AppResult<Unit>>(AppResult.Err(AppError.PermissionDenied)), answers)
+        for (path in paths) assertNull("消えているはず: $path", storageObject(path))
+        assertNotNull("ほかの投稿は残る", EmulatorBackend.readFields("posts", kept.value))
+        for (path in keptPaths) assertNotNull("ほかの投稿の画像は残る: $path", storageObject(path))
+        assertEquals("1", EmulatorBackend.readFields("users", owner.value)?.int("postsCount"))
+    }
+
+    @Test
+    fun 削除を断られ投稿が残っていれば_画像は1つも消えない() = runBlocking {
+        val owner = createAccount(EMAIL_A)
+        assertEquals(AppResult.Ok(Unit), container.accountBootstrapper.bootstrap(owner, EMAIL_A))
+        for (visibility in Visibility.entries) {
+            val postId = publish(EMAIL_A, visibility, photos = 1)
+            val paths = requireNotNull(EmulatorBackend.readFields("posts", postId.value)).imagePaths()
+            val deleter = deleterWith(owner) { _, _ -> AppResult.Err(AppError.PermissionDenied) }
+
+            assertEquals(AppResult.Err(AppError.PermissionDenied), deleter.delete(postId))
+
+            assertNotNull(EmulatorBackend.readFields("posts", postId.value))
+            for (path in paths) assertNotNull("残っているはず: $path", storageObject(path))
+        }
+    }
+
+    @Test
+    fun 投稿の有無は_本人なら1か0で分かり_別の人とログアウト中は断られて区別できる() = runBlocking {
+        val owner = createAccount(EMAIL_A)
+        assertEquals(AppResult.Ok(Unit), container.accountBootstrapper.bootstrap(owner, EMAIL_A))
+        val postId = publish(EMAIL_A, Visibility.PRIVATE, photos = 1)
+        publish(EMAIL_A, Visibility.PUBLIC, photos = 1)
+        val exists = CountSpec.OwnPost(owner, postId)
+        val missing = CountSpec.OwnPost(owner, PostId("NO-SUCH-POST"))
+
+        assertEquals(AppResult.Ok(1L), container.firestoreReader.count(exists))
+        assertEquals(AppResult.Ok(0L), container.firestoreReader.count(missing))
+
+        // 「無い（0）」と「読めない（失敗）」が混ざらない。混ざると、残っている投稿の画像を消してしまう
+        container.authRepository.signOut()
+        assertEquals(AppResult.Err(AppError.PermissionDenied), container.firestoreReader.count(exists))
+        createAccount(EMAIL_B)
+        assertEquals(AppResult.Err(AppError.PermissionDenied), container.firestoreReader.count(exists))
+    }
+
+    @Test
+    fun 同じ投稿を同時に2回消しても_もう1回消しても_画像と投稿数がずれない() = runBlocking {
+        val owner = createAccount(EMAIL_A)
+        assertEquals(AppResult.Ok(Unit), container.accountBootstrapper.bootstrap(owner, EMAIL_A))
+        val kept = publish(EMAIL_A, Visibility.PUBLIC, photos = 1)
+        val keptPaths = requireNotNull(EmulatorBackend.readFields("posts", kept.value)).imagePaths()
+        val postId = publish(EMAIL_A, Visibility.PUBLIC, photos = 1)
+        val paths = requireNotNull(EmulatorBackend.readFields("posts", postId.value)).imagePaths()
+
+        // 2 つとも文書を読み終えてから削除を送る（別の端末と重なった場面）
+        val arrived = AtomicInteger()
+        val both = CompletableDeferred<Unit>()
+        val deleter = deleterWith(owner) { cap, ref ->
+            if (arrived.incrementAndGet() == 2) both.complete(Unit)
+            both.await()
+            container.firestoreWriteGateway.delete(cap, ref)
+        }
+        val results = withTimeout(60_000) { listOf(async { deleter.delete(postId) }, async { deleter.delete(postId) }).awaitAll() }
+        assertEquals(listOf<AppResult<Unit>>(AppResult.Ok(Unit), AppResult.Ok(Unit)), results)
+
+        // もう無い投稿は読み直せないので失敗を返す。何も消さない
+        assertTrue(container.postDeleter.delete(postId) is AppResult.Err)
+
+        for (path in paths) assertNull("消えているはず: $path", storageObject(path))
+        for (path in keptPaths) assertNotNull("ほかの投稿の画像は残る: $path", storageObject(path))
+        assertEquals("1", EmulatorBackend.readFields("users", owner.value)?.int("postsCount"))
+        assertEquals("1", EmulatorBackend.readFields("publicProfiles", owner.value)?.int("postsCount"))
+    }
+
+    /** 本物の部品のまま、文書の削除の送り方だけを [send] に替えた削除の部品。 */
+    private fun deleterWith(owner: Uid, send: suspend (WriteCapability, DocRef) -> AppResult<Unit>) = DefaultPostDeleter(
+        reader = container.firestoreReader,
+        gateway = object : FirestoreWriteGateway by container.firestoreWriteGateway {
+            override suspend fun delete(cap: WriteCapability, ref: DocRef): AppResult<Unit> = send(cap, ref)
+        },
+        storage = container.storageGateway,
+        countSynchronizer = container.postsCountSynchronizer,
+        deletedPosts = container.deletedPosts,
+        analytics = container.analytics,
+        currentUid = { owner },
+        inFlight = container.inFlightWrites,
+    )
 
     @Test
     fun 元画像つきでパスの無い旧データも混じる投稿を消すと_元画像とURLから解決した画像も消える() = runBlocking {

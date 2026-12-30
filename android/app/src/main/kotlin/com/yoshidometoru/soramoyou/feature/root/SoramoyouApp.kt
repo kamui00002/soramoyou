@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -306,6 +307,11 @@ fun SoramoyouApp(container: AppContainer) {
             val modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // 上で空けた分（システムバー・広告の枠・タブ）は「済んだ」と中に知らせ、キーボードの余白は残りの分だけ付ける。
+                // 入力欄のある画面が増えても、ここ 1 か所で足りる。中の画面が自分で付ける imePadding は 0 になる（二重に空かない）。
+                // 順を変えない（KeyboardInsetsSourceTest で固定）。窓の側の設定はマニフェストの adjustResize
+                .consumeWindowInsets(padding)
+                .imePadding()
             when (screen) {
                 RootScreen.LOADING -> LoadingContent(modifier)
                 RootScreen.SIGNED_OUT -> LoginRoute(authViewModel, modifier)

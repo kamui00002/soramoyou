@@ -24,23 +24,24 @@ import kotlin.test.assertNull
 class MainTabTest {
 
     @Test
-    fun `タブの並びと名前は、iOSのタブと同じ`() {
+    fun `タブの並びと名前は、4番目（iOSは空を仰ぐ・Androidは検索）のほかはiOSのタブと同じ`() {
+        // iOS は 4 番目を「空を仰ぐ」に替え、検索をギャラリーの虫めがねへ移した。Android には「空を仰ぐ」が無いので、4 番目は検索のまま。
         // iOS の `enum Tab: Int` の宣言の順（数の小さい順）と、title の文字
         val source = UiTextSources.iosSource("Views/MainTabView.swift")
         val order = Regex("""case (\w+) = (\d)\n""").findAll(source).sortedBy { it.groupValues[2] }.map { it.groupValues[1] }.toList()
-        assertEquals(listOf("home", "gallery", "post", "search", "profile"), order, "iOS のタブの並びを読めていない")
-        assertEquals(order, MainTab.entries.map { it.name.lowercase() })
+        assertEquals(listOf("home", "gallery", "post", "skyGaze", "profile"), order, "iOS のタブの並びが違うか、読めていない")
+        assertEquals(listOf("home", "gallery", "post", "search", "profile"), MainTab.entries.map { it.name.lowercase() })
 
         val titles = UiTextSources.switchReturns(source, "title")
-        val names = mapOf(
+        val sameAsIos = mapOf(
             "home" to "feed_title",
             "gallery" to "gallery_title",
             "post" to "compose_title",
-            "search" to "search_title",
             "profile" to "profile_title",
         )
         val strings = UiTextSources.readStrings()
-        assertEquals(titles, names.mapValues { (_, name) -> strings[name] })
+        assertEquals(titles, sameAsIos.mapValues { (_, name) -> strings[name] } + ("skyGaze" to "空を仰ぐ"))
+        assertEquals("検索", strings["search_title"])
     }
 
     @Test

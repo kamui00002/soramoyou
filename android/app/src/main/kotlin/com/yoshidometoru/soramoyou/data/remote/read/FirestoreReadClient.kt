@@ -88,10 +88,12 @@ internal data class InstantRange(val field: String, val from: Instant, val to: I
  *
  * @property collection コレクション名。
  * @property equalTo 等値の条件（フィールド名と値）。
+ * @property documentId この ID の文書だけを数える。null なら絞らない。
  */
 internal data class CountPlan(
     val collection: String,
     val equalTo: List<Pair<String, Any>>,
+    val documentId: String? = null,
 )
 
 /** クエリの結果の 1 件：変換前の中身と、続きの起点（[RawCursor]）に使う SDK のスナップショット（不透明な値）。 */

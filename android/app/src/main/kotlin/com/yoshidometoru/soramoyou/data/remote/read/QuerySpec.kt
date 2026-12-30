@@ -376,6 +376,15 @@ sealed interface CountSpec {
      * @property uid ログイン中のユーザーの uid。
      */
     data class OwnPublicPosts(val uid: Uid) : CountSpec
+
+    /**
+     * 自分の投稿 1 件がサーバーにあるか（1 か 0）：`posts` の `userId == uid` かつ文書 ID が [postId] のものを数える。
+     * 文書を読む方法（get）では、無い文書の読み取りも rules が断るので、「無い」と「読めない」を区別できない。
+     * 集計なら、無ければ 0、読めなければ失敗になる。端末のキャッシュや、まだ送っていない書き込みも結果に混ざらない。
+     *
+     * @property uid ログイン中のユーザーの uid。
+     */
+    data class OwnPost(val uid: Uid, val postId: PostId) : CountSpec
 }
 
 /**

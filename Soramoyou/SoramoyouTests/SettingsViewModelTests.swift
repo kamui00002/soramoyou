@@ -251,7 +251,10 @@ final class SettingsViewModelTests: XCTestCase {
         auth: MockAuthService,
         firestore: MockFirestoreServiceForSettings,
         soratomoDeletion: MockSoratomoAccountDeletionService? = nil,
-        eraseReportedSkies: @escaping @MainActor (String) -> Void = { _ in }
+        eraseReportedSkies: @escaping @MainActor (String) -> Void = { _ in },
+        // ⭐️ 空写真の自動アルバムの記録の消去（タスク14.6）。既定は何もしない口
+        //    （既定の本物のままだと、テストの端末に残る本機能の記録を消してしまうため）
+        eraseSkyAlbumRecords: @escaping @MainActor () async -> Void = {}
     ) -> SettingsViewModel {
         let deletion = soratomoDeletion ?? {
             let mock = MockSoratomoAccountDeletionService()
@@ -263,7 +266,8 @@ final class SettingsViewModelTests: XCTestCase {
             authService: auth,
             firestoreService: firestore,
             soratomoAccountDeletion: deletion,
-            eraseReportedSkies: eraseReportedSkies
+            eraseReportedSkies: eraseReportedSkies,
+            eraseSkyAlbumRecords: eraseSkyAlbumRecords
         )
     }
 
@@ -631,5 +635,67 @@ final class SettingsViewModelTests: XCTestCase {
             XCTAssertEqual(auth.deleteAccountCallCount, 1, label)
             XCTAssertFalse(sut.isDeletingAccount, label)
         }
+    }
+
+    // MARK: - 退会: 空写真の自動アルバムの記録も消す（sky-photo-auto-album タスク14.6）⭐️
+
+    /// 本機能の記録の消去が呼ばれたときに、その時点の状態を記録する口
+    private func recordingSkyAlbumErase(
+        firestore: MockFirestoreServiceForSettings,
+        auth: MockAuthService,
+        log: CallLog
+    ) -> @MainActor () async -> Void {
+        { [firestore, auth, log] in
+            log.entries.append("skyAlbum(既存のデータ削除済み=\(!firestore.deletedUserIds.isEmpty), Auth削除済み=\(auth.deleteAccountCalled))")
+        }
+    }
+
+    /// ⭐️ 匿名: 退会のときに本機能の記録の消去を 1 回呼ぶ。既存のデータを消した後・アカウントを消す前（要件3.12）
+    func testAnonymousDeletionErasesSkyAlbumRecordsAfterDataBeforeAuth() async {
+        let firestore = MockFirestoreServiceForSettings()
+        let auth = MockAuthService()
+        auth.currentUserValue = User(id: "anon", email: nil)
+        let log = CallLog()
+        let sut = makeDeletionSUT(
+            auth: auth,
+            firestore: firestore,
+            eraseSkyAlbumRecords: recordingSkyAlbumErase(firestore: firestore, auth: auth, log: log)
+        )
+
+        let succeeded = await sut.performAccountDeletion()
+
+        XCTAssertTrue(succeeded)
+        XCTAssertEqual(
+            log.entries, ["skyAlbum(既存のデータ削除済み=true, Auth削除済み=false)"],
+            "1 回だけ、既存のデータを消した後・アカウントを消す前に呼ぶ"
+        )
+        XCTAssertTrue(auth.deleteAccountCalled)
+    }
+
+    /// ⭐️ メール: 退会ボタンの時点では呼ばず、再認証の後に 1 回呼ぶ。既存のデータを消した後・アカウントを消す前（要件3.12）
+    func testEmailDeletionErasesSkyAlbumRecordsOnlyAfterReauthentication() async {
+        let firestore = MockFirestoreServiceForSettings()
+        let auth = MockAuthService()
+        auth.currentUserValue = User(id: "u1", email: "a@example.com")
+        let log = CallLog()
+        let sut = makeDeletionSUT(
+            auth: auth,
+            firestore: firestore,
+            eraseSkyAlbumRecords: recordingSkyAlbumErase(firestore: firestore, auth: auth, log: log)
+        )
+
+        // 退会ボタンの時点では、本機能の記録も消さない（先に本人確認）
+        let first = await sut.performAccountDeletion()
+        XCTAssertFalse(first)
+        XCTAssertTrue(log.entries.isEmpty, "本人確認が済むまで本機能の記録も消さない")
+
+        let second = await sut.performReauthAndDelete(email: "a@example.com", password: "pw")
+
+        XCTAssertTrue(second)
+        XCTAssertEqual(
+            log.entries, ["skyAlbum(既存のデータ削除済み=true, Auth削除済み=false)"],
+            "再認証の後に 1 回だけ、既存のデータを消した後・アカウントを消す前に呼ぶ"
+        )
+        XCTAssertTrue(auth.deleteAccountCalled)
     }
 }

@@ -57,6 +57,8 @@ struct SkyGazeSlideView: View {
     let showsScrims: Bool
     /// 複数枚の投稿の「何枚目か」のドットを出すか（「空だけ表示」（6.2）で幕と一緒に消す）
     let showsPhotoDots: Bool
+    /// 写真の下に空ける量（pt。自作のタブバーの裏に写真を潜らせないため。余白の色・幕・ドットには掛けない）
+    let photoBottomInset: CGFloat
     /// 写真・余白（ボタン以外）を 1 回押したときの処理（「空だけ表示」の切り替え。nil なら押しても何も起きない）
     let onTap: (() -> Void)?
     /// 何枚目かの写真（鍵と KFImage）を作る口（本番は投稿の写真の情報から。見本だけ、通信しない読み先に差し替える）
@@ -70,18 +72,21 @@ struct SkyGazeSlideView: View {
     ///   - isCurrentPage: この 1 枚が、縦のページ送りの今のページか（今のページでなくなったら、横めくりを 1 枚目に戻す）
     ///   - showsScrims: 上下の黒い薄い幕を出すか（既定は出す）
     ///   - showsPhotoDots: 複数枚の投稿のドットを出すか（既定は出す）
+    ///   - photoBottomInset: 写真の下に空ける量（既定は 0＝空けない）
     ///   - onTap: 写真・余白を 1 回押したときの処理（既定は無し）
     init(
         post: Post,
         isCurrentPage: Bool,
         showsScrims: Bool = true,
         showsPhotoDots: Bool = true,
+        photoBottomInset: CGFloat = 0,
         onTap: (() -> Void)? = nil
     ) {
         self.post = post
         self.isCurrentPage = isCurrentPage
         self.showsScrims = showsScrims
         self.showsPhotoDots = showsPhotoDots
+        self.photoBottomInset = photoBottomInset
         self.onTap = onTap
         #if DEBUG
             photoMaker = SkyGazeSlidePhotoMaker(post: post, samplePhotoProvider: nil)
@@ -101,6 +106,7 @@ struct SkyGazeSlideView: View {
         ///   - isCurrentPage: この 1 枚が、縦のページ送りの今のページか（本番と同じ口）
         ///   - showsScrims: 上下の黒い薄い幕を出すか（既定は出す）
         ///   - showsPhotoDots: 複数枚の投稿のドットを出すか（既定は出す）
+        ///   - photoBottomInset: 写真の下に空ける量（既定は 0＝空けない）
         ///   - onTap: 写真・余白を 1 回押したときの処理（既定は無し）
         ///   - samplePhotoProvider: 何枚目か（0 始まり）と、やり直しの回数（0 が最初）から、写真の読み先を作る
         init(
@@ -108,6 +114,7 @@ struct SkyGazeSlideView: View {
             isCurrentPage: Bool,
             showsScrims: Bool = true,
             showsPhotoDots: Bool = true,
+            photoBottomInset: CGFloat = 0,
             onTap: (() -> Void)? = nil,
             samplePhotoProvider: @escaping (Int, Int) -> any ImageDataProvider
         ) {
@@ -115,6 +122,7 @@ struct SkyGazeSlideView: View {
             self.isCurrentPage = isCurrentPage
             self.showsScrims = showsScrims
             self.showsPhotoDots = showsPhotoDots
+            self.photoBottomInset = photoBottomInset
             self.onTap = onTap
             photoMaker = SkyGazeSlidePhotoMaker(post: post, samplePhotoProvider: samplePhotoProvider)
         }
@@ -140,6 +148,7 @@ struct SkyGazeSlideView: View {
                     isCurrentPage: isCurrentPage,
                     showsScrims: showsScrims,
                     showsPhotoDots: showsPhotoDots,
+                    photoBottomInset: photoBottomInset,
                     onTap: onTap
                 )
             } else {
@@ -151,6 +160,7 @@ struct SkyGazeSlideView: View {
                     photoNumber: nil,
                     showsScrims: true,
                     scrimsVisible: showsScrims,
+                    photoBottomInset: photoBottomInset,
                     onTap: onTap
                 )
             }
@@ -301,6 +311,8 @@ private struct SkyGazeSlidePhotoView: View {
     let showsScrims: Bool
     /// この層の幕を見せるか（「空だけ表示」（6.2）で、濃さだけ変えて消す。`showsScrims` が false なら使わない）
     var scrimsVisible: Bool = true
+    /// 写真と状態の表示（くるくる・読めなかったときの板）の下に空ける量（pt。同じ量なので、写真と中心がそろう。幕には掛けない）
+    let photoBottomInset: CGFloat
     /// 写真・余白（ボタン以外）を 1 回押したときの処理（nil なら何も付けない＝5.2・5.3 の見本は今までと同じ）
     var onTap: (() -> Void)?
 
@@ -329,6 +341,9 @@ private struct SkyGazeSlidePhotoView: View {
             // 黙って読み直す（8.6.2 の KFImageRenderer の onAppear を現物で確認）ため。読み直すのは「やり直す」だけにする
             if let image = photo.image, phase != .failed {
                 photoView(image, key: photo.key, isLoaded: phase == .loaded)
+                    // タブバーの裏に潜ると、そこが切れて見えるため、その分だけ上に収める。
+                    // 層いっぱいに広げた枠の外側に付けるので、この層の大きさ（＝押せる範囲）は変わらない
+                    .padding(.bottom, photoBottomInset)
             }
 
             // 3. 上下の黒い薄い幕（画面いっぱい・指を受けない）。空だけ表示では濃さだけ 0 にする（6.2）
@@ -339,6 +354,8 @@ private struct SkyGazeSlidePhotoView: View {
 
             // くるくる・読めなかったときの文とボタン（幕で暗くならないよう一番上。空だけ表示でも消さない）
             statusView(phase: phase, key: photo.key)
+                // 写真と同じ量だけ上げて、写真と中心をそろえる
+                .padding(.bottom, photoBottomInset)
         }
         // 写真・余白の 1 回押し（空だけ表示の切り替え・6.2）。「やり直す」のボタンは子なので、先にボタンが指を受ける
         .modifier(SkyGazeChromeTap(onTap: onTap))
@@ -501,6 +518,8 @@ private struct SkyGazeSlidePhotoPages: View {
     let showsScrims: Bool
     /// 何枚目かのドットを出すか（空だけ表示では幕と一緒に消す。6.2）
     let showsPhotoDots: Bool
+    /// 写真の下に空ける量（pt。横めくりの外側には付けず、各ページの写真 1 枚の層へ渡す。中のページは、画面の中の位置から安全領域を受け取るため）
+    let photoBottomInset: CGFloat
     /// 写真・余白を 1 回押したときの処理（横めくりの各ページの、写真 1 枚の層に付ける。6.2）
     let onTap: (() -> Void)?
 
@@ -521,6 +540,8 @@ private struct SkyGazeSlidePhotoPages: View {
         let generation = pagerGeneration
         // 1 回押しの処理（各ページの中身を作る下のクロージャに閉じ込める）
         let tap = onTap
+        // 写真の下に空ける量（同じく、下のクロージャに閉じ込める）
+        let bottomInset = photoBottomInset
         ZStack {
             // 1. 横めくり。外側で ignoresSafeArea を付けると、中のページは画面の中の位置から安全領域を受け取る
             // （`SkyGazeHorizontalPager` の説明）。写真の層は ignoresSafeArea を付けないので、写真は安全領域の中に収まる
@@ -536,7 +557,14 @@ private struct SkyGazeSlidePhotoPages: View {
                     if SkyGazePhotoPaging.shouldLoad(index: index, currentIndex: currentIndex, count: count) {
                         // 幕はページの中に入れない（横めくりの上に 1 枚だけ重ねる）。
                         // 1 回押しはページの中（写真 1 枚の層）に付ける。横めくりのスクロールはこの外側にあるので、横の払いを止めない（6.2）
-                        SkyGazeSlidePhotoView(photoMaker: maker, photoIndex: index, photoNumber: index + 1, showsScrims: false, onTap: tap)
+                        SkyGazeSlidePhotoView(
+                            photoMaker: maker,
+                            photoIndex: index,
+                            photoNumber: index + 1,
+                            showsScrims: false,
+                            photoBottomInset: bottomInset,
+                            onTap: tap
+                        )
                     } else {
                         // 窓の外: 何も置かない（後ろの余白の色だけが見える。KFImage を木に置かない）
                         Color.clear

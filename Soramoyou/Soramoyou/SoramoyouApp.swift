@@ -125,6 +125,13 @@ struct SoramoyouApp: App {
                 Task {
                     await GoldenHourNotificationManager.shared.rescheduleIfEnabled()
                 }
+                // ⭐️ 空写真の自動アルバム：写真の許可を確かめ直し、本機能の表示を今の状態に合わせる（タスク16.2・要件4.11）。
+                //    すぐ戻り、確かめ直しは係の列に並べて裏で済ませる（起動の画面を待たせない・要件10.16）。
+                //    許可は読むだけで求めない（要件4.4）。本機能を使ったことの無い端末では、記録の置き場を開かず、何も作らず、何も送らない。
+                SkyAlbumCoordinator.shared.handleBecameActive()
+                // ⭐️ 空写真の自動アルバム：起動したときと、裏から戻ったときだけ、3 秒待ってから差分スキャンを始める（タスク20.1）。
+                //    ここは前に出るたびに呼ぶ。コントロールセンターから戻っただけなら、引き金が何もしない。
+                SkyAlbumDiffTrigger.shared.handleBecameActive()
             }
         }
     }
@@ -200,7 +207,8 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
     ///
     /// sky-gaze の 4.1（めくりの形を見本の色の画面で決める）の `-SkyGazePreview`、5.2 の写真の見本 `-SkyGazePhotoSample`、
     /// 5.4 の本物の画面の通し `-SkyGazeScreen`、7.3 の曲の見本 `-SkyGazeSoundSample` の 4 つ。`-SkyGazePreview` は色の見本と既存の UI テストが使っているので、
-    /// 本物の画面へは差し替えず、通しには別の引数を足した。どれも 8.7 で消す。
+    /// 本物の画面へは差し替えず、通しには別の引数を足した。
+    /// 4 つとも、見本の画面と一緒に残す（利用者の決定 2026-12-27・8.7）。消すと、UI テスト 92 本が起動先を失うため。
     /// ContentView だけを差し替えるので、外側の environmentObject・文字サイズの計測・接続先の目印はそのまま効く。
     /// 引数が無ければ中身をそのまま返すので、ふだんの Debug 実行の動きは変わらない。
     private struct SkyGazePreviewSwitch: ViewModifier {
