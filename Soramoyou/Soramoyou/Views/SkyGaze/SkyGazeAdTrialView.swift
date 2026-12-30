@@ -287,7 +287,7 @@
         // MARK: - 並び
 
         /// Google が公開しているテスト用の広告 ID（ネイティブ）
-        private static let testAdUnitID = "ca-app-pub-3940256099942544/3986624511"
+        private static let testAdUnitID = SkyGazeAdUnit.testID
         /// 陽性対照の起動の引数
         private static let skipRebindArgument = "-SkyGazeAdTrialSkipRebind"
         /// 広告の場所（今の `SkyGazePage` を変えずに試すため、決めた ID の投稿で代わりをする）

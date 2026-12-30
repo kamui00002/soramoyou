@@ -40,6 +40,13 @@ extension SkyGazeAdAssets {
         )
     }
 
+    /// 必ず出す文（見出し・行動ボタン）がそろっているか
+    ///
+    /// 欠けた広告を出すと、文の無いボタンが押せてしまう。読む所で「読めなかった」に回す（要件 15 の 21）。
+    var hasRequiredTexts: Bool {
+        [headline, callToAction].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     private static func nonEmpty(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         return text

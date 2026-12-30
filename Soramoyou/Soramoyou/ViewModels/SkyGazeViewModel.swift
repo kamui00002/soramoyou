@@ -314,7 +314,7 @@ final class SkyGazeViewModel: ObservableObject {
 
     // MARK: - 広告カード（画面から呼ぶ口）
 
-    /// この巡で広告カードを置いた記録（計測の「何枚目の投稿の後か」もここから引く）
+    /// この巡で広告カードを置いた記録（試験が読む口。計測の「何枚目の投稿の後か」は、SkyGazeAdList が自分の記録から引く）
     var adPlacements: [SkyGazeAdPlacement] {
         adList?.placements ?? []
     }

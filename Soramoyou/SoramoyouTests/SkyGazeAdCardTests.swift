@@ -88,6 +88,55 @@ final class SkyGazeAdCardTests: XCTestCase {
         }
     }
 
+    /// 画面表示を拡大した iPhone SE（320×568）で、文字が最大でも、必ず出す物が重ならず、使える高さに収まる（要件 15 の 29）
+    func testRequiredPartsFitOnTheNarrowestScreen() {
+        let cases: [(CGSize, SkyGazeAdCardLayout.Arrangement)] = [
+            // 横 = 568 − 左右の空き 56 − 「次の空へ」と間 約 171。高さ = 320 − タブバーなど 104 − 板の余白 24
+            (CGSize(width: 341, height: 192), .sideBySide),
+            // 横 = 320 − 56。高さ = 568 − 上 20 − 104 − 24 − 間 16 − 「次の空へ」約 55
+            (CGSize(width: 264, height: 349), .stacked),
+        ]
+        var latin = makeAssets(hasOptional: false)
+        latin = SkyGazeAdAssets(
+            headline: String(repeating: "M", count: 25), callToAction: String(repeating: "M", count: 15), icon: latin.icon
+        )
+        for (size, arrangement) in cases {
+            for category in categories {
+                for assets in [makeAssets(), latin] {
+                    let fonts = SkyGazeAdCardLayout.fittingFonts(
+                        available: size, arrangement: arrangement, assets: assets, category: category
+                    )
+                    let layout = SkyGazeAdCardLayout.make(
+                        available: size, arrangement: arrangement, assets: assets, fonts: fonts
+                    )
+                    assertFits(layout, in: size, "\(size) \(category.rawValue) \(assets.headline.prefix(1))")
+                }
+            }
+        }
+    }
+
+    /// 入りきる画面では、利用者の文字の大きさのまま（下げない）
+    func testFontsAreNotReducedWhenPartsFit() {
+        for size in portraitSizes {
+            for category in categories {
+                let fonts = SkyGazeAdCardLayout.fittingFonts(
+                    available: size, arrangement: .stacked, assets: makeAssets(), category: category
+                )
+                XCTAssertEqual(fonts.headline.pointSize, SkyGazeAdCardFonts(category: category).headline.pointSize)
+            }
+        }
+    }
+
+    /// 見出しか行動ボタンの文が無い広告は使わない（要件 15 の 21）
+    func testAdWithoutRequiredTextsIsNotUsable() {
+        XCTAssertTrue(SkyGazeAdAssets(headline: "見", callToAction: "押").hasRequiredTexts)
+        for blank in ["", " \n"] {
+            XCTAssertFalse(SkyGazeAdAssets(headline: blank, callToAction: "押").hasRequiredTexts)
+            XCTAssertFalse(SkyGazeAdAssets(headline: "見", callToAction: blank).hasRequiredTexts)
+        }
+        XCTAssertEqual(SkyGazeAdLoadFailure(error: SkyGazeAdMissingTextError()), .other)
+    }
+
     /// 枠に端数があると、画面に置くときの丸めで、部品が広告の枠から 1px 未満はみ出すことがある
     /// （2026-12-30 に、公式の検査が「部品が広告の枠の外」と警告した）
     func testFramesAreWholeNumbersAndStayInside() {

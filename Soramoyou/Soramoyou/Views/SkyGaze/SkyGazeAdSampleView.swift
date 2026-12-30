@@ -34,6 +34,8 @@
         @State private var addedViews = "none"
         /// SDK が「押された」と記録した回数
         @State private var tapCount = 0
+        /// これまでに見えた、別々の広告の部品の数
+        @State private var adViewCount = 0
         @ObservedObject private var reports = SkyGazeAdSample.reports
 
         /// タブバーの代わりの帯の高さ（安全領域の上から。本物のタブバー 94 と、上へはみ出す投稿ボタン 10 の合計）
@@ -46,7 +48,7 @@
                 isChromeHidden: $isChromeHidden,
                 hostCover: .none,
                 bottomInset: SkyGazeAdSample.showsTabBar ? Self.tabBarHeight : 0,
-                logEvent: { _, _ in }
+                logEvent: { SkyGazeAdSample.reports.recordSession($0, $1) }
             )
             // カードの見た目を画像で見るので、計測は画面に出さず、読み上げの要素だけにする
             .overlay(alignment: .topLeading) {
@@ -56,6 +58,9 @@
                 marker(addedViews, SkyGazeAdSampleIdentifier.addedViews)
                 marker("\(tapCount)", SkyGazeAdSampleIdentifier.taps)
                 marker("\(reports.shownCount)", SkyGazeAdSampleIdentifier.shown)
+                marker("\(adViewCount)", SkyGazeAdSampleIdentifier.adViews)
+                marker("\(reports.returnCount)", SkyGazeAdSampleIdentifier.returns)
+                marker(reports.sessionAdTapped, SkyGazeAdSampleIdentifier.sessionAdTapped)
             }
             // 本物の画面の計測と同じ口で数える
             .onReceive(viewModel.adTaps) { tapCount += 1 }
@@ -71,6 +76,7 @@
                 // 画面が消えると、待ちが取り消されて終わる
                 while !Task.isCancelled {
                     addedViews = SkyGazeAdSample.describeAddedViews()
+                    adViewCount = SkyGazeAdSample.countAdViews()
                     try? await Task.sleep(nanoseconds: 500_000_000)
                 }
             }
@@ -124,6 +130,12 @@
         static let taps = "SkyGazeAdSample.taps"
         /// 計測へ送るはずだった「表示された」の数
         static let shown = "SkyGazeAdSample.shown"
+        /// 見えた広告の部品の数（めくって作り直されると増える）
+        static let adViews = "SkyGazeAdSample.adViews"
+        /// 画面に出た・アプリが前に戻ったときの見直しの回数
+        static let returns = "SkyGazeAdSample.returns"
+        /// 最後に終わった 1 回のまとめの `ad_tapped`（まだ終わっていなければ none）
+        static let sessionAdTapped = "SkyGazeAdSample.sessionAdTapped"
         /// タブバーの代わりの帯
         static let tabBar = "SkyGazeAdSample.tabBar"
     }
@@ -133,6 +145,19 @@
     final class SkyGazeAdSampleReports: ObservableObject {
         /// `position` が付いていた「表示された」の数
         @Published private(set) var shownCount = 0
+        /// 戻ったときの見直し（フラグの読み直しの口）が呼ばれた回数
+        @Published private(set) var returnCount = 0
+        /// 最後に終わった 1 回のまとめの `ad_tapped`
+        @Published private(set) var sessionAdTapped = "none"
+
+        func recordReturn() {
+            returnCount += 1
+        }
+
+        func recordSession(_ name: String, _ parameters: [String: Any]) {
+            guard name == "sky_gaze_session_ended", let isTapped = parameters["ad_tapped"] as? Bool else { return }
+            sessionAdTapped = "\(isTapped)"
+        }
 
         func record(_ event: SkyGazeAnalytics.Event) {
             if event.name == "ad_shown", event.parameters["position"] is Int {
@@ -175,6 +200,22 @@
             return added.isEmpty ? "none" : added.joined(separator: "|") + "|width \(Int(adView.bounds.width))"
         }
 
+        /// 前に見えた広告の部品（弱い参照。捨てられた後に同じ番地へ作り直されても、別の物と数えられる）
+        private weak static var lastAdView: NativeAdView?
+        private static var adViewCount = 0
+
+        /// これまでに見えた、別々の広告の部品の数
+        static func countAdViews() -> Int {
+            let windows = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+            if let adView = windows.lazy.compactMap(findAdView).first, adView !== lastAdView {
+                lastAdView = adView
+                adViewCount += 1
+            }
+            return adViewCount
+        }
+
         private static func findAdView(in view: UIView) -> NativeAdView? {
             (view as? NativeAdView) ?? view.subviews.lazy.compactMap(findAdView).first
         }
@@ -199,6 +240,7 @@
                         return store.content(for: id).map { SkyGazeAdCard(content: $0, assets: assets) }
                     },
                     events: store.events.eraseToAnyPublisher(),
+                    reloadFlagsIfNeeded: { reports.recordReturn() },
                     // 数えるだけで、どこへも送らない（見本の数を本番の計測に混ぜない）
                     report: { reports.record($0) }
                 ),

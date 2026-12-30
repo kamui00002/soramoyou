@@ -16,11 +16,7 @@ import Foundation
 ///
 /// 並びは広告の中身を持たず、この ID だけを持つ。中身は、広告を持つ部品からこの ID で引く。
 struct SkyGazeAdID: Hashable {
-    private let rawValue: UUID
-
-    init(rawValue: UUID = UUID()) {
-        self.rawValue = rawValue
-    }
+    private let rawValue = UUID()
 }
 
 // MARK: - 間隔

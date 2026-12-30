@@ -22,6 +22,9 @@ final class SkyGazeAdCardUITests: XCTestCase {
     private static let addedViewsID = "SkyGazeAdSample.addedViews"
     private static let tapsID = "SkyGazeAdSample.taps"
     private static let shownID = "SkyGazeAdSample.shown"
+    private static let adViewsID = "SkyGazeAdSample.adViews"
+    private static let returnsID = "SkyGazeAdSample.returns"
+    private static let sessionAdTappedID = "SkyGazeAdSample.sessionAdTapped"
     private static let tabBarID = "SkyGazeAdSample.tabBar"
     private static let badgeID = "SkyGazeAdCard.badge"
     private static let headlineID = "SkyGazeAdCard.headline"
@@ -120,6 +123,24 @@ final class SkyGazeAdCardUITests: XCTestCase {
         }
     }
 
+    // MARK: - 戻ってきたとき
+
+    /// ほかのアプリから戻ると、広告の見直しとフラグの読み直しの口が呼ばれる（要件 15 の 6・15・19 の配線）
+    func testComingBackToTheAppChecksTheAds() throws {
+        launch()
+        try waitForLabel(Self.currentID, "ad-sample-01")
+        // 起動のときは「画面に出た」と「アプリが前に来た」の両方が届くことがあり、回数は決まらない。
+        // その分を下の「増えた」と取り違えないように、数が動かなくなったことを見てから始める
+        sleep(3)
+        let before = try XCTUnwrap(Int(element(Self.returnsID).label))
+        XCTAssertGreaterThan(before, 0, "前提: 画面に出たときに 1 回は見直す")
+        assertLabelStays(Self.returnsID, "\(before)", for: 3)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        try waitForLabel(Self.returnsID, "\(before + 1)")
+    }
+
     // MARK: - 本物のテスト広告
 
     func testRealTestAdPassesTheOfficialValidator() throws {
@@ -170,21 +191,38 @@ final class SkyGazeAdCardUITests: XCTestCase {
         if passed.waitForExistence(timeout: 15) {
             _ = passed.waitForNonExistence(timeout: 20)
         }
+        // 2 枚先まで進むと、広告の部品は捨てられ、戻ったときに作り直される（3 枚だと、広告が並びから外れる）
+        let madeBefore = try XCTUnwrap(Int(element(Self.adViewsID).label))
         app.swipeUp()
         sleep(2)
+        let firstAfterAd = element(Self.currentID).label
+        XCTAssertNotEqual(firstAfterAd, "ad", "前提: 1 枚先へ進んだ")
+        app.swipeUp()
+        sleep(2)
+        XCTAssertFalse(["ad", firstAfterAd].contains(element(Self.currentID).label), "前提: 2 枚先へ進んだ")
+        app.swipeDown()
+        try waitForLabel(Self.currentID, firstAfterAd)
+        sleep(1)
         app.swipeDown()
         try waitForLabel(Self.currentID, "ad")
         sleep(2)
+        let madeAfter = try XCTUnwrap(Int(element(Self.adViewsID).label))
+        XCTAssertGreaterThan(madeAfter, madeBefore, "前提: 広告の部品が作り直された")
         attachScreenshot(name: "押す直前")
         // 払っただけで数えられていたら、押せていなくても下の「1 になる」が緑になってしまう
         XCTAssertEqual(element(Self.tapsID).label, "0", "押す前に「押された」が数えられている")
         element(Self.callToActionID).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         // 広告の先は Safari で開くことがある。待ってから戻す
-        if app.wait(for: .runningBackground, timeout: 8) {
-            app.activate()
+        if !app.wait(for: .runningBackground, timeout: 8) {
+            // アプリの中で開いたときも、まとめを終わらせるために裏へ回す
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         }
+        app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         try waitForLabel(Self.tapsID, "1")
+        // 裏へ回ったときに終わったまとめに、「押した」が入っている（要件 15 の 36）
+        try waitForLabel(Self.sessionAdTappedID, "true")
         XCTAssertEqual(element(Self.shownID).label, "1", "戻って見直した分も「表示された」に数えた")
     }
 

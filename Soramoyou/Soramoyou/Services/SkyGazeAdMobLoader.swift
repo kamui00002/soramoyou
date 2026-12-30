@@ -65,11 +65,19 @@ final class SkyGazeAdMobLoader: NSObject, SkyGazeAdLoading {
     }
 }
 
+/// 届いた広告に、見出しか行動ボタンの文が無かった（計測の理由は `other` になる）
+struct SkyGazeAdMissingTextError: Error {}
+
 // MARK: - SDK の知らせ
 
 /// SDK は知らせをメインスレッドで呼ぶ。`@preconcurrency` は、もし別のスレッドで呼ばれたら黙って進まず、その場で止める印
 extension SkyGazeAdMobLoader: @preconcurrency AdLoaderDelegate, @preconcurrency NativeAdLoaderDelegate {
     func adLoader(_: AdLoader, didReceive nativeAd: NativeAd) {
+        // 並びに入れてから気づくと空白のページが残るので、ここで落とす
+        guard SkyGazeAdAssets(nativeAd: nativeAd).hasRequiredTexts else {
+            finish(.failure(SkyGazeAdMissingTextError()))
+            return
+        }
         finish(.success(SkyGazeAdContent(nativeAd: nativeAd)))
     }
 

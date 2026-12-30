@@ -98,12 +98,7 @@ final class SkyGazeAdList {
     /// 読めなかった後の「投稿を 5 枚進んだ」は、一番先まで見た所より先へ進んだ分だけを数える（戻って見直した分は数えない）。
     func recordSettle(on page: SkyGazePage, in pages: [SkyGazePage]) {
         guard let index = pages.firstIndex(of: page) else { return }
-        let furthest = furthestPage.flatMap { pages.firstIndex(of: $0) } ?? 0
-        if index > furthest {
-            retry.recordAdvance(posts: SkyGazeAdPlanner.postCount(in: pages, through: index)
-                - SkyGazeAdPlanner.postCount(in: pages, through: furthest))
-            furthestPage = page
-        }
+        advanceFurthest(to: index, in: pages)
         if case let .ad(id) = page, let placed = placements.firstIndex(where: { $0.adID == id }) {
             placements[placed].hasSettled = true
         }
@@ -122,7 +117,7 @@ final class SkyGazeAdList {
     func updatedPages(_ pages: [SkyGazePage], currentPage: SkyGazePage, isReturning: Bool) -> [SkyGazePage] {
         guard let position = position(of: currentPage, in: pages) else { return pages }
         // 投稿が抜けて今のページが先へ移ったときなども、見た所として覚える（後で戻っても、見た空の間に広告を入れないため）
-        furthestPage = pages[position.furthest]
+        advanceFurthest(to: position.current, in: pages)
         let isAllowed = supply.allowsAds()
         let staleAdIDs = source.staleAdIDs
 
@@ -208,6 +203,19 @@ final class SkyGazeAdList {
     }
 
     // MARK: - Private Methods
+
+    /// 一番先まで見た所を進め、進んだ投稿の枚数を「読めなかった後の待ち」に足す（戻ったときは何もしない）
+    ///
+    /// 払って止まったときと、払わずに今のページが先へ移ったとき（続きのやり直し・投稿が抜けた）の両方から呼ぶ。
+    /// 先に呼ばれた方だけが数えるので、二重にはならない。
+    private func advanceFurthest(to index: Int, in pages: [SkyGazePage]) {
+        let furthest = furthestPage.flatMap { pages.firstIndex(of: $0) } ?? 0
+        if index > furthest {
+            retry.recordAdvance(posts: SkyGazeAdPlanner.postCount(in: pages, through: index)
+                - SkyGazeAdPlanner.postCount(in: pages, through: furthest))
+        }
+        furthestPage = pages[max(index, furthest)]
+    }
 
     /// 読み終わってまだ置いていない広告があり、入れられる場所もあれば、1 枚入れる
     private func insertingReadyAd(into pages: [SkyGazePage], currentPage: SkyGazePage) -> [SkyGazePage] {

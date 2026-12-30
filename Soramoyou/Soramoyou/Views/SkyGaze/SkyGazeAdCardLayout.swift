@@ -99,6 +99,28 @@ struct SkyGazeAdCardLayout: Equatable {
         return isTooLow && available.width > available.height ? .sideBySide : .stacked
     }
 
+    /// 必ず出す物が入りきる、一番大きい文字を選ぶ ⭐️（要件 15 の 29）
+    ///
+    /// ふだんは利用者の文字の大きさのまま。画面表示を拡大した iPhone SE のような狭い画面で、この広告が入りきらないときだけ、
+    /// 標準の大きさまで 1 段ずつ下げる（重なる・タブバーに潜るより、少し小さい方がよいため）。
+    static func fittingFonts(
+        available: CGSize,
+        arrangement: Arrangement,
+        assets: SkyGazeAdAssets,
+        category: UIContentSizeCategory
+    ) -> SkyGazeAdCardFonts {
+        let steps: [UIContentSizeCategory] = [
+            SkyGazeAdCardFonts.maximumCategory, .extraExtraExtraLarge, .extraExtraLarge, .extraLarge, .large,
+        ]
+        var fonts = SkyGazeAdCardFonts(category: category)
+        for step in steps.filter({ $0 < category }) {
+            let layout = make(available: available, arrangement: arrangement, assets: assets, fonts: fonts)
+            if layout.size.height <= available.height { break }
+            fonts = SkyGazeAdCardFonts(category: step)
+        }
+        return fonts
+    }
+
     /// 部品の枠を決める
     /// - Parameters:
     ///   - available: 広告の部品に使える大きさ（「次の空へ」・板の余白・タブバーの分は、呼ぶ側が先に引く）

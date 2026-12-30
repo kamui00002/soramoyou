@@ -41,7 +41,8 @@ struct SkyGazeAdCardView: View {
     // MARK: - Body
 
     var body: some View {
-        let fonts = SkyGazeAdCardFonts(category: UIContentSizeCategory(dynamicTypeSize))
+        let category = UIContentSizeCategory(dynamicTypeSize)
+        let fonts = SkyGazeAdCardFonts(category: category)
         let nextHeight = max(44, ceil(fonts.next.lineHeight) + 16)
         GeometryReader { proxy in
             let nextWidth = nextWidth(font: fonts.next)
@@ -53,19 +54,21 @@ struct SkyGazeAdCardView: View {
             let arrangement = SkyGazeAdCardLayout.arrangement(available: stackedSize, fonts: fonts)
             // 低い画面では「次の空へ」も右に置き、高さを広告の部品に全部使う
             let isStacked = arrangement == .stacked
+            let available = isStacked
+                ? stackedSize
+                : CGSize(width: plateSize.width - Self.nextSpacing - nextWidth, height: plateSize.height)
+            // 狭い画面で入りきらない広告だけ、カードの中の文字を下げる（「次の空へ」は下げない）
+            let cardFonts = SkyGazeAdCardLayout.fittingFonts(
+                available: available, arrangement: arrangement, assets: card.assets, category: category
+            )
             let layout = SkyGazeAdCardLayout.make(
-                available: isStacked
-                    ? stackedSize
-                    : CGSize(width: plateSize.width - Self.nextSpacing - nextWidth, height: plateSize.height),
-                arrangement: arrangement,
-                assets: card.assets,
-                fonts: fonts
+                available: available, arrangement: arrangement, assets: card.assets, fonts: cardFonts
             )
             let container = isStacked
                 ? AnyLayout(VStackLayout(spacing: Self.nextSpacing))
                 : AnyLayout(HStackLayout(spacing: Self.nextSpacing))
             container {
-                SkyGazeNativeAdView(card: card, layout: layout, fonts: fonts, isCurrentPage: isCurrentPage)
+                SkyGazeNativeAdView(card: card, layout: layout, fonts: cardFonts, isCurrentPage: isCurrentPage)
                     .frame(width: layout.size.width, height: layout.size.height)
                     .padding(Self.platePadding)
                     // 明るい空の色の上でも、白い文字と AdChoices の印が見えるようにする。
@@ -295,12 +298,18 @@ struct SkyGazeAdReturnWiring: ViewModifier {
     let onReturn: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
+    /// 画面に出ているか。ゲストの標準の TabView では、別のタブへ移っても画面が裏に残るので、見ていない間に広告を頼まないために見分ける
+    @State private var isOnScreen = false
 
     func body(content: Content) -> some View {
         content
-            .onAppear(perform: onReturn)
+            .onAppear {
+                isOnScreen = true
+                onReturn()
+            }
+            .onDisappear { isOnScreen = false }
             .onChange(of: scenePhase) { phase in
-                if phase == .active {
+                if phase == .active, isOnScreen {
                     onReturn()
                 }
             }

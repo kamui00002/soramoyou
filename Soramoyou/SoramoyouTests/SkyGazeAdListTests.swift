@@ -278,6 +278,26 @@ final class SkyGazeAdListTests: XCTestCase {
         XCTAssertEqual(env.source.requestCount, 4, "新しい巡では、また頼む")
     }
 
+    /// 続きのやり直しで、払わずに今のページが先へ移った 1 枚も、「5 枚進んだ」に数える（要件 15 の 14）
+    func testPostReachedWithoutSwipingCountsTowardTheRetry() async throws {
+        let env = await makeEnv()
+        env.fake.failingCallIndexes = [1]
+        await env.walk(1 ... 5)
+        try env.source.fail()
+        await env.walk(6 ... 17)
+        XCTAssertEqual(env.source.requestCount, 2, "前提: 2 回目を頼んでいる")
+        try env.source.fail()
+        await env.walk(18 ... 20)
+        await env.settle(.loadFailed)
+
+        await env.viewModel.retryLoadMore()
+        XCTAssertEqual(env.viewModel.currentPage, env.page(21), "前提: 払わずに 21 枚目へ移った")
+        XCTAssertEqual(env.source.requestCount, 2, "まだ 4 枚")
+        await env.walk(22 ... 22)
+
+        XCTAssertEqual(env.source.requestCount, 3)
+    }
+
     /// 前の巡で頼んだ分の失敗を、新しい巡の失敗に数えない
     func testFailureFromThePreviousRoundIsNotCounted() async throws {
         let env = await makeEnv(startIDs: ["post-000", "post-000"])

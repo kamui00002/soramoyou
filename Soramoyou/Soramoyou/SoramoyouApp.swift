@@ -203,12 +203,13 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
 
     // MARK: - 「空を仰ぐ」の見本への切り替え ⭐️（DEBUG だけ）
 
-    /// 起動の引数（`-SkyGazePreview` など 4 つ）があるときだけ、中身（ContentView）を「空を仰ぐ」の見本・通しの画面に差し替える
+    /// 起動の引数（`-SkyGazePreview` など 6 つ）があるときだけ、中身（ContentView）を「空を仰ぐ」の見本・通しの画面に差し替える
     ///
     /// sky-gaze の 4.1（めくりの形を見本の色の画面で決める）の `-SkyGazePreview`、5.2 の写真の見本 `-SkyGazePhotoSample`、
-    /// 5.4 の本物の画面の通し `-SkyGazeScreen`、7.3 の曲の見本 `-SkyGazeSoundSample` の 4 つ。`-SkyGazePreview` は色の見本と既存の UI テストが使っているので、
+    /// 5.4 の本物の画面の通し `-SkyGazeScreen`、7.3 の曲の見本 `-SkyGazeSoundSample`、
+    /// 10.2 のテスト広告の試し `-SkyGazeAdTrial`、10.6 の広告カードの見本 `-SkyGazeAdSample` の 6 つ。`-SkyGazePreview` は色の見本と既存の UI テストが使っているので、
     /// 本物の画面へは差し替えず、通しには別の引数を足した。
-    /// 4 つとも、見本の画面と一緒に残す（利用者の決定 2026-12-27・8.7）。消すと、UI テスト 92 本が起動先を失うため。
+    /// 6 つとも、見本の画面と一緒に残す（利用者の決定 2026-12-27・8.7）。消すと、UI テストが起動先を失うため。
     /// ContentView だけを差し替えるので、外側の environmentObject・文字サイズの計測・接続先の目印はそのまま効く。
     /// 引数が無ければ中身をそのまま返すので、ふだんの Debug 実行の動きは変わらない。
     private struct SkyGazePreviewSwitch: ViewModifier {
