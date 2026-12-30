@@ -252,6 +252,8 @@ struct SkyGazeView: View {
         .modifier(soundWiring)
         // 計測: 見ている 1 回の区切りと、その間の数（sky-gaze 8.4・要件 14.1）
         .modifier(sessionWiring)
+        // 広告カード: 戻ってきたときに、古い広告を外す（要件 15 の 15）
+        .modifier(SkyGazeAdReturnWiring(onReturn: { [viewModel] in viewModel.refreshAds(isReturning: true) }))
     }
 
     /// 見ている 1 回の区切りを計測へ伝える配線（sky-gaze 8.4。body の式を長くしないよう、`soundWiring` と同じく外へ出す）
@@ -353,22 +355,28 @@ struct SkyGazeView: View {
     /// ページ送りの onSettle と同じ口）。ページ送りは「外から今のページが変わった」道で、アニメーションなしで移る（onSettle は呼ばれない）。
     /// 進んだ先で読む文は、行き先の中身・撮った人・見る人から `SkyGazeVoiceOverRule.announcement` で決める。
     private func pageView(for page: SkyGazePage) -> some View {
-        pageBody(for: page)
-            .modifier(SkyGazeVoiceOverPaging(
-                page: page,
-                pages: viewModel.pages,
-                move: { [viewModel] destination in
-                    // 読み足しの Task は待たない（ページ送りの onSettle と同じ扱い）
-                    _ = viewModel.pageDidSettle(destination)
-                },
-                announcement: { [viewModel] destination in
-                    SkyGazeVoiceOverRule.announcement(
-                        for: SkyGazeViewPageContent.make(page: destination, post: viewModel.post(for: destination)),
-                        author: viewModel.author(for: destination),
-                        viewerId: viewModel.viewerUserId
-                    )
-                }
-            ))
+        let paging = SkyGazeVoiceOverPaging(
+            page: page,
+            pages: viewModel.pages,
+            move: { [viewModel] destination in
+                // 読み足しの Task は待たない（ページ送りの onSettle と同じ扱い）
+                _ = viewModel.pageDidSettle(destination)
+            },
+            announcement: { [viewModel] destination in
+                SkyGazeVoiceOverRule.announcement(
+                    for: SkyGazeViewPageContent.make(
+                        page: destination,
+                        post: viewModel.post(for: destination),
+                        adHeadline: viewModel.adCard(for: destination)?.assets.headline
+                    ),
+                    author: viewModel.author(for: destination),
+                    viewerId: viewModel.viewerUserId
+                )
+            }
+        )
+        // 広告カードの「次の空へ」は、VoiceOver の「次の空」と同じ処理を呼ぶ（要件 15 の 26）
+        return pageBody(for: page, onNext: { paging.performer(for: .next)?() })
+            .modifier(paging)
     }
 
     /// 縦のページ送りの 1 ページの中身
@@ -377,7 +385,7 @@ struct SkyGazeView: View {
     /// 投稿が引けないページは、余白の色だけにする（固まらず、次へ払える）。
     /// `isCurrentPage` は呼ばれたときの VM の今のページで決める（ページ送りは、描き直しのたびにこの中身を作り直す）。
     @ViewBuilder
-    private func pageBody(for page: SkyGazePage) -> some View {
+    private func pageBody(for page: SkyGazePage, onNext: @escaping () -> Void) -> some View {
         let content = SkyGazeViewPageContent.make(page: page, post: viewModel.post(for: page))
         switch content {
         case let .slide(post):
@@ -400,6 +408,20 @@ struct SkyGazeView: View {
                     // タブバーの分だけ、重ね表示を上げる（写真とは別の子なので、上の photoBottomInset と二重にはならない。要件 6.8）
                     .padding(.bottom, bottomInset)
                     .modifier(SkyGazeChromeFade(isHidden: isChromeHidden))
+            }
+        case .ad:
+            // 余白・背景は押しても何も起きない。空だけ表示でも消さない（要件 15 の 24・31）
+            ZStack {
+                SkyGazeViewBackdrop()
+                // 中身が引けない（手放されて消えた）ときは、余白の色だけにする
+                if let card = viewModel.adCard(for: page) {
+                    SkyGazeAdCardView(
+                        card: card,
+                        isCurrentPage: page == viewModel.currentPage,
+                        bottomInset: bottomInset,
+                        onNext: onNext
+                    )
+                }
             }
         case .blank:
             SkyGazeViewBackdrop()
@@ -666,7 +688,7 @@ enum SkyGazeViewMessage {
         switch content {
         case .finished:
             finished
-        case .slide, .blank, .loadFailed:
+        case .slide, .ad, .blank, .loadFailed:
             nil
         }
     }
@@ -708,6 +730,8 @@ enum SkyGazeViewContent: Equatable {
 enum SkyGazeViewPageContent {
     /// 本物の 1 枚の中身（引けた投稿）
     case slide(Post)
+    /// 広告カード（見出しは、進んだ先の読み上げに使う）
+    case ad(headline: String?)
     /// 余白の色だけ（投稿のページなのに、投稿が引けない＝並びから抜けたばかりなど）
     case blank
     /// 1 巡した（「新しい順番で見る」）
@@ -719,15 +743,15 @@ enum SkyGazeViewPageContent {
     /// - Parameters:
     ///   - page: 縦のページ送りの 1 ページ
     ///   - post: そのページから引いた投稿（`SkyGazeViewModel.post(for:)` の結果。引けなければ nil）
+    ///   - adHeadline: 広告カードのページの、広告の見出し（読み上げの文を作るときだけ渡す）
     /// - Returns: 出すもの
-    nonisolated static func make(page: SkyGazePage, post: Post?) -> SkyGazeViewPageContent {
+    nonisolated static func make(page: SkyGazePage, post: Post?, adHeadline: String? = nil) -> SkyGazeViewPageContent {
         switch page {
         case .post:
             guard let post else { return .blank }
             return .slide(post)
         case .ad:
-            // 広告カードの画面は 10.6 で作る（それまで並びに入らない）
-            return .blank
+            return .ad(headline: adHeadline)
         case .finished:
             return .finished
         case .loadFailed:

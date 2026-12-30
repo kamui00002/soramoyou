@@ -96,6 +96,8 @@ final class SkyGazeViewModel: ObservableObject {
     private let notificationCenter: NotificationCenter
     /// 並びの広告カードの係（nil なら広告カードを入れない）
     private let adList: SkyGazeAdList?
+    /// 広告カードの中身を ID で引く（この VM は中身を見ず、画面へ渡すだけ）
+    private let adCardProvider: @MainActor (SkyGazeAdID) -> SkyGazeAdCard?
 
     // MARK: - State（private）
 
@@ -177,6 +179,7 @@ final class SkyGazeViewModel: ObservableObject {
         self.firestoreService = firestoreService
         self.notificationCenter = notificationCenter
         adList = ads.map { SkyGazeAdList(supply: $0) }
+        adCardProvider = ads?.card ?? { _ in nil }
         self.makeFeed = makeFeed ?? { SkyGazeFeed(firestoreService: $0) }
         setupUserBlockedObserver()
         adList?.onAdLoaded = { [weak self] in
@@ -295,6 +298,13 @@ final class SkyGazeViewModel: ObservableObject {
     /// この巡で広告カードを置いた記録（計測の「何枚目の投稿の後か」もここから引く）
     var adPlacements: [SkyGazeAdPlacement] {
         adList?.placements ?? []
+    }
+
+    /// ページの広告カードの中身を引く
+    /// - Returns: 中身。広告カードのページでない・もう手放されて消えたなら nil
+    func adCard(for page: SkyGazePage) -> SkyGazeAdCard? {
+        guard case let .ad(id) = page else { return nil }
+        return adCardProvider(id)
     }
 
     /// 広告カードを見直す（別のタブ・ほかのアプリから戻ったとき・止めるフラグが変わったとき）

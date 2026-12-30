@@ -105,6 +105,9 @@ enum SkyGazeVoiceOverRule {
             }
             parts.append(contentsOf: overlay.tags.map(\.text))
             return parts.isEmpty ? photoOnlyAnnouncement : parts.joined(separator: separator)
+        case let .ad(headline):
+            // 広告だと先に分かるよう、「広告」から読む（要件 15 の 32）
+            return [SkyGazeAdCardText.badge, headline ?? ""].filter { !$0.isEmpty }.joined(separator: separator)
         case .finished:
             // 画面に出している文と同じ（写しを作らない）
             return SkyGazeViewMessage.finished
@@ -199,7 +202,9 @@ struct SkyGazeVoiceOverPaging: ViewModifier {
     }
 
     /// 操作を選んだときの処理（行き先が無ければ nil＝その側の操作は付けない）
-    private func performer(for step: SkyGazeVoiceOverStep) -> (() -> Void)? {
+    ///
+    /// 広告カードの「次の空へ」のボタンも、これを呼ぶ（移り方と読み上げを同じにするため）。
+    func performer(for step: SkyGazeVoiceOverStep) -> (() -> Void)? {
         guard let destination = SkyGazeVoiceOverRule.destination(from: page, in: pages, step: step) else { return nil }
         // 描いたときの値を閉包に写す（選んだときに、この中身のページの隣へ進むため）
         let move = move

@@ -186,7 +186,7 @@
     ///
     /// 本物の `FirestoreService` を継承し、ゲストの `SkyGazeViewModel` が呼ぶ 2 つ（1 ページ読む・1 件読み直す）だけを上書きする
     /// （コメントの偽物 `SkyGazeSampleCommentService` と同じ形）。
-    private final class SkyGazeSampleFeedService: FirestoreService {
+    final class SkyGazeSampleFeedService: FirestoreService {
         private let posts: [Post]
 
         init(posts: [Post]) {

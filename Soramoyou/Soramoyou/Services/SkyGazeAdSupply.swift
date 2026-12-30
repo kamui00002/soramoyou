@@ -49,4 +49,6 @@ struct SkyGazeAdSupply {
     let allowsAds: @MainActor () -> Bool
     /// 今の間隔
     let spacing: @MainActor () -> SkyGazeAdSpacing
+    /// 画面に出す中身を ID で引く（並びは使わず、画面へ素通しするだけ。広告の持ち主と並びの組を取り違えないよう、ここに一緒に置く）
+    var card: @MainActor (SkyGazeAdID) -> SkyGazeAdCard? = { _ in nil }
 }

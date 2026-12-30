@@ -36,6 +36,11 @@ class AdService: NSObject, AdServiceProtocol {
     // 本番用バナー広告ユニットID
     static let bannerAdUnitID = "ca-app-pub-5237930968754753/3919828319"
 
+    /// 「空を仰ぐ」の広告カード（ネイティブ広告）の本番用の広告ユニットID
+    ///
+    /// Release だけが使う（DEBUG は Google のテスト用）。空の間は、Release では広告カードを頼まない。
+    static let skyGazeNativeAdUnitID = ""
+
     /// 広告読み込みのリトライ回数上限
     static let maxRetryCount = 3
     /// リトライ間隔（秒）

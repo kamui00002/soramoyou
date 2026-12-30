@@ -31,6 +31,8 @@ import UIKit
 enum SkyGazeChromePageKind: Equatable {
     /// 投稿のページ（本物の 1 枚の中身が出ている）
     case post
+    /// 広告カード（要件 15 の 31。押しても変えず、来ても今のまま）
+    case ad
     /// 投稿のページでない（1 巡した・続きを読めない・投稿が引けない余白だけ）
     case other
 
@@ -42,6 +44,8 @@ enum SkyGazeChromePageKind: Equatable {
         switch content {
         case .slide:
             return .post
+        case .ad:
+            return .ad
         case .blank, .finished, .loadFailed:
             return .other
         }
@@ -91,8 +95,8 @@ enum SkyGazeChromeRule {
             }
             return !wasHidden
         case let .pageChanged(pageKind):
-            // 次の投稿へ進んでも消したまま（要件 7.3）。投稿のページでないページに止まったら戻す
-            return pageKind == .post ? wasHidden : false
+            // 次の投稿・広告カードへ進んでも消したまま（要件 7.3・15.31）。どちらでもないページに止まったら戻す
+            return pageKind == .other ? false : wasHidden
         case let .screenChanged(content):
             // 投稿を出せる間だけ、今の状態を保つ。読み込み中・0 件・失敗になったら戻す
             return content == .pages ? wasHidden : false

@@ -47,7 +47,7 @@ struct MainTabView: View {
     // 空を仰ぐ（空の写真を 1 枚ずつ全画面でめくるタブ）⭐️ sky-gaze 8.1
     /// 並び・今のページ・読み込みの状態。
     /// タブの中身は `switch selectedTab` で作り直されるので、画面でなくここが持つ（別のタブから戻っても続きから見るため。要件 5.5）
-    @StateObject private var skyGazeViewModel = SkyGazeViewModel()
+    @StateObject private var skyGazeViewModel = SkyGazeViewModel(ads: SkyGazeAdSupply.live())
     /// 音オン・オフと、いつ鳴らすかを決める部品（音オンをタブの行き来で保つため、ここが持つ。要件 9.9）
     @StateObject private var skyGazeSound = SkyGazeSoundController()
     /// 空だけ表示か（タブバーも一緒に消すため、ここが持つ。いつ消す・いつ戻すを決めるのは「空を仰ぐ」の画面の側）
