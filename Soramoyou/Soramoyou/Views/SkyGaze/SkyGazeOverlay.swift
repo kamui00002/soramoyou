@@ -233,7 +233,7 @@ struct SkyGazeOverlay: View {
     /// 音のボタンを押したとき（sky-gaze 7.3）
     let onSound: () -> Void
 
-    /// 文字の大きさの設定（アクセシビリティの大きさのときは、札を 1 行に減らす）
+    /// 文字の大きさの設定（アクセシビリティの大きさのときは、撮った人の名前を 2 行まで出し、左下の欄の高さの上限を上げる）
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     // MARK: - Body
@@ -243,7 +243,7 @@ struct SkyGazeOverlay: View {
         // GeometryReader も HStack も、何も描かない所は指を受けない（下の写真へ届く）
         GeometryReader { proxy in
             HStack(alignment: .bottom, spacing: SkyGazeOverlayMetrics.columnSpacing) {
-                leftColumn(maxHeight: proxy.size.height * SkyGazeOverlayMetrics.leftColumnMaxHeightRatio)
+                leftColumn(maxHeight: proxy.size.height * leftColumnMaxHeightRatio)
                     .frame(maxWidth: .infinity, alignment: .bottomLeading)
                 rightColumn
             }
@@ -263,6 +263,13 @@ struct SkyGazeOverlay: View {
     }
 
     // MARK: - 左下（撮った人・札）
+
+    /// 左下の欄の高さの上限の割合（文字がアクセシビリティの大きさのときだけ、少し高くする）
+    private var leftColumnMaxHeightRatio: CGFloat {
+        dynamicTypeSize.isAccessibilitySize
+            ? SkyGazeOverlayMetrics.leftColumnMaxHeightRatioForAccessibilitySizes
+            : SkyGazeOverlayMetrics.leftColumnMaxHeightRatio
+    }
 
     /// 左下の欄（撮った人 → 札）
     ///
@@ -341,24 +348,19 @@ struct SkyGazeOverlay: View {
 
     /// 札の列（指を受けない）
     ///
-    /// ふだんは横に並べ、収まらなければ縦に積む（`ViewThatFits`）。文字が最大のときは 1 行に減らす（収まらない札は文字を切る）。
+    /// 横に並べ、収まらなければ縦に積む（`ViewThatFits`）。文字が最大のときも同じ。
+    /// 前は、文字が最大のとき横 1 行に固定していて、文字が途中で切れて読めなかった（2026-12-30 利用者の決定で変更）。
     private var tagRow: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                HStack(spacing: SkyGazeOverlayMetrics.tagSpacing) {
-                    tagChips
-                }
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: SkyGazeOverlayMetrics.tagSpacing) {
-                        tagChips
-                    }
-                    VStack(alignment: .leading, spacing: SkyGazeOverlayMetrics.tagSpacing) {
-                        tagChips
-                    }
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: SkyGazeOverlayMetrics.tagSpacing) {
+                tagChips
+            }
+            VStack(alignment: .leading, spacing: SkyGazeOverlayMetrics.tagSpacing) {
+                tagChips
             }
         }
+        // 縦に積んでも左下の欄（画面の半分弱）を埋めないよう、文字の大きさに上限を付ける（曲の失敗の文と同じ上限）
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         // 札は押せない。指を受けないので、ここから始めた縦・横の払いと写真の 1 回押しは下へ届く
         .allowsHitTesting(false)
     }
@@ -513,4 +515,7 @@ enum SkyGazeOverlayMetrics {
     static let tagBackgroundOpacity: Double = 0.5
     /// 左下の欄の高さの上限（安全領域の高さに対する割合。上の段のドット・「…」に届かないように）
     static let leftColumnMaxHeightRatio: CGFloat = 0.45
+    /// 文字がアクセシビリティの大きさのときの、左下の欄の高さの上限（同じ割合）。
+    /// 札を縦に積む分だけ高くなり、0.45 だと小さい画面（幅 375pt・高さ 667pt）で一番下の曲名と音のボタンが切れたため（2026-12-30 利用者の決定）
+    static let leftColumnMaxHeightRatioForAccessibilitySizes: CGFloat = 0.52
 }

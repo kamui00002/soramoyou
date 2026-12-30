@@ -233,7 +233,7 @@ VoiceOver: 1 枚ごとに `accessibilityAction(named:)` で「次の空」「前
 - 場所は `prefecture` と `city` だけ。`landmark` は使わない（要件 6 の 6）。
 - 「…」の中身: 詳しく見る／（他の人の投稿なら）この投稿を通報・このユーザーをブロック。送るのは `PostDetailViewModel` の `submitReport`・`blockPostAuthor`。文言は詳細画面と同じ。
 - 「空だけ表示」は `SkyGazeView` の `isChromeHidden`。`MainTabView` に渡してタブバーを出し入れする。**別のタブへ移る・アプリを閉じる・VoiceOver が入る、で必ず戻す**（タブバーが消えたまま動けなくなるのを防ぐ）。ゲストは `.toolbar(.hidden, for: .tabBar)`。
-- 文字を最大にしたら、札を 1 行に減らし、左下の欄をスクロールできる形にする。
+- 文字を最大にしたら、左下の欄をスクロールできる形にする。札は文字の大きさに上限（`accessibility1`）を付け、横に収まらなければ縦に積む（2026-12-30 利用者の決定。前の「札を 1 行に減らす」では、文字が切れて読めなかったため）。左下の欄の高さの上限は、ふだん安全領域の 45%、文字がアクセシビリティの大きさのときだけ 52%（同日の利用者の決定。札が縦に増えた分、小さい画面で一番下の曲の行が切れたため）。
 
 **ログインの案内**: `LikeManager.showLoginPrompt` は、立てても出す画面が無い（コードで確認）。そこで `SkyGazeView` が押される前に `isSignedIn` を見て、自分で「ログインが必要です」を出す。`LikeManager` の側は変えない。
 
