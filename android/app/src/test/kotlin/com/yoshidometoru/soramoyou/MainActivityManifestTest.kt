@@ -16,11 +16,16 @@ class MainActivityManifestTest {
 
     private val namespace = "com.yoshidometoru.soramoyou"
 
+    /** マニフェストに書いてある activity の全部。 */
+    private fun activities(): List<Element> {
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+        val nodes = document.documentElement.getElementsByTagName("activity")
+        return (0 until nodes.length).map { nodes.item(it) as Element }
+    }
+
     @Test
     fun `ランチャーの入口はMainActivityでexportedがtrue`() {
-        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
-        val activities = document.documentElement.getElementsByTagName("activity")
-        val launchers = (0 until activities.length).map { activities.item(it) as Element }.filter { activity ->
+        val launchers = activities().filter { activity ->
             val actions = activity.getElementsByTagName("action")
             val categories = activity.getElementsByTagName("category")
             (0 until actions.length).any { (actions.item(it) as Element).getAttribute("android:name") == "android.intent.action.MAIN" } &&
@@ -35,15 +40,13 @@ class MainActivityManifestTest {
 
     /**
      * キーボードが出たときの窓の扱いが adjustResize であること。
-     * 書かないと、キーボードの高さが画面に届かずに隠れたり（API 26）、窓ごと上へずれて imePadding の余白と二重になったりする（API 36 の横向き）。
+     * 書かないと、入力欄やボタンがキーボードに隠れたり（API 26、API 36 の横向き）、
+     * 窓ごと上へずれて imePadding の余白と二重になったりする（API 36 の縦の投稿・退会）。
      * 余白を付ける側は SoramoyouApp.kt の本文の修飾子（KeyboardInsetsSourceTest で固定）。
      */
     @Test
     fun `MainActivityのキーボードの扱いはadjustResize`() {
-        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
-        val activities = document.documentElement.getElementsByTagName("activity")
-        val main = (0 until activities.length).map { activities.item(it) as Element }
-            .single { it.getAttribute("android:name") in setOf(".MainActivity", MainActivity::class.java.name) }
+        val main = activities().single { it.getAttribute("android:name") in setOf(".MainActivity", MainActivity::class.java.name) }
 
         assertEquals("adjustResize", main.getAttribute("android:windowSoftInputMode"))
     }
