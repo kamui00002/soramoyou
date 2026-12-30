@@ -94,6 +94,8 @@ final class SkyGazeViewModel: ObservableObject {
     private let makeFeed: @MainActor (FirestoreServiceProtocol) -> SkyGazeFeed
     /// `.userBlocked` を購読する通知センター（試験ではケースごとのものを渡す）
     private let notificationCenter: NotificationCenter
+    /// 並びの広告カードの係（nil なら広告カードを入れない）
+    private let adList: SkyGazeAdList?
 
     // MARK: - State（private）
 
@@ -162,18 +164,24 @@ final class SkyGazeViewModel: ObservableObject {
     /// - Parameters:
     ///   - firestoreService: Firestore サービス（試験では偽物を渡す）
     ///   - notificationCenter: `.userBlocked` を購読する通知センター（試験ではケースごとのものを渡す）
+    ///   - ads: 広告カードの出どころ・判定・間隔の一式。nil なら広告カードを入れない
     ///   - makeFeed: 新しい順番を作る。新しい順番のたびに呼ぶ。nil なら本番用（ランダムな位置・ランダムな並べ替え・20 件）
     init(
         firestoreService: FirestoreServiceProtocol = FirestoreService(),
         notificationCenter: NotificationCenter = .default,
+        ads: SkyGazeAdSupply? = nil,
         // nil の既定値にしているのは、`SkyGazeFeed`（MainActor の型）を作る式を既定値に書くと
         // 既定値が MainActor の外で評価される扱いになり、警告になりうるため（DailyPickViewModel と同じ形）。本体の中で解決する
         makeFeed: (@MainActor (FirestoreServiceProtocol) -> SkyGazeFeed)? = nil
     ) {
         self.firestoreService = firestoreService
         self.notificationCenter = notificationCenter
+        adList = ads.map { SkyGazeAdList(supply: $0) }
         self.makeFeed = makeFeed ?? { SkyGazeFeed(firestoreService: $0) }
         setupUserBlockedObserver()
+        adList?.onAdLoaded = { [weak self] in
+            self?.updateAds()
+        }
     }
 
     deinit {
@@ -245,6 +253,8 @@ final class SkyGazeViewModel: ObservableObject {
     func pageDidSettle(_ page: SkyGazePage) -> Task<Void, Never>? {
         guard pages.contains(page) else { return nil }
         currentPage = page
+        adList?.recordSettle(on: page, in: pages)
+        updateAds()
 
         guard shouldLoadMoreOnSettle else { return nil }
         return startLoadTask()
@@ -278,6 +288,19 @@ final class SkyGazeViewModel: ObservableObject {
     func startNewRound() async {
         guard feed != nil else { return }
         await startRound()
+    }
+
+    // MARK: - 広告カード（画面から呼ぶ口）
+
+    /// この巡で広告カードを置いた記録（計測の「何枚目の投稿の後か」もここから引く）
+    var adPlacements: [SkyGazeAdPlacement] {
+        adList?.placements ?? []
+    }
+
+    /// 広告カードを見直す（別のタブ・ほかのアプリから戻ったとき・止めるフラグが変わったとき）
+    /// - Parameter isReturning: 戻ったときか（まだめくっていないので、隣の広告も外してよい。要件 15 の 6）
+    func refreshAds(isReturning: Bool) {
+        updateAds(isReturning: isReturning)
     }
 
     // MARK: - ブロックと消えた投稿
@@ -395,6 +418,7 @@ final class SkyGazeViewModel: ObservableObject {
         isLoadingMore = false
         isFetching = false
         loadMoreError = nil
+        adList?.startRound()
         // ブロックの一覧は順番ごとに読み直す（知らせで受けた人は残す）
         listedBlockedUserIds = nil
         // プロフィールを読めなかった人は、新しい順番でもう一度だけ読む（読めた人・読んでいる途中の人はそのまま）
@@ -577,6 +601,7 @@ final class SkyGazeViewModel: ObservableObject {
             currentPage = newPages.first
             phase = .ready
         }
+        updateAds()
         // 撮った人・いいね・お気に入りを読み始めるきっかけは、並びに反映するここ 1 か所だけ
         startReadingExtras(for: batch.posts)
     }
@@ -595,6 +620,7 @@ final class SkyGazeViewModel: ObservableObject {
             loadMoreError = nil
         }
         updated.append(contentsOf: newPages)
+        adList?.pagesWillChange(from: pages, to: updated)
         pages = updated
         if wasOnLoadFailed {
             currentPage = newPages.first
@@ -685,7 +711,7 @@ final class SkyGazeViewModel: ObservableObject {
     /// 投稿のページを抜く（ブロック・読み直しで出せなくなった投稿。抜き方はここ 1 か所）
     ///
     /// - 今のページが抜けたら、元の位置の次に残るページ（`.finished`・`.loadFailed` も含む）へ、無ければ前へ移す。
-    ///   今のページが残るなら位置はそのまま
+    ///   今のページが残るなら位置はそのまま。広告カードへは移さない（要件 15 の 34）
     /// - 投稿が 1 枚も残らなければ、状態を決め直す（`resetAfterAllPostsRemoved`）
     /// - 抜いた後、今のページの後ろに進めるページが無く、まだ続きがあるなら読み足す。
     ///   読み込み中なら重ねない（走っている読み込みが終わったときに、`readBatches` が同じ規則で続けるかを決める）。
@@ -704,6 +730,8 @@ final class SkyGazeViewModel: ObservableObject {
         for id in ids {
             postsByID[id] = nil
         }
+        // 記録の「すぐ前の投稿」は、抜く前の並びを見て移す（抜いた後では、元の場所が分からないため）
+        adList?.postsWillBeRemoved(ids, from: oldPages)
 
         guard remaining.contains(where: Self.isPostPage) else {
             return resetAfterAllPostsRemoved(lastPage: oldPages.last)
@@ -711,19 +739,22 @@ final class SkyGazeViewModel: ObservableObject {
 
         // 今のページが抜けたら、元の位置の次に残るページへ。無ければ前に残るページへ（投稿が残るので、どちらかはある）
         if let current = currentPage, isRemoved(current), let index = oldPages.firstIndex(of: current) {
-            let next = oldPages[(index + 1)...].first { !isRemoved($0) }
-            let previous = oldPages[..<index].last { !isRemoved($0) }
+            let next = oldPages[(index + 1)...].first { !isRemoved($0) && !Self.isAdPage($0) }
+            let previous = oldPages[..<index].last { !isRemoved($0) && !Self.isAdPage($0) }
             // 移る先は抜く前と後のどちらの並びにもあるので、今のページを先に変える（今のページが並びに無い瞬間を作らない）
             currentPage = next ?? previous
         }
+        adList?.pagesWillChange(from: oldPages, to: remaining)
         pages = remaining
+        updateAds()
 
-        guard pagesAfterCurrent.isEmpty, isTailOpenForAutoLoad else { return nil }
+        guard !hasPageToAdvance, isTailOpenForAutoLoad else { return nil }
         return startLoadTask()
     }
 
     /// 抜いた結果、投稿が 1 枚も残らなかったときに状態を決め直す
     ///
+    /// 広告カードも並びから外す（記録の扱いは `SkyGazeAdList.pagesWillBeEmptied`）。
     /// 並びは空・今のページは nil にしてから、次の順に決める。
     /// 1. 読み込みが走っている（続きのやり直しの途中を含む）: `.loading` に戻し、その読み込みの結果に任せる
     ///    （最初の読み込みと同じく、読めた投稿を並べ直す。失敗なら `.failed`）
@@ -736,6 +767,7 @@ final class SkyGazeViewModel: ObservableObject {
     private func resetAfterAllPostsRemoved(lastPage: SkyGazePage?) -> Task<Void, Never>? {
         let failure = loadMoreError
         loadMoreError = nil
+        adList?.pagesWillBeEmptied(pages, currentPage: currentPage)
         currentPage = nil
         pages = []
 
@@ -756,6 +788,23 @@ final class SkyGazeViewModel: ObservableObject {
         // 投稿 0 枚からの読み込みは、isLoadingMore を立てず、最初の読み込みと同じ見せ方にするため）
         phase = .loading
         return startLoadTask()
+    }
+
+    // MARK: - 広告カード（private）
+
+    /// 並びの広告カードを直し、要るなら次の広告を頼む ⭐️
+    ///
+    /// 呼ぶのは、ページが止まった・広告が届いた・まとまりを足した・投稿を抜いた・
+    /// 画面に戻ったか止めるフラグが変わった（`refreshAds`）ときだけ。
+    /// - Parameter isReturning: 別のタブ・ほかのアプリから戻ったときか
+    private func updateAds(isReturning: Bool = false) {
+        guard let adList, isShowingPosts, let currentPage else { return }
+        let updated = adList.updatedPages(pages, currentPage: currentPage, isReturning: isReturning)
+        // 変わらないときは書かない（画面を無駄に描き直さないため）
+        if updated != pages {
+            pages = updated
+        }
+        adList.requestIfNeeded(in: pages, currentPage: currentPage)
     }
 
     // MARK: - ブロックの知らせ（private）
@@ -787,6 +836,14 @@ final class SkyGazeViewModel: ObservableObject {
         return false
     }
 
+    /// 広告カードのページか
+    private nonisolated static func isAdPage(_ page: SkyGazePage) -> Bool {
+        if case .ad = page {
+            return true
+        }
+        return false
+    }
+
     /// 読み直しの結果を反映してよいか（同じ順番のまま、その投稿がまだ並んでいる）
     /// - Parameters:
     ///   - id: 読み直した投稿の ID
@@ -811,6 +868,13 @@ final class SkyGazeViewModel: ObservableObject {
         return pages[(index + 1)...]
     }
 
+    /// 今のページより後ろに、広告カードのほかに進めるページがあるか
+    ///
+    /// 広告カードだけが残っていても「進める」とみなさない（広告が、続きの読み込みを止めないため）。
+    private var hasPageToAdvance: Bool {
+        pagesAfterCurrent.contains { !Self.isAdPage($0) }
+    }
+
     /// 並びの末尾が、自動で読み足してよい形か（末尾が `.finished` でも `.loadFailed` でもない）
     ///
     /// 自動の読み足し（ページが止まったとき・抜いた後）は、どちらもここで末尾を見る（決まりを 1 か所に集める）。
@@ -827,12 +891,12 @@ final class SkyGazeViewModel: ObservableObject {
     /// ページが止まったときに読み足すか
     ///
     /// 末尾が自動では読み足さない形（`isTailOpenForAutoLoad` の説明）なら読まない。
-    /// それ以外のとき、末尾は投稿なので、今のページより後ろのページは全部投稿＝そのまま枚数を数えればよい。
+    /// 数えるのは、今のページより後ろの投稿だけ（広告カードは数えない＝広告があっても、読み足しの始まる場所は同じ。要件 15 の 33）。
     /// 読み込み中かどうかは `beginLoad` が見る。
     private var shouldLoadMoreOnSettle: Bool {
         guard isShowingPosts else { return false }
         guard isTailOpenForAutoLoad else { return false }
-        return pagesAfterCurrent.count < Self.loadMoreThreshold
+        return pagesAfterCurrent.filter(Self.isPostPage).count < Self.loadMoreThreshold
     }
 
     /// 1 回読んだ後に、そのまま続けて読むか（`readBatches` の説明を参照）
@@ -843,6 +907,6 @@ final class SkyGazeViewModel: ObservableObject {
         if pages.last == .loadFailed {
             return true
         }
-        return pagesAfterCurrent.isEmpty
+        return !hasPageToAdvance
     }
 }
