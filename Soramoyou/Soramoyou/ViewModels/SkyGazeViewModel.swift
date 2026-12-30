@@ -20,6 +20,8 @@ import Foundation
 enum SkyGazePage: Hashable {
     /// 投稿（中身は投稿の ID。投稿そのものは `SkyGazeViewModel.post(for:)` で引く）
     case post(String)
+    /// 広告カード（中身は持たず、広告を引くための ID だけ。要件 15）
+    case ad(SkyGazeAdID)
     /// 1 巡した（すべて見終わった。新しい順番で見るボタンを出す）
     case finished
     /// 続きを読めなかった（やり直すボタンを出す）

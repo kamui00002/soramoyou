@@ -111,6 +111,8 @@
             switch viewModel.currentPage {
             case let .post(id):
                 id
+            case .ad:
+                "ad"
             case .finished:
                 "finished"
             case .loadFailed:

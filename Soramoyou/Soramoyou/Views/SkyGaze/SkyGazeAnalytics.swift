@@ -108,7 +108,8 @@ struct SkyGazeSession {
             updated.postIDs.insert(id)
         case .finished:
             updated.finishedRound = true
-        case .loadFailed, nil:
+        case .ad, .loadFailed, nil:
+            // 広告カードは、見た投稿の数に入れない（要件 15 の 36）
             break
         }
         // 一度使ったら、後でやめても「使った回」のまま

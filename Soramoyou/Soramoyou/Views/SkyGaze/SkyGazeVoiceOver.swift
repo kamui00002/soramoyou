@@ -215,11 +215,13 @@ struct SkyGazeVoiceOverPaging: ViewModifier {
 
     /// 入れ物の識別子（UI テストが読む）
     /// - Parameter page: この中身のページ
-    /// - Returns: 投稿は "SkyGazeVoiceOver.page.<投稿の ID>"、1 巡は "…finished"、続きを読めないは "…loadFailed"
+    /// - Returns: 投稿は "SkyGazeVoiceOver.page.<投稿の ID>"、広告カードは "…ad"、1 巡は "…finished"、続きを読めないは "…loadFailed"
     static func identifier(for page: SkyGazePage) -> String {
         switch page {
         case let .post(id):
             "SkyGazeVoiceOver.page.\(id)"
+        case .ad:
+            "SkyGazeVoiceOver.page.ad"
         case .finished:
             "SkyGazeVoiceOver.page.finished"
         case .loadFailed:

@@ -370,6 +370,8 @@
             switch page {
             case let .post(id):
                 return id
+            case .ad:
+                return "ad"
             case .finished:
                 return "finished"
             case .loadFailed:

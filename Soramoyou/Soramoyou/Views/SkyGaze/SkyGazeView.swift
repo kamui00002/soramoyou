@@ -725,6 +725,9 @@ enum SkyGazeViewPageContent {
         case .post:
             guard let post else { return .blank }
             return .slide(post)
+        case .ad:
+            // 広告カードの画面は 10.6 で作る（それまで並びに入らない）
+            return .blank
         case .finished:
             return .finished
         case .loadFailed:
