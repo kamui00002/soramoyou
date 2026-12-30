@@ -9,6 +9,7 @@
 //  （sky-gaze の design.md「広告カード」）。
 //
 
+import Combine
 import Foundation
 import GoogleMobileAds
 
@@ -17,13 +18,48 @@ import GoogleMobileAds
 /// 届いた広告 1 枚 ⭐️
 ///
 /// クラスにしているのは、「画面の入れ物がまだ使っているか」を、参照の有無で分かるようにするため（SkyGazeAdStore の `lingering`）。
+///
+/// SDK の「表示された」「押された」も、ここが受け取る。SDK は受け取り手を弱い参照で持つので、広告と同じだけ生きる物に任せる。
 @MainActor
-final class SkyGazeAdContent {
+final class SkyGazeAdContent: NSObject {
     /// SDK の広告。通信しない見本・試験では nil
     let nativeAd: NativeAd?
+    /// SDK が「表示された」と記録した（SkyGazeAdStore が付ける）
+    var onImpression: (() -> Void)?
+    /// SDK が「押された」と記録した（SkyGazeAdStore が付ける）
+    var onClick: (() -> Void)?
 
     init(nativeAd: NativeAd?) {
         self.nativeAd = nativeAd
+        super.init()
+        nativeAd?.delegate = self
+    }
+}
+
+/// SDK は知らせをメインスレッドで呼ぶ。`@preconcurrency` は、もし別のスレッドで呼ばれたら黙って進まず、その場で止める印
+extension SkyGazeAdContent: @preconcurrency NativeAdDelegate {
+    func nativeAdDidRecordImpression(_: NativeAd) {
+        onImpression?()
+    }
+
+    func nativeAdDidRecordClick(_: NativeAd) {
+        // 押すとアプリが裏へ回ることがあるので、間に Task を挟まず、その場で知らせる
+        onClick?()
+    }
+}
+
+extension SkyGazeAdLoadFailure {
+    /// 読む部品のエラーから理由を決める ☁️（番号の意味は AdMob の `GADErrorCode`）
+    init(error: Error) {
+        if let requestError = error as? RequestError {
+            switch requestError.code {
+            case .noFill: self = .noFill
+            case .networkError, .timeout: self = .network
+            default: self = .other
+            }
+        } else {
+            self = error is URLError ? .network : .other
+        }
     }
 }
 
@@ -45,6 +81,8 @@ final class SkyGazeAdStore: SkyGazeAdSource {
     // MARK: - Properties
 
     private(set) var isLoading = false
+    /// 計測に使う出来事（表示された・押された・読めなかった）。手放した後も、画面が映している間は届く
+    let events = PassthroughSubject<SkyGazeAdEvent, Never>()
 
     /// 持っている広告（読めた順）
     private var held: [HeldAd] = []
@@ -113,9 +151,13 @@ final class SkyGazeAdStore: SkyGazeAdSource {
         isLoading = false
         switch result {
         case let .success(content):
-            held.append(HeldAd(id: SkyGazeAdID(), content: content, loadedAt: now()))
+            let id = SkyGazeAdID()
+            content.onImpression = { [events] in events.send(.shown(id)) }
+            content.onClick = { [events] in events.send(.tapped(id)) }
+            held.append(HeldAd(id: id, content: content, loadedAt: now()))
             completion(true)
-        case .failure:
+        case let .failure(error):
+            events.send(.loadFailed(SkyGazeAdLoadFailure(error: error)))
             completion(false)
         }
     }

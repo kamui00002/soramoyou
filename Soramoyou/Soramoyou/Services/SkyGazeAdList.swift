@@ -10,6 +10,7 @@
 //  （sky-gaze の design.md「広告カード」）。
 //
 
+import Combine
 import Foundation
 
 /// 並びの広告カードの係 ⭐️（要件 15 の 1〜16）
@@ -23,6 +24,8 @@ final class SkyGazeAdList {
     private(set) var placements: [SkyGazeAdPlacement] = []
     /// 頼んだ広告が届いたときに呼ぶ（並びの持ち主が、並びを直す）
     var onAdLoaded: (() -> Void)?
+    /// 広告が押されたときに呼ぶ（見ている 1 回の記録に付けるため）
+    var onAdTapped: (() -> Void)?
 
     /// 広告を持つ部品・判定・間隔の一式
     private let supply: SkyGazeAdSupply
@@ -34,6 +37,7 @@ final class SkyGazeAdList {
     private var retry = SkyGazeAdRetryState()
     /// 何巡目か（前の巡で頼んだ分の失敗を、新しい巡の失敗に数えないため）
     private var round = 0
+    private var eventsCancellable: AnyCancellable?
 
     private var source: SkyGazeAdSource {
         supply.source
@@ -43,6 +47,34 @@ final class SkyGazeAdList {
 
     init(supply: SkyGazeAdSupply) {
         self.supply = supply
+        // 部品はメインで知らせる（SkyGazeAdStore は MainActor）。もし違ったら、黙って進まずその場で止まる
+        eventsCancellable = supply.events.sink { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.handle(event)
+            }
+        }
+    }
+
+    // MARK: - 計測
+
+    /// 広告に起きたことを、`position` を付けて計測へ送る（要件 15 の 35。広告の中身は渡さない）
+    ///
+    /// 画面を通さないので、画面を離れた後に届いた「読めなかった」も落ちない。
+    private func handle(_ event: SkyGazeAdEvent) {
+        switch event {
+        case let .shown(id):
+            supply.report(SkyGazeAnalytics.adShown(position: reportedPosition(of: id)))
+        case let .tapped(id):
+            supply.report(SkyGazeAnalytics.adTapped(position: reportedPosition(of: id)))
+            onAdTapped?()
+        case let .loadFailed(reason):
+            supply.report(SkyGazeAnalytics.adLoadFailed(reason))
+        }
+    }
+
+    /// この広告を何枚目の投稿の後に置いたか（前の巡の広告など、記録がもう無ければ nil）
+    private func reportedPosition(of id: SkyGazeAdID) -> Int? {
+        placements.first { $0.adID == id }?.position
     }
 
     // MARK: - 巡の始まり

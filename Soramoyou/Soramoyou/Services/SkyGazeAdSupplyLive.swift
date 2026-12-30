@@ -28,22 +28,29 @@ extension SkyGazeAdSupply {
         ) else { return nil }
 
         let store = SkyGazeAdStore(loader: SkyGazeAdMobLoader(adUnitID: adUnitID))
-        let gate = SkyGazeAdGate(
-            isAdsEnabled: AdService.isAdsEnabled,
-            adUnitID: adUnitID,
-            isUITesting: ProcessInfo.processInfo.arguments.contains("UI_TESTING"),
-            // 遠くから止めるフラグは 10.7 でつなぐ
-            isStoppedRemotely: false,
-            // 広告を出さない人は、今はいない
-            isAdFreeUser: false
-        )
+        let flags = SkyGazeAdFlags.shared
+        let isUITesting = ProcessInfo.processInfo.arguments.contains("UI_TESTING")
         return SkyGazeAdSupply(
             source: store,
-            // SDK が始まる前に頼むと「読めなかった」に数えられ、3 回でその巡は出なくなるので、始まるまで頼まない
-            allowsAds: { gate.allowsAds && AdService.shared.isInitialized },
-            // 間隔のフラグは 10.7 でつなぐ
-            spacing: { .standard },
-            card: { id in liveCard(id, in: store) }
+            allowsAds: {
+                // 止めるフラグは途中で変わるので、判定は聞かれるたびに組む
+                let gate = SkyGazeAdGate(
+                    isAdsEnabled: AdService.isAdsEnabled,
+                    adUnitID: adUnitID,
+                    isUITesting: isUITesting,
+                    isStoppedRemotely: flags.isStopped,
+                    // 広告を出さない人は、今はいない
+                    isAdFreeUser: false
+                )
+                // SDK が始まる前に頼むと「読めなかった」に数えられ、3 回でその巡は出なくなるので、始まるまで頼まない
+                return gate.allowsAds && AdService.shared.isInitialized
+            },
+            spacing: { flags.spacing },
+            card: { id in liveCard(id, in: store) },
+            events: store.events.eraseToAnyPublisher(),
+            stopChanges: flags.stopChanges.eraseToAnyPublisher(),
+            reloadFlagsIfNeeded: { flags.reloadIfNeeded() },
+            report: { LoggingService.shared.logEvent($0.name, parameters: $0.parameters) }
         )
     }
 

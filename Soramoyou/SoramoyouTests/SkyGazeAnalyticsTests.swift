@@ -231,12 +231,14 @@ final class SkyGazeAnalyticsTests: XCTestCase {
         assertEvent(
             SkyGazeAnalytics.sessionEnded(Summary(slidesViewed: 7, usedSound: true, usedCleanView: false, finishedRound: false)),
             name: "sky_gaze_session_ended",
-            parameters: ["slides_viewed": 7, "used_sound": true, "used_clean_view": false, "finished_round": false]
+            parameters: ["slides_viewed": 7, "used_sound": true, "used_clean_view": false, "finished_round": false,
+                         "ads_viewed": 0, "ended_on_ad": false, "ad_tapped": false]
         )
         assertEvent(
             SkyGazeAnalytics.sessionEnded(Summary(slidesViewed: 3, usedSound: false, usedCleanView: true, finishedRound: false)),
             name: "sky_gaze_session_ended",
-            parameters: ["slides_viewed": 3, "used_sound": false, "used_clean_view": true, "finished_round": false]
+            parameters: ["slides_viewed": 3, "used_sound": false, "used_clean_view": true, "finished_round": false,
+                         "ads_viewed": 0, "ended_on_ad": false, "ad_tapped": false]
         )
     }
 

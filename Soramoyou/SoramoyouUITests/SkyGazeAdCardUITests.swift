@@ -4,9 +4,9 @@
 //
 //  「空を仰ぐ」の広告カードを、見本（-SkyGazeAdSample）で確かめる（sky-gaze 10.6・要件 15 の 21〜32）。
 //
-//  並び: 投稿 1〜10 → 広告 → 投稿 11〜。10 枚目の投稿だけに偽の曲が付く。最後の 1 本のほかは通信しない。
+//  並び: 投稿 1〜10 → 広告 → 投稿 11〜。10 枚目の投稿だけに偽の曲が付く。最後の 2 本のほかは通信しない。
 //
-//  ⚠️ 最後の 1 本は Google のテスト広告を読む。読めなかったらスキップにする。スキップは「確かめた」ではない。
+//  ⚠️ 最後の 2 本は Google のテスト広告を読む。読めなかったらスキップにする。スキップは「確かめた」ではない。
 //
 
 import XCTest
@@ -20,6 +20,8 @@ final class SkyGazeAdCardUITests: XCTestCase {
     private static let chromeHiddenID = "SkyGazeAdSample.chromeHidden"
     private static let soundID = "SkyGazeAdSample.sound"
     private static let addedViewsID = "SkyGazeAdSample.addedViews"
+    private static let tapsID = "SkyGazeAdSample.taps"
+    private static let shownID = "SkyGazeAdSample.shown"
     private static let tabBarID = "SkyGazeAdSample.tabBar"
     private static let badgeID = "SkyGazeAdCard.badge"
     private static let headlineID = "SkyGazeAdCard.headline"
@@ -150,6 +152,40 @@ final class SkyGazeAdCardUITests: XCTestCase {
         let hasIssue = issue.waitForExistence(timeout: 5)
         attachScreenshot(name: "本物のテスト広告（戻った後）")
         XCTAssertFalse(hasIssue, "戻った後に、公式の検査の警告が出た")
+    }
+
+    /// 広告を越えて戻った後も押せて、「押された」が画面の計測の口まで 1 回だけ届く（要件 15 の 27・28・35）
+    func testRealTestAdIsTappableAfterComingBack() throws {
+        launch(["-SkyGazeAdSampleLive"])
+        XCTAssertEqual(element(Self.shownID).label, "0", "前提: まだ広告は出ていない")
+        for _ in 0 ..< 18 where element(Self.currentID).label != "ad" {
+            app.swipeUp()
+            sleep(1)
+        }
+        try XCTSkipIf(element(Self.currentID).label != "ad", "テスト広告を読めなかった")
+        // SDK の「表示された」が、計測へ送る口まで届く（要件 15 の 35）
+        try waitForLabel(Self.shownID, "1")
+        // 検査の窓が行動ボタンに重なることがあるので、消えるまで待つ
+        let passed = app.staticTexts[Self.validatorPassed].firstMatch
+        if passed.waitForExistence(timeout: 15) {
+            _ = passed.waitForNonExistence(timeout: 20)
+        }
+        app.swipeUp()
+        sleep(2)
+        app.swipeDown()
+        try waitForLabel(Self.currentID, "ad")
+        sleep(2)
+        attachScreenshot(name: "押す直前")
+        // 払っただけで数えられていたら、押せていなくても下の「1 になる」が緑になってしまう
+        XCTAssertEqual(element(Self.tapsID).label, "0", "押す前に「押された」が数えられている")
+        element(Self.callToActionID).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // 広告の先は Safari で開くことがある。待ってから戻す
+        if app.wait(for: .runningBackground, timeout: 8) {
+            app.activate()
+        }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+        try waitForLabel(Self.tapsID, "1")
+        XCTAssertEqual(element(Self.shownID).label, "1", "戻って見直した分も「表示された」に数えた")
     }
 
     // MARK: - Private Methods（手順）

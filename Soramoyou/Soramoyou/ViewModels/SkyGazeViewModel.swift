@@ -10,6 +10,7 @@
 //  PaginatedPostsViewModel は継承しない（読み方が 2 段で、カーソルの持ち方が違うため。design.md「守る境界」）。
 //
 
+import Combine
 import Foundation
 
 // MARK: - ページ
@@ -98,6 +99,13 @@ final class SkyGazeViewModel: ObservableObject {
     private let adList: SkyGazeAdList?
     /// 広告カードの中身を ID で引く（この VM は中身を見ず、画面へ渡すだけ）
     private let adCardProvider: @MainActor (SkyGazeAdID) -> SkyGazeAdCard?
+    /// 広告のフラグを、要るなら読み直す（いつ要るかは渡した側が決める）
+    private let reloadAdFlagsIfNeeded: @MainActor () -> Void
+    /// 広告を止める・解く知らせの購読
+    private var adStopCancellable: AnyCancellable?
+
+    /// 広告が押された（計測の配線が、見ている 1 回の記録に付ける）
+    let adTaps = PassthroughSubject<Void, Never>()
 
     // MARK: - State（private）
 
@@ -180,10 +188,21 @@ final class SkyGazeViewModel: ObservableObject {
         self.notificationCenter = notificationCenter
         adList = ads.map { SkyGazeAdList(supply: $0) }
         adCardProvider = ads?.card ?? { _ in nil }
+        reloadAdFlagsIfNeeded = ads?.reloadFlagsIfNeeded ?? {}
         self.makeFeed = makeFeed ?? { SkyGazeFeed(firestoreService: $0) }
         setupUserBlockedObserver()
         adList?.onAdLoaded = { [weak self] in
             self?.updateAds()
+        }
+        adList?.onAdTapped = { [weak self] in
+            self?.adTaps.send()
+        }
+        adStopCancellable = ads?.stopChanges.sink { [weak self] in
+            // フラグの部品はメインで知らせる。もし違ったら、黙って進まずその場で止まる
+            MainActor.assumeIsolated {
+                // めくっている途中かもしれないので、隣の広告は触らない
+                self?.refreshAds(isReturning: false)
+            }
         }
     }
 
@@ -310,6 +329,10 @@ final class SkyGazeViewModel: ObservableObject {
     /// 広告カードを見直す（別のタブ・ほかのアプリから戻ったとき・止めるフラグが変わったとき）
     /// - Parameter isReturning: 戻ったときか（まだめくっていないので、隣の広告も外してよい。要件 15 の 6）
     func refreshAds(isReturning: Bool) {
+        if isReturning {
+            // 投稿がまだ無いとき（最初に開いたとき）も読み直せるよう、並びを見る前に呼ぶ
+            reloadAdFlagsIfNeeded()
+        }
         updateAds(isReturning: isReturning)
     }
 

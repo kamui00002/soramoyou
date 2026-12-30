@@ -8,7 +8,29 @@
 //  試験では偽物を渡す（sky-gaze の design.md「広告カード」の「部品の分け方」）。
 //
 
+import Combine
 import Foundation
+
+// MARK: - 計測に使う出来事
+
+/// 広告を読めなかった理由（値は、そのまま計測の `reason` になる）
+enum SkyGazeAdLoadFailure: String {
+    /// 出せる広告が無かった
+    case noFill = "no_fill"
+    /// 通信できなかった・時間切れ
+    case network
+    case other
+}
+
+/// 広告に起きたこと ⭐️（要件 15 の 35）
+enum SkyGazeAdEvent: Equatable {
+    /// SDK が「表示された」と記録した
+    case shown(SkyGazeAdID)
+    /// SDK が「押された」と記録した
+    case tapped(SkyGazeAdID)
+    /// 1 回の頼みが失敗した
+    case loadFailed(SkyGazeAdLoadFailure)
+}
 
 // MARK: - 広告を持つ部品
 
@@ -51,4 +73,12 @@ struct SkyGazeAdSupply {
     let spacing: @MainActor () -> SkyGazeAdSpacing
     /// 画面に出す中身を ID で引く（並びは使わず、画面へ素通しするだけ。広告の持ち主と並びの組を取り違えないよう、ここに一緒に置く）
     var card: @MainActor (SkyGazeAdID) -> SkyGazeAdCard? = { _ in nil }
+    /// 広告に起きたこと（表示された・押された・読めなかった）
+    var events: AnyPublisher<SkyGazeAdEvent, Never> = Empty().eraseToAnyPublisher()
+    /// 遠くから止められた・解かれた（`allowsAds` が変わり終えた後に来る）
+    var stopChanges: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
+    /// 画面を開いた・戻ったときに呼ぶ（前に読んでから時間がたっていれば、フラグを読み直す）
+    var reloadFlagsIfNeeded: @MainActor () -> Void = {}
+    /// 計測へ送る。既定では何もしない（見本・試験の数を、本番の計測に混ぜないため。送るのは本番の一式だけ）
+    var report: @MainActor (SkyGazeAnalytics.Event) -> Void = { _ in }
 }

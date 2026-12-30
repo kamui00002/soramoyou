@@ -54,6 +54,12 @@ struct SkyGazeSession {
         let usedCleanView: Bool
         /// 1 巡したページまで着いたか
         let finishedRound: Bool
+        /// 止まった広告カードの数（同じ広告は 1 回だけ数える。見た投稿の数には入れない。要件 15 の 36）
+        var adsViewed = 0
+        /// 最後のページが広告カードだったか
+        var endedOnAd = false
+        /// 広告を押したか
+        var adTapped = false
     }
 
     /// 途中の数
@@ -62,6 +68,10 @@ struct SkyGazeSession {
         var usedSound = false
         var usedCleanView = false
         var finishedRound = false
+        var adIDs: Set<SkyGazeAdID> = []
+        /// 今のページが広告カードか（終わりの知らせには画面の様子が付かないので、数えるたびに覚える）
+        var isOnAd = false
+        var adTapped = false
     }
 
     // MARK: - Properties
@@ -97,19 +107,28 @@ struct SkyGazeSession {
         return end()
     }
 
+    /// 広告が押された（1 回が終わった後に届いた分は、まとめに付けない）
+    mutating func adTapped() {
+        progress?.adTapped = true
+    }
+
     // MARK: - Private Methods
 
     /// 今の様子を数に足す（まだ始まっていなければ、アプリが前にいるときだけ始める）
     private mutating func record(_ snapshot: Snapshot) {
         // 裏から戻る途中の .inactive では始めない（前に戻らずまた裏へ回ったときに、見ていない 1 回を数えないため）
         guard var updated = progress ?? (snapshot.scenePhase == .active ? Progress() : nil) else { return }
+        updated.isOnAd = false
         switch snapshot.page {
         case let .post(id):
             updated.postIDs.insert(id)
         case .finished:
             updated.finishedRound = true
-        case .ad, .loadFailed, nil:
-            // 広告カードは、見た投稿の数に入れない（要件 15 の 36）
+        case let .ad(id):
+            // 見た投稿の数には入れず、別に数える（要件 15 の 36）
+            updated.adIDs.insert(id)
+            updated.isOnAd = true
+        case .loadFailed, nil:
             break
         }
         // 一度使ったら、後でやめても「使った回」のまま
@@ -126,7 +145,10 @@ struct SkyGazeSession {
             slidesViewed: ended.postIDs.count,
             usedSound: ended.usedSound,
             usedCleanView: ended.usedCleanView,
-            finishedRound: ended.finishedRound
+            finishedRound: ended.finishedRound,
+            adsViewed: ended.adIDs.count,
+            endedOnAd: ended.isOnAd,
+            adTapped: ended.adTapped
         )
     }
 }
@@ -148,7 +170,31 @@ enum SkyGazeAnalytics {
             "used_sound": summary.usedSound,
             "used_clean_view": summary.usedCleanView,
             "finished_round": summary.finishedRound,
+            "ads_viewed": summary.adsViewed,
+            "ended_on_ad": summary.endedOnAd,
+            "ad_tapped": summary.adTapped,
         ])
+    }
+
+    // 広告の見出し・広告主は送らない（要件 15 の 37）。`ad_click` など、Firebase の予約名は使わない
+
+    /// 広告が表示された（SDK が記録したとき）
+    /// - Parameter position: 何枚目の投稿の後の広告か。分からなければ nil（項目ごと省く）
+    static func adShown(position: Int?) -> Event {
+        var parameters: [String: Any] = ["type": "native", "placement": "sky_gaze"]
+        parameters["position"] = position
+        return Event(name: "ad_shown", parameters: parameters)
+    }
+
+    /// 広告が押された（SDK が記録したとき）
+    /// - Parameter position: `adShown` と同じ
+    static func adTapped(position: Int?) -> Event {
+        Event(name: "sky_gaze_ad_tapped", parameters: position.map { ["position": $0] } ?? [:])
+    }
+
+    /// 広告を読めなかった（1 回の頼みごとに 1 回）
+    static func adLoadFailed(_ reason: SkyGazeAdLoadFailure) -> Event {
+        Event(name: "sky_gaze_ad_load_failed", parameters: ["reason": reason.rawValue])
     }
 
     /// 音のボタンを押した
@@ -238,6 +284,9 @@ struct SkyGazeSessionWiring: ViewModifier {
             }
             .onChange(of: snapshot) { newSnapshot in
                 sendIfEnded(owner.session.changed(to: newSnapshot))
+            }
+            .onReceive(viewModel.adTaps) {
+                owner.session.adTapped()
             }
             .onDisappear {
                 sendIfEnded(owner.session.screenDisappeared())

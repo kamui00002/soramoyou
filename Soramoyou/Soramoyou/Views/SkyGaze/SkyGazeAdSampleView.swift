@@ -32,6 +32,9 @@
         @State private var isChromeHidden = false
         /// 広告の部品に、SDK が足したビュー
         @State private var addedViews = "none"
+        /// SDK が「押された」と記録した回数
+        @State private var tapCount = 0
+        @ObservedObject private var reports = SkyGazeAdSample.reports
 
         /// タブバーの代わりの帯の高さ（安全領域の上から。本物のタブバー 94 と、上へはみ出す投稿ボタン 10 の合計）
         private static let tabBarHeight: CGFloat = 104
@@ -51,7 +54,11 @@
                 marker(isChromeHidden ? "hidden" : "shown", SkyGazeAdSampleIdentifier.chromeHidden)
                 marker(soundLabel, SkyGazeAdSampleIdentifier.sound)
                 marker(addedViews, SkyGazeAdSampleIdentifier.addedViews)
+                marker("\(tapCount)", SkyGazeAdSampleIdentifier.taps)
+                marker("\(reports.shownCount)", SkyGazeAdSampleIdentifier.shown)
             }
+            // 本物の画面の計測と同じ口で数える
+            .onReceive(viewModel.adTaps) { tapCount += 1 }
             .overlay(alignment: .bottom) {
                 if SkyGazeAdSample.showsTabBar {
                     Color.gray.opacity(0.6)
@@ -113,8 +120,25 @@
         static let sound = "SkyGazeAdSample.sound"
         /// 広告の部品に SDK が足したビュー（型と枠。無ければ none）
         static let addedViews = "SkyGazeAdSample.addedViews"
+        /// 広告が押された回数
+        static let taps = "SkyGazeAdSample.taps"
+        /// 計測へ送るはずだった「表示された」の数
+        static let shown = "SkyGazeAdSample.shown"
         /// タブバーの代わりの帯
         static let tabBar = "SkyGazeAdSample.tabBar"
+    }
+
+    /// 計測へ送るはずだった広告のイベントを数える（送らない）
+    @MainActor
+    final class SkyGazeAdSampleReports: ObservableObject {
+        /// `position` が付いていた「表示された」の数
+        @Published private(set) var shownCount = 0
+
+        func record(_ event: SkyGazeAnalytics.Event) {
+            if event.name == "ad_shown", event.parameters["position"] is Int {
+                shownCount += 1
+            }
+        }
     }
 
     // MARK: - 偽物
@@ -125,6 +149,8 @@
         private static let longArgument = "-SkyGazeAdSampleLong"
 
         static let isLive = ProcessInfo.processInfo.arguments.contains("-SkyGazeAdSampleLive")
+        /// 計測へ送るはずだった物の数
+        static let reports = SkyGazeAdSampleReports()
         static let showsTabBar = ProcessInfo.processInfo.arguments.contains("-SkyGazeAdSampleTabBar")
 
         /// SDK を直に始める（`AdService` は通さない）
@@ -171,7 +197,10 @@
                             return SkyGazeAdSupply.liveCard(id, in: store)
                         }
                         return store.content(for: id).map { SkyGazeAdCard(content: $0, assets: assets) }
-                    }
+                    },
+                    events: store.events.eraseToAnyPublisher(),
+                    // 数えるだけで、どこへも送らない（見本の数を本番の計測に混ぜない）
+                    report: { reports.record($0) }
                 ),
                 makeFeed: { service in
                     SkyGazeFeed(firestoreService: service, startID: "0", shuffle: { posts in posts })
