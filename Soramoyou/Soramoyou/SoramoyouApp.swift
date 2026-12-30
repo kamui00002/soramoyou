@@ -220,6 +220,8 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
         private static let screenArgument = "-SkyGazeScreen"
         /// 曲の見本を出す起動の引数（sky-gaze 7.3。通信しない投稿と曲で、本物の `SkyGazeView` を動かす）
         private static let soundSampleArgument = "-SkyGazeSoundSample"
+        /// テスト広告 1 枚の試しを出す起動の引数（sky-gaze 10.2。Google のテスト広告を読むので通信する）
+        private static let adTrialArgument = "-SkyGazeAdTrial"
 
         @ViewBuilder
         func body(content: Content) -> some View {
@@ -231,6 +233,8 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
                 SkyGazeScreenSampleView()
             } else if ProcessInfo.processInfo.arguments.contains(Self.soundSampleArgument) {
                 SkyGazeSoundSampleView()
+            } else if ProcessInfo.processInfo.arguments.contains(Self.adTrialArgument) {
+                SkyGazeAdTrialView()
             } else {
                 content
             }
