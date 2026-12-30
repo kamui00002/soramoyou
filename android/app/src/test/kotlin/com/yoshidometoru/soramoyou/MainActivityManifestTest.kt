@@ -32,4 +32,19 @@ class MainActivityManifestTest {
         assertEquals(MainActivity::class.java.name, if (name.startsWith(".")) "$namespace$name" else name)
         assertTrue(launchers.single().getAttribute("android:exported") == "true", "入口の exported が true でない")
     }
+
+    /**
+     * キーボードが出たときの窓の扱いが adjustResize であること。
+     * 書かないと、キーボードの高さが画面に届かずに隠れたり（API 26）、窓ごと上へずれて imePadding の余白と二重になったりする（API 36 の横向き）。
+     * 余白を付ける側は SoramoyouApp.kt の本文の修飾子（KeyboardInsetsSourceTest で固定）。
+     */
+    @Test
+    fun `MainActivityのキーボードの扱いはadjustResize`() {
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+        val activities = document.documentElement.getElementsByTagName("activity")
+        val main = (0 until activities.length).map { activities.item(it) as Element }
+            .single { it.getAttribute("android:name") in setOf(".MainActivity", MainActivity::class.java.name) }
+
+        assertEquals("adjustResize", main.getAttribute("android:windowSoftInputMode"))
+    }
 }

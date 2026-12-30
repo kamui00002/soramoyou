@@ -57,10 +57,13 @@
                 android:value="" />
         </service>
 
-        <!-- 起動の入口（タスク 8.3。MainActivityManifestTest で固定）。入口は exported="true" が必要 -->
+        <!-- 起動の入口（タスク 8.3。MainActivityManifestTest で固定）。入口は exported="true" が必要。
+             windowSoftInputMode：キーボードの高さを画面に渡し、窓は動かさない。書かないと、端末や向きによって窓ごと上へずれるか、
+             入力欄がキーボードに隠れる。余白は SoramoyouApp.kt の本文の修飾子が付ける -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
