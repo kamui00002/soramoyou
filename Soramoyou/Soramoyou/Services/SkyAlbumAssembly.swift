@@ -44,6 +44,8 @@ struct SkyAlbumAssemblyParts {
     let logEvent: (SkyAlbumEvent) -> Void
     /// ログの行を書く口
     let recordError: (SkyAlbumError, Int) -> Void
+    /// アプリを離れても判定を続ける許可を頼む口（既定は何もしない口＝離れたら止まる。本物は live() が版で選ぶ・要件17.4）
+    var continuing: any SkyScanContinuing = SkyScanNoContinuing()
 
     /// 本物の葉。作るだけで、何も読まない・開かない
     static func live() -> SkyAlbumAssemblyParts {
@@ -68,8 +70,17 @@ struct SkyAlbumAssemblyParts {
                 #endif
                 SkyAlbumAnalytics.log(event)
             },
-            recordError: { SkyAlbumAnalytics.record($0, count: $1) }
+            recordError: { SkyAlbumAnalytics.record($0, count: $1) },
+            continuing: liveContinuing()
         )
+    }
+
+    /// 続ける許可を頼む口を、OS の版で選ぶ（iOS 25 以下には仕組みが無いので、離れたら今までどおり止まる・要件17.4）
+    static func liveContinuing() -> any SkyScanContinuing {
+        if #available(iOS 26.0, *) {
+            return SkyScanSystemContinuing()
+        }
+        return SkyScanNoContinuing()
     }
 }
 
@@ -123,7 +134,8 @@ enum SkyAlbumAssembly {
             exit: exit,
             notificationCenter: parts.notificationCenter,
             logEvent: parts.logEvent,
-            recordError: parts.recordError
+            recordError: parts.recordError,
+            continuing: parts.continuing
         )
     }
 }
