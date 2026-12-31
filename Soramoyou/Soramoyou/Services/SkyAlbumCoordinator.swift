@@ -375,6 +375,9 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 件数が読めなければ false（今までどおり「写真をスキャン」。始めれば、続きだけを判定する）
     @Published private(set) var hasUnfinishedInitialScan = false
 
+    /// 今の回が、アプリを離れてもしばらく続くか（続ける許可がある間だけ true・要件17.15・タスク23.6）。スキャン中の画面の文を選ぶのに使う
+    @Published private(set) var continuesAfterLeaving = false
+
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
     private let permission: any SkyLibraryPermissionProviding
     /// 端末の記録
@@ -2373,8 +2376,11 @@ final class SkyAlbumCoordinator: ObservableObject {
                     continuation.finish(success: false)
                     return
                 }
+                self.continuesAfterLeaving = true
             },
             onExpired: { [weak self] in
+                // 頼みは 1 回の判定に 1 つなので、終わった許可は今の回のもの（終わった回の知らせは、状態の側が捨てる）
+                self?.continuesAfterLeaving = false
                 guard let self, self.isContinuingInBackground else {
                     // 前面：判定は続け、許可だけを終える（要件17.7）。この後に背面へ回れば止まる
                     continuation.finish(success: false)
@@ -2404,6 +2410,9 @@ final class SkyAlbumCoordinator: ObservableObject {
         // 回し終えた道はもう返しているので、ここで返るのは、始めなかった・保存に失敗したなどの道だけ（2 回目は何もしない）
         continuation.finish(success: false)
         self.continuation = nil
+        if continuesAfterLeaving {
+            continuesAfterLeaving = false
+        }
         endScanAttempt()
     }
 

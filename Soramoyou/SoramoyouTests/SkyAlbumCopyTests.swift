@@ -234,6 +234,9 @@ enum SkyAlbumCopyTable {
         Row(.initialScanHint, [.quotes(.scanButton)]),
         Row(.scanningTitle),
         Row(.scanningNote),
+        Row(.scanningNoteContinuing, [.requirement("ほかのアプリに移っても、しばらく続きます。途中で止まったら、続きから再開できます。")]), // 要件17.15
+        Row(.continuingTitle, [.requirement("空の写真の判定")]), // 要件17.14
+        Row(.continuingSubtitle, [.requirement("そらもよう")]), // 要件17.14
         Row(.progressTotalLabel),
         Row(.progressJudgedLabel),
         Row(.nonSkyLabel),

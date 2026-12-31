@@ -303,6 +303,9 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 初回スキャンの途中の記録があるか（係の値の写し。初回の前の画面が「再開」を出すため・要件17.20・タスク23.5）
     @Published private(set) var hasUnfinishedInitialScan: Bool
 
+    /// 今の回が、アプリを離れてもしばらく続くか（係の値の写し。スキャン中の画面の文を選ぶ・要件17.15・タスク23.6）
+    @Published private(set) var continuesAfterLeaving: Bool
+
     /// 自動追加の切り替えを保存している間か（画面はスイッチだけを押せなくする・タスク21.4）
     @Published private(set) var isSavingAutoAdd = false
 
@@ -381,6 +384,7 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         // 自動追加の向きも写す（係がまだ記録を読んでいなければ、係の最初の値＝オフ・タスク21.4）
         isAutoAddEnabled = coordinator.isAutoAddEnabled
         hasUnfinishedInitialScan = coordinator.hasUnfinishedInitialScan
+        continuesAfterLeaving = coordinator.continuesAfterLeaving
         // 件数の画面に足すもの（タスク15.5）。添え物はまだ読んでいないので、知らせと大きさは無し。名前は係がもう読んでいれば出す
         followedAlbumTitle = coordinator.albumTitle
         overviewExtras = Self.decideExtras(
@@ -444,6 +448,15 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             .sink { [weak self] unfinished in
                 MainActor.assumeIsolated {
                     self?.hasUnfinishedInitialScan = unfinished
+                }
+            }
+            .store(in: &subscriptions)
+        // 続ける許可が渡った・終わったのも追う（判定の途中で替わる・タスク23.6）
+        coordinator.$continuesAfterLeaving
+            .dropFirst()
+            .sink { [weak self] continues in
+                MainActor.assumeIsolated {
+                    self?.continuesAfterLeaving = continues
                 }
             }
             .store(in: &subscriptions)
@@ -1066,15 +1079,18 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// スキャン中の中身を決める（タスク15.4。画面はこの順に並べるだけ）
     ///
     /// 題「写真を判定しています」（要件5.4）。温度で一時止めている間だけ、先頭にその理由の文（要件12.4）。
-    /// この回の件数の後に、画面を離れても続き、アプリを閉じると止まることの案内（要件5.11）。
+    /// この回の件数の後に、画面を離れても続き、アプリを閉じると止まることの案内（要件5.11）。続ける許可がある間は、
+    /// ほかのアプリに移ってもしばらく続くことの案内に替える（要件17.15・タスク23.6）。
     /// 操作は「中断」と「オフにする」（要件5.5・要件3.6・3.8 の本機能の停止の操作。今までの仮の表示にあった「オフにする」を残す）
-    /// - Parameter progress: この回の進み具合
+    /// - Parameters:
+    ///   - progress: この回の進み具合
+    ///   - continues: 続ける許可がある間か（既定は無し）
     /// - Returns: 題・行・操作
-    static func scanningContent(_ progress: SkyScanProgress) -> ScanContent {
+    static func scanningContent(_ progress: SkyScanProgress, continues: Bool = false) -> ScanContent {
         let thermalLines: [ScanLine] = progress.phase == .pausedThermal ? [.text(.pausedThermalMessage)] : []
         return ScanContent(
             title: .scanningTitle,
-            lines: thermalLines + roundLines(progress) + [.text(.scanningNote)],
+            lines: thermalLines + roundLines(progress) + [.text(continues ? .scanningNoteContinuing : .scanningNote)],
             actions: [.pause, .disable]
         )
     }

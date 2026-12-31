@@ -173,7 +173,7 @@ struct SkyAlbumHomeView: View {
         case .starting:
             startingView
         case let .scanning(progress):
-            overviewView(SkyAlbumHomeViewModel.scanningContent(progress))
+            overviewView(SkyAlbumHomeViewModel.scanningContent(progress, continues: viewModel.continuesAfterLeaving))
         case let .storeUnavailable(error):
             // 「もう一度」の読み直しの間は、ボタンの代わりに回る印を出す（2026-12-27 の画面の直し）
             overviewView(SkyAlbumHomeViewModel.storeUnavailableContent(error), actionsPending: viewModel.isRetrying)

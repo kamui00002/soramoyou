@@ -2,7 +2,7 @@
 //  SkyAlbumCoordinatorContinuingTests.swift ⭐️
 //  SoramoyouTests
 //
-//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・23.4・要件17.1〜17.10・17.12）
+//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・23.4・23.6・要件17.1〜17.10・17.12・17.15）
 //
 //  - 許可の口は偽物（FakeSkyScanContinuing）、背面と前面は知らせの係で起こす。操作は 1 枚目の画像の取り出しの直前にする
 //  - 許可の有無だけが違う双子の場面にする。知らせが届いた証拠に、後ろに並べた差分が始まらないことも見る
@@ -436,6 +436,62 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
         let inForeground = await autoAddsWhileYielding(leaves: false)
         XCTAssertFalse(inBackground)
         XCTAssertTrue(inForeground)
+    }
+
+    // MARK: 画面の文（タスク23.6・要件17.15・17.16）
+
+    private typealias NoteDecider = @MainActor (SkyScanProgress, Bool) -> SkyAlbumHomeViewModel.ScanContent
+
+    /// スキャン中の画面に出ている、離れたときの案内（どちらか 1 つだけ出るはず）
+    private func notes(_ content: SkyAlbumHomeViewModel.ScanContent) -> [SkyAlbumCopy.Key] {
+        [SkyAlbumCopy.Key.scanningNote, .scanningNoteContinuing].filter { content.lines.contains(.text($0)) }
+    }
+
+    /// 許可の頼みの返事ごとに、判定の途中で出ている案内を控える（画面の係を通して見る）
+    private func notesDuringScan(_ decide: @escaping NoteDecider) async -> [String: [SkyAlbumCopy.Key]] {
+        var seen: [String: [SkyAlbumCopy.Key]] = [:]
+        let stage = initialStage()
+        let model = SkyAlbumHomeViewModel(
+            coordinator: stage.coordinator, configuredAlbumTitle: "空", conditions: FakeSkyDeviceConditions()
+        )
+        let round = SkyAlbumHomeOverviewTable.roundProgress(.initial, total: 3, judged: 1, sky: 1, .running)
+        await stage.scan { stage in
+            seen["渡る前"] = self.notes(decide(round, model.continuesAfterLeaving))
+            stage.port.grant(stage.grant)
+            seen["渡った後"] = self.notes(decide(round, model.continuesAfterLeaving))
+            stage.port.expire()
+            seen["終わった後"] = self.notes(decide(round, model.continuesAfterLeaving))
+        }
+        return seen
+    }
+
+    func testNoteFollowsGrantDuringScan() async {
+        let seen = await notesDuringScan { SkyAlbumHomeViewModel.scanningContent($0, continues: $1) }
+        XCTAssertEqual(seen, [
+            "渡る前": [.scanningNote], "渡った後": [.scanningNoteContinuing], "終わった後": [.scanningNote],
+        ])
+    }
+
+    /// 走り終えたら下ろす（次の回が、許可の無いまま「しばらく続きます」と出さないため）。止まる途中で渡った許可では立てない
+    func testContinuesFlagFallsWhenScanEnds() async {
+        let finished = initialStage()
+        await finished.scan { $0.port.grant($0.grant) }
+        XCTAssertFalse(finished.coordinator.continuesAfterLeaving)
+
+        let late = initialStage()
+        var afterPause: Bool?
+        await late.scan { stage in
+            await stage.coordinator.pauseScan()
+            stage.port.grant(stage.grant)
+            afterPause = stage.coordinator.continuesAfterLeaving
+        }
+        XCTAssertEqual(afterPause, false)
+    }
+
+    func testPositiveControlAlwaysPromisesFails() async {
+        let seen = await notesDuringScan { round, _ in SkyAlbumHomeViewModel.scanningContent(round, continues: true) }
+        XCTAssertEqual(seen["渡る前"], [.scanningNoteContinuing], "許可が無いのに「しばらく続きます」を出す作りを見分けられる")
+        XCTAssertEqual(seen["終わった後"], [.scanningNoteContinuing])
     }
 
     // MARK: 陽性対照

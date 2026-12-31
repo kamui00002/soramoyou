@@ -199,6 +199,12 @@ enum SkyAlbumCopy {
         case scanningTitle
         /// スキャン中に画面を離れても続き、アプリを閉じると止まることの案内（要件5.11・D11・要件10.15）
         case scanningNote
+        /// スキャン中に、ほかのアプリへ移ってもしばらく続くことの案内（続ける許可がある間だけ・要件17.15・17.16・タスク23.6）
+        case scanningNoteContinuing
+        /// 続ける許可で OS が出す進み具合の表示の題（OS の「…は15%完了しました」の文に入る・要件17.14）
+        case continuingTitle
+        /// 続ける許可で OS が出す進み具合の表示の副題（要件17.14）
+        case continuingSubtitle
         /// 対象の総数の見出し（要件5.4。値は CountKey.photoCount で並べる）
         case progressTotalLabel
         /// 判定した数の見出し（要件5.4）
@@ -444,6 +450,10 @@ enum SkyAlbumCopy {
         case .scanningTitle: "写真を判定しています"
         // 「ほかの画面」を、ほかのアプリのことと読んで止まってしまう人がいたので、どこまで続くかを書き分けた（2026-12-28 に利用者が選んだ）
         case .scanningNote: "そらもようの中なら、ほかの画面へ移っても続きます。ほかのアプリやホーム画面に移ると止まります。"
+        // 続ける許可の 3 つは、2026-12-31 に利用者が承認した文（最後まで続くとは約束しない）
+        case .scanningNoteContinuing: "ほかのアプリに移っても、しばらく続きます。途中で止まったら、続きから再開できます。"
+        case .continuingTitle: "空の写真の判定"
+        case .continuingSubtitle: "そらもよう"
         case .progressTotalLabel: "対象の写真"
         case .progressJudgedLabel: "判定した写真"
         case .nonSkyLabel: "空ではない"
