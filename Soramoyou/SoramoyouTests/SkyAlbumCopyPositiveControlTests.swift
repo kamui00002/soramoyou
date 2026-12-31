@@ -23,10 +23,12 @@ import XCTest
 final class SkyAlbumCopyPositiveControlTests: XCTestCase {
     // MARK: - 手で書いた行の集まり（案の文言の一覧の項目の列から写した）
 
-    /// 要：要件の文と一致すべき行（要件4.2・要件4.7・要件5.1・要件5.14・要件7.1・要件9.1。8 行）
+    /// 要：要件の文と一致すべき行（要件4.2・要件4.7・要件5.1・要件5.14・要件7.1・要件9.1・要件17.14・要件17.15。11 行）
     private static let requirementRows: Set<String> = [
         "permissionContinueButton", "scanButton", "newPhotosButton", "skySectionTitle", "holdSectionTitle", "removeButton",
         "fullAccessOptionName", "fullAccessOptionLegacyName",
+        // タスク23.6（2026-12-31 の承認済みの文。足し忘れていたので、利用者の承認を得て後から足した）
+        "scanningNoteContinuing", "continuingTitle", "continuingSubtitle",
     ]
 
     /// 写：写真アプリの言葉を含むべき行（22 行）
@@ -184,7 +186,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 禁止語（要件13.2・要件13.3）
 
-    /// 陽性対照：全行に「フォルダ」を足した作りでは、111 行の禁止語と、要の 8 行と、引の 7 行が赤になる
+    /// 陽性対照：全行に「フォルダ」を足した作りでは、111 行の禁止語と、要の 11 行と、引の 7 行が赤になる
     func testTextPositiveControlFolderFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("フォルダ")),
@@ -267,7 +269,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 約束の語（要件13.7・要件10.15・タスク13.3）
 
-    /// 陽性対照：全行に「必ず」を足した作りでは、111 行の約束の語と、要の 8 行と、引の 7 行が赤になる（精度の約束）
+    /// 陽性対照：全行に「必ず」を足した作りでは、111 行の約束の語と、要の 11 行と、引の 7 行が赤になる（精度の約束）
     func testTextPositiveControlPromiseSurelyFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("必ず")),
@@ -359,7 +361,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 区：「お気に入り」は区別の行だけ（要件13.4）
 
-    /// 陽性対照：全行に「お気に入り」を足した作りでは、区別の行を除く 110 行と、要の 8 行と、引の 7 行が赤になる
+    /// 陽性対照：全行に「お気に入り」を足した作りでは、区別の行を除く 110 行と、要の 11 行と、引の 7 行が赤になる
     func testTextPositiveControlFavoritesOutsideDistinctionFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("お気に入り")),
@@ -417,7 +419,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 削：外す系の行に削除の語を書かない（要件13.5）
 
-    /// 陽性対照：全行に「削除」を足した作りでは、削の 21 行と、要の 8 行と、引の 7 行が赤になる
+    /// 陽性対照：全行に「削除」を足した作りでは、削の 21 行と、要の 11 行と、引の 7 行が赤になる
     /// （説明の explainNoChange は削を当てないので、「削除」があっても赤にならない＝要件13.6 の行）
     func testTextPositiveControlDeletionWordFails() {
         SkyRuleTable.assertFlawCaught(
@@ -429,7 +431,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照：全行に「消す」を足した作りでは、削の 21 行（「消」として）と、要の 8 行と、引の 7 行が赤になる
+    /// 陽性対照：全行に「消す」を足した作りでは、削の 21 行（「消」として）と、要の 11 行と、引の 7 行が赤になる
     func testTextPositiveControlEraseWordFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("消す")),
@@ -440,7 +442,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         )
     }
 
-    /// 陽性対照：全行に「ゴミ箱」を足した作りでは、削の 21 行と、要の 8 行と、引の 7 行が赤になる
+    /// 陽性対照：全行に「ゴミ箱」を足した作りでは、削の 21 行と、要の 11 行と、引の 7 行が赤になる
     func testTextPositiveControlTrashWordFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("ゴミ箱")),
@@ -473,7 +475,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 要：要件の文と一致（要件4.2・要件4.7・要件5.1・要件5.14・要件7.1・要件9.1）
 
-    /// 陽性対照：全行の末尾に「。」を足した作りでは、要の 8 行と、引の 7 行だけが赤になる
+    /// 陽性対照：全行の末尾に「。」を足した作りでは、要の 11 行と、引の 7 行だけが赤になる
     func testTextPositiveControlRequirementTextChangedFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.appending("。")),
@@ -496,7 +498,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
     }
 
     /// 陽性対照：全行の文を空にした作りでは、111 行の「文が空」と、含むべき語を当てた行（写・ア・別・残・ラ）と、
-    /// 要の 8 行と、引の 7 行が赤になる（空の文の確かめが、pauseButton のほかの行でも効いていることを見る・タスク13.3）
+    /// 要の 11 行と、引の 7 行が赤になる（空の文の確かめが、pauseButton のほかの行でも効いていることを見る・タスク13.3）
     func testTextPositiveControlAllTextsEmptyFails() {
         SkyRuleTable.assertFlawCaught(
             SkyAlbumCopyTable.textProblems(Self.mappingTexts { _ in "" }),
