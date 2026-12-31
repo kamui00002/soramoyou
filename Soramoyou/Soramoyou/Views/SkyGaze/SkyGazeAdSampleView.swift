@@ -73,8 +73,10 @@
                 }
             }
             .task {
+                SkyGazeSwipeTrace.shared.watch(viewModel)
                 // 画面が消えると、待ちが取り消されて終わる
                 while !Task.isCancelled {
+                    SkyGazeSwipeTrace.shared.attachIfNeeded()
                     addedViews = SkyGazeAdSample.describeAddedViews()
                     adViewCount = SkyGazeAdSample.countAdViews()
                     try? await Task.sleep(nanoseconds: 500_000_000)

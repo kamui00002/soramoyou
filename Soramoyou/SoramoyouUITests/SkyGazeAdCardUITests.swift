@@ -230,7 +230,8 @@ final class SkyGazeAdCardUITests: XCTestCase {
 
     private func launch(_ arguments: [String] = []) {
         app = XCUIApplication()
-        app.launchArguments = ["UI_TESTING", "-SkyGazeAdSample"] + arguments
+        // -SkyGazeSwipeTrace: 払いの記録係。見るだけで、合否には使わない（待ちきれなかったときに添付する）
+        app.launchArguments = ["UI_TESTING", "-SkyGazeAdSample", "-SkyGazeSwipeTrace"] + arguments
         app.launch()
         XCTAssertTrue(element(Self.currentID).waitForExistence(timeout: 20), "見本が出ない")
     }
@@ -282,6 +283,7 @@ final class SkyGazeAdCardUITests: XCTestCase {
         let done = expectation(for: NSPredicate(format: "label == %@", label), evaluatedWith: target)
         guard XCTWaiter().wait(for: [done], timeout: timeout) == .completed else {
             attachScreenshot(name: "待ちきれなかった所")
+            attachSwipeTrace()
             XCTFail("\(identifier) が \(label) にならない（今: \(target.exists ? target.label : "見つからない")）")
             return
         }
@@ -293,6 +295,18 @@ final class SkyGazeAdCardUITests: XCTestCase {
         XCTAssertEqual(target.label, label)
         let changed = expectation(for: NSPredicate(format: "label != %@", label), evaluatedWith: target)
         XCTAssertEqual(XCTWaiter().wait(for: [changed], timeout: seconds), .timedOut, "\(identifier) が \(label) から変わった")
+    }
+
+    /// 払いがどこまで届いたかの記録を残す。ときどき「払ってもページが替わらない」赤が出るので、その場の手がかりにする。
+    /// touch が無い＝指が届いていない／pan が無い＝スクロールが始まっていない／両方ある＝ページ送りの側
+    private func attachSwipeTrace() {
+        let log = element("SkyGazeSwipeTrace.log")
+        let text = log.exists ? log.label : "記録なし"
+        print("SWIPETRACE \(text)")
+        let attachment = XCTAttachment(string: text)
+        attachment.name = "払いの記録"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func attachScreenshot(name: String) {
