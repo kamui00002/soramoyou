@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!--
-	⭐️ アプリを離れても、空の写真の判定をしばらく続けるための申告（iOS 26 以上・2026-12-31・Kiro sky-photo-auto-album タスク23.8・要件17.14）。
+	⭐️ アプリを離れても、空の写真の判定をしばらく続けるための申告（iOS 26 以上・2026-12-31・Kiro sky-photo-auto-album タスク23.8・要件17.1）。
 	BGContinuedProcessingTask の ID は回ごとに変えるので、最後を「*」にする（BGTaskRequest.h の決まり。前半はアプリの ID で始める）。
 	頼む側の前半は Services/SkyScanSystemContinuing.swift の identifierPrefix。食い違うと、許可を頼めず黙って止まる。
 	この種類に UIBackgroundModes は要らないので足さない。

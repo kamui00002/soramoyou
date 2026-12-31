@@ -2,7 +2,7 @@
 //  SkyAlbumCoordinatorContinuingTests.swift ⭐️
 //  SoramoyouTests
 //
-//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・23.4・23.6・23.7・
+//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・23.4・23.6・23.7・25.1・
 //  要件17.1〜17.10・17.12・17.15・17.17）
 //
 //  - 許可の口は偽物（FakeSkyScanContinuing）、背面と前面は知らせの係で起こす。操作は 1 枚目の画像の取り出しの直前にする
@@ -54,6 +54,29 @@ private struct AlwaysBackgroundContinuing: SkyScanContinuing {
     ) -> @MainActor () -> Void {
         base.request(onGranted: onGranted, onExpired: {
             center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            onExpired()
+        })
+    }
+}
+
+/// 許可の終わりを受けたその場で、保存を待たずに終わりを返す口
+@MainActor
+private final class HastyContinuing: SkyScanContinuing {
+    private let base: any SkyScanContinuing
+    private var grant: (any SkyScanGrant)?
+
+    init(base: any SkyScanContinuing) {
+        self.base = base
+    }
+
+    func request(
+        onGranted: @escaping @MainActor (any SkyScanGrant) -> Void, onExpired: @escaping @MainActor () -> Void
+    ) -> @MainActor () -> Void {
+        base.request(onGranted: { grant in
+            self.grant = grant
+            onGranted(grant)
+        }, onExpired: {
+            self.grant?.complete(success: false)
             onExpired()
         })
     }
@@ -140,6 +163,8 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
                 WrappingContinuing(base: port) { ForgetfulGrant(base: $0) }
             case .stopsOnForegroundExpiry:
                 AlwaysBackgroundContinuing(base: port, center: center)
+            case .completesOnExpiry:
+                HastyContinuing(base: port)
             }
             coordinator = SkyAlbumCoordinator(
                 permission: parts.permission, store: parts.store, scanner: parts.scanner, reader: parts.reader,
@@ -199,6 +224,8 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
         case forgetsFailure
         /// 前面の許可の終わりで止める
         case stopsOnForegroundExpiry
+        /// 許可が終わった瞬間に、保存を待たずに終わりを返す
+        case completesOnExpiry
     }
 
     private func initialStage(
@@ -453,6 +480,119 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
         let inForeground = await autoAddsWhileYielding(leaves: false)
         XCTAssertFalse(inBackground)
         XCTAssertTrue(inForeground)
+    }
+
+    // MARK: 許可が終わった回の、終わりを返す順（タスク25.1・要件17.6・17.12）
+
+    /// 許可を持って新しい写真の判定を 1 回流し、表示を今に合わせるたびに、もう返っていた終わりの数を控える
+    private func completionsAtRefresh(_ stage: Stage) async -> [Int] {
+        let grant = stage.grant
+        stage.port.immediateGrant = grant
+        var seen: [Int] = []
+        let follower = stage.coordinator.$state.dropFirst().sink { _ in
+            seen.append(grant.completions.count)
+        }
+        await stage.wait(stage.coordinator.startScan(.newPhotos))
+        follower.cancel()
+        XCTAssertEqual(stage.log.events.map(\.name), [], "前提：判定を始めていない")
+        return seen
+    }
+
+    /// 写真の並びを読む間に、背面で許可が終わる。件数の読み直しは写真が多いと長いので、先に終わりを返す
+    func testExpiryWhileReadingLibraryCompletesBeforeRefreshing() async {
+        let stage = laterStage()
+        stage.library.setCallHook { @MainActor call in
+            guard case .scanTargets = call else { return }
+            stage.leave()
+            stage.port.expire()
+        }
+        let seen = await completionsAtRefresh(stage)
+        stage.library.setCallHook(nil)
+        XCTAssertEqual(seen, [1])
+        // 進み具合の知らせが無い＝対象の枚数が決まる前に止まった（下の試験とは別の道）
+        XCTAssertEqual(stage.grant.events, [.complete(success: false)])
+    }
+
+    /// スキャンを始めるのを待つ間に、背面で許可が終わる（始まったスキャンの流れを読み捨てる道）
+    func testExpiryWhileStartingScannerCompletesBeforeRefreshing() async {
+        let stage = laterStage()
+        // 最初の知らせは、対象の枚数が決まったとき（スキャンを始める直前）に来る
+        stage.grant.setFirstReportHook {
+            Task { @MainActor in
+                stage.leave()
+                stage.port.expire()
+            }
+        }
+        let seen = await completionsAtRefresh(stage)
+        XCTAssertEqual(seen, [1])
+        XCTAssertEqual(stage.grant.events.first, .report(done: 0, total: 2), "前提：対象の枚数が決まった後に止まった")
+        XCTAssertEqual(stage.grant.completions, [false])
+    }
+
+    /// 離れて 1 枚終えてから許可が終わる場面を流し、写真の記録を保存するたびに、もう返っていた終わりの数を控える
+    private func completionsAtPhotoSaves(_ flaw: Flaw = .none) async -> (atSave: [Int], stage: Stage) {
+        let stage = initialStage(flaw)
+        let grant = stage.grant
+        var atSave: [Int] = []
+        stage.store.setCommitHook { @MainActor batch, _ in
+            if !batch.upserts.isEmpty {
+                atSave.append(grant.completions.count)
+            }
+        }
+        await stage.scan(steps: [1: { $0.port.grant($0.grant); $0.leave() }, 2: { $0.port.expire() }])
+        stage.store.setCommitHook(nil)
+        return (atSave, stage)
+    }
+
+    /// 背面で許可が終わっても、終えた 1 枚は記録に残り、終わりはその保存の後に返す
+    func testExpiryInBackgroundCompletesAfterSavingPhotos() async throws {
+        let (atSave, stage) = await completionsAtPhotoSaves()
+        XCTAssertEqual(atSave, [0])
+        XCTAssertEqual(stage.grant.completions, [false])
+        let judged = try await stage.store.records(.all).filter {
+            if case .judged = $0.outcome { true } else { false }
+        }
+        XCTAssertEqual(judged.map(\.id), [SkyFixture.photo(1)])
+    }
+
+    func testPositiveControlCompletesOnExpiryFails() async {
+        let (atSave, _) = await completionsAtPhotoSaves(.completesOnExpiry)
+        XCTAssertEqual(atSave, [1], "許可が終わった瞬間に返す作りでは、保存の時点でもう返っているはず")
+    }
+
+    // MARK: 対象が 0 枚の回（タスク25.1・要件17.12）
+
+    /// 許可を持って、判定する写真が 1 枚も無い回を流し、返った終わりを見る
+    private func completionsWithoutTargets(_ kind: SkyScanKind, _ flaw: Flaw = .none) async -> [Bool] {
+        let stage = if kind == .initial {
+            Stage(photos: [], records: [], state: Scan.tokenState, albums: [], flaw: flaw)
+        } else {
+            // 写真 3 枚は、どれも判定済み
+            Stage(
+                photos: [3, 2, 1].map(SkyFixture.photo), records: SkyAlbumDiffJudgeScript.records,
+                state: SkyAlbumDiffScript.on, albums: [SkyAlbumDiffScript.album(1)], flaw: flaw
+            )
+        }
+        stage.port.immediateGrant = stage.grant
+        await stage.wait(stage.coordinator.startScan(kind))
+        XCTAssertEqual(stage.coordinator.lastScan?.total, 0, "前提：対象が 0 枚")
+        XCTAssertEqual(stage.coordinator.lastScan?.phase, .completed, "前提：回し終えた")
+        return stage.grant.completions
+    }
+
+    /// 1 枚も判定しない回でも、成功の終わりを 1 回返す（返し忘れると、OS の進み具合の表示が残る）
+    func testNoTargetsCompletesWithSuccess() async {
+        for kind in [SkyScanKind.initial, .newPhotos] {
+            let completions = await completionsWithoutTargets(kind)
+            XCTAssertEqual(completions, [true], "\(kind)")
+        }
+    }
+
+    func testPositiveControlNoTargetsIgnoresGrantFails() async {
+        for kind in [SkyScanKind.initial, .newPhotos] {
+            let completions = await completionsWithoutTargets(kind, .ignoresGrant)
+            XCTAssertEqual(completions, [], "許可を係に伝えない作りでは、終わりが返らないはず（\(kind)）")
+        }
     }
 
     // MARK: 画面の文（タスク23.6・要件17.15・17.16）

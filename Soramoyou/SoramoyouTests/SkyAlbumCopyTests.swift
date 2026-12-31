@@ -161,7 +161,7 @@ enum SkyAlbumCopyTable {
         }
     }
 
-    // MARK: - 文の表（名前を含まない 90 行）
+    // MARK: - 文の表（名前を含まない 95 行）
 
     static let textRows: [Row<SkyAlbumCopy.Key>] = [
         // 設定画面
@@ -340,7 +340,7 @@ enum SkyAlbumCopyTable {
 
     // MARK: - 行の名前（表の順）
 
-    /// 文の表の行の名前（名前を含まない 90 行・名前を含む 8 行・説明 6 行・数 4 行・数と名前 2 行・大きさ 1 行の順。111 行）
+    /// 文の表の行の名前（名前を含まない 95 行・名前を含む 8 行・説明 6 行・数 4 行・数と名前 2 行・大きさ 1 行の順。116 行）
     static var textLabels: [String] {
         var labels = textRows.map(\.label)
         labels += albumRows.map(\.label)
@@ -806,7 +806,7 @@ enum SkyAlbumCopyTable {
 // MARK: - 本物の確かめ
 
 final class SkyAlbumCopyTests: XCTestCase {
-    /// 文の 111 行が、行ごとの項目（禁止語なし・約束の語なし・区・空でない・写・ア・別・削・残・ラ・要・引）を守る
+    /// 文の 116 行が、行ごとの項目（禁止語なし・約束の語なし・区・空でない・写・ア・別・削・残・ラ・要・引）を守る
     /// （要件13.1〜13.5・要件13.7・要件10.15）
     func testTextsHoldTheirChecks() {
         XCTAssertEqual(SkyAlbumCopyTable.textProblems(.real), [])

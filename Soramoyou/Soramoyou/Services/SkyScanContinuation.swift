@@ -5,7 +5,7 @@
 //  アプリを離れても、利用者が始めた判定をしばらく続けるための「続ける許可」（Kiro sky-photo-auto-album タスク23.2・要件17.11〜17.13・
 //  設計の「続ける許可」の節）
 //
-//  - 係は OS の型を知らない。OS の許可は、口（SkyScanContinuing・SkyScanGrant）の向こう側に置く（本物はタスク23.8 で足す）
+//  - 係は OS の型を知らない。OS の許可は、口（SkyScanContinuing・SkyScanGrant）の向こう側に置く（本物は SkyScanSystemContinuing.swift）
 //  - 1 回の判定につき SkyScanContinuation を 1 つ作り、「頼んだ → 渡された → 終わった」を持たせる
 //  - 終わりを返すのは、渡された許可 1 つにつき 1 回だけ。返し忘れると OS の進み具合の表示が残り、2 回返すと OS の決まりに反する
 //  - 済んだ枚数は、判定の側（メインの外）から数えるので、鍵つきの数え役（SkyScanCounter）に分ける

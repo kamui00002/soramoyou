@@ -992,8 +992,10 @@ enum SkyAlbumCopy {
 | `Services/SkyAlbumCoordinator.swift`・`Services/SkyAlbumConfiguration.swift` | 1 | 係と設定の値 |
 | `Services/SkyAlbumAnalytics.swift`・`Utils/SkyAlbumCopy.swift` | 1 | 計測の型と窓口・画面の文言 |
 | `Services/SkyAlbumAssembly.swift` | 1 | 本番の組み立て（`shared`と葉の部品。タスク15.1） |
-| `Services/SkyScanContinuation.swift` | 3 | 続ける許可の口・本物・何もしない口・1回の判定の状態と数え役 |
-| `SoramoyouTests/SkyScanContinuationTests.swift` | 3 | 続ける許可と、その陽性対照 |
+| `Services/SkyScanContinuation.swift` | 3 | 続ける許可の口・何もしない口・1回の判定の状態と数え役 |
+| `Services/SkyScanSystemContinuing.swift` | 3 | 続ける許可の本物（OSに頼む口） |
+| `SoramoyouTests/SkyScanContinuationTests.swift` | 3 | 続ける許可の状態と数え役と、その陽性対照（許可と口の偽物もここ） |
+| `SoramoyouTests/SkyAlbumCoordinatorContinuingTests.swift`・`SkyScanSystemContinuingTests.swift`・`SkyAlbumUnfinishedInitialScanTests.swift`・`SkyPhotoScannerFinishedCallTests.swift` | 3 | 離れても続ける係の動き・本物の口と組み立て・途中の初回の「再開」・1枚終えた知らせと、それぞれの陽性対照 |
 | `ViewModels/SkyAlbumHomeViewModel.swift`・`SkyAlbumReviewViewModel.swift`・`SkyAlbumManageViewModel.swift` | 1 | 画面の状態。`SkyAlbumHomeViewModel`はタスク15.1で、`SkyAlbumReviewViewModel`はタスク15.6で作った。タスク15.7で、`SkyAlbumReviewViewModel`に確定（帯・失敗の文・同じ名前の選択・閉じる印）を、`SkyAlbumHomeViewModel`に結果の覚え（`lastApplied`）を足した。タスク15.8で、`SkyAlbumManageViewModel`（追加済み・除外の一覧・外す／戻す・閉じる印）を作り、`SkyAlbumHomeViewModel`にアルバムが消えた画面・作り直し・一覧の入口を足した。タスク15.5で、`SkyAlbumHomeViewModel`に件数の画面の足すもの（`OverviewExtras`＝知らせとボタンを出すか・低電力・係が読んだ名前・記録の大きさ）と、添え物の読み・「もう一度ぜんぶ判定する」（`rescan`）・「オンにする」の後の見比べを足した |
 | `Views/SkyAlbum/`（Entry・Intro・Permission・Home・Review・Manage・ConflictSheet） | 1 | 画面。タスク15.1で、`SkyAlbumSettingsEntry`（設定の区画）・`SkyAlbumHomeView`（読み込み中・説明・仮の表示の出し分け）・`SkyAlbumIntroView`（説明）を作った。タスク15.6で、`SkyAlbumReviewView`（候補の確認）を作った。タスク15.7で、`SkyAlbumConflictSheet`（同じ名前のアルバムの選択）を作り、`SkyAlbumReviewView`に確定の帯・失敗の文・シート・成功で閉じる動きを、`SkyAlbumOverviewView`に結果の行を足した。タスク15.8で、`SkyAlbumManageView`（3 列の格子・外すの確認の吹き出し・失敗の窓・自分で閉じる）を作り、`SkyAlbumOverviewView`に作り直しのボタンと一覧の入口 2 つを、`SkyAlbumHomeView`にアルバムが消えた画面と作り直しの失敗の窓を足した（仮の表示は needsPermission(全写真) だけに残る）。タスク15.5で、`SkyAlbumOverviewView`に見出しと値の2段の行と「もう一度ぜんぶ判定する」を足し、`SkyAlbumHomeView`から件数の画面へ足すものと再スキャンの操作を渡すようにした |
 | `SoramoyouTests/SkyAlbumFakes.swift`・`SkyAlbumFakesTests.swift`・`SkyAlbumRulesTests.swift`・`SkyAlbumRulesPositiveControlTests.swift` | 1 | 偽物とその確かめ・規則・陽性対照 |

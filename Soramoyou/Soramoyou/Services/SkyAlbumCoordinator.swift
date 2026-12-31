@@ -2413,7 +2413,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// スキャンを 1 回流す（列の中で呼ぶ）。どの道で戻っても、ここで許可の終わりを返し、「始めている」の印を下ろす（要件17.12）
     private func performScan(_ kind: SkyScanKind, generation: Int, continuation: SkyScanContinuation) async {
         await runScan(kind, generation: generation, continuation: continuation)
-        // 回し終えた道はもう返しているので、ここで返るのは、始めなかった・保存に失敗したなどの道だけ（2 回目は何もしない）
+        // 回し終えた道と、止める知らせで始めなかった道は、もう返している。ここで返るのは、OFF・保存の失敗などの道だけ（2 回目は何もしない）
         continuation.finish(success: false)
         self.continuation = nil
         if continuesAfterLeaving {
@@ -2431,11 +2431,11 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   - continuation: この回の「続ける」の状態（済んだ枚数を数え、保存の後に終わりを返す・タスク23.3）
     private func runScan(_ kind: SkyScanKind, generation: Int, continuation: SkyScanContinuation) async {
         // 並んで待つ間に止める知らせが来ていたら始めない
-        if await abandonIfStopped(since: generation) {
+        if await abandonIfStopped(since: generation, finishing: continuation) {
             return
         }
         let loaded = await readState()
-        if await abandonIfStopped(since: generation) {
+        if await abandonIfStopped(since: generation, finishing: continuation) {
             return
         }
         var stored: SkyAlbumStoreState
@@ -2456,7 +2456,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         // 判定の版を、初回の印を書く前に読む（初めてのときは、ここでスキャンが判定を組む・タスク15.1）。
         // 印を書いた後で読むと、組めなかった回に印の書き込みだけが残るため。組めなかった回は記録に何も書かない（利用者が決めた）
         let versionRead = await Self.attempt { try await self.scanner.classifierVersion() }
-        if await abandonIfStopped(since: generation) {
+        if await abandonIfStopped(since: generation, finishing: continuation) {
             return
         }
         let version: SkyClassifierVersion
@@ -2471,7 +2471,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         // 初回で印がまだ無いときだけ、写真の並びを読む前に今の印を書く（差分の起点。並びを読んだ後の変化を取りこぼさない側）
         if kind == .initial, stored.changeToken == nil {
             let tokenRead = await Self.attempt { try await self.history.currentToken() }
-            if await abandonIfStopped(since: generation) {
+            if await abandonIfStopped(since: generation, finishing: continuation) {
                 return
             }
             switch tokenRead {
@@ -2479,7 +2479,7 @@ final class SkyAlbumCoordinator: ObservableObject {
                 var changed = stored
                 changed.changeToken = token
                 let saved = await Self.attempt { try await self.store.commit(SkyRecordBatch(state: changed)) }
-                if await abandonIfStopped(since: generation) {
+                if await abandonIfStopped(since: generation, finishing: continuation) {
                     return
                 }
                 if case let .failure(error) = saved {
@@ -2499,7 +2499,7 @@ final class SkyAlbumCoordinator: ObservableObject {
 
         // 写真の並びと記録を読み、規則で対象を決める（版は先に読んだスキャンの判定の版＝記録に付く版と同じ）
         let libraryRead = await Self.attempt { try await self.reader.scanTargets(scope: self.scope) }
-        if await abandonIfStopped(since: generation) {
+        if await abandonIfStopped(since: generation, finishing: continuation) {
             return
         }
         guard case let .success(library) = libraryRead else {
@@ -2508,7 +2508,7 @@ final class SkyAlbumCoordinator: ObservableObject {
             return
         }
         let recordsRead = await Self.attempt { try await self.store.records(.all) }
-        if await abandonIfStopped(since: generation) {
+        if await abandonIfStopped(since: generation, finishing: continuation) {
             return
         }
         let records: [SkyPhotoRecord]
@@ -2536,6 +2536,8 @@ final class SkyAlbumCoordinator: ObservableObject {
             // （読み捨てずに次の操作へ進むと、スキャンの最後の保存と次の操作が重なる）
             await reissueStop()
             for await _ in stream {}
+            // 流れが閉じた＝スキャンの最後の保存は済んだ。件数の読み直しは写真が多いと長いので、先に終わりを返す（要件17.6・17.12）
+            continuation.finish(success: false)
             await refresh(stored: readState())
             return
         }
@@ -2654,11 +2656,13 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// 世代が変わっていたら（止める知らせが来ていたら）、状態の行を読み直して表示を今に合わせ、true を返す
     ///
-    /// 計測は送らず、最後の回も変えない。それまでに書いた印は書いたまま
-    private func abandonIfStopped(since generation: Int) async -> Bool {
+    /// 計測は送らず、最後の回も変えない。それまでに書いた印は書いたまま。
+    /// 件数の読み直しは写真が多いと長いので、続ける許可の終わりは、その前に返す（要件17.12・タスク25.1）
+    private func abandonIfStopped(since generation: Int, finishing continuation: SkyScanContinuation) async -> Bool {
         guard stopGeneration != generation else {
             return false
         }
+        continuation.finish(success: false)
         await refresh(stored: readState())
         return true
     }

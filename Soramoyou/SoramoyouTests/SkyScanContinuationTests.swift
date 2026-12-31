@@ -23,9 +23,16 @@ final class FakeSkyScanGrant: SkyScanGrant, @unchecked Sendable {
 
     private let lock = NSLock()
     private var log: [Event] = []
+    private var firstReportHook: (@Sendable () -> Void)?
 
     var events: [Event] {
         lock.withLock { log }
+    }
+
+    /// 最初の知らせが来たときに、1 回だけ呼ぶ処理を置く（タスク25.1）。
+    /// 知らせは数え役の鍵の中で来るので、この処理から係を直に呼ばない（同じ鍵を 2 回取って固まる。Task に包んで後で動かす）
+    func setFirstReportHook(_ hook: @escaping @Sendable () -> Void) {
+        lock.withLock { firstReportHook = hook }
     }
 
     /// 返された終わりだけ
@@ -39,7 +46,12 @@ final class FakeSkyScanGrant: SkyScanGrant, @unchecked Sendable {
     }
 
     func report(done: Int, total: Int) {
-        lock.withLock { log.append(.report(done: done, total: total)) }
+        let hook = lock.withLock { () -> (@Sendable () -> Void)? in
+            log.append(.report(done: done, total: total))
+            defer { firstReportHook = nil }
+            return firstReportHook
+        }
+        hook?()
     }
 
     func complete(success: Bool) {

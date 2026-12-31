@@ -119,6 +119,11 @@ final class SkyScanSystemContinuingTests: XCTestCase {
         XCTAssertTrue(SkyAlbumAssemblyParts.liveContinuing() is SkyScanSystemContinuing)
     }
 
+    /// 選んだ口が、本番の部品に入っている（入れ忘れても、既定の何もしない口で組めてしまい、離れると止まるだけで気づけないため）
+    func testLivePartsCarrySystemPort() {
+        XCTAssertTrue(SkyAlbumAssemblyParts.live().continuing is SkyScanSystemContinuing)
+    }
+
     // MARK: - OS に頼む
 
     #if targetEnvironment(simulator)
