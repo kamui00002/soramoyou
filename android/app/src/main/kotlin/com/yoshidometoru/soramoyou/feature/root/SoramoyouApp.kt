@@ -60,11 +60,17 @@ import com.yoshidometoru.soramoyou.feature.calendar.calendarGraph
 import com.yoshidometoru.soramoyou.feature.calendar.onThisDayHomeCard
 import com.yoshidometoru.soramoyou.feature.calendar.skyCalendarProfileEntry
 import com.yoshidometoru.soramoyou.feature.calendar.streakHomeCard
+import com.yoshidometoru.soramoyou.feature.comments.postCommentsSlot
 import com.yoshidometoru.soramoyou.feature.compose.PostComposerScreen
 import com.yoshidometoru.soramoyou.feature.compose.PostComposerViewModel
 import com.yoshidometoru.soramoyou.feature.dailypick.dailyPickHomeCard
 import com.yoshidometoru.soramoyou.feature.detail.PostDetailScreen
 import com.yoshidometoru.soramoyou.feature.detail.PostDetailViewModel
+import com.yoshidometoru.soramoyou.feature.favorites.FavoriteSource
+import com.yoshidometoru.soramoyou.feature.favorites.FavoritesRoute
+import com.yoshidometoru.soramoyou.feature.favorites.favoriteBookmark
+import com.yoshidometoru.soramoyou.feature.favorites.favoritesGraph
+import com.yoshidometoru.soramoyou.feature.favorites.favoritesProfileEntry
 import com.yoshidometoru.soramoyou.feature.feed.FeedScreen
 import com.yoshidometoru.soramoyou.feature.feed.FeedViewModel
 import com.yoshidometoru.soramoyou.feature.feed.HomeTopCard
@@ -76,6 +82,7 @@ import com.yoshidometoru.soramoyou.feature.follow.FollowButtonState
 import com.yoshidometoru.soramoyou.feature.follow.FollowFailureDialog
 import com.yoshidometoru.soramoyou.feature.follow.FollowListRoute
 import com.yoshidometoru.soramoyou.feature.follow.followGraph
+import com.yoshidometoru.soramoyou.feature.foryou.forYouHomeFrame
 import com.yoshidometoru.soramoyou.feature.gallery.galleryGraph
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationDialogs
@@ -89,6 +96,9 @@ import com.yoshidometoru.soramoyou.feature.profile.ProfileScreen
 import com.yoshidometoru.soramoyou.feature.profile.ProfileViewModel
 import com.yoshidometoru.soramoyou.feature.profile.UserProfileViewModel
 import com.yoshidometoru.soramoyou.feature.profile.profileDestinationOf
+import com.yoshidometoru.soramoyou.feature.reaction.ReactedUsersRoute
+import com.yoshidometoru.soramoyou.feature.reaction.reactedUsersProfileEntry
+import com.yoshidometoru.soramoyou.feature.reaction.reactionGraph
 import com.yoshidometoru.soramoyou.feature.search.searchGraph
 import com.yoshidometoru.soramoyou.feature.search.tagDetailRouteOf
 import com.yoshidometoru.soramoyou.feature.settings.AccountDeletionScreen
@@ -387,6 +397,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.blockedUsers,
                                 container.createdPosts.events,
                                 container.deletedPosts.events,
+                                container.favorites.shownPosts,
                             )
                         }
                     },
@@ -419,6 +430,8 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     dailyPickHomeCard(container, refreshCount, openPost)?.let { HomeTopCard("dailyPick", it) },
                     onThisDayHomeCard(container, refreshCount, openPost)?.let { HomeTopCard("onThisDay", it) },
                 )
+                // カードの 🔖 と、「すべて／あなた向け」の切り替え（出さないビルドでは null）。知らせは FeedScreen が 1 回だけ出す
+                val bookmark = favoriteBookmark(container, FavoriteSource.HOME_CARD)
                 FeedScreen(
                     state = state,
                     authors = authors,
@@ -435,6 +448,8 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     moderationActionsFor = viewModel.moderation::actionsFor,
                     moderationHandlers = viewModel.moderation.handlers,
                     topCards = topCards,
+                    bookmark = bookmark,
+                    frame = forYouHomeFrame(container, bookmark, openPost),
                 )
             }
             composable<PostComposeRoute> { entry ->
@@ -531,6 +546,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.musicTrackRepository,
                                 container.musicPlayer,
                                 container.deletedPosts.events,
+                                container.favorites.shownPosts,
                             )
                         }
                     },
@@ -560,6 +576,15 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 // 投稿者をブロックできたら詳細を閉じる（iOS の dismiss()：HomeView.swift:1258-1264）。その投稿者の投稿は、
                 // 知らせ（BlockedUsers）で下のフィードから除かれている
                 LaunchedEffect(moderation.blockedAuthor) { if (moderation.blockedAuthor != null) navController.popFrom(backStackEntry) }
+                val close: () -> Unit = { navController.popFrom(backStackEntry) }
+                // 投稿者が自分なら自分のプロフィール、他人ならその人のプロフィールへ（要件 5.3・2026-10-06 ユーザー判断）
+                val openAuthor: (Uid) -> Unit = { author ->
+                    when (val destination = profileDestinationOf(author, container.authRepository.session.value)) {
+                        // 自分でも他人でも、今のタブの上に開く（iOS も全画面を重ねるだけでタブは変わらない：HomeView.swift:258-277）
+                        ProfileDestination.Own -> navController.navigateFrom(backStackEntry, ProfileRoute(openedOnTop = true))
+                        is ProfileDestination.Other -> navController.navigateFrom(backStackEntry, UserProfileRoute(destination.uid.value))
+                    }
+                }
                 PostDetailScreen(
                     state = state,
                     authors = authors,
@@ -570,7 +595,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onRetry = viewModel::retry,
                     onToggleLike = viewModel::toggleLike,
                     onToggleMusic = viewModel::onToggleMusic,
-                    onBack = { navController.popFrom(backStackEntry) },
+                    onBack = close,
                     onRequestDelete = viewModel::requestDelete,
                     onConfirmDelete = viewModel::confirmDelete,
                     onCancelDelete = viewModel::cancelDelete,
@@ -578,16 +603,11 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     moderation = moderation,
                     moderationActions = moderationActions,
                     moderationHandlers = viewModel.moderation.handlers,
-                    // 投稿者が自分なら自分のプロフィール、他人ならその人のプロフィールへ（要件 5.3・2026-10-06 ユーザー判断）
-                    onOpenAuthor = { author ->
-                        when (val destination = profileDestinationOf(author, container.authRepository.session.value)) {
-                            // 自分でも他人でも、今のタブの上に開く（iOS も全画面を重ねるだけでタブは変わらない：HomeView.swift:258-277）
-                            ProfileDestination.Own -> navController.navigateFrom(backStackEntry, ProfileRoute(openedOnTop = true))
-                            is ProfileDestination.Other -> navController.navigateFrom(backStackEntry, UserProfileRoute(destination.uid.value))
-                        }
-                    },
+                    onOpenAuthor = openAuthor,
                     // ハッシュタグのタグ詳細を開く（iOS: HomeView.swift:1532-1533）。空のタグでは開かない
                     onOpenTag = { tag -> tagDetailRouteOf(tag)?.let { navController.navigateFrom(backStackEntry, it) } },
+                    bookmark = favoriteBookmark(container, FavoriteSource.POST_DETAIL),
+                    comments = postCommentsSlot(container, state, onOpenAuthor = openAuthor, onClose = close),
                 )
             }
             composable<ProfileRoute> { entry ->
@@ -645,6 +665,8 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                         { navController.navigateFrom(entry, SettingsRoute) }
                     },
                     zukanEntry = skyZukanProfileEntry { navController.navigateFrom(entry, SkyZukanRoute) },
+                    reactedEntry = reactedUsersProfileEntry(container) { navController.navigateFrom(entry, ReactedUsersRoute) },
+                    favoritesEntry = favoritesProfileEntry(container) { navController.navigateFrom(entry, FavoritesRoute) },
                     calendarEntry = skyCalendarProfileEntry { navController.navigateFrom(entry, SkyCalendarRoute) },
                     // 編集の書き込みが有効なビルドだけ、編集の導線を出す（要件 10.6・M1 では出さない）
                     onEdit = if (viewModel.canEdit) {
@@ -875,6 +897,8 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
             calendarGraph(container, navController)
             zukanGraph(container, navController)
             followGraph(container, navController)
+            favoritesGraph(container, navController)
+            reactionGraph(container, navController)
         }
     }
 }

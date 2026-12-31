@@ -150,6 +150,8 @@ class DefaultPostDocumentSaverTest {
             capturedAt = captured,
             timeOfDay = TimeOfDay.EVENING,
             skyType = null,
+            commentsCount = 0,
+            hasLikesCount = true,
         )
         assertEquals(listOf(expected), received.map { it.first })
     }

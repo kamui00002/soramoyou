@@ -11,6 +11,7 @@ import com.yoshidometoru.soramoyou.data.remote.read.RawCursor
 import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
 import com.yoshidometoru.soramoyou.data.repository.DeletedPosts
 import com.yoshidometoru.soramoyou.data.repository.SessionState
+import com.yoshidometoru.soramoyou.data.repository.ShownPostsListener
 import com.yoshidometoru.soramoyou.feature.FakeWriteGate
 import com.yoshidometoru.soramoyou.feature.RecordingFeatureAnalytics
 import com.yoshidometoru.soramoyou.feature.feed.FakeAuthorProfileCache
@@ -46,6 +47,10 @@ class TagDetailViewModelTest {
     private val blockList = FakeBlockListRepository()
     private val authors = FakeAuthorProfileCache()
     private val likes = FakeLikeStateStore()
+
+    /** 表示した投稿の知らせ（お気に入りの確認に使う）で受け取った ID。 */
+    private val shown = mutableListOf<List<PostId>>()
+
     private val analytics = RecordingFeatureAnalytics()
     private val online = MutableStateFlow(true)
     private val session = MutableStateFlow<SessionState>(SessionState.SignedIn(Uid("me"), "me@example.com", isAnonymous = false))
@@ -70,6 +75,7 @@ class TagDetailViewModelTest {
         blockedUsers,
         tagFollows,
         deleted.events,
+        ShownPostsListener { shown += it },
     )
 
     private fun ids(vm: TagDetailViewModel): List<String> = vm.state.value.posts.map { it.postId.value }
@@ -430,6 +436,7 @@ class TagDetailViewModelTest {
 
         assertEquals(listOf(setOf(Uid("u1"), Uid("u2"))), authors.ensureCalls)
         assertEquals(listOf(listOf(PostId("a-0"), PostId("c-0"))), likes.refreshCalls)
+        assertEquals(likes.refreshCalls.toList(), shown.toList(), "表示した投稿の知らせも、同じ ID で 1 回")
     }
 
     // ── 画面名と計測 ──

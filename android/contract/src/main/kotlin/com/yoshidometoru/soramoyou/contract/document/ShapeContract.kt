@@ -58,6 +58,15 @@ enum class ContractId {
 
     /** フォロー中のタグの追加・削除（Kiro android-follow 1.2）。これも並びの末尾に置いた。 */
     USER_FOLLOWED_TAGS,
+
+    /** お気に入りの作成（組4）。これも並びの末尾に置いた。 */
+    FAVORITE_CREATE,
+
+    /** コメントの作成（組4）。 */
+    COMMENT_CREATE,
+
+    /** コメントの作成・削除に伴う、投稿のコメント数の ±1（組4）。退会用の [POST_COMMENT_COUNTER]（-1 だけ）とは別にする。 */
+    POST_COMMENT_DELTA,
 }
 
 /**

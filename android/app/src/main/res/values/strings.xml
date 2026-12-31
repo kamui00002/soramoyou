@@ -653,4 +653,54 @@
     <string name="follow_in_progress">通信中</string>
     <string name="followers_count_a11y">フォロワー %1$d人、一覧を開く</string>
     <string name="following_count_a11y">フォロー中 %1$d人、一覧を開く</string>
+    <!-- ── あなた向け ── iOS: Views/HomeView.swift。下の 2 つは Android だけの文言 -->
+    <string name="for_you_segment_all">すべて</string>
+    <string name="for_you_segment_for_you">あなた向け</string>
+    <string name="for_you_empty_title">あなた向けの投稿はまだありません</string>
+    <string name="for_you_empty_message">ユーザーやタグをフォローすると、その新着がここに流れます</string>
+    <string name="for_you_empty_message_following">フォロー中のユーザーやタグの公開投稿が、ここに流れます</string>
+    <string name="for_you_partial_failed">一部の投稿を読み込めませんでした</string>
+    <!-- ── 反応してくれた人 ── iOS: Views/ProfileView.swift（入口）・Views/ReactedUsersView.swift -->
+    <string name="reacted_users_open">反応してくれた人を見る</string>
+    <string name="reacted_users_title">反応してくれた人</string>
+    <string name="reacted_users_intro">最近の投稿に、いいねしてくれた人です</string>
+    <string name="reacted_users_count">%1$d件のいいね</string>
+    <string name="reacted_users_empty_title">まだ反応はありません</string>
+    <string name="reacted_users_empty_message">空を投稿すると、いいねしてくれた人がここに並びます</string>
+    <string name="reacted_users_row_a11y">%1$s のプロフィールを開く</string>
+    <!-- ── お気に入り ── iOS: Views/FavoritesView.swift（題は入口の ProfileView.swift も同じ。0 件の説明は iOS の 2 行の 1 行目だけ）・
+         Views/Components/PostReactionButtons.swift（追加・外す）。下の 5 つは Android だけの文言 -->
+    <string name="favorites_title">私のお気に入りの空</string>
+    <string name="favorites_empty_title">まだお気に入りはありません</string>
+    <string name="favorites_empty_message">気になった空の 🔖 を押すと、ここに集まります</string>
+    <string name="favorites_none_visible">表示できる空がありません</string>
+    <string name="favorites_has_more">まだ続きがあります</string>
+    <string name="favorites_load_more">続きを読み込む</string>
+    <string name="favorites_load_more_failed">続きを読み込めませんでした</string>
+    <string name="favorites_action_add">お気に入りに追加</string>
+    <string name="favorites_action_remove">お気に入りから外す</string>
+    <string name="favorites_add_failed">お気に入りに追加できませんでした</string>
+    <string name="favorites_remove_failed">お気に入りから外せませんでした</string>
+    <string name="favorites_visible_to_followers">iPhone版の設定で、お気に入りにした公開の空がフォロワーにも見えています</string>
+    <string name="favorites_visibility_unknown">フォロワーに見えているかを確認できませんでした</string>
+    <string name="favorites_unavailable_count">表示できない空が%1$d件あります</string>
+    <!-- ── コメント ── iOS: Views/Components/CommentSection.swift。comment_none_visible から下は Android だけの文言 -->
+    <string name="comment_title">コメント</string>
+    <string name="comment_hint">空の感想を書こう...</string>
+    <string name="comment_length">%1$d/500</string>
+    <string name="comment_loading">コメントを読み込み中...</string>
+    <string name="comment_empty_title">まだコメントはありません</string>
+    <string name="comment_empty_message">最初のコメントを投稿しよう</string>
+    <string name="comment_load_more">さらに読み込む</string>
+    <string name="comment_delete_confirm_title">コメントを削除しますか？</string>
+    <string name="comment_none_visible">表示できるコメントはありません</string>
+    <string name="comment_not_allowed">この投稿にはコメントできません</string>
+    <string name="comment_too_long">500文字を超えています</string>
+    <string name="comment_offline">オフラインのためコメントの送信などはできません</string>
+    <string name="action_report_comment">このコメントを通報</string>
+    <!-- 読み上げ専用 -->
+    <string name="comment_send_a11y">コメントを送信</string>
+    <string name="comment_menu_a11y">%1$sのコメントの操作</string>
+    <string name="comment_count_a11y">コメント %1$d件</string>
+    <string name="comment_deleted_a11y">コメントを削除しました</string>
 </resources>

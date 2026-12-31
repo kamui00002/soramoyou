@@ -377,6 +377,16 @@ class TextLimitsTest {
     }
 
     @Test
+    fun `コメントの本文はUTF16の長さで500まで通り501で通らない`() {
+        assertTrue(TextLimits.isCommentWithinLimit("a".repeat(500)))
+        assertFalse(TextLimits.isCommentWithinLimit("a".repeat(501)))
+        // 絵文字は 1 つで 2。書記素で数えると 251 なので、数え方の取り違えに気づける
+        val sunBehindCloud = cps(0x1F324)
+        assertTrue(TextLimits.isCommentWithinLimit(sunBehindCloud.repeat(250)))
+        assertFalse(TextLimits.isCommentWithinLimit(sunBehindCloud.repeat(250) + "空"))
+    }
+
+    @Test
     fun `フィードバックの空白だけの判定は全角空白を含む`() {
         // 要件 13.3「空白だけ」。全角空白だけの本文は空白だけである。前後に空白があっても、中に文字があれば空白だけではない
         assertTrue(TextLimits.isBlank(cps(0x3000, 0x3000)))

@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.map
  *    形を決めるのはここだけで、SDK の実装（[FirebaseFirestoreReadClient]）はそれをそのまま適用する
  * 2. 実行：[sourceOf] で決めた取得元で [client] を呼ぶ。退会の取得（[QuerySpec.DrainByField]・[QuerySpec.AllOwned]）は、
  *    呼び出し側が何を渡しても SERVER にする（通信が切れたときにキャッシュの一部を「全件」と誤認させないため。要件 12.3）。
- *    フォローの一覧（[QuerySpec.Follows]）も SERVER にする
+ *    フォローの一覧（[QuerySpec.Follows]）と、組4 の 5 つの形も SERVER にする
  * 3. カーソル：結果の最後の 1 件（変換前の生のもの）を、続きの起点にする。0 件なら null
  * 4. 失敗の写し：[FirestoreReadFailure] は写した種類で、写せない例外は `Unknown`（例外の型名だけを載せる）で返す
  *
@@ -94,6 +94,9 @@ class DefaultFirestoreReader internal constructor(
         private const val FAVORITES = "favorites"
         private const val FIELD_FOLLOWER_ID = "followerId"
         private const val FIELD_FOLLOWEE_ID = "followeeId"
+
+        /** いいねとコメントが持つ、投稿の ID のフィールド。 */
+        private const val FIELD_POST_ID = "postId"
 
         /**
          * [spec] を SDK に渡すクエリの中身に展開する。形ごとの条件はここにだけ書く（設計書のクエリ×インデックス表）。
@@ -208,6 +211,41 @@ class DefaultFirestoreReader internal constructor(
                 limit = QuerySpec.Follows.PAGE_SIZE,
                 after = spec.after,
             )
+            // ── 組4（あなた向け・反応してくれた人・お気に入り・コメント）。インデックスは QuerySpec の各形の説明に書いた ──
+            is QuerySpec.PublicPostsByUsers -> publicPosts(
+                anyOf = AnyOf(FIELD_USER_ID, spec.uids.map { it.value }, AnyOf.Match.EQUALS),
+                limit = QuerySpec.PublicPostsByUsers.PAGE_SIZE,
+                after = spec.after,
+            )
+            is QuerySpec.PublicPostsByTags -> publicPosts(
+                anyOf = AnyOf(FIELD_HASHTAGS, spec.tags, AnyOf.Match.ARRAY_CONTAINS),
+                limit = QuerySpec.PublicPostsByTags.PAGE_SIZE,
+                after = spec.after,
+            )
+            // 並び順は付けない（付けると複合インデックスが要る）
+            is QuerySpec.LikesOnPosts -> QueryPlan(
+                collection = LIKES,
+                equalTo = emptyList(),
+                orderByDescending = emptyList(),
+                limit = QuerySpec.LikesOnPosts.LIMIT,
+                after = null,
+                anyOf = AnyOf(FIELD_POST_ID, spec.postIds.map { it.value }, AnyOf.Match.EQUALS),
+            )
+            // パスの組み立ては DocRef.user の検査に任せる（退会の全件取得と同じ）
+            is QuerySpec.Favorites -> QueryPlan(
+                collection = "${DocRef.user(spec.uid).path}/$FAVORITES",
+                equalTo = emptyList(),
+                orderByDescending = listOf(FIELD_CREATED_AT),
+                limit = QuerySpec.Favorites.PAGE_SIZE,
+                after = spec.after,
+            )
+            is QuerySpec.Comments -> QueryPlan(
+                collection = COMMENTS,
+                equalTo = listOf(FIELD_POST_ID to spec.postId.value),
+                orderByDescending = listOf(FIELD_CREATED_AT),
+                limit = QuerySpec.Comments.PAGE_SIZE,
+                after = spec.after,
+            )
         }
 
         /**
@@ -220,6 +258,7 @@ class DefaultFirestoreReader internal constructor(
             orderBy: String = FIELD_CREATED_AT,
             limit: Int?,
             after: RawCursor? = null,
+            anyOf: AnyOf? = null,
         ): QueryPlan = QueryPlan(
             collection = POSTS,
             equalTo = listOf<Pair<String, Any>>(FIELD_VISIBILITY to Visibility.PUBLIC.raw) + extraEqualTo,
@@ -227,6 +266,7 @@ class DefaultFirestoreReader internal constructor(
             limit = limit,
             after = after,
             arrayContains = arrayContains,
+            anyOf = anyOf,
         )
 
         /** [collection] の `userId == uid` を、件数の上限も並び順もなしで全件取る計画。 */
@@ -239,13 +279,16 @@ class DefaultFirestoreReader internal constructor(
         )
 
         /**
-         * [spec] を実行する取得元を決める。退会の取得とフォローの一覧は [requested] によらず SERVER に固定する。
+         * [spec] を実行する取得元を決める。退会の取得・フォローの一覧・組4 の 5 つの形は [requested] によらず SERVER に固定する。
          * 既定の取得元は通信が切れるとキャッシュへ落ち、キャッシュにある一部だけを「全件」と誤認して、残りを消さずに退会を終えてしまうため
          * （iOS FirestoreService.swift:960-965）。
          * 他の形は呼び出し側の指定のままにする。新しい形を [QuerySpec] に足すと、この when が網羅でなくなりコンパイルが止まる。
          */
         internal fun sourceOf(spec: QuerySpec, requested: ReadSource): ReadSource = when (spec) {
-            is QuerySpec.DrainByField, is QuerySpec.AllOwned, is QuerySpec.Follows -> ReadSource.SERVER
+            is QuerySpec.DrainByField, is QuerySpec.AllOwned, is QuerySpec.Follows,
+            is QuerySpec.PublicPostsByUsers, is QuerySpec.PublicPostsByTags, is QuerySpec.LikesOnPosts,
+            is QuerySpec.Favorites, is QuerySpec.Comments,
+            -> ReadSource.SERVER
             is QuerySpec.PublicFeed, is QuerySpec.OwnPosts, is QuerySpec.UserPublicPosts,
             is QuerySpec.GalleryPosts, is QuerySpec.GalleryPopular, is QuerySpec.GalleryColor, is QuerySpec.LikesInPeriod,
             is QuerySpec.SearchPosts, is QuerySpec.TagPosts, is QuerySpec.OwnPostsForCalendar,

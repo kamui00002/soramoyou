@@ -179,6 +179,43 @@ class PostDocumentReaderTest {
         assertTrue(multi.hasMultipleImages)
     }
 
+    // ---- いいね数とコメント数（組4） ----
+
+    @Test
+    fun `いいね数とコメント数が両方とも整数なら、件数の増減をサーバーが受け付ける形と分かる`() {
+        val both = readOk(RawDocument("P1", minimal().data + mapOf("likesCount" to 0L, "commentsCount" to 3L)))
+
+        assertEquals(3L, both.commentsCount)
+        assertEquals(3L, both.displayedCommentsCount)
+        assertTrue(both.hasLikesCount)
+        assertTrue(both.acceptsCountUpdates)
+    }
+
+    @Test
+    fun `片方でも無い・整数でない投稿は、0と区別して、件数の増減を受け付けない形とする`() {
+        val broken: List<Any?> = listOf(null, "3", 3.0)
+        broken.forEach { value ->
+            val comments = readOk(RawDocument("P1", minimal().data + mapOf("likesCount" to 1L, "commentsCount" to value)))
+            assertNull(comments.commentsCount, "commentsCount=$value")
+            assertEquals(0L, comments.displayedCommentsCount, "commentsCount=$value")
+            assertFalse(comments.acceptsCountUpdates, "commentsCount=$value")
+
+            val likes = readOk(RawDocument("P1", minimal().data + mapOf("likesCount" to value, "commentsCount" to 1L)))
+            assertFalse(likes.hasLikesCount, "likesCount=$value")
+            assertFalse(likes.acceptsCountUpdates, "likesCount=$value")
+        }
+        assertFalse(readOk(minimal()).acceptsCountUpdates, "両方ともキーが無い")
+    }
+
+    @Test
+    fun `負のコメント数はそのまま持ち、画面には0を出す`() {
+        val post = readOk(RawDocument("P1", minimal().data + mapOf("likesCount" to 0L, "commentsCount" to -2L)))
+
+        assertEquals(-2L, post.commentsCount)
+        assertEquals(0L, post.displayedCommentsCount)
+        assertTrue(post.acceptsCountUpdates)
+    }
+
     // ---- 必須でない項目 ----
 
     @Test

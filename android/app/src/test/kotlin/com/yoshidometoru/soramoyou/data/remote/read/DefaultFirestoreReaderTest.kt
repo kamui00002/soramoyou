@@ -272,6 +272,53 @@ class DefaultFirestoreReaderTest {
     }
 
     @Test
+    fun `組4の5つの形は、呼び出し側が既定の取得元を指定しても、必ずサーバーで取る`() = runBlocking {
+        val specs = listOf(
+            QuerySpec.PublicPostsByUsers(listOf(Uid("u1")), after = null),
+            QuerySpec.PublicPostsByTags(listOf("空"), after = null),
+            QuerySpec.LikesOnPosts(listOf(PostId("P1"))),
+            QuerySpec.Favorites(Uid("u1"), after = null),
+            QuerySpec.Comments(PostId("P1"), after = null),
+        )
+        specs.forEach { spec ->
+            val client = FakeFirestoreReadClient()
+            val reader = DefaultFirestoreReader(client)
+
+            assertOk(reader.query(spec, ReadSource.DEFAULT))
+            assertOk(reader.query(spec))
+
+            assertEquals(listOf(ReadSource.SERVER, ReadSource.SERVER), client.queries.map { it.second }, "$spec")
+        }
+    }
+
+    @Test
+    fun `「どれかに当たる」条件は、値が1個から30個までだけ作れ、配列の条件とは併用できない`() {
+        val ids = (1..31).map { "v$it" }
+        AnyOf.Match.entries.forEach { match ->
+            listOf(1, 30).forEach { assertEquals(it, AnyOf("f", ids.take(it), match).values.size) }
+            listOf(0, 31).forEach { count ->
+                assertFailsWith<IllegalArgumentException>("$match $count 個") { AnyOf("f", ids.take(count), match) }
+            }
+        }
+
+        // 配列の条件（タグ詳細）に足せるのは、配列でない方だけ
+        val tagPosts = DefaultFirestoreReader.planOf(QuerySpec.TagPosts("空", after = null))
+        tagPosts.copy(anyOf = AnyOf("userId", listOf("u1"), AnyOf.Match.EQUALS))
+        assertFailsWith<IllegalArgumentException> { tagPosts.copy(anyOf = AnyOf("hashtags", listOf("海"), AnyOf.Match.ARRAY_CONTAINS)) }
+    }
+
+    @Test
+    fun `人・タグ・投稿で絞る形は、0件と31件では作れない`() {
+        val counts = listOf(0, 31)
+        counts.forEach { count ->
+            assertFailsWith<IllegalArgumentException>("人 $count") { QuerySpec.PublicPostsByUsers(List(count) { Uid("u$it") }, after = null) }
+            assertFailsWith<IllegalArgumentException>("タグ $count") { QuerySpec.PublicPostsByTags(List(count) { "t$it" }, after = null) }
+            assertFailsWith<IllegalArgumentException>("投稿 $count") { QuerySpec.LikesOnPosts(List(count) { PostId("P$it") }) }
+        }
+        assertEquals(30, QuerySpec.PublicPostsByUsers(List(30) { Uid("u$it") }, after = null).uids.size)
+    }
+
+    @Test
     fun `退会の取得は、通信が切れたら空のOkではなくErrで返す（取れなかったものを0件と誤認しない）`() = runBlocking {
         val client = FakeFirestoreReadClient().apply {
             failure = FirestoreReadFailure(AppError.Network, IllegalStateException("SDK"))

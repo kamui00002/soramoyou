@@ -14,6 +14,8 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
 import com.yoshidometoru.soramoyou.di.AppContainer
+import com.yoshidometoru.soramoyou.feature.favorites.FavoriteSource
+import com.yoshidometoru.soramoyou.feature.favorites.favoriteBookmark
 import com.yoshidometoru.soramoyou.feature.root.PostDetailRoute
 import com.yoshidometoru.soramoyou.feature.root.mainScope
 import com.yoshidometoru.soramoyou.feature.root.navigateFrom
@@ -80,6 +82,7 @@ fun NavGraphBuilder.searchGraph(container: AppContainer, navController: NavHostC
                         container.blockedUsers,
                         container.tagFollowRepository,
                         container.deletedPosts.events,
+                        container.favorites.shownPosts,
                     )
                 }
             },
@@ -95,6 +98,7 @@ fun NavGraphBuilder.searchGraph(container: AppContainer, navController: NavHostC
         }
         TagDetailScreen(
             tag = tag,
+            bookmark = favoriteBookmark(container, FavoriteSource.TAG_DETAIL),
             onBack = { navController.popFrom(entry) },
             onOpenPost = { postId -> navController.navigateFrom(entry, PostDetailRoute(postId.value)) },
             viewModel = viewModel,

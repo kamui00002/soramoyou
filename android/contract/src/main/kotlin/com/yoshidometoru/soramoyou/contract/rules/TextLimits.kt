@@ -28,6 +28,9 @@ object TextLimits {
     const val CAPTION_MAX = 2000
     const val HASHTAGS_MAX = 30
     const val FEEDBACK_MAX = 1000
+
+    /** コメントの本文の上限。rules の comments の create（`content` の `size()` が 500 以下）。 */
+    const val COMMENT_MAX = 500
     const val DISPLAY_NAME_MAX = 50
     const val BIO_MAX = 200
     const val IMAGES_MIN = 1
@@ -188,4 +191,11 @@ object TextLimits {
      * 空白だけかどうか（要件 13.3）は別で、[isBlank] で判定する。
      */
     fun isFeedbackWithinLimit(trimmedMessage: String): Boolean = trimmedMessage.length <= FEEDBACK_MAX
+
+    /**
+     * 前後の空白を取り除いた後のコメントの本文 [trimmed] が [COMMENT_MAX]（500）以下なら true（組4）。
+     * [isFeedbackWithinLimit] と同じく、rules に合わせて **UTF-16 の単位**で数える（iOS は書記素で数えるので、絵文字の多い本文は送信で断られうる）。
+     * 空白だけかどうかは別で、[isBlank] で判定する。
+     */
+    fun isCommentWithinLimit(trimmed: String): Boolean = trimmed.length <= COMMENT_MAX
 }

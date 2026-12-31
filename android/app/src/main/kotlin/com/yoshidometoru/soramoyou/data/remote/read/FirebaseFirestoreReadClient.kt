@@ -37,6 +37,12 @@ internal class FirebaseFirestoreReadClient(private val firestore: () -> Firebase
         var query: Query = db.collection(plan.collection)
         plan.equalTo.forEach { (field, value) -> query = query.whereEqualTo(field, value) }
         plan.arrayContains?.let { (field, value) -> query = query.whereArrayContains(field, value) }
+        plan.anyOf?.let { (field, values, match) ->
+            query = when (match) {
+                AnyOf.Match.EQUALS -> query.whereIn(field, values)
+                AnyOf.Match.ARRAY_CONTAINS -> query.whereArrayContainsAny(field, values)
+            }
+        }
         plan.range?.let { range ->
             query = query
                 .whereGreaterThanOrEqualTo(range.field, Timestamp(range.from.epochSecond, range.from.nano))

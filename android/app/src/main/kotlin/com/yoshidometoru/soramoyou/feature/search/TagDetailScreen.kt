@@ -43,6 +43,7 @@ import com.yoshidometoru.soramoyou.data.model.PostView
 import com.yoshidometoru.soramoyou.feature.feed.FeedContent
 import com.yoshidometoru.soramoyou.feature.feed.FeedUiState
 import com.yoshidometoru.soramoyou.feature.feed.LikeDisplay
+import com.yoshidometoru.soramoyou.feature.feed.PostBookmark
 import com.yoshidometoru.soramoyou.feature.feed.PostCard
 import com.yoshidometoru.soramoyou.feature.feed.feedContentOf
 import com.yoshidometoru.soramoyou.feature.feed.feedErrorMessageRes
@@ -76,6 +77,7 @@ private const val TITLE_MAX_HEIGHT_FRACTION = 0.4f
  *
  * @param tag `#` を含まないタグ（そのままの文字。空・とても長い・記号でも、題は折り返して出す）。
  * @param onOpenPost 投稿の詳細を開く。
+ * @param bookmark カードに出す 🔖。null なら出さない。
  */
 @Composable
 fun TagDetailScreen(
@@ -84,6 +86,7 @@ fun TagDetailScreen(
     onOpenPost: (PostId) -> Unit,
     viewModel: TagDetailViewModel,
     modifier: Modifier = Modifier,
+    bookmark: PostBookmark? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val authors by viewModel.authors.collectAsStateWithLifecycle()
@@ -103,6 +106,7 @@ fun TagDetailScreen(
         onToggleLike = viewModel::toggleLike,
         onOpenPost = onOpenPost,
         followControls = { TagFollowControls(tag, viewModel.tagFollow, isOnline) },
+        bookmark = bookmark,
         modifier = modifier,
     )
 }
@@ -149,6 +153,7 @@ private fun TagDetailBody(
     onToggleLike: (PostView) -> Unit,
     onOpenPost: (PostId) -> Unit,
     followControls: @Composable () -> Unit,
+    bookmark: PostBookmark?,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -179,10 +184,11 @@ private fun TagDetailBody(
                 FeedContent.ERROR -> ErrorContent(onRetry = onRefresh, message = stringResource(feedErrorMessageRes(requireNotNull(state.error))))
                 FeedContent.OFFLINE -> OfflineContent(isOnline = isOnline, onRetry = onRefresh)
                 FeedContent.EMPTY -> EmptyContent(message = stringResource(R.string.tag_detail_empty, tag))
-                FeedContent.LIST -> TagPostList(state, authors, likes, onLoadMore, onToggleLike, onOpenPost)
+                FeedContent.LIST -> TagPostList(state, authors, likes, onLoadMore, onToggleLike, onOpenPost, bookmark)
             }
         }
     }
+    bookmark?.notice?.invoke()
 }
 
 /** 投稿の一覧。末尾付近が見えたら [onLoadMore] を呼ぶ。末尾には、続きの読み込み中と、続きの失敗と再試行を出す。 */
@@ -194,6 +200,7 @@ private fun TagPostList(
     onLoadMore: () -> Unit,
     onToggleLike: (PostView) -> Unit,
     onOpenPost: (PostId) -> Unit,
+    bookmark: PostBookmark?,
 ) {
     val listState = rememberLazyListState()
     val nearEnd by remember {
@@ -225,6 +232,7 @@ private fun TagPostList(
                 // iOS のタグ詳細のカードに「…」のメニューは無い
                 moderationMenu = {},
                 modifier = Modifier.padding(top = if (index == 0) DesignTokens.Spacing.sm else DesignTokens.Spacing.lg),
+                bookmark = bookmark?.let { { it.button(post) } },
             )
         }
         item(key = "footer") { TagListFooter(state, onRetry = onLoadMore, modifier = Modifier.padding(top = DesignTokens.Spacing.lg)) }

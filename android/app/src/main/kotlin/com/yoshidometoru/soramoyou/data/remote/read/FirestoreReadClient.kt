@@ -42,6 +42,7 @@ internal interface FirestoreReadClient {
  * @property orderByDescending この順に、新しい（大きい）方から並べるフィールド名。空なら並び順を付けない。
  * @property limit 取得する件数。null なら上限なしで全件（退会の全件取得。[QuerySpec.AllOwned]）。
  * @property after 続きの起点。null なら先頭から。
+ * @property anyOf 「どれかに当たる」条件。1 つの問い合わせに 1 組だけ。配列の [arrayContains] とは一緒に使えない（Firestore の決まり）。null なら付けない。
  */
 internal data class QueryPlan(
     val collection: String,
@@ -51,7 +52,32 @@ internal data class QueryPlan(
     val after: RawCursor?,
     val arrayContains: Pair<String, Any>? = null,
     val range: InstantRange? = null,
-)
+    val anyOf: AnyOf? = null,
+) {
+    init {
+        require(arrayContains == null || anyOf?.match != AnyOf.Match.ARRAY_CONTAINS) { "配列の条件は 1 つの問い合わせに 1 つだけ" }
+    }
+}
+
+/**
+ * [field] が [values] のどれかに当たるという条件。値の数は 1〜[QuerySpec.MAX_ANY_OF]（空は SDK に渡さない）。
+ * 2 組を掛け合わせると上限を超えうるので、[QueryPlan] には 1 組しか持てない。
+ */
+internal data class AnyOf(val field: String, val values: List<String>, val match: Match) {
+
+    /** 当て方。 */
+    enum class Match {
+        /** 項目の値が、どれかと等しい（`in`）。 */
+        EQUALS,
+
+        /** 配列の項目が、どれかを含む（`array-contains-any`）。 */
+        ARRAY_CONTAINS,
+    }
+
+    init {
+        require(values.size in 1..QuerySpec.MAX_ANY_OF) { "値の数が 1〜${QuerySpec.MAX_ANY_OF} でない: ${values.size}" }
+    }
+}
 
 /** [field] が [from] 以上 [to] 以下（両端を含む）という条件。並び順も同じ項目にすること（違う項目だと複合インデックスが要る）。 */
 internal data class InstantRange(val field: String, val from: Instant, val to: Instant)

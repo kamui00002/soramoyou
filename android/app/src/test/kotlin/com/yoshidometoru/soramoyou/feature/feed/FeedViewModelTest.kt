@@ -12,6 +12,7 @@ import com.yoshidometoru.soramoyou.data.remote.read.RawCursor
 import com.yoshidometoru.soramoyou.data.repository.CreatedPosts
 import com.yoshidometoru.soramoyou.data.repository.DeletedPosts
 import com.yoshidometoru.soramoyou.data.repository.SessionState
+import com.yoshidometoru.soramoyou.data.repository.ShownPostsListener
 import com.yoshidometoru.soramoyou.feature.FakeWriteGate
 import com.yoshidometoru.soramoyou.feature.RecordingFeatureAnalytics
 import com.yoshidometoru.soramoyou.feature.immediateScope
@@ -40,6 +41,10 @@ class FeedViewModelTest {
     private val session = MutableStateFlow<SessionState>(SessionState.SignedIn(Uid("me"), "me@example.com", isAnonymous = false))
 
     private val likes = FakeLikeStateStore()
+
+    /** 表示した投稿の知らせ（お気に入りの確認に使う）で受け取った ID。 */
+    private val shown = mutableListOf<List<PostId>>()
+
     private var gate = FakeWriteGate(setOf(WriteCapability.LIKE))
     private val moderationRepository = FakeModerationRepository()
     private val blockedUsers = BlockedUsers()
@@ -59,6 +64,7 @@ class FeedViewModelTest {
             blockedUsers,
             created.events,
             deleted.events,
+            ShownPostsListener { shown += it },
         )
 
     // ── 先頭からの取得（要件 4.1・4.3・16.2）──
@@ -296,6 +302,7 @@ class FeedViewModelTest {
         // 表示が 0 件のページは確かめず、続けて読んだページの投稿だけを確かめる
         repository.completeLast(page(listOf(post("5", "carol")), reachedEnd = true))
         assertEquals(listOf(listOf(PostId("1"), PostId("3")), listOf(PostId("5"))), likes.refreshCalls, "続きは新しく読んだ投稿だけ")
+        assertEquals(likes.refreshCalls.toList(), shown.toList(), "表示した投稿の知らせも、同じ ID で 1 ページに 1 回")
     }
 
     @Test
