@@ -5,6 +5,7 @@ import com.yoshidometoru.soramoyou.contract.AppError
 import com.yoshidometoru.soramoyou.contract.AppResult
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
+import com.yoshidometoru.soramoyou.data.model.FollowListKind
 import com.yoshidometoru.soramoyou.data.remote.RawDocument
 import com.yoshidometoru.soramoyou.data.remote.write.DocRef
 import java.util.concurrent.CancellationException
@@ -91,6 +92,15 @@ class DefaultFirestoreReaderTest {
         assertEquals(
             CountPlan(collection = "posts", equalTo = listOf("userId" to "u1", "visibility" to "public")),
             DefaultFirestoreReader.countPlanOf(CountSpec.OwnPublicPosts(Uid("u1"))),
+        )
+    }
+
+    @Test
+    fun `自分の投稿1件の有無は、投稿者の条件と文書IDの両方で数える形に展開する`() {
+        // 投稿者の条件が無いと rules に断られる。文書 ID の条件が無いと、ほかの投稿まで数える
+        assertEquals(
+            CountPlan(collection = "posts", equalTo = listOf("userId" to "u1"), documentId = "P1"),
+            DefaultFirestoreReader.countPlanOf(CountSpec.OwnPost(Uid("u1"), PostId("P1"))),
         )
     }
 
@@ -244,6 +254,68 @@ class DefaultFirestoreReaderTest {
         reader.query(QuerySpec.UserPublicPosts(Uid("u2"), after = null), ReadSource.DEFAULT)
 
         assertEquals(List(3) { ReadSource.DEFAULT }, client.queries.map { it.second })
+    }
+
+    @Test
+    fun `フォローの一覧は、呼び出し側が既定の取得元を指定しても、必ずサーバーで取る`() = runBlocking {
+        // 既定の取得元は通信が切れるとキャッシュへ落ち、「0件で成功」になりうる
+        FollowListKind.entries.forEach { kind ->
+            val client = FakeFirestoreReadClient()
+            val reader = DefaultFirestoreReader(client)
+            val spec = QuerySpec.Follows(kind, Uid("u1"), after = null)
+
+            assertOk(reader.query(spec, ReadSource.DEFAULT))
+            assertOk(reader.query(spec))
+
+            assertEquals(listOf(ReadSource.SERVER, ReadSource.SERVER), client.queries.map { it.second }, "$kind")
+        }
+    }
+
+    @Test
+    fun `組4の5つの形は、呼び出し側が既定の取得元を指定しても、必ずサーバーで取る`() = runBlocking {
+        val specs = listOf(
+            QuerySpec.PublicPostsByUsers(listOf(Uid("u1")), after = null),
+            QuerySpec.PublicPostsByTags(listOf("空"), after = null),
+            QuerySpec.LikesOnPosts(listOf(PostId("P1"))),
+            QuerySpec.Favorites(Uid("u1"), after = null),
+            QuerySpec.Comments(PostId("P1"), after = null),
+        )
+        specs.forEach { spec ->
+            val client = FakeFirestoreReadClient()
+            val reader = DefaultFirestoreReader(client)
+
+            assertOk(reader.query(spec, ReadSource.DEFAULT))
+            assertOk(reader.query(spec))
+
+            assertEquals(listOf(ReadSource.SERVER, ReadSource.SERVER), client.queries.map { it.second }, "$spec")
+        }
+    }
+
+    @Test
+    fun `「どれかに当たる」条件は、値が1個から30個までだけ作れ、配列の条件とは併用できない`() {
+        val ids = (1..31).map { "v$it" }
+        AnyOf.Match.entries.forEach { match ->
+            listOf(1, 30).forEach { assertEquals(it, AnyOf("f", ids.take(it), match).values.size) }
+            listOf(0, 31).forEach { count ->
+                assertFailsWith<IllegalArgumentException>("$match $count 個") { AnyOf("f", ids.take(count), match) }
+            }
+        }
+
+        // 配列の条件（タグ詳細）に足せるのは、配列でない方だけ
+        val tagPosts = DefaultFirestoreReader.planOf(QuerySpec.TagPosts("空", after = null))
+        tagPosts.copy(anyOf = AnyOf("userId", listOf("u1"), AnyOf.Match.EQUALS))
+        assertFailsWith<IllegalArgumentException> { tagPosts.copy(anyOf = AnyOf("hashtags", listOf("海"), AnyOf.Match.ARRAY_CONTAINS)) }
+    }
+
+    @Test
+    fun `人・タグ・投稿で絞る形は、0件と31件では作れない`() {
+        val counts = listOf(0, 31)
+        counts.forEach { count ->
+            assertFailsWith<IllegalArgumentException>("人 $count") { QuerySpec.PublicPostsByUsers(List(count) { Uid("u$it") }, after = null) }
+            assertFailsWith<IllegalArgumentException>("タグ $count") { QuerySpec.PublicPostsByTags(List(count) { "t$it" }, after = null) }
+            assertFailsWith<IllegalArgumentException>("投稿 $count") { QuerySpec.LikesOnPosts(List(count) { PostId("P$it") }) }
+        }
+        assertEquals(30, QuerySpec.PublicPostsByUsers(List(30) { Uid("u$it") }, after = null).uids.size)
     }
 
     @Test

@@ -102,12 +102,13 @@ def jpeg(size):
     return {"contentType": "image/jpeg", "size": size}
 
 
-def case(name, expect, uid, method, path, upload=None):
+def case(name, expect, uid, method, path, upload=None, existing=None):
     """1 ケース。uid=None は未ログイン。ログインした利用者の方式（provider）とクレーム（claims）は TOKENS から引く
-    （TOKENS に無い uid は KeyError で止め、書き忘れを評価の前に見つける）。upload は保存する内容（request.resource）で、削除では渡さない"""
+    （TOKENS に無い uid は KeyError で止め、書き忘れを評価の前に見つける）。upload は保存する内容（request.resource）で、削除では渡さない。
+    existing は、その置き場に既にあるファイルの内容（ルールの resource）。渡さないケースは、置き場にまだ何も無い（resource は null）"""
     provider, claims = TOKENS[uid] if uid else (None, None)
     return {"name": name, "expect": expect, "uid": uid, "provider": provider, "claims": claims,
-            "method": method, "path": path, "upload": upload}
+            "method": method, "path": path, "upload": upload, "existing": existing}
 
 
 ALLOW, DENY = "ALLOW", "DENY"
@@ -143,6 +144,9 @@ CASES = [
 
     # --- 上書き ---
     case("上書き 投稿者が自分の画像を上書き", DENY, AUTHOR, "update", DISPLAY, jpeg(1000)),
+    # 中身を送る保存は create として評価される。置き場に既にファイルがあれば断る
+    case("上書き 投稿者が自分の画像のある置き場へ保存（create）", DENY, AUTHOR, "create", DISPLAY, jpeg(1000),
+         existing=jpeg(2500)),
 
     # --- 削除（要件 11.6・11.7・11.15）。どれも内容（request.resource）を渡さない ---
     case("削除 投稿者が自分の画像を削除（内容なし）", ALLOW, AUTHOR, "delete", DISPLAY),
@@ -163,6 +167,7 @@ MEMBER_EXISTS = ("return firestore.exists(/databases/(default)/documents/soratom
 READ = "allow read: if isSoratomoUser() && isSoratomoMember();"
 CREATE = ("allow create: if isSoratomoUser()\n"
           "                    && request.auth.uid == authorId\n"
+          "                    && resource == null\n"
           "                    && isSoratomoMember()\n"
           "                    && fileName in ['display.jpg', 'thumb.jpg']\n"
           "                    && request.resource.contentType == 'image/jpeg'\n"
@@ -190,6 +195,7 @@ MUTANTS = [
     # 保存
     ("保存の条件をすべて外す", [(CREATE, "allow create: if true;")]),
     ("保存の投稿者の一致を外す", [(CREATE_LINE + "request.auth.uid == authorId", "")]),
+    ("保存のまだ無いの検査を外す", [(CREATE_LINE + "resource == null", "")]),
     ("保存のメンバー判定を外す", [(CREATE_LINE + "isSoratomoMember()", "")]),
     ("保存のファイル名の制限を外す", [(CREATE_LINE + "fileName in ['display.jpg', 'thumb.jpg']", "")]),
     ("保存の種類の検査を外す", [(CREATE_LINE + JPEG_CHECK, "")]),
@@ -234,6 +240,9 @@ def build_test_case(c):
                                        "result": {"value": c["uid"] in G1_MEMBERS}}]
     if c["upload"] is not None:
         request["resource"] = c["upload"]
+    # 置き場に既にあるファイル（ルールの resource）は、要求の外の resource に渡す。
+    # まだ何も無い置き場は null を明示する（省くと resource == null の評価で拒否される。2026-12-03 に確かめた）
+    test_case["resource"] = c["existing"]
     return test_case
 
 

@@ -2,6 +2,7 @@
 package com.yoshidometoru.soramoyou.contract.edit
 
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -330,5 +331,41 @@ class EditDocumentCodecTest {
             geometry = EditGeometry(2, NormalizedRect(0.0, 0.25, 1.0, 0.75)),
         )
         assertEquals(expected, back.photos[0].edit)
+    }
+
+    // ---- 手で選んだ空の種類（Kiro android-sky-analysis タスク 3.2・要件 6.1・6.2・6.5） ----
+    // 陽性対照：decodeWork で SkyType.fromRaw を通さず生の文字列を返す → 「読めない空の種類」が赤
+
+    @Test
+    fun `手で選んだ空の種類は往復し、版は1のまま`() {
+        for (type in SkyType.entries) {
+            val original = doc(listOf(photo())).copy(manualSkyTypeRaw = type.raw)
+            val map = EditDocumentCodec.encodeWork(original)
+            assertEquals(type.raw, map["skyType"])
+            assertEquals("1", map["version"])
+            assertEquals(original, EditDocumentCodec.decodeWork(map))
+        }
+    }
+
+    @Test
+    fun `空の種類を選んでいなければ鍵を書かない`() {
+        assertTrue("skyType" !in EditDocumentCodec.encodeWork(doc(listOf(photo()))))
+    }
+
+    @Test
+    fun `空の種類の鍵が無い前の版の文書は、選択なしで開ける`() {
+        val back = EditDocumentCodec.decodeWork(minimalMap())
+        assertNotNull(back)
+        assertNull(back.manualSkyTypeRaw)
+        assertEquals("drafts/A/photo-0", back.photos.single().file)
+    }
+
+    @Test
+    fun `読めない空の種類は選択なしにして、ほかの部分は残す`() {
+        val original = doc(listOf(photo(edit = fullEdit)))
+        for (bad in listOf("", "Clear", "rainbow")) {
+            val back = EditDocumentCodec.decodeWork(EditDocumentCodec.encodeWork(original) + ("skyType" to bad))
+            assertEquals(original, back, "skyType='$bad'")
+        }
     }
 }

@@ -29,6 +29,10 @@ struct UseRecipeButton: View {
     let recipe: EditRecipe
     /// 共有元投稿の ID（計測用）
     let postId: String
+    /// 編集画面（全面）を出した・閉じたときに呼ぶ（true＝出した）。省略できる。
+    /// 詳細画面の曲を止めるために使う（全面で重ねても下の画面の onDisappear は呼ばれないため、
+    /// 呼ぶ側に「覆った」を教える）。⭐️ 設計は docs/design-music.md §3.8
+    var onEditorShownChange: ((Bool) -> Void)?
 
     @EnvironmentObject private var authViewModel: AuthViewModel
 
@@ -49,7 +53,7 @@ struct UseRecipeButton: View {
     var body: some View {
         // ゲート: 実質的な編集が無い（中立）レシピや未ログインでは表示しない
         // （ゲストは投稿不可のため、編集フローに入れても完了できない）
-        if authViewModel.isAuthenticated && !recipe.isNeutral {
+        if authViewModel.isAuthenticated, !recipe.isNeutral {
             Button {
                 LoggingService.shared.logEvent(
                     "recipe_share_tapped",
@@ -107,6 +111,11 @@ struct UseRecipeButton: View {
                     // 写真固有フィールド（クロップ・HDR）を除いた作風だけをシードする
                     initialRecipe: recipe.preparedAsSharedSeed()
                 )
+            }
+            // 編集画面を出した・閉じたことを知らせる。editPayload だけを元にするので、
+            // 閉じたときは必ず false に戻る（出す所と閉じる所の 2 か所で手で知らせると、戻し忘れが起きうる）
+            .onChange(of: editPayload != nil) { shown in
+                onEditorShownChange?(shown)
             }
         }
     }

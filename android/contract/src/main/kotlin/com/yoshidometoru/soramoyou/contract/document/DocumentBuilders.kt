@@ -6,6 +6,7 @@ import com.yoshidometoru.soramoyou.contract.StoragePath
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.FeedbackCategory
 import com.yoshidometoru.soramoyou.contract.model.ReportReason
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import java.time.Instant
@@ -87,6 +88,9 @@ data class UploadedImage(
  * @property capturedAt 撮影日時。読めなければ `null`。
  * @property timeOfDay 撮影日時から決めた時間帯。[capturedAt] が `null` のときは `null` にする（要件 7.14。呼び出し側の責任）。
  * @property createdAt 端末の時刻（QC）。`updatedAt` にも同じ値を入れる。
+ * @property skyType 空の種類（手で選んだ値か、自動判定の値）。得られなければ `null`（キーを書かない）。
+ * @property skyColors 主な色（`#RRGGBB`・1〜5 個）。得られなければ `null`。空の一覧は直さずに出し、契約が止める。
+ * @property colorTemperature 色温度（K）。得られなければ `null`。
  */
 data class NewPost(
     val postId: PostId,
@@ -98,6 +102,9 @@ data class NewPost(
     val capturedAt: Instant?,
     val timeOfDay: TimeOfDay?,
     val createdAt: Instant,
+    val skyType: SkyType? = null,
+    val skyColors: List<String>? = null,
+    val colorTemperature: Int? = null,
 )
 
 /**
@@ -121,6 +128,23 @@ data class FeedbackInput(
 )
 
 /**
+ * 新しいコメントの内容（組4）。
+ *
+ * @property content 前後の空白を取り除いた後の、空白だけでない本文。取り除くのは入力の段階の責任で、組み立ては直さずそのまま出し、契約が止める。
+ * @property createdAt 送信した時の端末の時刻。
+ * @property authorName 書いた時の自分の表示名。無ければ（空白だけも）`null` にして渡す（キーを書かない）。
+ * @property authorPhotoUrl 書いた時の自分のアイコンの URL。無ければ `null`。書き込むときのキー名は iOS の綴りの `authorPhotoURL`。
+ */
+data class NewComment(
+    val userId: Uid,
+    val postId: PostId,
+    val content: String,
+    val createdAt: Instant,
+    val authorName: String?,
+    val authorPhotoUrl: String?,
+)
+
+/**
  * ブロック中のユーザーの一覧への 1 件の変更（設計書 :555 の `BlockChange`）。1 回の書き込みで変えるのは 1 人だけ（要件 11.4・11.5）。
  */
 sealed interface BlockChange {
@@ -129,6 +153,18 @@ sealed interface BlockChange {
 
     /** [uid] のブロックを解除する。`blockedUserIds` からの削除（`arrayRemove`）になる。 */
     data class Unblock(val uid: Uid) : BlockChange
+}
+
+/**
+ * フォロー中のタグの一覧への 1 件の変更（Kiro android-follow の要件 6.9・6.10）。1 回の書き込みで変えるのは 1 つだけ。
+ * タグは `#` を付けない、投稿に保存されたままの文字で渡す（要件 6.4）。
+ */
+sealed interface TagChange {
+    /** [tag] をフォローする。`followedTags` への追加（`arrayUnion`）になる。 */
+    data class Follow(val tag: String) : TagChange
+
+    /** [tag] のフォローを解除する。`followedTags` からの削除（`arrayRemove`）になる。 */
+    data class Unfollow(val tag: String) : TagChange
 }
 
 object DocumentBuilders {
@@ -209,23 +245,64 @@ object DocumentBuilders {
     )
 
     /**
+     * `follows/{followerId}_{followeeId}` の作成（契約 [ShapeContracts.FOLLOW_CREATE]）。3 項目だけを出す（Kiro android-follow の要件 8.3）。
+     * ドキュメント ID は書き込み先の側（`:app` の DocRef）が作る。
+     * 自分自身へのフォローでも直さずにそのまま出す。契約が止める（取り違えを黙って直さない。[likeCounter] と同じ方針）。
+     *
+     * @param followerId フォローする人（自分）。
+     * @param followeeId フォローされる人（相手）。
+     * @param now 端末の時刻（Follow.swift の `toFirestoreData`）。
+     */
+    fun followCreate(followerId: Uid, followeeId: Uid, now: Instant): FsDocument = mapOf(
+        "followerId" to FsValue.Str(followerId.value),
+        "followeeId" to FsValue.Str(followeeId.value),
+        "createdAt" to FsValue.Time(now),
+    )
+
+    /**
      * 投稿のいいね数の増減（契約 [ShapeContracts.POST_LIKE_COUNTER]）。`likesCount` の加算だけを出し、`updatedAt` は書かない（要件 9.5）。
      * [delta] が ±1 以外でも直さずにそのまま出す。契約の「±1 のみ」が止める（取り違えを黙って直さない。profileUpdate と同じ方針）。
      */
     fun likeCounter(delta: Int): FsDocument = mapOf("likesCount" to FsValue.Increment(delta.toLong()))
 
     /**
-     * 投稿のコメント数の増減（契約 [ShapeContracts.POST_COMMENT_COUNTER]。退会でコメントを消すとき：タスク 31.3）。
+     * 投稿のコメント数の増減。同じ出力を 2 つの契約に使う：退会でコメントを消すとき（[ShapeContracts.POST_COMMENT_COUNTER]。-1 のみ。
+     * タスク 31.3）と、コメントの作成・削除の操作（[ShapeContracts.POST_COMMENT_DELTA]。±1）。
      * `commentsCount` の加算だけを出し、`updatedAt` は書かない（isCountOnlyUpdate が拒否するため）。
-     * [delta] が -1 以外でも直さずにそのまま出す。契約の「-1 のみ」が止める（取り違えを黙って直さない。[likeCounter] と同じ方針）。
+     * 範囲の外の [delta] でも直さずにそのまま出す。契約が止める（取り違えを黙って直さない。[likeCounter] と同じ方針）。
      */
     fun commentCounter(delta: Int): FsDocument = mapOf("commentsCount" to FsValue.Increment(delta.toLong()))
+
+    /**
+     * `users/{uid}/favorites/{postId}` の作成（契約 [ShapeContracts.FAVORITE_CREATE]）。2 項目だけを出す。
+     * 場所（文書の ID ＝投稿の ID）は書き込み先の側（`:app` の DocRef.favorite）が作る。
+     *
+     * @param now 端末の時刻。
+     */
+    fun favoriteCreate(postId: PostId, now: Instant): FsDocument = mapOf(
+        "postId" to FsValue.Str(postId.value),
+        "createdAt" to FsValue.Time(now),
+    )
+
+    /**
+     * `comments/{commentId}` の作成（契約 [ShapeContracts.COMMENT_CREATE]）。
+     * 名前とアイコンは `null` ならキーごと省略する。空文字は「無い」とは見なさず、そのまま出し、契約が止める（userCreate の email と同じ方針）。
+     */
+    fun commentCreate(input: NewComment): FsDocument = buildMap {
+        put("userId", FsValue.Str(input.userId.value))
+        put("postId", FsValue.Str(input.postId.value))
+        put("content", FsValue.Str(input.content))
+        put("createdAt", FsValue.Time(input.createdAt))
+        input.authorName?.let { put("authorName", FsValue.Str(it)) }
+        input.authorPhotoUrl?.let { put("authorPhotoURL", FsValue.Str(it)) }
+    }
 
     /**
      * `posts/{postId}` の作成（契約 [ShapeContracts.POST_CREATE]、画像は [ShapeContracts.POST_IMAGE]）。
      *
      * - 常に書く：`postId`・`userId`・`images`・`visibility`・`likesCount`＝0・`commentsCount`＝0・`createdAt`・`updatedAt`（`createdAt` と同値）
-     * - 値があるときだけ書く：`caption`（`null` なら省略）・`hashtags`（空なら省略）・`capturedAt`・`timeOfDay`（`null` なら省略）
+     * - 値があるときだけ書く：`caption`（`null` なら省略）・`hashtags`（空なら省略）・`capturedAt`・`timeOfDay`・
+     *   `skyType`・`skyColors`・`colorTemperature`（`null` なら省略）
      *
      * 空文字のキャプション・31 個以上のハッシュタグ・範囲外の幅などは、直さずにそのまま出す。契約が止める
      * （取り違えを黙って直さない。userCreate の email・likeCounter と同じ方針）。
@@ -245,6 +322,9 @@ object DocumentBuilders {
         if (input.hashtags.isNotEmpty()) put("hashtags", FsValue.StrList(input.hashtags))
         input.capturedAt?.let { put("capturedAt", FsValue.Time(it)) }
         input.timeOfDay?.let { put("timeOfDay", FsValue.Str(it.raw)) }
+        input.skyType?.let { put("skyType", FsValue.Str(it.raw)) }
+        input.skyColors?.let { put("skyColors", FsValue.StrList(it)) }
+        input.colorTemperature?.let { put("colorTemperature", FsValue.Int64(it.toLong())) }
     }
 
     /**
@@ -297,6 +377,21 @@ object DocumentBuilders {
         is BlockChange.Block -> mapOf("blockedUserIds" to FsValue.ArrayUnion(listOf(change.uid.value)))
         is BlockChange.Unblock -> mapOf("blockedUserIds" to FsValue.ArrayRemove(listOf(change.uid.value)))
     }
+
+    /**
+     * `users/{uid}` のフォロー中のタグの追加・削除（契約 [ShapeContracts.USER_FOLLOWED_TAGS]）。
+     * `followedTags` への `arrayUnion`／`arrayRemove` を 1 要素と、`updatedAt` を出す（iOS：FirestoreService.swift:843-867）。
+     * タグは大文字小文字・全角半角・前後の空白を変えずにそのまま出す。保存された `hashtags` と完全一致で比べるため（要件 6.4）。
+     *
+     * @param now 端末の時刻。
+     */
+    fun followedTags(change: TagChange, now: Instant): FsDocument = mapOf(
+        "followedTags" to when (change) {
+            is TagChange.Follow -> FsValue.ArrayUnion(listOf(change.tag))
+            is TagChange.Unfollow -> FsValue.ArrayRemove(listOf(change.tag))
+        },
+        "updatedAt" to FsValue.Time(now),
+    )
 
     /** 投稿の `images` の 1 要素。幅・高さ・表示順は整数で書く（iOS は `as? Int` で読む：ImageInfo.swift:80-86）。 */
     private fun postImage(image: UploadedImage): Map<String, FsValue> = mapOf(

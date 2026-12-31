@@ -31,8 +31,16 @@ enum PostDocumentDecoder {
         let source: String
         /// 失敗したドキュメントのパス
         let path: String
-        /// `Post(from:)` が投げたエラー
+        /// `Post(from:)` が投げたエラー（照合で飛ばしたときは `DecodeError`）
         let error: Error
+    }
+
+    /// 中身は変換できたが、投稿としては出さないドキュメントの理由
+    ///
+    /// 中身そのものが壊れている失敗（`Post(from:)` が投げる `PostModelError`）と、ログで見分けられるよう別の型にしている。
+    enum DecodeError: Error {
+        /// ドキュメントの ID と中身の `postId` が食い違う（壊れた投稿として飛ばす）
+        case documentIDMismatch
     }
 
     /// ドキュメント群を Post 配列へ変換する
@@ -51,22 +59,36 @@ enum PostDocumentDecoder {
     /// - Parameters:
     ///   - documents: クエリで取得したドキュメント
     ///   - source: 取得経路の名前（ログ用。例: `home_feed`）
+    ///   - requiresMatchingDocumentID: true なら、ドキュメントの ID（`documentPath` の最後の部分）と
+    ///     中身の `postId` を照合し、食い違うドキュメントは壊れた投稿として 1 件だけ飛ばす（`onFailure` に渡す）。
+    ///     既定は false（照合しない＝今までどおり）
     ///   - onFailure: 1 件の変換に失敗したときに呼ばれる（既定はログ送信。テストでは差し替える）
     /// - Returns: 変換できた投稿（元の並び順のまま）
     static func decodePosts(
         _ documents: [some PostSourceDocument],
         source: String,
+        requiresMatchingDocumentID: Bool = false,
         onFailure: (Failure) -> Void = PostDocumentDecoder.report
     ) -> [Post] {
         documents.compactMap { document in
             do {
-                return try Post(from: document.data())
+                let post = try Post(from: document.data())
+                // 照合を頼まれたときだけ、食い違うドキュメントを壊れた投稿として飛ばす（下の catch で記録する）
+                if requiresMatchingDocumentID, post.id != documentID(of: document) {
+                    throw DecodeError.documentIDMismatch
+                }
+                return post
             } catch {
                 // 壊れた 1 件は記録して飛ばし、ページの他の投稿は生かす
                 onFailure(Failure(source: source, path: document.documentPath, error: error))
                 return nil
             }
         }
+    }
+
+    /// ドキュメントの ID（`documentPath` の最後の部分。例: `posts/abc123` → `abc123`）
+    private static func documentID(of document: some PostSourceDocument) -> String {
+        document.documentPath.components(separatedBy: "/").last ?? ""
     }
 
     /// 変換失敗をログに残す（既定の onFailure）

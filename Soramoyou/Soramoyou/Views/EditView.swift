@@ -64,6 +64,8 @@ struct EditView: View {
     @State private var rotationSliderValue: Double = 0
     /// 「空を整える」Before/After 比較: 長押し中は true になり、オリジナル画像を表示する。
     @State private var isComparingSkyCorrectionOriginal = false
+    /// 投稿情報画面で保存が終わったか。投稿情報画面が閉じたときに、編集画面も閉じるのに使う（新しい投稿も再編集も）
+    @State private var didSavePost = false
 
     private let userId: String?
     private let originalImages: [UIImage]
@@ -132,13 +134,19 @@ struct EditView: View {
                             }
                         }
 
-                    // 「あなたの定番」適用ボタン（柱1 v1）— 見つけやすいよう編集コントロール直上に配置
-                    if viewModel.hasPersonalDefault {
-                        personalDefaultBar
-                    }
+                    // スタイルのタブでは、色の変わり方を大きな写真で見ながら動かせるように、次の 2 つのバーを出さない。
+                    // 写真は残りの高さに収まる作りなので、下の段を減らした分だけ大きくなる。
+                    // 隠すのは操作の部品だけ（空補正の適用中は、強さのスライダーと解除ボタンも）で、
+                    // 適用済みの補正はそのまま効く（ほかのタブへ移れば、また出る）
+                    if selectedTab != .style {
+                        // 「あなたの定番」適用ボタン（柱1 v1）— 見つけやすいよう編集コントロール直上に配置
+                        if viewModel.hasPersonalDefault {
+                            personalDefaultBar
+                        }
 
-                    // 「空を整える」ワンタップ空補正バー
-                    skyCorrectionBar
+                        // 「空を整える」ワンタップ空補正バー
+                        skyCorrectionBar
+                    }
 
                     // 編集ツールの適用範囲（全体 / 空だけ）。直下の編集コントロールに
                     // 掛かる範囲を決めるので、操作対象のすぐ上に置く。
@@ -266,7 +274,7 @@ struct EditView: View {
                         Text(errorMessage)
                     }
                 }
-                .fullScreenCover(item: $postInfoPayload) { payload in
+                .fullScreenCover(item: $postInfoPayload, onDismiss: closeIfPostSaved) { payload in
                     NavigationView {
                         PostInfoView(
                             images: originalImages,
@@ -278,7 +286,8 @@ struct EditView: View {
                             externalEditInfos: externalEditInfos,
                             editingContext: editingContext,
                             postKind: postKind,
-                            photoSource: photoSource
+                            photoSource: photoSource,
+                            onPostSaved: { didSavePost = true }
                         )
                     }
                     .navigationViewStyle(.stack)
@@ -305,7 +314,7 @@ struct EditView: View {
     /// 「あなたの定番」を適用する目立つボタン。
     /// ツールバーのアイコンでは見つけにくかったため、編集コントロール直上に大きく配置する。
     /// 固定プリセットが最低4件（`minCandidateCount`）を保証するため、コーパスの学習データが
-    /// 無い新規ユーザー・未ログイン時でも候補は必ず出る＝実質常時表示になる
+    /// 無い新規ユーザー・未ログイン時でも候補は必ず出る＝実質常時表示になる（スタイルのタブを除く）
     /// （`EditViewModel.refreshPersonalDefaultAvailability()` 参照）。
     /// 押すと候補選択シートを開く（即適用は廃止・候補から選ぶ方式）。
     private var personalDefaultBar: some View {
@@ -527,6 +536,20 @@ struct EditView: View {
     }
 
     // MARK: - Next Button Helpers
+
+    /// 保存が終わって投稿情報画面が閉じたら、編集画面も閉じて開いた元の画面に戻す（新しい投稿も再編集も同じ）。
+    ///
+    /// 残すと「次へ」からもう一度保存できてしまう。
+    /// - 新しい投稿: 同じ写真の投稿がもう 1 件できる
+    /// - 再編集: 最初に開いたときの控え（`editingContext`）のまま、保存した内容を古い値で上書きする
+    ///   （公開範囲を変えた後だと、1 回目に移して消した元画像を指したまま書く）
+    /// 戻る先は呼んだ側で決まる（投稿タブ＝写真選び・レシピから＝その投稿の詳しい画面・下書き＝1 件の下書きの画面・再編集＝詳細）。
+    /// 投稿情報画面の全面が閉じ終わった後（`onDismiss`）に閉じる。全面を出したまま、下の編集画面を閉じない。
+    /// 保存の前のキャンセルや保存の失敗では `didSavePost` が立たないので、編集画面は残る。
+    private func closeIfPostSaved() {
+        guard didSavePost else { return }
+        dismiss()
+    }
 
     /// 「次へ」を今は押せない理由（nil なら押せる）。見た目（グレー表示）と計測の単一ソース。
     ///

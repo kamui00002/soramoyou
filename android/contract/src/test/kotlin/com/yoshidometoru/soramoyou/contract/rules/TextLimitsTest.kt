@@ -71,6 +71,7 @@ class TextLimitsTest {
         assertEquals(1000, TextLimits.FEEDBACK_MAX)       // firestore.rules の feedback の create
         assertEquals(1, TextLimits.IMAGES_MIN)            // firestore.rules の isValidPost
         assertEquals(10, TextLimits.IMAGES_MAX)           // firestore.rules の isValidPost
+        assertEquals(30, TextLimits.FOLLOWED_TAGS_MAX)    // User.swift:232
     }
 
     // ---- 書記素クラスタの数え方（iOS の String.count と一致すること） ----
@@ -373,6 +374,16 @@ class TextLimitsTest {
         assertEquals(2, grinning.length)
         assertTrue(TextLimits.isFeedbackWithinLimit(grinning.repeat(500)))
         assertFalse(TextLimits.isFeedbackWithinLimit(grinning.repeat(501)))
+    }
+
+    @Test
+    fun `コメントの本文はUTF16の長さで500まで通り501で通らない`() {
+        assertTrue(TextLimits.isCommentWithinLimit("a".repeat(500)))
+        assertFalse(TextLimits.isCommentWithinLimit("a".repeat(501)))
+        // 絵文字は 1 つで 2。書記素で数えると 251 なので、数え方の取り違えに気づける
+        val sunBehindCloud = cps(0x1F324)
+        assertTrue(TextLimits.isCommentWithinLimit(sunBehindCloud.repeat(250)))
+        assertFalse(TextLimits.isCommentWithinLimit(sunBehindCloud.repeat(250) + "空"))
     }
 
     @Test

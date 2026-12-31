@@ -15,21 +15,27 @@ import java.util.Locale
  * - [HASHTAGS_MAX]：firestore.rules の `isValidHashtags`（`hashtags.size() <= 30`）
  * - [FEEDBACK_MAX]：firestore.rules の feedback の create（`message.size() <= 1000`）、Soramoyou/Soramoyou/Models/Feedback.swift:62
  * - [IMAGES_MIN]・[IMAGES_MAX]：firestore.rules の `isValidPost`（`images.size() >= 1`・`<= 10`）
+ * - [FOLLOWED_TAGS_MAX]：Soramoyou/Soramoyou/Models/User.swift:232（`maxFollowedTags = 30`。rules は縛っていない）。
+ *   1 人がフォローできるタグの数で、1 つの投稿に付けるタグの数 [HASHTAGS_MAX] とは別の決まり（今の値が同じだけ）なので、使い回さない
  *
  * このうち、判定の関数があるのは、パスワード・表示名・自己紹介（13.1）、ハッシュタグの数（[isHashtagCountWithinLimit]）、
  * キャプションの長さ（[isCaptionWithinLimit]）、フィードバックの本文の長さ（[isFeedbackWithinLimit]・タスク 28）である。
- * 判定の関数が無いのは画像の枚数だけで、定数を使う側が直接比べる（投稿の確定の前の検査 PostPublisher・写真の選択の上限・
- * 契約の画像の数の範囲 ShapeContracts）。
+ * 判定の関数が無いのは画像の枚数とフォローできるタグの数で、定数を使う側が直接比べる（画像は、投稿の確定の前の検査 PostPublisher・
+ * 写真の選択の上限・契約の画像の数の範囲 ShapeContracts。タグは、サーバーから取り直した件数と比べる側。契約は 1 回の件数しか見ない）。
  */
 object TextLimits {
     const val PASSWORD_MIN = 6
     const val CAPTION_MAX = 2000
     const val HASHTAGS_MAX = 30
     const val FEEDBACK_MAX = 1000
+
+    /** コメントの本文の上限。rules の comments の create（`content` の `size()` が 500 以下）。 */
+    const val COMMENT_MAX = 500
     const val DISPLAY_NAME_MAX = 50
     const val BIO_MAX = 200
     const val IMAGES_MIN = 1
     const val IMAGES_MAX = 10
+    const val FOLLOWED_TAGS_MAX = 30
 
     /**
      * iOS の `CharacterSet.whitespacesAndNewlines` に含まれるコードポイントの全範囲。
@@ -185,4 +191,11 @@ object TextLimits {
      * 空白だけかどうか（要件 13.3）は別で、[isBlank] で判定する。
      */
     fun isFeedbackWithinLimit(trimmedMessage: String): Boolean = trimmedMessage.length <= FEEDBACK_MAX
+
+    /**
+     * 前後の空白を取り除いた後のコメントの本文 [trimmed] が [COMMENT_MAX]（500）以下なら true（組4）。
+     * [isFeedbackWithinLimit] と同じく、rules に合わせて **UTF-16 の単位**で数える（iOS は書記素で数えるので、絵文字の多い本文は送信で断られうる）。
+     * 空白だけかどうかは別で、[isBlank] で判定する。
+     */
+    fun isCommentWithinLimit(trimmed: String): Boolean = trimmed.length <= COMMENT_MAX
 }

@@ -19,7 +19,10 @@ import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.edit.ToolValues
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.SkyType
+import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
 import com.yoshidometoru.soramoyou.data.edit.DraftId
 import com.yoshidometoru.soramoyou.data.edit.DraftOpenResult
 import com.yoshidometoru.soramoyou.data.edit.DraftSaveResult
@@ -37,6 +40,9 @@ import com.yoshidometoru.soramoyou.data.image.FakeEditPreviewRenderer
 import com.yoshidometoru.soramoyou.data.image.PhotoProbe
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
 import com.yoshidometoru.soramoyou.data.image.PreviewBase
+import com.yoshidometoru.soramoyou.data.image.SkyAnalysis
+import com.yoshidometoru.soramoyou.data.image.SkyAnalysisState
+import com.yoshidometoru.soramoyou.data.image.SkyAnalyzer
 import com.yoshidometoru.soramoyou.data.repository.PostDraft
 import com.yoshidometoru.soramoyou.data.repository.PostPhoto
 import com.yoshidometoru.soramoyou.data.repository.PostPublisher
@@ -50,6 +56,8 @@ import com.yoshidometoru.soramoyou.platform.ParamValue
 import com.yoshidometoru.soramoyou.platform.ScreenName
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -59,6 +67,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -87,6 +97,7 @@ class PostComposerViewModelTest {
     private val draftStore = FakeLocalDraftRepository()
     private val loadoutStore = FakeLoadoutStore()
     private val renderer = FakeEditPreviewRenderer()
+    private val skyAnalyzer = FakeSkyAnalyzer()
 
     /** いまログインしている人（ViewModel は呼ぶたびに読む）。既定はログインしていない（写真を写さない、今までのテストの形）。 */
     private var signedIn: Uid? = null
@@ -110,13 +121,14 @@ class PostComposerViewModelTest {
         handle: SavedStateHandle = savedState,
         photoProbe: PhotoProbe = probe,
         saveDelayMillis: Long = Long.MAX_VALUE,
+        scope: CoroutineScope = immediateScope(),
     ) = PostComposerViewModel(
         photoProbe,
         recordingAnalytics,
         publisher,
         isOnline,
         handle,
-        immediateScope(),
+        scope,
         importer,
         sessionStore,
         draftStore,
@@ -125,6 +137,8 @@ class PostComposerViewModelTest {
         { signedIn },
         immediateScope(),
         saveDelayMillis,
+        skyAnalyzer,
+        { ZoneId.of("Asia/Tokyo") },
     )
 
     /** プロセスが落ちて、この画面を作り直した ViewModel（[savedState] の中身と、端末の中のファイル＝偽物の中身だけが戻る）。 */
@@ -559,8 +573,10 @@ class PostComposerViewModelTest {
                     firstPhotoCapturedAt = null,
                 ),
             ),
-            publisher.drafts,
+            // 空の判定は後から中身が届く流れで、同じ値を作れない。その欄だけ外して丸ごと比べ、渡していることは下で見る
+            publisher.drafts.map { it.copy(skyAnalysis = null) },
         )
+        assertNotNull(publisher.drafts.single().skyAnalysis)
     }
 
     @Test
@@ -2300,6 +2316,312 @@ class PostComposerViewModelTest {
         assertTrue(events.isEmpty(), "新しいイベントを送った: $events")
     }
 
+    // ── 空の自動判定と手の選択（Kiro android-sky-analysis タスク 6） ──
+    // 陽性対照（壊す場所は PostComposerViewModel.kt）：startSkyAnalysis の鍵から編集を外す → 「編集を変えて進み直すと」が赤／
+    // 復元で空の文字列を「鍵が無い」と同じに扱う → 「自動に戻した直後に落ちても」が赤
+
+    private fun skyDone(type: SkyType) = SkyAnalysis(SkyClassification(type, 0.5), listOf("#000000"), 5500)
+
+    @Test
+    fun `投稿情報の段に進むと、1枚目とその編集・撮影日時の時間帯で判定し、結果を出す`() {
+        // 東京で 7:30＝朝
+        signIn(capturedAt = CapturedAt(Instant.parse("2026-10-09T22:30:00Z"), CapturedAtSource.EXIF))
+        viewModel.onPhotosPicked(uris(2))
+        viewModel.selectFilter(FilterId.VIVID)
+        assertEquals(0, skyAnalyzer.calls.size, "編集の段では判定しない")
+
+        val gate = CompletableDeferred<SkyAnalysis>()
+        skyAnalyzer.gate = gate
+        viewModel.goToInfo()
+        val expected = listOf<Triple<PickedPhoto, PhotoEdit, TimeOfDay?>>(
+            Triple(state.photos[0].photo.toPickedPhoto(0), PhotoEdit(filter = FilterId.VIVID), TimeOfDay.MORNING),
+        )
+        assertEquals(expected, skyAnalyzer.calls)
+        assertEquals(SkyAnalysisState.Running, state.skyAnalysis)
+        assertTrue(state.canPublish, "判定中も投稿できる")
+
+        gate.complete(skyDone(SkyType.SUNRISE))
+        assertEquals(SkyAnalysisState.Done(skyDone(SkyType.SUNRISE)), state.skyAnalysis)
+        assertEquals(SkyType.SUNRISE, state.effectiveSkyType)
+    }
+
+    @Test
+    fun `編集を変えずに進み直すと使い回し、編集を変えて進み直すと判定し直す。2枚目の編集では判定し直さない`() {
+        viewModel.onPhotosPicked(uris(2))
+        viewModel.goToInfo()
+        viewModel.backToEditing()
+        viewModel.showPhoto(1)
+        viewModel.selectFilter(FilterId.DRAMA)
+        viewModel.goToInfo()
+        assertEquals(1, skyAnalyzer.calls.size)
+
+        viewModel.backToEditing()
+        viewModel.showPhoto(0)
+        viewModel.selectFilter(FilterId.WARM)
+        viewModel.goToInfo()
+        assertEquals(listOf(PhotoEdit.NONE, PhotoEdit(filter = FilterId.WARM)), skyAnalyzer.calls.map { it.second })
+    }
+
+    @Test
+    fun `古い判定は取りやめ、遅れて届いた結果を新しい判定や選び直した写真に使わない`() {
+        val old = CompletableDeferred<SkyAnalysis>()
+        skyAnalyzer.gate = old
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        viewModel.backToEditing()
+        viewModel.selectFilter(FilterId.WARM)
+        skyAnalyzer.gate = CompletableDeferred()
+        viewModel.goToInfo()
+        assertEquals(1, skyAnalyzer.cancelled)
+        old.complete(skyDone(SkyType.STORM))
+        assertEquals(SkyAnalysisState.Running, state.skyAnalysis)
+
+        viewModel.backToEditing()
+        viewModel.onPhotosPicked(uris(1, prefix = "q"))
+        assertEquals(2, skyAnalyzer.cancelled)
+        assertEquals(SkyAnalysisState.Idle, state.skyAnalysis)
+        assertNull(state.effectiveSkyType)
+    }
+
+    @Test
+    fun `同じ場所に写した別の写真でも、選び直したら判定し直す`() {
+        signIn()
+        val same = uris(1)
+        viewModel.onPhotosPicked(same)
+        viewModel.goToInfo()
+        viewModel.backToEditing()
+        viewModel.onPhotosPicked(same)
+        viewModel.goToInfo()
+        assertEquals(2, skyAnalyzer.calls.size)
+    }
+
+    @Test
+    fun `オフラインでも判定と手の選択ができる`() {
+        isOnline.value = false
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        assertEquals(SkyType.CLEAR, state.effectiveSkyType)
+        viewModel.selectSkyType(SkyType.CLOUDY)
+        assertEquals(SkyType.CLOUDY, state.effectiveSkyType)
+    }
+
+    @Test
+    fun `手の選択は後から届いた結果で変わらず、自動に戻すと自動判定の種類になる`() {
+        val gate = CompletableDeferred<SkyAnalysis>()
+        skyAnalyzer.gate = gate
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        viewModel.selectSkyType(SkyType.STORM)
+        gate.complete(skyDone(SkyType.SUNSET))
+        assertEquals(SkyType.STORM, state.effectiveSkyType)
+
+        viewModel.resetSkyTypeToAuto()
+        assertNull(state.manualSkyType)
+        assertEquals(SkyType.SUNSET, state.effectiveSkyType)
+    }
+
+    @Test
+    fun `手の選択は編集に戻っても残り、写真の選び直しと写真の選択の段に戻ると消える。離れる時は確かめる`() {
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        viewModel.selectSkyType(SkyType.STORM)
+        viewModel.backToEditing()
+        viewModel.selectFilter(FilterId.WARM)
+        viewModel.selectFilter(null)
+        viewModel.goToInfo()
+        assertEquals(SkyType.STORM, state.manualSkyType)
+
+        viewModel.backToEditing()
+        viewModel.requestLeave()
+        assertEquals(LeaveQuestion.DISCARD_OR_DRAFT, state.leaveQuestion)
+        viewModel.answerLeave(LeaveChoice.CONTINUE)
+
+        viewModel.onPhotosPicked(uris(1, prefix = "q"))
+        assertNull(state.manualSkyType)
+        viewModel.goToInfo()
+        viewModel.selectSkyType(SkyType.STORM)
+        viewModel.backToEditing()
+        viewModel.requestLeave()
+        viewModel.answerLeave(LeaveChoice.DISCARD)
+        assertEquals(PostComposerUiState(hasPicked = true, draftCountLoaded = true), state)
+        assertNull(savedState.get<String>("skyType"))
+    }
+
+    @Test
+    fun `投稿の処理中と投稿できた後は、空の種類を変えられない`() {
+        val release = CompletableDeferred<AppResult<PostId>>()
+        publisher.gate = release
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        viewModel.selectSkyType(SkyType.STORM)
+        viewModel.publish()
+        viewModel.selectSkyType(SkyType.CLEAR)
+        viewModel.resetSkyTypeToAuto()
+        assertEquals(SkyType.STORM, state.manualSkyType)
+        assertFalse(state.canEditSkyType)
+
+        release.complete(AppResult.Ok(PostId("P1")))
+        viewModel.selectSkyType(SkyType.CLOUDY)
+        assertNull(state.manualSkyType, "投稿できたら消える")
+    }
+
+    @Test
+    fun `下書きの保存中は空の種類を変えられず、保存に失敗した後は変えられる`() {
+        signIn()
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        val release = holdDraftSaveThenFail()
+        viewModel.saveDraft()
+        viewModel.selectSkyType(SkyType.STORM)
+        assertNull(state.manualSkyType)
+        release.complete(Unit)
+        viewModel.selectSkyType(SkyType.STORM)
+        assertEquals(SkyType.STORM, state.manualSkyType)
+    }
+
+    @Test
+    fun `投稿には手の選択と判定を渡し、処理中は画面を閉じても判定を取りやめない`() {
+        val scope = immediateScope()
+        val vm = newViewModel(handle = SavedStateHandle(), scope = scope)
+        val gate = CompletableDeferred<SkyAnalysis>()
+        skyAnalyzer.gate = gate
+        publisher.gate = CompletableDeferred()
+        vm.onPhotosPicked(uris(1))
+        vm.goToInfo()
+        vm.selectSkyType(SkyType.STORM)
+        vm.publish()
+        val sent = publisher.drafts.single()
+        assertEquals(SkyType.STORM, sent.manualSkyType)
+        assertEquals(SkyAnalysisState.Running, sent.skyAnalysis?.value)
+
+        scope.cancel()
+        assertEquals(0, skyAnalyzer.cancelled)
+        gate.complete(skyDone(SkyType.CLEAR))
+        assertEquals(SkyAnalysisState.Done(skyDone(SkyType.CLEAR)), sent.skyAnalysis?.value)
+    }
+
+    // 陽性対照：publish() の finally で判定を取りやめる 1 行を消すと、次の 2 つが赤
+    @Test
+    fun `画面を閉じた後に投稿が終わると、残っている判定を取りやめる`() {
+        val scope = immediateScope()
+        val vm = newViewModel(handle = SavedStateHandle(), scope = scope)
+        skyAnalyzer.gate = CompletableDeferred()
+        val posting = CompletableDeferred<AppResult<PostId>>()
+        publisher.gate = posting
+        vm.onPhotosPicked(uris(1))
+        vm.goToInfo()
+        vm.publish()
+        scope.cancel()
+        assertEquals(0, skyAnalyzer.cancelled)
+
+        posting.complete(AppResult.Ok(PostId("P1")))
+        assertEquals(1, skyAnalyzer.cancelled)
+    }
+
+    @Test
+    fun `投稿の保存中に編集を変えて判定が替わると、投稿が終わった時に前の判定だけを取りやめる`() {
+        skyAnalyzer.gate = CompletableDeferred()
+        val posting = CompletableDeferred<AppResult<PostId>>()
+        publisher.gate = posting
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        viewModel.publish()
+        publisher.state.value = PublishState.Saving
+        viewModel.backToEditing()
+        viewModel.selectFilter(FilterId.WARM)
+        val newer = CompletableDeferred<SkyAnalysis>()
+        skyAnalyzer.gate = newer
+        viewModel.goToInfo()
+        assertEquals(2, skyAnalyzer.calls.size)
+        assertEquals(0, skyAnalyzer.cancelled, "投稿が待っている間は取りやめない")
+
+        posting.complete(AppResult.Err(AppError.PermissionDenied))
+        assertEquals(1, skyAnalyzer.cancelled)
+        newer.complete(skyDone(SkyType.SUNSET))
+        assertEquals(SkyAnalysisState.Done(skyDone(SkyType.SUNSET)), state.skyAnalysis)
+    }
+
+    @Test
+    fun `投稿していない判定は、画面を閉じると取りやめる`() {
+        val scope = immediateScope()
+        val vm = newViewModel(handle = SavedStateHandle(), scope = scope)
+        skyAnalyzer.gate = CompletableDeferred()
+        vm.onPhotosPicked(uris(1))
+        vm.goToInfo()
+        scope.cancel()
+        assertEquals(1, skyAnalyzer.cancelled)
+    }
+
+    @Test
+    fun `手の選択は途中と下書きの文書に書き、下書きを開くと戻る。選択の無い下書きは判定をやり直す`() {
+        signIn()
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        assertNull(writtenSession().manualSkyTypeRaw)
+        viewModel.selectSkyType(SkyType.SUNSET)
+        assertEquals("sunset", writtenSession().manualSkyTypeRaw)
+        viewModel.saveDraft()
+        assertEquals("sunset", draftStore.calls.filterIsInstance<FakeLocalDraftRepository.Call.Save>().single().document.manualSkyTypeRaw)
+
+        prepareDraft()
+        val opened = draftStore.openResults.getValue(draft1) as DraftOpenResult.Opened
+        val vm = newViewModel(handle = SavedStateHandle())
+        draftStore.openResults[draft1] = DraftOpenResult.Opened(opened.document.copy(manualSkyTypeRaw = "storm"), opened.photos)
+        vm.openDraft(draft1)
+        assertEquals(SkyType.STORM, vm.state.value.manualSkyType)
+
+        draftStore.openResults[draft1] = opened
+        vm.openDraft(draft1)
+        assertNull(vm.state.value.manualSkyType)
+        val before = skyAnalyzer.calls.size
+        vm.goToInfo()
+        assertEquals(before + 1, skyAnalyzer.calls.size)
+        assertEquals(SkyType.CLEAR, vm.state.value.effectiveSkyType)
+    }
+
+    /** 投稿情報の段で落ちた形：途中の文書を [document] の選択で読み戻せるようにする。 */
+    private fun prepareSessionInInfo(manualSkyTypeRaw: String?) {
+        viewModel.onStop()
+        val document = writtenSession().copy(manualSkyTypeRaw = manualSkyTypeRaw)
+        sessionStore.loadResults[uid] = SessionLoad.Restored(document, state.photos.map { it.photo })
+    }
+
+    @Test
+    fun `作り直されたとき、手の選択を戻し、投稿情報の段なら判定をやり直す`() {
+        signIn()
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        viewModel.selectSkyType(SkyType.STORM)
+        // 打った直後に落ちて、文書の側はまだ古い（選択なし）
+        prepareSessionInInfo(manualSkyTypeRaw = null)
+        val again = recreated()
+        assertEquals(ComposeStep.INFO, again.state.value.step)
+        assertEquals(SkyType.STORM, again.state.value.manualSkyType)
+        assertEquals(2, skyAnalyzer.calls.size)
+    }
+
+    @Test
+    fun `自動に戻した直後に落ちても、文書に残った古い選択を戻さない`() {
+        signIn()
+        viewModel.onPhotosPicked(uris(1))
+        viewModel.goToInfo()
+        viewModel.selectSkyType(SkyType.STORM)
+        viewModel.resetSkyTypeToAuto()
+        prepareSessionInInfo(manualSkyTypeRaw = "storm")
+        val again = recreated()
+        assertNull(again.state.value.manualSkyType)
+        assertEquals(SkyType.CLEAR, again.state.value.effectiveSkyType)
+    }
+
+    @Test
+    fun `画面は空の種類を、ハッシュタグと公開設定の間に置き、変えられない間は無効にする`() {
+        val info = blockAfter(screenCode(), "private fun InfoContent(")
+        val hashtags = info.indexOf("compose_hashtags_label")
+        val sky = info.indexOf("SkyTypeSection(")
+        assertTrue(hashtags in 0 until sky && sky < info.indexOf("compose_visibility_label"))
+        assertTrue("enabled = state.canEditSkyType" in info)
+    }
+
     // ── 画面の書き方（ソースの検査。レビュー R05・R18・Q07）──
 
     private val screenSource = File("src/main/kotlin/com/yoshidometoru/soramoyou/feature/compose/PostComposerScreen.kt")
@@ -2545,6 +2867,25 @@ class PostComposerViewModelTest {
             "openEnabled = state.progress == null," in argumentsAfter(screenCode(), "DraftListSheet("),
             "下書きの一覧に、進行中の投稿があることを渡していない",
         )
+    }
+}
+
+/** 空の自動判定の偽物。呼ばれた引数を控え、[gate] があれば完了まで待ってから [result] を返す（待つ間に取り消されたら [cancelled] を数える）。 */
+private class FakeSkyAnalyzer : SkyAnalyzer {
+    val calls = mutableListOf<Triple<PickedPhoto, PhotoEdit, TimeOfDay?>>()
+    var gate: CompletableDeferred<SkyAnalysis>? = null
+    var result = SkyAnalysis(SkyClassification(SkyType.CLEAR, 0.829), listOf("#5090F0"), 9000)
+    var cancelled = 0
+
+    override suspend fun analyze(photo: PickedPhoto, edit: PhotoEdit, timeOfDay: TimeOfDay?): SkyAnalysis {
+        calls += Triple(photo, edit, timeOfDay)
+        val waiting = gate ?: return result
+        try {
+            return waiting.await()
+        } catch (e: CancellationException) {
+            cancelled++
+            throw e
+        }
     }
 }
 

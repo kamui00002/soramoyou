@@ -46,6 +46,8 @@ data class SkyPalette(
     val clouds: List<CloudSpec>,
     /** 写真の上の「n枚」の札の色（要件 3.7）。 */
     val photoBadge: PhotoBadgeColors,
+    /** ギャラリーのランキングの金・銀・銅のメダルの色。 */
+    val medals: MedalPalette,
     /** ログインと新規登録の送信のボタンのグラデーション。左上→右下の 2 色（要件 2.5）。 */
     val accentGradient: List<Color>,
     /** ログインと新規登録の送信のボタンの文字の色。 */
@@ -107,6 +109,14 @@ enum class CloudAnchor { START, END }
 /** 写真の上の札の、面（[scrim]）と文字（[text]）の色。 */
 @Immutable
 data class PhotoBadgeColors(val scrim: Color, val text: Color)
+
+/** メダル 1 つの、面（[container]）と、その上の順位の数字・王冠（[content]）の色。 */
+@Immutable
+data class MedalColors(val container: Color, val content: Color)
+
+/** 金・銀・銅（1〜3 位）のメダルの色。 */
+@Immutable
+data class MedalPalette(val gold: MedalColors, val silver: MedalColors, val bronze: MedalColors)
 
 /*
  * 値は設計書の「配色の値」の表のとおり。
@@ -234,6 +244,18 @@ private val PhotoBadge = PhotoBadgeColors(
     text = DesignTokens.Colors.textPrimary,
 )
 
+// --- ランキングのメダル ---
+
+/**
+ * 金・銀・銅の面は iOS の `RankingMedal.color`（RankingListView.swift）と同じ値。ライトとダークで同じ。
+ * iOS は面の上の数字を影つきの白にするが、金と銀の上の白は 4.5 に届かないので、濃い文字の色（`textDark`）にする。
+ */
+private val Medals = MedalPalette(
+    gold = MedalColors(Color(red = 0.95f, green = 0.75f, blue = 0.20f), DesignTokens.Colors.textDark),
+    silver = MedalColors(Color(red = 0.66f, green = 0.70f, blue = 0.76f), DesignTokens.Colors.textDark),
+    bronze = MedalColors(Color(red = 0.80f, green = 0.52f, blue = 0.30f), DesignTokens.Colors.textDark),
+)
+
 // --- 一式 ---
 
 /** ライト（昼の空）の一式。本文・補助・枠は全て `textDark`（昼の空のいちばん下の上で 4.5 を満たす幅が狭いため）。 */
@@ -256,6 +278,7 @@ private val LightPalette = SkyPalette(
     ),
     clouds = LightClouds,
     photoBadge = PhotoBadge,
+    medals = Medals,
     accentGradient = AccentGradient,
     onAccentGradient = DesignTokens.Colors.textPrimary,
 )
@@ -280,6 +303,7 @@ private val DarkPalette = SkyPalette(
     ),
     clouds = DarkClouds,
     photoBadge = PhotoBadge,
+    medals = Medals,
     accentGradient = AccentGradient,
     onAccentGradient = DesignTokens.Colors.textPrimary,
 )

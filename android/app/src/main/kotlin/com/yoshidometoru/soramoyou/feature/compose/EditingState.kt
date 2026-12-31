@@ -9,6 +9,7 @@ import com.yoshidometoru.soramoyou.contract.edit.Loadout
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.data.edit.WorkingPhoto
 
@@ -127,7 +128,7 @@ object EditingState {
      */
     fun toolsToShow(loadout: Loadout, edit: PhotoEdit): List<EditTool> = loadout.tools
 
-    /** 1.7 の「変更あり」：どれかの写真に編集が掛かっている・キャプションに文字がある・公開範囲が既定（公開）でない */
-    fun hasWork(photos: List<EditingPhoto>, caption: String, visibility: Visibility): Boolean =
-        photos.any { !it.edit.isNeutral } || caption.isNotBlank() || visibility != Visibility.PUBLIC
+    /** 1.7 の「変更あり」：どれかの写真に編集が掛かっている・キャプションに文字がある・公開範囲が既定（公開）でない・空の種類を手で選んだ */
+    fun hasWork(photos: List<EditingPhoto>, caption: String, visibility: Visibility, manualSkyType: SkyType? = null): Boolean =
+        photos.any { !it.edit.isNeutral } || caption.isNotBlank() || visibility != Visibility.PUBLIC || manualSkyType != null
 }

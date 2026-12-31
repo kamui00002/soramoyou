@@ -3,6 +3,14 @@ package com.yoshidometoru.soramoyou.feature.root
 
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
+import com.yoshidometoru.soramoyou.feature.calendar.SkyCalendarRoute
+import com.yoshidometoru.soramoyou.feature.favorites.FavoritesRoute
+import com.yoshidometoru.soramoyou.feature.follow.FollowListRoute
+import com.yoshidometoru.soramoyou.feature.gallery.GalleryRoute
+import com.yoshidometoru.soramoyou.feature.reaction.ReactedUsersRoute
+import com.yoshidometoru.soramoyou.feature.search.SearchRoute
+import com.yoshidometoru.soramoyou.feature.search.TagDetailRoute
+import com.yoshidometoru.soramoyou.feature.zukan.SkyZukanRoute
 import com.yoshidometoru.soramoyou.ui.component.BackdropKind
 import com.yoshidometoru.soramoyou.ui.component.cloudRects
 import com.yoshidometoru.soramoyou.ui.theme.CloudSpec
@@ -31,7 +39,10 @@ class BackdropTest {
 
     private val appSource = File("src/main/kotlin/com/yoshidometoru/soramoyou/feature/root/SoramoyouApp.kt")
 
-    /** ログイン後のナビゲーションに置いた全てのルート。下のテストで、SoramoyouApp.kt の NavHost と同じ顔ぶれかを確かめる。 */
+    /** 行き先を置きうるソースの全部。機能ごとの NavGraph（別ファイル）に置いた行き先も拾う（組1 で広げた。前は SoramoyouApp.kt だけ）。 */
+    private val mainSources = File("src/main/kotlin/com/yoshidometoru/soramoyou")
+
+    /** ログイン後のナビゲーションに置いた全てのルート。下のテストで、NavHost に置いた行き先（機能ごとの NavGraph も）と同じ顔ぶれかを確かめる。 */
     private val allRoutes: List<KClass<*>> = listOf(
         FeedRoute::class,
         SettingsRoute::class,
@@ -43,6 +54,14 @@ class BackdropTest {
         BlockListRoute::class,
         FeedbackRoute::class,
         AccountDeletionRoute::class,
+        GalleryRoute::class,
+        SearchRoute::class,
+        TagDetailRoute::class,
+        SkyCalendarRoute::class,
+        SkyZukanRoute::class,
+        FollowListRoute::class,
+        FavoritesRoute::class,
+        ReactedUsersRoute::class,
     )
 
     /**
@@ -66,6 +85,14 @@ class BackdropTest {
             BlockListRoute::class to BackdropKind.SKY,
             FeedbackRoute::class to BackdropKind.SKY,
             AccountDeletionRoute::class to BackdropKind.SKY,
+            GalleryRoute::class to BackdropKind.SKY,
+            SearchRoute::class to BackdropKind.SKY,
+            TagDetailRoute::class to BackdropKind.SKY,
+            SkyCalendarRoute::class to BackdropKind.SKY,
+            SkyZukanRoute::class to BackdropKind.SKY,
+            FollowListRoute::class to BackdropKind.SKY,
+            FavoritesRoute::class to BackdropKind.SKY,
+            ReactedUsersRoute::class to BackdropKind.SKY,
         ),
     )
 
@@ -95,9 +122,12 @@ class BackdropTest {
     @Test
     fun `表の行き先は、NavHostに置いた全てのルートと同じ顔ぶれである`() {
         assertTrue(appSource.isFile, "SoramoyouApp.kt が見つからない: ${appSource.absolutePath}")
+        val sources = mainSources.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        // 走査が機能ごとの NavGraph まで届いていること（SoramoyouApp.kt だけを読んで通らないように）
+        assertTrue(sources.any { it.name == "GalleryNavGraph.kt" }, "機能ごとの NavGraph を読めていない")
 
         assertEquals(
-            composableRoutesIn(appSource.readText()),
+            sources.flatMap { composableRoutesIn(it.readText()) }.toSet(),
             allRoutes.map { route -> route.simpleName }.toSet(),
             "NavHost のルートと表の行き先が違う（ルートを足したら、表と allRoutes にも足す）",
         )

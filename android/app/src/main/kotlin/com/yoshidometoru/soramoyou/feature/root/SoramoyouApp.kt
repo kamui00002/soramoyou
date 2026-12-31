@@ -2,8 +2,16 @@
 package com.yoshidometoru.soramoyou.feature.root
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -11,12 +19,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -34,37 +44,72 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
+import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.data.repository.SessionState
+import com.yoshidometoru.soramoyou.data.repository.displayedLikeCount
 import com.yoshidometoru.soramoyou.di.AppContainer
 import com.yoshidometoru.soramoyou.feature.ads.BannerAdSlot
+import com.yoshidometoru.soramoyou.feature.ads.rememberImeVisible
 import com.yoshidometoru.soramoyou.feature.auth.AuthMode
 import com.yoshidometoru.soramoyou.feature.auth.AuthViewModel
 import com.yoshidometoru.soramoyou.feature.auth.LoginScreen
 import com.yoshidometoru.soramoyou.feature.auth.SignUpScreen
+import com.yoshidometoru.soramoyou.feature.calendar.SkyCalendarRoute
+import com.yoshidometoru.soramoyou.feature.calendar.calendarGraph
+import com.yoshidometoru.soramoyou.feature.calendar.onThisDayHomeCard
+import com.yoshidometoru.soramoyou.feature.calendar.skyCalendarProfileEntry
+import com.yoshidometoru.soramoyou.feature.calendar.streakHomeCard
+import com.yoshidometoru.soramoyou.feature.comments.postCommentsSlot
 import com.yoshidometoru.soramoyou.feature.compose.PostComposerScreen
 import com.yoshidometoru.soramoyou.feature.compose.PostComposerViewModel
+import com.yoshidometoru.soramoyou.feature.dailypick.dailyPickHomeCard
 import com.yoshidometoru.soramoyou.feature.detail.PostDetailScreen
 import com.yoshidometoru.soramoyou.feature.detail.PostDetailViewModel
+import com.yoshidometoru.soramoyou.feature.favorites.FavoriteSource
+import com.yoshidometoru.soramoyou.feature.favorites.FavoritesRoute
+import com.yoshidometoru.soramoyou.feature.favorites.favoriteBookmark
+import com.yoshidometoru.soramoyou.feature.favorites.favoritesGraph
+import com.yoshidometoru.soramoyou.feature.favorites.favoritesProfileEntry
 import com.yoshidometoru.soramoyou.feature.feed.FeedScreen
 import com.yoshidometoru.soramoyou.feature.feed.FeedViewModel
+import com.yoshidometoru.soramoyou.feature.feed.HomeTopCard
 import com.yoshidometoru.soramoyou.feature.feed.LikeDisplay
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackMetadata
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackScreen
 import com.yoshidometoru.soramoyou.feature.feedback.FeedbackViewModel
+import com.yoshidometoru.soramoyou.feature.follow.FollowButtonState
+import com.yoshidometoru.soramoyou.feature.follow.FollowFailureDialog
+import com.yoshidometoru.soramoyou.feature.follow.FollowListRoute
+import com.yoshidometoru.soramoyou.feature.follow.followGraph
+import com.yoshidometoru.soramoyou.feature.foryou.forYouHomeFrame
+import com.yoshidometoru.soramoyou.feature.gallery.galleryGraph
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationDialogs
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationMenuButton
+import com.yoshidometoru.soramoyou.feature.moderation.ModerationSendingNotice
 import com.yoshidometoru.soramoyou.feature.profile.ProfileDestination
 import com.yoshidometoru.soramoyou.feature.profile.ProfileEditScreen
 import com.yoshidometoru.soramoyou.feature.profile.ProfileEditViewModel
+import com.yoshidometoru.soramoyou.feature.profile.ProfileFollow
 import com.yoshidometoru.soramoyou.feature.profile.ProfileScreen
 import com.yoshidometoru.soramoyou.feature.profile.ProfileViewModel
 import com.yoshidometoru.soramoyou.feature.profile.UserProfileViewModel
 import com.yoshidometoru.soramoyou.feature.profile.profileDestinationOf
+import com.yoshidometoru.soramoyou.feature.reaction.ReactedUsersRoute
+import com.yoshidometoru.soramoyou.feature.reaction.reactedUsersProfileEntry
+import com.yoshidometoru.soramoyou.feature.reaction.reactionGraph
+import com.yoshidometoru.soramoyou.feature.search.searchGraph
+import com.yoshidometoru.soramoyou.feature.search.tagDetailRouteOf
 import com.yoshidometoru.soramoyou.feature.settings.AccountDeletionScreen
 import com.yoshidometoru.soramoyou.feature.settings.AccountDeletionViewModel
 import com.yoshidometoru.soramoyou.feature.settings.BlockListScreen
 import com.yoshidometoru.soramoyou.feature.settings.BlockListViewModel
 import com.yoshidometoru.soramoyou.feature.settings.SettingsScreen
 import com.yoshidometoru.soramoyou.feature.settings.SettingsViewModel
+import com.yoshidometoru.soramoyou.feature.zukan.SkyZukanRoute
+import com.yoshidometoru.soramoyou.feature.zukan.skyZukanProfileEntry
+import com.yoshidometoru.soramoyou.feature.zukan.zukanGraph
 import com.yoshidometoru.soramoyou.ui.component.BackdropKind
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
 import com.yoshidometoru.soramoyou.ui.component.SkyBackdrop
@@ -90,9 +135,15 @@ data object PostComposeRoute
 @Serializable
 data class PostDetailRoute(val postId: String)
 
-/** 自分のプロフィールのルート（タスク 15.2）。 */
+/**
+ * 自分のプロフィールのルート（タスク 15.2）。
+ *
+ * @property openedOnTop 投稿詳細の投稿者から、今のタブの上に開いたか。true なら「戻る」を出し、設定の入口を出さない。
+ *   false は下のタブの一番上の画面（戻る先が無いので「戻る」を出さず、設定の入口を出す）。
+ *   戻る履歴の枚数を描くときに見て決めない。端末の戻る操作の途中（下の画面が先に描かれる）で答えが変わるため。
+ */
 @Serializable
-data object ProfileRoute
+data class ProfileRoute(val openedOnTop: Boolean = false)
 
 /** プロフィール編集のルート（タスク 16.3）。いまのプロフィールは画面で読み直す。 */
 @Serializable
@@ -171,14 +222,17 @@ fun <D : Any> backdropOf(screen: RootScreen, destination: D?, isRoute: (D, KClas
         }
 }
 
-/** 本番の ViewModel に渡す viewModelScope（ViewModel の既定と同じ、Main の即時実行と SupervisorJob）。 */
-private fun mainScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+/**
+ * 本番の ViewModel に渡す viewModelScope（ViewModel の既定と同じ、Main の即時実行と SupervisorJob）。
+ * 機能ごとの行き先の組み立て（feature/<機能>/XxxNavGraph.kt）も同じものを使うので internal。
+ */
+internal fun mainScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 /**
  * アプリの画面の根。画面の切り替えは [RootViewModel.screen]（認証状態と、新規登録の途中か）だけで決める。
  * - 確認中は読み込み中の表示（ログイン画面を一瞬も出さない）
  * - 未ログインはログイン画面
- * - ログイン済みはフィード・投稿詳細・プロフィール・設定のナビゲーション。ログアウトで未ログインになると、このグラフごと捨てられ、戻る履歴も残らない。
+ * - ログイン済みは、下のタブ（ホーム・ギャラリー・投稿・検索・プロフィール）と、その上に開く画面のナビゲーション。ログアウトで未ログインになると、このグラフごと捨てられ、戻る履歴も残らない。
  *   各画面の ViewModel は、[SignedInNavHost] が置くログイン中だけの ViewModelStoreOwner がこのとき clear するので、次のログインへ持ち越さない
  * - 新規登録の途中（アカウントを作ってから文書を書き終えるまで）は、ログイン済みでもログイン前の画面のまま（タスク 14.4）
  */
@@ -207,6 +261,15 @@ fun SoramoyouApp(container: AppContainer) {
     // 戻る履歴から外したときだけ）。ViewModel は、SignedInNavHost の中のログイン中だけの ViewModelStoreOwner がログアウトで clear する（レビュー R23）
     val navController = if (screen == RootScreen.SIGNED_IN) rememberNavController() else null
     val destination = navController?.currentBackStackEntryAsState()?.value?.destination
+    // 下のタブを出すか。キーボードが出ている間は、バナーと同じく隠す（入力の邪魔にならないように）
+    val showsTabs = !rememberImeVisible() && showsTabsAt(destination) { current, route -> current.hasRoute(route) }
+    if (navController != null) {
+        // ほかのタブの一番上での端末の戻る操作は、アプリを閉じずにホームのタブへ移る。ホームの一番上では受け止めない（アプリを閉じる）。
+        // 行き先が決まる前から（受け止めない形で）本文より先に置く。後から置いたものが先に受け取るので、画面の中の BackHandler を優先させるため
+        BackHandler(enabled = destination != null && backGoesHome(navController.selectedTab(), navController.isAtTabRoot())) {
+            navController.goHomeFromTabRoot()
+        }
+    }
 
     // 背景は、透明の Scaffold の後ろに、窓いっぱい（システムバーの後ろまで）1 枚だけ敷く（android-ui-ios-parity タスク 7.3・要件 1.6・1.7）。
     // 画面ごとに背景を持たないので、縦に送っても背景は動かず途切れない。種類は根の画面と今の行き先で決める（backdropOf。起動時の読み込み中は空）
@@ -218,18 +281,37 @@ fun SoramoyouApp(container: AppContainer) {
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onBackground,
             // バナー広告の枠は、ログイン済みの画面の下端に固定する（タスク 32.2・要件 14.1・14.5）。Scaffold が枠の高さの分だけ
-            // 本文の領域を縮めるので、投稿の画像や操作ボタンとは重ならない。ボトムナビゲーションができたら、その上に移す。
+            // 本文の領域を縮めるので、投稿の画像や操作ボタンとは重ならない。下のタブがあるときは、そのすぐ上に置く。
             // 出さない行き先（設定の画面など）は ROUTES_WITHOUT_BANNER で決める。枠は背景を持たないので、枠の左右と
             // ナビゲーションバーの後ろには外側の背景が見える
+            // 端末のナビゲーションバーの分の余白は、タブがあるときはタブが、無いときは枠が、どちらも無いときは Scaffold が本文に付ける。
+            // Column に幅や余白を付けない（中身が無いときに大きさ 0 のままにして、Scaffold に「無い」と分かるように）
             bottomBar = {
-                if (screen == RootScreen.SIGNED_IN && showsBannerAt(destination) { current, route -> current.hasRoute(route) }) {
-                    BannerAdSlot(container.adsController)
+                Column {
+                    if (screen == RootScreen.SIGNED_IN && showsBannerAt(destination) { current, route -> current.hasRoute(route) }) {
+                        // タブが下にあるときは、枠が自分で付ける下の余白を、済んだものとして消す（枠とタブの間が空かないように）
+                        val belowIsTabs = Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                        BannerAdSlot(container.adsController, if (showsTabs) belowIsTabs else Modifier)
+                    }
+                    if (navController != null && showsTabs) {
+                        MainTabBar(
+                            selected = navController.selectedTab(),
+                            // 投稿の書き込みが有効なビルドだけ、投稿のボタンを出す（要件 6.1・M4 から）
+                            showsPost = container.writeGate.isEnabled(WriteCapability.POST_CREATE),
+                            onPress = navController::pressTab,
+                        )
+                    }
                 }
             },
         ) { padding ->
             val modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // 上で空けた分（システムバー・広告の枠・タブ）は「済んだ」と中に知らせ、キーボードの余白は残りの分だけ付ける。
+                // 入力欄のある画面が増えても、ここ 1 か所で足りる。中の画面が自分で付ける imePadding は 0 になる（二重に空かない）。
+                // 順を変えない（KeyboardInsetsSourceTest で固定）。窓の側の設定はマニフェストの adjustResize
+                .consumeWindowInsets(padding)
+                .imePadding()
             when (screen) {
                 RootScreen.LOADING -> LoadingContent(modifier)
                 RootScreen.SIGNED_OUT -> LoginRoute(authViewModel, modifier)
@@ -287,7 +369,11 @@ private fun LoginRoute(viewModel: AuthViewModel, modifier: Modifier) {
  * - 回転などの作り直しでは、親の Activity が生きているので ViewModel は残る（owner は親の寿命に結びついている）
  *
  * 利用者が押す「戻る・閉じる・開く」は、[popFrom]・[navigateFrom] を通す（二度押しの守り。レビュー R04）。
- * 状態で 1 回に限られている自動の閉じる（LaunchedEffect の中の 3 か所）は、守りを通さない。
+ * 自動の閉じる（LaunchedEffect の中の 3 か所）も守りを通す。処理の途中で下のタブを替えられるので、終わったときに、この画面が一番上とは
+ * 限らないため。一番上でなければ閉じずに残し、そのタブへ戻って画面がまた描かれたときに、同じ LaunchedEffect が閉じる。
+ *
+ * 機能ごとの行き先（ギャラリー・検索とタグ詳細・空カレンダー・空図鑑）は、feature/<機能>/XxxNavGraph.kt が組み立てる。ここでは 1 行ずつ呼ぶだけ。
+ * 下のタブの切り替えは [pressTab]（MainTabNavigation.kt）が行う。
  */
 @Composable
 private fun SignedInNavHost(container: AppContainer, navController: NavHostController, modifier: Modifier) {
@@ -311,6 +397,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.blockedUsers,
                                 container.createdPosts.events,
                                 container.deletedPosts.events,
+                                container.favorites.shownPosts,
                             )
                         }
                     },
@@ -333,26 +420,36 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                         viewModel.onScreenShown()
                     }
                 }
+                val openPost: (PostId) -> Unit = { postId -> navController.navigateFrom(entry, PostDetailRoute(postId.value)) }
+                val openZukan: () -> Unit = { navController.navigateFrom(entry, SkyZukanRoute) }
+                // 引っ張って更新した回数。一覧の上のカードも、これが増えたら読み直す
+                var refreshCount by rememberSaveable { mutableIntStateOf(0) }
+                // 一覧の上のカード（iOS の並び：連続日数 → 今日のおすすめ → 過去の今日。HomeView.swift:438-462）。出すものが無ければ null
+                val topCards = listOfNotNull(
+                    streakHomeCard(container, refreshCount, openZukan)?.let { HomeTopCard("streak", it) },
+                    dailyPickHomeCard(container, refreshCount, openPost)?.let { HomeTopCard("dailyPick", it) },
+                    onThisDayHomeCard(container, refreshCount, openPost)?.let { HomeTopCard("onThisDay", it) },
+                )
+                // カードの 🔖 と、「すべて／あなた向け」の切り替え（出さないビルドでは null）。知らせは FeedScreen が 1 回だけ出す
+                val bookmark = favoriteBookmark(container, FavoriteSource.HOME_CARD)
                 FeedScreen(
                     state = state,
                     authors = authors,
                     isOnline = isOnline,
                     likes = LikeDisplay(liked, likeCountOverrides, viewModel.canLike),
-                    onRefresh = viewModel::refresh,
+                    onRefresh = {
+                        refreshCount++
+                        viewModel.refresh()
+                    },
                     onLoadMore = viewModel::loadMore,
                     onToggleLike = viewModel::toggleLike,
-                    onOpenProfile = { navController.navigateFrom(entry, ProfileRoute) },
-                    onOpenSettings = { navController.navigateFrom(entry, SettingsRoute) },
-                    onOpenPost = { postId -> navController.navigateFrom(entry, PostDetailRoute(postId.value)) },
+                    onOpenPost = openPost,
                     moderation = moderation,
                     moderationActionsFor = viewModel.moderation::actionsFor,
                     moderationHandlers = viewModel.moderation.handlers,
-                    // 投稿の書き込みが有効なビルドだけ、投稿の導線を出す（要件 6.1・M4 から）
-                    onCompose = if (viewModel.canPost) {
-                        { navController.navigateFrom(entry, PostComposeRoute) }
-                    } else {
-                        null
-                    },
+                    topCards = topCards,
+                    bookmark = bookmark,
+                    frame = forYouHomeFrame(container, bookmark, openPost),
                 )
             }
             composable<PostComposeRoute> { entry ->
@@ -374,6 +471,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.editPreviewRenderer,
                                 container.currentUid,
                                 container.appScope,
+                                skyAnalyzer = container.skyAnalyzer,
                             )
                         }
                     },
@@ -420,6 +518,8 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onBackToEditing = viewModel::backToEditing,
                     onCaptionChange = viewModel::onCaptionChange,
                     onSelectVisibility = viewModel::selectVisibility,
+                    onSelectSkyType = viewModel::selectSkyType,
+                    onResetSkyType = viewModel::resetSkyTypeToAuto,
                     onPublish = viewModel::publish,
                     onDismissPublishError = viewModel::dismissPublishError,
                     onClose = { navController.popFrom(entry) },
@@ -443,11 +543,27 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 mainScope(),
                                 container.moderationRepository,
                                 container.blockedUsers,
+                                container.musicTrackRepository,
+                                container.musicPlayer,
+                                container.deletedPosts.events,
+                                container.favorites.shownPosts,
                             )
                         }
                     },
                 )
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                val music by viewModel.music.collectAsStateWithLifecycle()
+                // 詳細が見えなくなったら曲を止める（投稿者のプロフィールなど別の画面へ進んだ・アプリが裏に回った）。
+                // ⚠️ ON_STOP だけを見ると、別の画面へ進んだときに、詳細が合成から外れて見張りが外れた後に ON_STOP が来て受け取れないことがある。
+                //    止まった時と、合成から外れた時の両方で止める（onStopOrDispose）。届く順番に頼らない。
+                // 詳細を閉じたときは ViewModel が捨てられても止まる。戻ってきても自動では鳴らし直さない（iOS と同じ）
+                // ⚠️ 回転・ダークモードの切り替え（構成の変更）では、画面を作り直すだけで、詳細は見えたまま（ViewModel も残る）。
+                //    このときは止めない（iOS は回しても止まらない）。裏に回っている間の作り直しは、先に構成の変更でない ON_STOP が
+                //    来るので、そこで止まる（Activity の説明：作り直しのときだけ isChangingConfigurations が true になる）
+                val activity = LocalActivity.current
+                LifecycleStartEffect(viewModel) {
+                    onStopOrDispose { if (activity?.isChangingConfigurations != true) viewModel.stopMusic() }
+                }
                 val authors by viewModel.authors.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
                 val liked by viewModel.liked.collectAsStateWithLifecycle()
@@ -456,19 +572,30 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val moderation by viewModel.moderation.state.collectAsStateWithLifecycle()
                 val moderationActions by viewModel.moderationActions.collectAsStateWithLifecycle()
                 // 消し終えたら詳細を閉じる（iOS の dismiss()）。消した投稿は知らせでフィードとプロフィールの一覧から除かれている
-                LaunchedEffect(deleteState.deleted) { if (deleteState.deleted) navController.popBackStack() }
+                LaunchedEffect(deleteState.deleted) { if (deleteState.deleted) navController.popFrom(backStackEntry) }
                 // 投稿者をブロックできたら詳細を閉じる（iOS の dismiss()：HomeView.swift:1258-1264）。その投稿者の投稿は、
                 // 知らせ（BlockedUsers）で下のフィードから除かれている
-                LaunchedEffect(moderation.blockedAuthor) { if (moderation.blockedAuthor != null) navController.popBackStack() }
+                LaunchedEffect(moderation.blockedAuthor) { if (moderation.blockedAuthor != null) navController.popFrom(backStackEntry) }
+                val close: () -> Unit = { navController.popFrom(backStackEntry) }
+                // 投稿者が自分なら自分のプロフィール、他人ならその人のプロフィールへ（要件 5.3・2026-10-06 ユーザー判断）
+                val openAuthor: (Uid) -> Unit = { author ->
+                    when (val destination = profileDestinationOf(author, container.authRepository.session.value)) {
+                        // 自分でも他人でも、今のタブの上に開く（iOS も全画面を重ねるだけでタブは変わらない：HomeView.swift:258-277）
+                        ProfileDestination.Own -> navController.navigateFrom(backStackEntry, ProfileRoute(openedOnTop = true))
+                        is ProfileDestination.Other -> navController.navigateFrom(backStackEntry, UserProfileRoute(destination.uid.value))
+                    }
+                }
                 PostDetailScreen(
                     state = state,
                     authors = authors,
                     isOnline = isOnline,
                     likes = LikeDisplay(liked, likeCountOverrides, viewModel.canLike),
                     deleteState = deleteState,
+                    music = music,
                     onRetry = viewModel::retry,
                     onToggleLike = viewModel::toggleLike,
-                    onBack = { navController.popFrom(backStackEntry) },
+                    onToggleMusic = viewModel::onToggleMusic,
+                    onBack = close,
                     onRequestDelete = viewModel::requestDelete,
                     onConfirmDelete = viewModel::confirmDelete,
                     onCancelDelete = viewModel::cancelDelete,
@@ -476,16 +603,15 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     moderation = moderation,
                     moderationActions = moderationActions,
                     moderationHandlers = viewModel.moderation.handlers,
-                    // 投稿者が自分なら自分のプロフィール、他人ならその人のプロフィールへ（要件 5.3・2026-10-06 ユーザー判断）
-                    onOpenAuthor = { author ->
-                        when (val destination = profileDestinationOf(author, container.authRepository.session.value)) {
-                            ProfileDestination.Own -> navController.navigateFrom(backStackEntry, ProfileRoute)
-                            is ProfileDestination.Other -> navController.navigateFrom(backStackEntry, UserProfileRoute(destination.uid.value))
-                        }
-                    },
+                    onOpenAuthor = openAuthor,
+                    // ハッシュタグのタグ詳細を開く（iOS: HomeView.swift:1532-1533）。空のタグでは開かない
+                    onOpenTag = { tag -> tagDetailRouteOf(tag)?.let { navController.navigateFrom(backStackEntry, it) } },
+                    bookmark = favoriteBookmark(container, FavoriteSource.POST_DETAIL),
+                    comments = postCommentsSlot(container, state, onOpenAuthor = openAuthor, onClose = close),
                 )
             }
             composable<ProfileRoute> { entry ->
+                val openedOnTop = entry.toRoute<ProfileRoute>().openedOnTop
                 val viewModel: ProfileViewModel = viewModel(
                     factory = viewModelFactory {
                         initializer {
@@ -506,8 +632,10 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val header by viewModel.header.collectAsStateWithLifecycle()
                 val posts by viewModel.posts.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                // リスト表示のいいね数。詳細で押した結果が、読み直さなくても出るようにする（iOS の likeManager.likeCount と同じ）
+                val likeCountOverrides by container.likeStateStore.countOverrides.collectAsStateWithLifecycle()
                 // 画面名「プロフィール」も、戻る履歴の 1 枚ごとに 1 回だけ送る（ホームと同じ。回転でも、投稿詳細・編集から戻っても
-                // 送り直さない。ホームから開き直せば新しい 1 枚なので送る）
+                // 送り直さない。投稿詳細から上に開けば、新しい 1 枚なので送る）
                 var screenLogged by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
                     if (!screenLogged) {
@@ -524,12 +652,32 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onLoadMore = viewModel::loadMore,
                     onRetryHeader = viewModel::retryHeader,
                     onOpenPost = { postId -> navController.navigateFrom(entry, PostDetailRoute(postId.value)) },
-                    onBack = { navController.popFrom(entry) },
+                    // 下のタブの一番上の画面には戻る先が無いので「戻る」を出さず、設定の入口を出す（iOS も設定の入口はプロフィールのタブだけ：
+                    // ProfileView.swift:123-127。投稿詳細から上に開いたときは「戻る」を出し、設定は出さない）
+                    onBack = if (openedOnTop) {
+                        { navController.popFrom(entry) }
+                    } else {
+                        null
+                    },
+                    onOpenSettings = if (openedOnTop) {
+                        null
+                    } else {
+                        { navController.navigateFrom(entry, SettingsRoute) }
+                    },
+                    zukanEntry = skyZukanProfileEntry { navController.navigateFrom(entry, SkyZukanRoute) },
+                    reactedEntry = reactedUsersProfileEntry(container) { navController.navigateFrom(entry, ReactedUsersRoute) },
+                    favoritesEntry = favoritesProfileEntry(container) { navController.navigateFrom(entry, FavoritesRoute) },
+                    calendarEntry = skyCalendarProfileEntry { navController.navigateFrom(entry, SkyCalendarRoute) },
                     // 編集の書き込みが有効なビルドだけ、編集の導線を出す（要件 10.6・M1 では出さない）
                     onEdit = if (viewModel.canEdit) {
                         { navController.navigateFrom(entry, ProfileEditRoute) }
                     } else {
                         null
+                    },
+                    likeCountOf = { post -> displayedLikeCount(likeCountOverrides[post.postId], post.likesCount) },
+                    // 一覧の持ち主は、いまログインしている人（自分のプロフィール）
+                    onOpenFollowList = { kind ->
+                        container.currentUid()?.let { navController.navigateFrom(entry, FollowListRoute(kind, it.value)) }
                     },
                 )
             }
@@ -552,7 +700,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
                 // 保存できたら閉じる（iOS も保存の成功で dismiss する：ProfileEditView.swift:219-226）
-                LaunchedEffect(state.saved) { if (state.saved) navController.popBackStack() }
+                LaunchedEffect(state.saved) { if (state.saved) navController.popFrom(entry) }
                 ProfileEditScreen(
                     state = state,
                     isOnline = isOnline,
@@ -574,6 +722,11 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.profileRepository,
                                 container.analytics,
                                 container.networkMonitor.isOnline,
+                                container.followStateStore,
+                                container.writeGate,
+                                container.currentUid,
+                                container.moderationRepository,
+                                container.blockedUsers,
                                 mainScope(),
                             )
                         }
@@ -582,6 +735,12 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 val header by viewModel.header.collectAsStateWithLifecycle()
                 val posts by viewModel.posts.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                val follow by viewModel.follow.collectAsStateWithLifecycle()
+                val followLocked by viewModel.followLocked.collectAsStateWithLifecycle()
+                val followFailure by viewModel.followFailure.collectAsStateWithLifecycle()
+                val blocking by viewModel.moderation.state.collectAsStateWithLifecycle()
+                // ブロックできたらプロフィールを閉じる（投稿詳細と同じ）。一覧の行と投稿は、知らせ（BlockedUsers）で除かれている
+                LaunchedEffect(blocking.blockedAuthor) { if (blocking.blockedAuthor != null) navController.popFrom(backStackEntry) }
                 ProfileScreen(
                     title = null,
                     header = header,
@@ -592,7 +751,34 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onRetryHeader = viewModel::retryHeader,
                     onOpenPost = { postId -> navController.navigateFrom(backStackEntry, PostDetailRoute(postId.value)) },
                     onBack = { navController.popFrom(backStackEntry) },
+                    onOpenFollowList = { kind -> navController.navigateFrom(backStackEntry, FollowListRoute(kind, route.uid)) },
+                    // フォローとブロックは、片方の通信中（ブロックは確認中と、できた後も）にもう片方を押せなくする（ViewModel の側でも止める）
+                    follow = ProfileFollow(
+                        state = follow,
+                        locked = followLocked,
+                        onSetFollowing = viewModel::setFollowing,
+                        onRetry = viewModel::retryFollow,
+                    ),
+                    moderationMenu = if (viewModel.canBlock) {
+                        {
+                            ModerationSendingNotice(blocking)
+                            ModerationMenuButton(
+                                actions = setOf(ModerationAction.BLOCK),
+                                isOnline = isOnline,
+                                sending = blocking.sending,
+                                // 通報は投稿からだけ（ここでは項目を出さない）
+                                onReport = {},
+                                onBlock = viewModel::requestBlock,
+                                offlineMessage = R.string.block_offline,
+                                itemsLocked = (follow as? FollowButtonState.Ready)?.busy == true,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                 )
+                ModerationDialogs(blocking, viewModel.moderation.handlers)
+                FollowFailureDialog(followFailure, onDismiss = viewModel::dismissFollowFailure)
             }
             composable<SettingsRoute> { entry ->
                 val viewModel: SettingsViewModel = viewModel(
@@ -604,7 +790,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                 SettingsScreen(
                     state = state,
                     onSignOut = viewModel::signOut,
-                    // 戻るは、ブロック中のユーザーの画面と同じく守りを通して 1 つ戻る（設定はフィードから開く）
+                    // 戻るは、ブロック中のユーザーの画面と同じく守りを通して 1 つ戻る（設定はプロフィールから開く）
                     onBack = { navController.popFrom(entry) },
                     // ブロックの書き込みが有効なビルドだけ、「ブロック中のユーザー」を出す（要件 11.5・M5 から）
                     onOpenBlockedUsers = if (viewModel.canManageBlocks) {
@@ -706,6 +892,13 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onBack = { navController.popFrom(entry) },
                 )
             }
+            galleryGraph(container, navController)
+            searchGraph(container, navController)
+            calendarGraph(container, navController)
+            zukanGraph(container, navController)
+            followGraph(container, navController)
+            favoritesGraph(container, navController)
+            reactionGraph(container, navController)
         }
     }
 }
@@ -723,16 +916,17 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
  * 「投稿完了」の OK と同じラムダなので、そこだけ除くこともできない。一番上かどうかで比べる守りは STARTED でも動く。
  *
  * 比べるのは [NavBackStackEntry.id]（戻る履歴の 1 枚ごとに付く識別子）にし、entry どうしの等しさ（equals）は使わない。
+ * 機能ごとの行き先の組み立て（feature/<機能>/XxxNavGraph.kt）も同じ守りを通すので internal。
  */
-private fun NavHostController.popFrom(entry: NavBackStackEntry) {
+internal fun NavHostController.popFrom(entry: NavBackStackEntry) {
     if (currentBackStackEntry?.id == entry.id) popBackStack()
 }
 
 /**
  * この画面 [entry] が、まだ戻る履歴の一番上のときだけ [route] を開く（利用者が押す「開く」の二度押しの守り。レビュー R04）。
  * 開くと戻る履歴はその場で書き換わって一番上が開いた画面に替わるので、フェードの間の 2 回目（同じ画面を 2 枚積む）は落ちる。
- * dropUnlessResumed を使わない理由と、id で比べることは [popFrom] と同じ。
+ * dropUnlessResumed を使わない理由と、id で比べることは [popFrom] と同じ。internal にしたことも [popFrom] と同じ。
  */
-private fun <T : Any> NavHostController.navigateFrom(entry: NavBackStackEntry, route: T) {
+internal fun <T : Any> NavHostController.navigateFrom(entry: NavBackStackEntry, route: T) {
     if (currentBackStackEntry?.id == entry.id) navigate(route)
 }

@@ -19,6 +19,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,7 +31,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.yoshidometoru.soramoyou.R
@@ -40,6 +40,8 @@ import com.yoshidometoru.soramoyou.feature.settings.UnopenedPageAddress
 import com.yoshidometoru.soramoyou.feature.settings.tryOpenUri
 import com.yoshidometoru.soramoyou.ui.component.AccentGradientButton
 import com.yoshidometoru.soramoyou.ui.component.GlassTextField
+import com.yoshidometoru.soramoyou.ui.component.PasswordVisibilityToggle
+import com.yoshidometoru.soramoyou.ui.component.passwordVisualTransformation
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 
 /**
@@ -78,6 +80,9 @@ fun SignUpScreen(
 ) {
     // 送信中と、文書の失敗を見せている間は、入力を変えさせない（送った内容と表示がずれないように）
     val editable = !state.isSubmitting && !state.bootstrapFailed
+    // パスワードと確認の欄を見せているか。iOS と同じく欄ごとに別の状態。remember で持つので、画面を作り直すと隠すに戻る（保存も記録もしない）
+    var passwordVisible by remember { mutableStateOf(false) }
+    var confirmPasswordVisible by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     // 開けなかった法的情報のページのアドレス（null なら出さない）。回転しても消えないように残す
     var unopenedLegalUrl by rememberSaveable { mutableStateOf<String?>(null) }
@@ -109,8 +114,16 @@ fun SignUpScreen(
             label = { Text(stringResource(R.string.signup_password_placeholder)) },
             enabled = editable,
             singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+            // 見せている間も、キーボードの種類は Password のまま（予測変換に覚えさせない）。変えるのは表示だけ
+            visualTransformation = passwordVisualTransformation(passwordVisible),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+            trailingIcon = {
+                PasswordVisibilityToggle(
+                    visible = passwordVisible,
+                    onToggle = { passwordVisible = !passwordVisible },
+                    enabled = editable,
+                )
+            },
             isError = state.passwordTooShort,
             // 6 文字に足りない理由は iOS の失敗の文言（AuthService.swift の weakPassword）をそのまま使う
             supportingText = if (state.passwordTooShort) {
@@ -126,9 +139,16 @@ fun SignUpScreen(
             label = { Text(stringResource(R.string.signup_confirm_password_placeholder)) },
             enabled = editable,
             singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+            visualTransformation = passwordVisualTransformation(confirmPasswordVisible),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onSignUp() }),
+            trailingIcon = {
+                PasswordVisibilityToggle(
+                    visible = confirmPasswordVisible,
+                    onToggle = { confirmPasswordVisible = !confirmPasswordVisible },
+                    enabled = editable,
+                )
+            },
             modifier = Modifier.fillMaxWidth(),
         )
         if (state.confirmPassword.isNotEmpty()) {

@@ -54,12 +54,13 @@ class BuildConfigWriteGateTest {
     }
 
     @Test
-    fun `今のマイルストーンはM6で、M4までの書き込みに加えて通報・ブロック・フィードバック・退会の書き込みが有効`() {
+    fun `今のマイルストーンはM7で、M6までの書き込みに加えてフォローの書き込みが有効`() {
         // 2026-10-09 ユーザー判断：11.3 の完了後に本番向けも M2 に上げる（M1 の書き込みゼロ保証は 11.2 で確認済み）。
         // 同日、タスク 18.2（いいねの書き込み）で M3 に、タスク 21.1（投稿の導線）で M4 に上げた。
         // タスク 29.1（通報・ブロックの書き込み）で M5 に上げた：通報・ブロック・フィードバック・退会の 4 つの書き込みが有効になる
         // （導線は 29.2・30・31.x で足すので、29.1 の時点では導線の無い書き込みの入口だけが開く）。
         // タスク 34.1（リリースビルド）で M6 に上げた：書き込みの集合は M5 と同じ（設計書「マイルストーンと有効化の範囲」）。
+        // android-follow のタスク 13 で M7 に上げた（2026-12-26 利用者の OK）：M6 の 11 種にフォローを足して 12 種になる。
         // 期待する集合は表（writeCapabilitiesOf）を使わず書き下す（表が変わったら、ここで気づけるように）。
         // マイルストーンを上げるタスクで、このテストも意識して書き換える
         val expected = setOf(
@@ -74,11 +75,12 @@ class BuildConfigWriteGateTest {
             WriteCapability.BLOCK,
             WriteCapability.FEEDBACK,
             WriteCapability.ACCOUNT_DELETE,
+            WriteCapability.FOLLOW,
         )
-        assertEquals(Milestone.M6, BuildConfigWriteGate.milestone)
+        assertEquals(Milestone.M7, BuildConfigWriteGate.milestone)
         assertEquals(expected, BuildConfigWriteGate.enabled)
         for (capability in WriteCapability.entries) {
-            assertEquals(capability in expected, BuildConfigWriteGate.isEnabled(capability), "M6 での $capability の可否が違う")
+            assertEquals(capability in expected, BuildConfigWriteGate.isEnabled(capability), "M7 での $capability の可否が違う")
         }
     }
 }

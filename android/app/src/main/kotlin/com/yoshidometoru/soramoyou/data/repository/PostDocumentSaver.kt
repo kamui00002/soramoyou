@@ -85,6 +85,9 @@ class DefaultPostDocumentSaver(
         capturedAt = post.capturedAt,
         timeOfDay = post.timeOfDay,
         createdAt = now,
+        skyType = post.skyType,
+        skyColors = post.skyColors,
+        colorTemperature = post.colorTemperature,
     )
 
     private companion object {

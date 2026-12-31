@@ -253,10 +253,20 @@ class DefaultAnalyticsFacadeLogErrorTest {
     }
 
     @Test
+    fun `コメントの変換の失敗はcomment_decode_failedとして両方へ送り、Crashlyticsには記録しない`() {
+        facade.logCommentDecodeFailed("comments/abc123", COMMENT_DECODE_REASON_MISSING_REQUIRED_FIELDS)
+
+        val expected = mapOf<String, Any>("path" to "comments/abc123", "error" to "missingRequiredFields")
+        assertEquals(listOf("comment_decode_failed" to expected), postHog.captured)
+        assertEquals(listOf("comment_decode_failed" to expected), firebase.logged)
+        assertEquals(emptyList(), crash.nonFatals)
+    }
+
+    @Test
     fun `投稿の変換の失敗の取得元はiOSと同じ値を使う`() {
-        // iOS: FirestoreService.swift（origin/main）:291 home_feed・:393 user_posts・:268 public_posts
+        // iOS: FirestoreService.swift（origin/main）:291 home_feed・:393 user_posts・:268 public_posts・:355 gallery・:894 search_color・:962 search_posts
         assertEquals(
-            listOf("home_feed", "user_posts", "public_posts"),
+            listOf("home_feed", "user_posts", "public_posts", "gallery", "search_color", "search_posts"),
             PostDecodeSource.entries.map { it.raw },
         )
     }

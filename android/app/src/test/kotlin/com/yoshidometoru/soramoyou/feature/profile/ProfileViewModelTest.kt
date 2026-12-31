@@ -106,6 +106,19 @@ class ProfileViewModelTest {
     }
 
     @Test
+    fun `人数だけが変わった文書が届いたら、見出しの人数も変わる`() {
+        val vm = viewModel()
+        repository.emitOwn(AppResult.Ok(ownProfile().copy(followersCount = 3, followingCount = 8)))
+        val first = assertIs<ProfileHeaderState.Shown>(vm.header.value)
+
+        repository.emitOwn(AppResult.Ok(ownProfile().copy(followersCount = 4, followingCount = 9)))
+        val second = assertIs<ProfileHeaderState.Shown>(vm.header.value)
+
+        assertEquals(3L to 8L, first.followersCount to first.followingCount)
+        assertEquals(4L to 9L, second.followersCount to second.followingCount)
+    }
+
+    @Test
     fun `表示名が空白だけなら名前は代替表示「ユーザー」にし、uidを名前に使わない`() {
         val vm = viewModel()
         repository.emitOwn(AppResult.Ok(ownProfile(name = "  ")))

@@ -20,6 +20,7 @@ import com.yoshidometoru.soramoyou.data.repository.LikeCountOverride
 import com.yoshidometoru.soramoyou.data.repository.LikeStateStore
 import com.yoshidometoru.soramoyou.data.repository.ModerationRepository
 import com.yoshidometoru.soramoyou.data.repository.SessionState
+import com.yoshidometoru.soramoyou.data.repository.ShownPostsListener
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationUiState
 import com.yoshidometoru.soramoyou.feature.moderation.PostModeration
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
@@ -110,7 +111,6 @@ fun feedContentOf(state: FeedUiState): FeedContent = when {
  *
  * @param likeStateStore いいねの表示状態（アプリ全体で 1 つ。ログアウトでは自分で捨てるので、この ViewModel は捨てない）。
  * @param writeGate 書き込みの可否。いいねの書き込みが無効なビルドでは、いいねのボタンを押せなくする（[canLike]）。
- *   投稿の書き込みが無効なビルドでは、投稿の導線を出さない（[canPost]）。
  * @param isOnline 接続の有無（NetworkMonitor.isOnline）。失敗した時点の値を [FeedUiState.failedWhileOffline] に残し、画面の OfflineContent にも渡す。
  * @param session 認証状態。未ログインになったら状態を捨てる。
  * @param scope この ViewModel の viewModelScope（RootViewModel と同じ理由で外から渡す）。
@@ -118,6 +118,7 @@ fun feedContentOf(state: FeedUiState): FeedContent = when {
  * @param deletedPosts 自分が消した投稿の知らせ（DeletedPosts.events）。
  * @param moderationRepository 通報・ブロックの書き込み（[moderation] が使う。失敗の記録も行う）。
  * @param blockedUsers ブロックできたことの知らせ（アプリ全体で 1 つ）。[moderation] が流し、この ViewModel が集める。
+ * @param shownPosts 表示する投稿を 1 ページ読むたびに、いいねの確認と並べて呼ぶ口（お気に入りの確認）。既定は何もしない。
  */
 class FeedViewModel(
     private val feedRepository: FeedRepository,
@@ -133,6 +134,7 @@ class FeedViewModel(
     blockedUsers: BlockedUsers,
     createdPosts: Flow<PostView> = emptyFlow(),
     deletedPosts: Flow<PostId> = emptyFlow(),
+    private val shownPosts: ShownPostsListener = ShownPostsListener.NONE,
 ) : ViewModel(scope) {
 
     private val mutableState = MutableStateFlow(FeedUiState())
@@ -150,9 +152,6 @@ class FeedViewModel(
 
     /** いいねのボタンを押せるか（このビルドでいいねの書き込みが有効か。要件 9.1 の表示は可否によらず出す）。 */
     val canLike: Boolean = writeGate.isEnabled(WriteCapability.LIKE)
-
-    /** 投稿の導線を出すか（このビルドで投稿の書き込みが有効か。M4 から：タスク 21.1・要件 6.1）。 */
-    val canPost: Boolean = writeGate.isEnabled(WriteCapability.POST_CREATE)
 
     /**
      * 通報・ブロックの操作（要件 11.1〜11.4・11.6・11.7）。画面は [PostModeration.actionsFor] で投稿ごとに出す操作を決め、
@@ -308,6 +307,7 @@ class FeedViewModel(
                         scope.launch { authorProfileCache.ensure(uids) }
                         val postIds = page.posts.map { it.postId }
                         scope.launch { likeStateStore.refresh(postIds) }
+                        scope.launch { shownPosts.onShown(postIds) }
                     }
                     // 表示が 0 件で続きがあるページだけ、上限まで続けて読む（続きの有無はページの reachedEnd だけで決める）
                     if (page.posts.isNotEmpty() || page.reachedEnd || followUps >= MAX_EMPTY_PAGE_FOLLOW_UPS) break

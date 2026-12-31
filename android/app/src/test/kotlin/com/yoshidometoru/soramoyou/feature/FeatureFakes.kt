@@ -87,12 +87,17 @@ class FakeAccountBootstrapper : AccountBootstrapper {
 /** 有効な書き込みを決めて渡す WriteGate の偽物。 */
 class FakeWriteGate(override val enabled: Set<WriteCapability>) : WriteGate
 
-/** 分析の窓口の偽物。識別の設定・画面名・失敗の記録を順に残す。 */
+/** 分析の窓口の偽物。識別の設定・画面名・イベント・失敗の記録を順に残す。 */
 class RecordingFeatureAnalytics : AnalyticsFacade {
     val userIds = mutableListOf<Uid?>()
     val screens = mutableListOf<ScreenName>()
     val errors = mutableListOf<Pair<AppError, String>>()
-    override fun logEvent(name: EventName, params: Map<String, ParamValue>) = Unit
+
+    /** 送ったイベント（名前と項目）。浄化の前の値（浄化は DefaultAnalyticsFacade の試験で確かめる）。 */
+    val events = mutableListOf<Pair<EventName, Map<String, ParamValue>>>()
+    override fun logEvent(name: EventName, params: Map<String, ParamValue>) {
+        events += name to params
+    }
     override fun logScreen(name: ScreenName) {
         screens += name
     }

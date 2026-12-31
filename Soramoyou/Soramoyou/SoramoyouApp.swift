@@ -99,6 +99,10 @@ struct SoramoyouApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+            #if DEBUG
+                // ⭐️ 起動の引数（-SkyGazePreview・-SkyGazePhotoSample・-SkyGazeScreen・-SkyGazeSoundSample）のときだけ、ContentView の代わりに「空を仰ぐ」の見本・通しの画面を出す（sky-gaze 4.1・5.2・5.4・7.3）
+                .modifier(SkyGazePreviewSwitch())
+            #endif
                 .environmentObject(authViewModel)
                 .environmentObject(likeManager)
                 .environmentObject(favoriteManager)
@@ -121,6 +125,13 @@ struct SoramoyouApp: App {
                 Task {
                     await GoldenHourNotificationManager.shared.rescheduleIfEnabled()
                 }
+                // ⭐️ 空写真の自動アルバム：写真の許可を確かめ直し、本機能の表示を今の状態に合わせる（タスク16.2・要件4.11）。
+                //    すぐ戻り、確かめ直しは係の列に並べて裏で済ませる（起動の画面を待たせない・要件10.16）。
+                //    許可は読むだけで求めない（要件4.4）。本機能を使ったことの無い端末では、記録の置き場を開かず、何も作らず、何も送らない。
+                SkyAlbumCoordinator.shared.handleBecameActive()
+                // ⭐️ 空写真の自動アルバム：起動したときと、裏から戻ったときだけ、3 秒待ってから差分スキャンを始める（タスク20.1）。
+                //    ここは前に出るたびに呼ぶ。コントロールセンターから戻っただけなら、引き金が何もしない。
+                SkyAlbumDiffTrigger.shared.handleBecameActive()
             }
         }
     }
@@ -187,3 +198,42 @@ private struct TextSizeAnalyticsModifier: ViewModifier {
         }
     }
 }
+
+#if DEBUG
+
+    // MARK: - 「空を仰ぐ」の見本への切り替え ⭐️（DEBUG だけ）
+
+    /// 起動の引数（`-SkyGazePreview` など 4 つ）があるときだけ、中身（ContentView）を「空を仰ぐ」の見本・通しの画面に差し替える
+    ///
+    /// sky-gaze の 4.1（めくりの形を見本の色の画面で決める）の `-SkyGazePreview`、5.2 の写真の見本 `-SkyGazePhotoSample`、
+    /// 5.4 の本物の画面の通し `-SkyGazeScreen`、7.3 の曲の見本 `-SkyGazeSoundSample` の 4 つ。`-SkyGazePreview` は色の見本と既存の UI テストが使っているので、
+    /// 本物の画面へは差し替えず、通しには別の引数を足した。
+    /// 4 つとも、見本の画面と一緒に残す（利用者の決定 2026-12-27・8.7）。消すと、UI テスト 92 本が起動先を失うため。
+    /// ContentView だけを差し替えるので、外側の environmentObject・文字サイズの計測・接続先の目印はそのまま効く。
+    /// 引数が無ければ中身をそのまま返すので、ふだんの Debug 実行の動きは変わらない。
+    private struct SkyGazePreviewSwitch: ViewModifier {
+        /// 見本を出す起動の引数
+        private static let argument = "-SkyGazePreview"
+        /// 写真と余白の見本を出す起動の引数（sky-gaze 5.2。描いた絵で 1 枚の中身を試す）
+        private static let photoSampleArgument = "-SkyGazePhotoSample"
+        /// 本物の画面の通しを出す起動の引数（sky-gaze 5.4。Emulator に置いた投稿で `SkyGazeView` を動かす）
+        private static let screenArgument = "-SkyGazeScreen"
+        /// 曲の見本を出す起動の引数（sky-gaze 7.3。通信しない投稿と曲で、本物の `SkyGazeView` を動かす）
+        private static let soundSampleArgument = "-SkyGazeSoundSample"
+
+        @ViewBuilder
+        func body(content: Content) -> some View {
+            if ProcessInfo.processInfo.arguments.contains(Self.argument) {
+                SkyGazePagerSampleView()
+            } else if ProcessInfo.processInfo.arguments.contains(Self.photoSampleArgument) {
+                SkyGazePhotoSampleView()
+            } else if ProcessInfo.processInfo.arguments.contains(Self.screenArgument) {
+                SkyGazeScreenSampleView()
+            } else if ProcessInfo.processInfo.arguments.contains(Self.soundSampleArgument) {
+                SkyGazeSoundSampleView()
+            } else {
+                content
+            }
+        }
+    }
+#endif

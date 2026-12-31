@@ -78,6 +78,52 @@ final class PostDocumentDecoderTests: XCTestCase {
         XCTAssertEqual(failures.map(\.path), ["posts/bad-images"])
     }
 
+    // MARK: - ドキュメントの ID と中身の postId の照合
+
+    /// ドキュメントの ID と中身の postId が食い違う 1 件
+    private func mismatchedDocument() -> FakeDocument {
+        FakeDocument(
+            documentPath: "posts/p2",
+            fields: [
+                "postId": "other",
+                "userId": "u1",
+                "images": [[String: Any]](),
+            ]
+        )
+    }
+
+    /// 照合を頼むと、ID が食い違う 1 件だけを飛ばし、前後の投稿は順番どおり返して、失敗として記録すること
+    func testSkipsDocumentWhoseIDDoesNotMatchWhenMatchingIsRequired() {
+        let documents = [validDocument(id: "p1"), mismatchedDocument(), validDocument(id: "p3")]
+        var failures: [PostDocumentDecoder.Failure] = []
+
+        let posts = PostDocumentDecoder.decodePosts(
+            documents,
+            source: "test_feed",
+            requiresMatchingDocumentID: true
+        ) {
+            failures.append($0)
+        }
+
+        XCTAssertEqual(posts.map(\.id), ["p1", "p3"])
+        XCTAssertEqual(failures.map(\.path), ["posts/p2"])
+        XCTAssertEqual(failures.first?.source, "test_feed")
+        XCTAssertEqual(failures.first?.error as? PostDocumentDecoder.DecodeError, .documentIDMismatch)
+    }
+
+    /// 照合を頼まなければ、ID が食い違っても今までどおり返し、失敗は記録しないこと
+    func testKeepsDocumentWhoseIDDoesNotMatchByDefault() {
+        let documents = [validDocument(id: "p1"), mismatchedDocument(), validDocument(id: "p3")]
+        var failures: [PostDocumentDecoder.Failure] = []
+
+        let posts = PostDocumentDecoder.decodePosts(documents, source: "test_feed") {
+            failures.append($0)
+        }
+
+        XCTAssertEqual(posts.map(\.id), ["p1", "other", "p3"])
+        XCTAssertTrue(failures.isEmpty)
+    }
+
     // MARK: - 正常系
 
     /// すべて正常なら全件返し、失敗は記録しないこと

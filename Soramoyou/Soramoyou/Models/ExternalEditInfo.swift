@@ -12,12 +12,11 @@
 //  「編集の有無（hasAdjustments）」、PHAsset から取得できるメタ情報のみを扱う。
 //
 
-import Foundation
 import FirebaseFirestore
+import Foundation
 
 /// 外部アプリ（iPhone 写真App / 他社アプリ）の編集情報を表す Value Object
 struct ExternalEditInfo: Codable, Equatable {
-
     /// 写真Appまたは他社アプリで編集されているか（PHAsset.mediaSubtypes.photoEdited）
     let hasAdjustments: Bool
 
@@ -121,19 +120,18 @@ struct ExternalEditInfo: Codable, Equatable {
             "hasAdjustments": hasAdjustments,
             "isHDR": isHDR,
             "isLivePhoto": isLivePhoto,
-            "isPanorama": isPanorama
+            "isPanorama": isPanorama,
         ]
-        if let formatIdentifier = formatIdentifier {
+        if let formatIdentifier {
             data["formatIdentifier"] = formatIdentifier
         }
-        if let creationDate = creationDate {
+        if let creationDate {
             data["creationDate"] = Timestamp(date: creationDate)
         }
-        if let modificationDate = modificationDate {
-            data["modificationDate"] = Timestamp(date: modificationDate)
-        }
+        // 編集日時（modificationDate）は書かない（2026-12-27 の利用者の決定）。全写真の許可が付くと値が取れるようになるが、
+        // 公開の投稿はだれでも読めるうえ、アプリのどこにも出していないため。前に書いた投稿からの読み込みは残す
         // nil は省略（旧ドキュメントと同形状を保つ＝後方互換）
-        if let exifCapturedAt = exifCapturedAt {
+        if let exifCapturedAt {
             data["exifCapturedAt"] = Timestamp(date: exifCapturedAt)
         }
         return data

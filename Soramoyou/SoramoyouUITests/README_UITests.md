@@ -238,10 +238,9 @@ var body: some View {
 
 | テストメソッド | 内容 |
 |---|---|
-| `testATTDialogAppearsAfterLaunch()` | ATTダイアログがアプリ起動後に表示されることを確認 |
+| `testATTDialogAppearsAfterLaunch()` | 案内の後に許可の窓が必ず出て、「許可しない」でもログイン画面へ進めることを確認 |
 | `testATTDialogNotShownDuringInit()` | ATTダイアログが init() では表示されないことを確認 |
-| `testAdInitializationAfterATTResponse()` | ATTの許可状態に応じて広告が適切に初期化されることを確認 |
-| `testAdNotInitializedBeforeATTPermission()` | ATT許可前に広告が初期化されないことを確認 |
+| `testAdInitializationAfterATTResponse()` | 「許可」の後も、ゲストで入ってホームの投稿を見られることを確認（Emulator が要る） |
 
 ---
 

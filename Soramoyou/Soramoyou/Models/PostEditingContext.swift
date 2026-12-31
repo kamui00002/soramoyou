@@ -42,6 +42,9 @@ struct PostEditingContext {
     let skyType: SkyType?
     let colorTemperature: Int?
     let location: Location?
+    /// 元の投稿に付いていた曲の ID。
+    /// これを保持しないと上書き更新(setData全置換)で musicTrackId が消え、再編集しただけで曲が外れる。
+    let musicTrackId: String?
 
     /// 旧 Storage パス（更新成功後にベストエフォート削除＝孤児ファイル防止）。
     /// 再アップロードで新 URL になるため Kingfisher の URL キャッシュは自然に更新される。
@@ -66,6 +69,7 @@ struct PostEditingContext {
         skyType = post.skyType
         colorTemperature = post.colorTemperature
         location = post.location
+        musicTrackId = post.musicTrackId
         originalImages = post.originalImages
 
         // 削除対象は「置換される編集済み画像（＋サムネ）」のみ。原画像は保持して引き継ぐので

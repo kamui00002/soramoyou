@@ -2,6 +2,7 @@
 package com.yoshidometoru.soramoyou.contract.edit
 
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.SkyType
 
 /** 下書きと編集の途中の文書（同じ形）。写真の file は、利用者のフォルダからの相対の場所 */
 data class EditWorkDocument(
@@ -12,6 +13,7 @@ data class EditWorkDocument(
     val visibilityRaw: String,
     val enteredInfo: Boolean,             // 投稿情報の段にいたか
     val photos: List<EditWorkPhoto>,
+    val manualSkyTypeRaw: String? = null, // 手で選んだ空の種類（SkyType.raw）。選んでいなければ null（Kiro android-sky-analysis）
 )
 
 data class EditWorkPhoto(
@@ -42,6 +44,7 @@ object EditDocumentCodec {
     private const val KEY_VISIBILITY = "visibility"
     private const val KEY_ENTERED_INFO = "enteredInfo"
     private const val KEY_PHOTO_COUNT = "photo.count"
+    private const val KEY_SKY_TYPE = "skyType"
 
     /** 写真の枚数の範囲（design.md の表：1〜10） */
     private const val MIN_PHOTOS = 1
@@ -77,6 +80,7 @@ object EditDocumentCodec {
         out[KEY_VISIBILITY] = doc.visibilityRaw
         out[KEY_ENTERED_INFO] = doc.enteredInfo.toString()
         out[KEY_PHOTO_COUNT] = doc.photos.size.toString()
+        doc.manualSkyTypeRaw?.let { out[KEY_SKY_TYPE] = it }
         doc.photos.forEachIndexed { n, photo ->
             val p = "photo.$n."
             out[p + "file"] = photo.file
@@ -125,6 +129,8 @@ object EditDocumentCodec {
             visibilityRaw = visibility,
             enteredInfo = entered,
             photos = photos,
+            // この鍵の無い前の版の文書と、読めない値は「手で選んでいない」にする（文書のほかの部分は残す）
+            manualSkyTypeRaw = SkyType.fromRaw(map[KEY_SKY_TYPE])?.raw,
         )
     }
 

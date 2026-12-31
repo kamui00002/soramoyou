@@ -204,10 +204,24 @@ class AppContainer(context: Context) {
 
     /**
      * 画面で読み込んでよい画像の URL の形（全体レビュー 4 回目 R11）。ビルドの変種ごとに 1 つ：本番は本番の Storage、検証用はエミュレータの Storage。
-     * 画像の URL を読む部品（投稿の変換・投稿者の表示・プロフィール）は、作るときにこれを必ず受け取る。
+     * 画像の URL を読む部品（投稿の変換・投稿者の表示・プロフィール・コメント）は、作るときにこれを必ず受け取る。
      */
-    private val remoteImageUrls: com.yoshidometoru.soramoyou.data.remote.read.RemoteImageUrlPolicy =
+    internal val remoteImageUrls: com.yoshidometoru.soramoyou.data.remote.read.RemoteImageUrlPolicy =
         com.yoshidometoru.soramoyou.data.remote.read.RemoteImageUrlPolicy.forBuild(BuildConfig.USE_FIREBASE_EMULATOR)
+
+    /**
+     * 投稿の文書を 1 件ずつ表示用に変換する部品（組1）。機能ごとの行き先の組み立て（ギャラリー・検索・カレンダー）が、[firestoreReader] と
+     * 組にして自分の読み取りを作るのに使う（機能を足すたびにこの容れ物を書き換えなくて済むように）。状態を持たない。
+     */
+    val postDocumentReader: com.yoshidometoru.soramoyou.data.remote.read.PostDocumentReader =
+        com.yoshidometoru.soramoyou.data.remote.read.DefaultPostDocumentReader(remoteImageUrls)
+
+    /**
+     * 読めずに飛ばした文書の道（コレクション名と文書の ID）と理由の定数を、Logcat の警告に出す口。飛ばしたことを分析に送らない読み取り
+     * （タグ詳細・今日のおすすめ）に渡す。文書の中身・人の名前・タグの文字は渡さない。
+     */
+    val reportUnreadableDocument: (path: String, reason: String) -> Unit =
+        { path, reason -> Log.w(LOG_TAG, "文書を読めないので飛ばした: $path reason=$reason") }
 
     /** 投稿者の名前とアイコン（タスク 9.2）。作った時点で sessionManager へ登録し、ログアウトで捨てる。 */
     val authorProfileCache: com.yoshidometoru.soramoyou.data.repository.AuthorProfileCache =
@@ -504,10 +518,10 @@ class AppContainer(context: Context) {
 
     /**
      * ブロックしたユーザーの知らせ（タスク 29.2）。フィード・投稿詳細の通報・ブロックの操作がブロックに成功したら流し、
-     * フィードがその投稿者の投稿を表示中の一覧から除く。溜めないので SessionManager に登録しない。
+     * フィードがその投稿者の投稿を表示中の一覧から除く。送っている途中の相手も持つので、sessionManager へ登録し、ログアウトで捨てる。
      */
     val blockedUsers: com.yoshidometoru.soramoyou.data.repository.BlockedUsers =
-        com.yoshidometoru.soramoyou.data.repository.BlockedUsers()
+        com.yoshidometoru.soramoyou.data.repository.BlockedUsers().also(sessionManager::register)
 
     // ── アプリ内フィードバック（タスク 30）。ここでも完全修飾名で書く ──
 
@@ -554,17 +568,88 @@ class AppContainer(context: Context) {
         )
 
     /** 編集のプレビューを描く。写真は ContentResolver で読む（投稿の変換と同じ窓口）。 */
-    val editPreviewRenderer: com.yoshidometoru.soramoyou.data.image.EditPreviewRenderer =
+    private val defaultEditPreviewRenderer =
         com.yoshidometoru.soramoyou.data.image.DefaultEditPreviewRenderer(
             com.yoshidometoru.soramoyou.data.image.AndroidImageCodec(appContext.contentResolver),
             analytics,
             kotlinx.coroutines.Dispatchers.IO,
             kotlinx.coroutines.Dispatchers.Default,
         )
+    val editPreviewRenderer: com.yoshidometoru.soramoyou.data.image.EditPreviewRenderer = defaultEditPreviewRenderer
+
+    /** 空の種類・主な色・色温度の自動判定。写真は編集のプレビューと同じ部品で読む（編集を掛けた後の絵で判定する）。 */
+    val skyAnalyzer: com.yoshidometoru.soramoyou.data.image.SkyAnalyzer =
+        com.yoshidometoru.soramoyou.data.image.DefaultSkyAnalyzer(defaultEditPreviewRenderer, analytics)
+
+    // ── 投稿の曲（曲 PR 8）。ここでも完全修飾名で書く ──
+
+    /** Storage からバイト列を読む口（曲の音声）。Storage のインスタンスは使うときに [storage] から得る（エミュレータの向け替えと再試行の上限も [storage] のもの）。 */
+    private val storageReadClient: com.yoshidometoru.soramoyou.data.remote.read.StorageReadClient =
+        com.yoshidometoru.soramoyou.data.remote.read.FirebaseStorageReadClient { storage }
+
+    /**
+     * 投稿に付いた曲の読み取りと、音声の端末への保存（cacheDir/music）。音声は誰でも聴ける公開の曲で、ログインしている人のデータでは
+     * ないので、SessionManager に登録しない（ログアウトで消さない）。読めなかった曲の文書はパスと失敗の種類を、壊れた曲の文書は
+     * パスだけを Logcat の警告に出す（失敗の種類は、読み取りの入口が例外の型名までに絞っている）。
+     */
+    val musicTrackRepository: com.yoshidometoru.soramoyou.data.repository.MusicTrackRepository =
+        com.yoshidometoru.soramoyou.data.repository.DefaultMusicTrackRepository(
+            reader = firestoreReader,
+            storage = storageReadClient,
+            cacheDirectory = java.io.File(appContext.cacheDir, "music"),
+            io = kotlinx.coroutines.Dispatchers.IO,
+            reportUnreadable = { path, error -> Log.w(LOG_TAG, "曲の文書を読めない: $path error=$error") },
+            reportBroken = { path -> Log.w(LOG_TAG, "曲の文書を読めないので飛ばした: $path") },
+        )
+
+    /** 曲を鳴らす部品。アプリ全体で 1 つ（2 つの画面の曲を重ねない）。ログアウトで消す状態を持たないので SessionManager に登録しない。 */
+    val musicPlayer: com.yoshidometoru.soramoyou.platform.MusicPlayer =
+        com.yoshidometoru.soramoyou.platform.AndroidMusicPlayer(appContext, ::logFailure)
 
     /** いまログインしている人の uid（ログインしていなければ null）。呼ぶたびにいまの認証状態から読む。 */
     val currentUid: () -> com.yoshidometoru.soramoyou.contract.Uid? =
         { (authRepository.session.value as? com.yoshidometoru.soramoyou.data.repository.SessionState.SignedIn)?.uid }
+
+    // ── フォロー（Kiro android-follow 3.4）。ここでも完全修飾名で書く ──
+
+    /** フォローの読み書き。可否は [writeGate] の FOLLOW。読めずに飛ばしたフォロー文書は、一覧の種類と理由だけを Logcat の警告に出す（ID は 2 人の uid なので出さない）。 */
+    val followRepository: com.yoshidometoru.soramoyou.data.repository.FollowRepository =
+        com.yoshidometoru.soramoyou.data.repository.DefaultFollowRepository(
+            gateway = firestoreWriteGateway,
+            reader = firestoreReader,
+            analytics = analytics,
+            currentUid = currentUid,
+            reportUnreadable = { kind, reason -> Log.w(LOG_TAG, "フォローの文書を読めないので飛ばした: ${kind.analyticsValue} reason=$reason") },
+        )
+
+    /** 人かタグのフォロー・解除に成功した回数。アプリ全体で 1 つ。進める 2 つの部品（下の 2 つ）に同じものを渡す。 */
+    val followEdits = com.yoshidometoru.soramoyou.data.repository.FollowEdits()
+
+    /** タグのフォローの読み書き。可否は [writeGate] の FOLLOW。 */
+    val tagFollowRepository: com.yoshidometoru.soramoyou.data.repository.TagFollowRepository =
+        com.yoshidometoru.soramoyou.data.repository.DefaultTagFollowRepository(
+            gateway = firestoreWriteGateway,
+            reader = firestoreReader,
+            analytics = analytics,
+            currentUid = currentUid,
+            edits = followEdits,
+        )
+
+    /** フォローの状態を全画面で共有する。アプリ全体で 1 つ。作った時点で sessionManager へ登録し、ログアウトで捨てる。 */
+    val followStateStore: com.yoshidometoru.soramoyou.data.repository.FollowStateStore =
+        com.yoshidometoru.soramoyou.data.repository.DefaultFollowStateStore(
+            repository = followRepository,
+            currentUid = currentUid,
+            blockedUsers = blockedUsers,
+            sessionManager = sessionManager,
+            scope = appScope,
+            edits = followEdits,
+        )
+
+    /** お気に入りの共有の部品（組4）。最初に使うときに作る。 */
+    val favorites: com.yoshidometoru.soramoyou.data.repository.FavoritesParts by lazy {
+        com.yoshidometoru.soramoyou.data.repository.FavoritesParts(this)
+    }
 
     /** 握りつぶした失敗を Logcat の警告に出す（各部品の reportFailure。[where] は「送信先.操作」の名前で、値を含まない）。 */
     private fun logFailure(where: String, error: Exception) {

@@ -179,6 +179,43 @@ class PostDocumentReaderTest {
         assertTrue(multi.hasMultipleImages)
     }
 
+    // ---- いいね数とコメント数（組4） ----
+
+    @Test
+    fun `いいね数とコメント数が両方とも整数なら、件数の増減をサーバーが受け付ける形と分かる`() {
+        val both = readOk(RawDocument("P1", minimal().data + mapOf("likesCount" to 0L, "commentsCount" to 3L)))
+
+        assertEquals(3L, both.commentsCount)
+        assertEquals(3L, both.displayedCommentsCount)
+        assertTrue(both.hasLikesCount)
+        assertTrue(both.acceptsCountUpdates)
+    }
+
+    @Test
+    fun `片方でも無い・整数でない投稿は、0と区別して、件数の増減を受け付けない形とする`() {
+        val broken: List<Any?> = listOf(null, "3", 3.0)
+        broken.forEach { value ->
+            val comments = readOk(RawDocument("P1", minimal().data + mapOf("likesCount" to 1L, "commentsCount" to value)))
+            assertNull(comments.commentsCount, "commentsCount=$value")
+            assertEquals(0L, comments.displayedCommentsCount, "commentsCount=$value")
+            assertFalse(comments.acceptsCountUpdates, "commentsCount=$value")
+
+            val likes = readOk(RawDocument("P1", minimal().data + mapOf("likesCount" to value, "commentsCount" to 1L)))
+            assertFalse(likes.hasLikesCount, "likesCount=$value")
+            assertFalse(likes.acceptsCountUpdates, "likesCount=$value")
+        }
+        assertFalse(readOk(minimal()).acceptsCountUpdates, "両方ともキーが無い")
+    }
+
+    @Test
+    fun `負のコメント数はそのまま持ち、画面には0を出す`() {
+        val post = readOk(RawDocument("P1", minimal().data + mapOf("likesCount" to 0L, "commentsCount" to -2L)))
+
+        assertEquals(-2L, post.commentsCount)
+        assertEquals(0L, post.displayedCommentsCount)
+        assertTrue(post.acceptsCountUpdates)
+    }
+
     // ---- 必須でない項目 ----
 
     @Test
@@ -243,6 +280,19 @@ class PostDocumentReaderTest {
         assertNull(post.capturedAt)
         assertNull(post.timeOfDay)
         assertNull(post.skyType)
+    }
+
+    @Test
+    fun `曲のIDは形の合う文字列だけを読み、無い・数値・空・形の違う値は曲なしにして投稿は落とさない`() {
+        // 曲 PR 8：iOS が書く `musicTrackId`（設計書 §1.2）
+        assertEquals("sora-001", readOk(RawDocument("P1", minimal().data + ("musicTrackId" to "sora-001"))).musicTrackId)
+        assertNull(readOk(minimal()).musicTrackId)
+        listOf<Any?>(12L, "", "Sora_001", "sora-001\n", "../sora", "a".repeat(65), null).forEach { raw ->
+            assertNull(readOk(RawDocument("P1", minimal().data + ("musicTrackId" to raw))).musicTrackId, "値: $raw")
+        }
+        // 64 字ちょうどは通す（境目）
+        val longest = "a".repeat(64)
+        assertEquals(longest, readOk(RawDocument("P1", minimal().data + ("musicTrackId" to longest))).musicTrackId)
     }
 
     @Test
