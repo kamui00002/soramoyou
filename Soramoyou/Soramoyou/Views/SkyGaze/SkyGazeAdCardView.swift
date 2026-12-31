@@ -171,6 +171,7 @@ private final class SkyGazeAdCardUIView: NativeAdView {
         if content !== card.content {
             content = card.content
             fill(with: card)
+            registerOptionalParts(for: card.assets)
             // 必ず、中身を入れ終えた後の最後に渡す
             nativeAd = card.content.nativeAd
         }
@@ -211,6 +212,16 @@ private final class SkyGazeAdCardUIView: NativeAdView {
         stars.text = assets.starRating.map(SkyGazeAdCardLayout.starText)
         stars.accessibilityLabel = assets.starRating.map { "評価 " + String(format: "%.1f", $0) }
         callToAction.text = assets.callToAction
+    }
+
+    /// 届かないことがある材料は、届いた広告のときだけ SDK に教える（`nativeAd` を渡す前に呼ぶ）
+    ///
+    /// 材料の無い部品は大きさ 0 で同じ角に置かれる。それも教えると、検査役に「部品どうしが重なっている」と数えられるため。
+    private func registerOptionalParts(for assets: SkyGazeAdAssets) {
+        iconView = assets.icon == nil ? nil : icon
+        bodyView = assets.body == nil ? nil : body
+        advertiserView = assets.advertiser == nil ? nil : advertiser
+        starRatingView = assets.starRating == nil ? nil : stars
     }
 
     private func apply(_ fonts: SkyGazeAdCardFonts) {
@@ -280,13 +291,10 @@ private final class SkyGazeAdCardUIView: NativeAdView {
             addSubview(part)
         }
 
-        // どのビューがどの材料かを SDK に教える（押せるのは、ここで教えた部品だけになる。札は教えない）
+        // どのビューがどの材料かを SDK に教える（押せるのは、教えた部品だけになる。札は教えない）。
+        // 届かないことがある材料は、広告ごとに `registerOptionalParts` で教える
         mediaView = media
-        iconView = icon
         headlineView = headline
-        bodyView = body
-        advertiserView = advertiser
-        starRatingView = stars
         callToActionView = callToAction
     }
 }
