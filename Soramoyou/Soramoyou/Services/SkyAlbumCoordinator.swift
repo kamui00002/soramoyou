@@ -436,7 +436,12 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 今の回の「続ける」の状態（startScan から走り終わりまで）
     private var continuation: SkyScanContinuation?
     /// 背面で続けている印。続ける許可がある回で背面に回ったときだけ立て、前面に戻るときに下ろす
-    private var isContinuingInBackground = false
+    private var isContinuingInBackground = false {
+        didSet {
+            // 計測の「背面で判定したか」が、この印といつも同じ間だけ数えるように、ここ 1 か所で伝える（タスク23.7）
+            continuation?.counter.setInBackground(isContinuingInBackground)
+        }
+    }
     /// 利用者の操作に譲る番号（タスク20.1 の段 3）。差分だけが見る。stopGeneration と分けるのは、並んでいる利用者のスキャンまで消さないため
     private var yieldGeneration = 0
     /// 自動追加を OFF にした番号（タスク21.3）。差分が、判定した写真を入れる前に見る。譲る番号と分けるのは、譲るときは入れてから譲るため
@@ -2386,17 +2391,18 @@ final class SkyAlbumCoordinator: ObservableObject {
                     continuation.finish(success: false)
                     return
                 }
-                self.stopAfterExpiring(generation: generation)
+                self.stopAfterExpiring(continuation, generation: generation)
             }
         )
     }
 
     /// 背面で許可が終わった：判定を止める。終わりは、保存の後に performScan の側が返す（要件17.6）
-    private func stopAfterExpiring(generation: Int) {
+    private func stopAfterExpiring(_ continuation: SkyScanContinuation, generation: Int) {
         guard stopGeneration == generation else {
             // 中断・OFF でもう止まる途中：止める知らせを出し直さない（最後の知らせの種類を変えないため）
             return
         }
+        continuation.isStoppedByExpiry = true
         requestStop(.stop)
         let scanner = scanner
         Task {
@@ -2553,7 +2559,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         if last == nil {
             final.phase = .stopped(nil)
         }
-        finishScan(final, elapsed: elapsed)
+        finishScan(final, elapsed: elapsed, continuation: continuation)
 
         // 初回を回し終えたら、状態の行を読み直して初回スキャン済みを立てる（ほかの項目は今の行のまま）
         guard kind == .initial, final.phase == .completed else {
@@ -2584,8 +2590,9 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - Parameters:
     ///   - final: 最後の進み具合
     ///   - elapsed: 始めてから閉じるまでの経過（秒。温度の一時停止の時間も入る）
-    private func finishScan(_ final: SkyScanProgress, elapsed: TimeInterval) {
-        sendScanFinished(final, elapsed: elapsed)
+    ///   - continuation: この回の「続ける」の状態（離れたときの 2 つの値を読む・タスク23.7）
+    private func finishScan(_ final: SkyScanProgress, elapsed: TimeInterval, continuation: SkyScanContinuation) {
+        sendScanFinished(final, elapsed: elapsed, continuation: continuation)
         lastScan = final
     }
 
@@ -2593,7 +2600,10 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - Parameters:
     ///   - final: 最後の進み具合
     ///   - elapsed: 始めてから閉じるまでの経過（秒）
-    private func sendScanFinished(_ final: SkyScanProgress, elapsed: TimeInterval) {
+    ///   - continuation: 利用者が始めた回の「続ける」の状態（差分は nil＝離れたときの 2 つの値を持たない）
+    private func sendScanFinished(
+        _ final: SkyScanProgress, elapsed: TimeInterval, continuation: SkyScanContinuation? = nil
+    ) {
         let result: SkyAlbumScanResult = switch final.phase {
         case .completed:
             .completed
@@ -2613,7 +2623,10 @@ final class SkyAlbumCoordinator: ObservableObject {
                 pendingCount: final.pending.values.reduce(0, +),
                 msPerPhoto: Self.milliseconds(elapsed).flatMap {
                     SkyAlbumMsPerPhoto(elapsedMilliseconds: $0, judgedCount: final.judged)
-                }
+                },
+                ranInBackground: continuation?.counter.ranInBackground == true,
+                // 回し終えた後に許可が終わった回や、本機能のエラーで止まった回は、OS に止められた回に入れない
+                stoppedByOS: continuation?.isStoppedByExpiry == true && final.phase == .stopped(nil)
             )
         )
         // 本機能のエラーで止まったら sky_album_error も送る（利用者の決定）。中断・背面・OFF（理由なし）は送らない
@@ -2675,6 +2688,8 @@ final class SkyAlbumCoordinator: ObservableObject {
     private func requestStop(_ request: StopRequest) {
         stopGeneration += 1
         lastStopRequest = request
+        // 止める途中の写真は判定できずに返るので、背面で判定した分に数えない（タスク23.7）
+        continuation?.counter.markStopping()
     }
 
     /// 記録の失敗で始められなかった・書けなかった：表示を storeUnavailable にし、sky_album_error とログの行を送る

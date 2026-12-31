@@ -66,6 +66,7 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
             parameters: [
                 "kind": .value("initial"), "result": .value("completed"), "sky_count": .int(30), "hold_count": .int(5),
                 "non_sky_count": .int(60), "pending_count": .int(5), "ms_per_photo": .int(120),
+                "ran_in_background": .bool(false), "stopped_by_os": .bool(false),
             ]
         ),
         Row(
@@ -92,6 +93,7 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
             parameters: [
                 "kind": .value("rescan"), "result": .value("stopped"), "sky_count": .int(0), "hold_count": .int(0),
                 "non_sky_count": .int(0), "pending_count": .int(3),
+                "ran_in_background": .bool(false), "stopped_by_os": .bool(false),
             ]
         ),
         Row(
@@ -167,6 +169,54 @@ final class SkyAlbumAnalyticsTests: XCTestCase {
             Self.tableProblems(Self.rows, Self.renamingEvent("sky_album_error", to: "sky_album_failed")),
             ["エラー・記録が読めない：名前が表と違う"],
             "イベント名を 1 つ変えた作りでは確かめが失敗するはず"
+        )
+    }
+
+    // MARK: - 1 の続き. アプリを離れたときの 2 つの値（要件17.17・タスク23.7）
+
+    /// 利用者が始めた回には 2 つの値がそのまま付き、差分には付かないか。破れは「種類・キー」で返す
+    private static func leavingValueProblems(_ render: Render) -> [String] {
+        var problems: [String] = []
+        for kind in SkyScanKind.allCases {
+            // 片方だけ true の 2 通り（2 つを取り違えた作りも見分けるため）
+            for (ranInBackground, stoppedByOS) in [(true, false), (false, true)] {
+                let parameters = render(.scanFinished(
+                    kind: kind, result: .stopped, skyCount: 1, holdCount: 0, nonSkyCount: 0, pendingCount: 0, msPerPhoto: nil,
+                    ranInBackground: ranInBackground, stoppedByOS: stoppedByOS
+                )).parameters
+                let isDiff = kind == .diff
+                if parameters["ran_in_background"] != (isDiff ? nil : .bool(ranInBackground)) {
+                    problems.append("\(kind)・\(ranInBackground)・ran_in_background")
+                }
+                if parameters["stopped_by_os"] != (isDiff ? nil : .bool(stoppedByOS)) {
+                    problems.append("\(kind)・\(stoppedByOS)・stopped_by_os")
+                }
+            }
+        }
+        return problems
+    }
+
+    func testLeavingValuesOnlyOnUserScans() {
+        XCTAssertEqual(Self.leavingValueProblems(Self.real), [])
+    }
+
+    /// 陽性対照：差分にも 2 つの値を付ける作りでは、差分の分だけ赤になる
+    func testLeavingValuesPositiveControlOnDiffFails() {
+        let render: Render = { event in
+            var parameters = event.parameters
+            if parameters["kind"] == .value("diff") {
+                parameters["ran_in_background"] = .bool(false)
+                parameters["stopped_by_os"] = .bool(false)
+            }
+            return (event.name, parameters)
+        }
+        assertFlawCaught(
+            Self.leavingValueProblems(render),
+            [
+                "diff・true・ran_in_background", "diff・false・stopped_by_os",
+                "diff・false・ran_in_background", "diff・true・stopped_by_os",
+            ],
+            "差分にも付ける作りでは確かめが失敗するはず"
         )
     }
 

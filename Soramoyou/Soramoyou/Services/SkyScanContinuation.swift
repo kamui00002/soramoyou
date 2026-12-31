@@ -63,13 +63,37 @@ final class SkyScanCounter: @unchecked Sendable {
     private var total: Int?
     /// 知らせる先（渡される前と、終わった後は nil）
     private var grant: (any SkyScanGrant)?
+    /// 背面で続けている間か（計測のため・要件17.17）
+    private var isInBackground = false
+    /// 止める知らせが出た後か（この後に返る写真は途中で捨てた写真なので、背面で判定した分に入れない）
+    private var isStopping = false
+    /// 背面で続けている間に終えた写真があるか
+    private var finishedInBackground = false
 
     /// 1 枚終えた（スキャンの onPhotoFinished から呼ぶ）
     func photoFinished() {
         lock.withLock {
             done += 1
+            if isInBackground, !isStopping {
+                finishedInBackground = true
+            }
             report()
         }
+    }
+
+    /// 背面で続けている間に、1 枚以上終えたか（計測の ran_in_background）
+    var ranInBackground: Bool {
+        lock.withLock { finishedInBackground }
+    }
+
+    /// 背面で続け始めた・前面に戻った
+    func setInBackground(_ value: Bool) {
+        lock.withLock { isInBackground = value }
+    }
+
+    /// 判定に止める知らせを出した（ここから後に返る写真は、背面で判定した分に入れない。元には戻さない）
+    func markStopping() {
+        lock.withLock { isStopping = true }
     }
 
     /// 対象の枚数が決まった
@@ -121,6 +145,8 @@ final class SkyScanContinuation {
 
     /// 済んだ枚数の数え役（スキャンに渡す）
     let counter = SkyScanCounter()
+    /// 背面で許可が終わったために、係が判定を止めたか（計測の stopped_by_os の元・要件17.17）
+    var isStoppedByExpiry = false
     private var phase = Phase.requested
     /// まだ渡されていない頼みを取り消す口
     private var cancelRequest: (@MainActor () -> Void)?

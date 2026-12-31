@@ -2,7 +2,8 @@
 //  SkyAlbumCoordinatorContinuingTests.swift ⭐️
 //  SoramoyouTests
 //
-//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・23.4・23.6・要件17.1〜17.10・17.12・17.15）
+//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・23.4・23.6・23.7・
+//  要件17.1〜17.10・17.12・17.15・17.17）
 //
 //  - 許可の口は偽物（FakeSkyScanContinuing）、背面と前面は知らせの係で起こす。操作は 1 枚目の画像の取り出しの直前にする
 //  - 許可の有無だけが違う双子の場面にする。知らせが届いた証拠に、後ろに並べた差分が始まらないことも見る
@@ -166,6 +167,17 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
             await wait(coordinator.startScan(kind))
+            library.setImageFetchHook(nil)
+        }
+
+        /// 決めた枚数目の取り出しの直前に 1 手ずつ入れて 1 回流し、終わりを待つ（計測の場面・タスク23.7）
+        func scan(steps: [Int: @MainActor (Stage) async -> Void]) async {
+            library.setImageFetchHook { @MainActor [weak self] _, number in
+                guard let step = steps[number], let self else { return }
+                await step(self)
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            await wait(coordinator.startScan(.initial))
             library.setImageFetchHook(nil)
         }
 
@@ -407,6 +419,13 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
 
     /// 差分の途中でボタンを押し、すぐ離れる。譲る前の自動追加は、背面では入れない。離れない双子では入れる
     private func autoAddsWhileYielding(leaves: Bool, _ flaw: Flaw = .none) async -> Bool {
+        await stageAfterYielding(leaves: leaves, flaw).log.events.contains {
+            if case .autoAdded = $0 { true } else { false }
+        }
+    }
+
+    /// 差分の途中でボタンを押した場面を、利用者の判定が終わるまで流す
+    private func stageAfterYielding(leaves: Bool, _ flaw: Flaw = .none) async -> Stage {
         let stage = laterStage(flaw, highConfidence: true)
         stage.port.immediateGrant = stage.grant
         var scan: Task<Void, Never>?
@@ -426,9 +445,7 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
         }
         stage.library.setImageFetchHook(nil)
         XCTAssertEqual(stage.coordinator.lastScan?.phase, .completed, "前提：利用者の判定は最後まで続く")
-        return stage.log.events.contains {
-            if case .autoAdded = $0 { true } else { false }
-        }
+        return stage
     }
 
     func testYieldingDiffDoesNotAutoAddInBackground() async {
@@ -492,6 +509,129 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
         let seen = await notesDuringScan { round, _ in SkyAlbumHomeViewModel.scanningContent(round, continues: true) }
         XCTAssertEqual(seen["渡る前"], [.scanningNoteContinuing], "許可が無いのに「しばらく続きます」を出す作りを見分けられる")
         XCTAssertEqual(seen["終わった後"], [.scanningNoteContinuing])
+    }
+
+    // MARK: 計測の 2 つの値（タスク23.7・要件17.17）
+
+    /// 離れ方の 1 場面（初回・写真は 3 枚。1 枚ずつ判定する）
+    private struct LeavingScene {
+        let label: String
+        /// 何枚目かの取り出しの直前にすること
+        let steps: [Int: @MainActor (Stage) async -> Void]
+        /// 回し終えた進み具合が出た瞬間（計測を送る前）にすること
+        var onCompleted: @MainActor (Stage) -> Void = { _ in }
+        let ranInBackground: Bool
+        let stoppedByOS: Bool
+    }
+
+    private static let leavingScenes: [LeavingScene] = [
+        LeavingScene(label: "離れない", steps: [1: { $0.port.grant($0.grant) }], ranInBackground: false, stoppedByOS: false),
+        LeavingScene(
+            label: "離れたまま回し終える", steps: [1: { $0.port.grant($0.grant); $0.leave() }],
+            ranInBackground: true, stoppedByOS: false
+        ),
+        LeavingScene(
+            label: "離れて、1 枚も終えずに戻る", steps: [1: { $0.port.grant($0.grant); $0.leave(); $0.comeBack() }],
+            ranInBackground: false, stoppedByOS: false
+        ),
+        // 判定中だった 1 枚目は途中で捨てられて返るので、背面で判定した分に入れない
+        LeavingScene(
+            label: "離れて、1 枚も終えずに許可が終わる", steps: [1: { $0.port.grant($0.grant); $0.leave(); $0.port.expire() }],
+            ranInBackground: false, stoppedByOS: true
+        ),
+        LeavingScene(
+            label: "離れて、1 枚終えてから許可が終わる",
+            steps: [1: { $0.port.grant($0.grant); $0.leave() }, 2: { $0.port.expire() }],
+            ranInBackground: true, stoppedByOS: true
+        ),
+        LeavingScene(
+            label: "離れて 1 枚終え、戻ってから許可が終わる",
+            steps: [1: { $0.port.grant($0.grant); $0.leave() }, 2: { $0.comeBack(); $0.port.expire() }],
+            ranInBackground: true, stoppedByOS: false
+        ),
+        LeavingScene(
+            label: "離れて回し終えた後に許可が終わる", steps: [1: { $0.port.grant($0.grant); $0.leave() }],
+            onCompleted: { $0.port.expire() }, ranInBackground: true, stoppedByOS: false
+        ),
+        LeavingScene(label: "許可なしで離れる", steps: [1: { $0.leave() }], ranInBackground: false, stoppedByOS: false),
+        LeavingScene(
+            label: "前面で許可が終わってから離れる", steps: [1: { $0.port.grant($0.grant); $0.port.expire(); $0.leave() }],
+            ranInBackground: false, stoppedByOS: false
+        ),
+        LeavingScene(
+            label: "中断してすぐ離れる", steps: [1: { $0.port.grant($0.grant); await $0.coordinator.pauseScan(); $0.leave() }],
+            ranInBackground: false, stoppedByOS: false
+        ),
+    ]
+
+    private typealias Parameters = [String: SkyAlbumAnalyticsValue]
+
+    /// 送った「終わり」のパラメータ（来た順）
+    private func finishedParameters(_ stage: Stage) -> [Parameters] {
+        stage.log.events.filter { $0.name == "sky_album_scan_finished" }.map(\.parameters)
+    }
+
+    /// 場面を全部流し、2 つの値が期待と違った場面を返す
+    /// - Parameter render: 送ったパラメータの読み替え（陽性対照が、決め方を壊すのに使う）
+    private func leavingProblems(_ flaw: Flaw = .none, _ render: (Parameters) -> Parameters = { $0 }) async -> [String] {
+        var found: [String] = []
+        for scene in Self.leavingScenes {
+            let stage = initialStage(flaw)
+            var hasCompleted = false
+            let follower = stage.coordinator.$state.sink { state in
+                if case let .scanning(progress) = state, progress.phase == .completed, !hasCompleted {
+                    hasCompleted = true
+                    scene.onCompleted(stage)
+                }
+            }
+            await stage.scan(steps: scene.steps)
+            follower.cancel()
+            let values = finishedParameters(stage).map(render).map { [$0["ran_in_background"], $0["stopped_by_os"]] }
+            if values != [[.bool(scene.ranInBackground), .bool(scene.stoppedByOS)]] {
+                found.append(scene.label)
+            }
+        }
+        return found
+    }
+
+    func testLeavingValuesFollowHowTheScanWasLeft() async {
+        let problems = await leavingProblems()
+        XCTAssertEqual(problems, [])
+    }
+
+    /// 差分には付けない。後ろに並んだ利用者の判定が、許可つきで背面に回っていても同じ
+    func testDiffCarriesNoLeavingValues() async {
+        let finished = await finishedParameters(stageAfterYielding(leaves: true))
+        XCTAssertEqual(finished.map { $0["kind"] }, [.value("diff"), .value("new_photos")])
+        XCTAssertEqual(finished.map { $0["ran_in_background"] }, [nil, .bool(true)])
+        XCTAssertEqual(finished.map { $0["stopped_by_os"] }, [nil, .bool(false)])
+    }
+
+    /// 背面に回ったことを数え役に伝えない作り
+    func testPositiveControlLeavingValuesUnawareOfBackgroundFail() async {
+        await SkyRuleTable.assertFlawCaught(leavingProblems(.hearsNoBackground), expected: [
+            "離れたまま回し終える", "離れて、1 枚も終えずに許可が終わる", "離れて、1 枚終えてから許可が終わる",
+            "離れて 1 枚終え、戻ってから許可が終わる", "離れて回し終えた後に許可が終わる",
+        ], "背面を知らない作りでは確かめが失敗するはず")
+    }
+
+    /// 前面での許可の終わりも、OS に止められたと数える作り
+    func testPositiveControlForegroundExpiryCountedAsStoppedFails() async {
+        await SkyRuleTable.assertFlawCaught(leavingProblems(.stopsOnForegroundExpiry), expected: [
+            "離れて 1 枚終え、戻ってから許可が終わる", "前面で許可が終わってから離れる",
+        ], "前面の許可の終わりを数える作りでは確かめが失敗するはず")
+    }
+
+    /// 止まった回は、どれも OS に止められたと数える作り
+    func testPositiveControlEveryStopCountedAsOSFails() async {
+        let problems = await leavingProblems { parameters in
+            var flawed = parameters
+            flawed["stopped_by_os"] = .bool(parameters["result"] == .value("stopped"))
+            return flawed
+        }
+        SkyRuleTable.assertFlawCaught(
+            problems, expected: ["許可なしで離れる", "前面で許可が終わってから離れる"], "止まった理由を見ない作りでは確かめが失敗するはず"
+        )
     }
 
     // MARK: 陽性対照
