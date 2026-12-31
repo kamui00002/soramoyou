@@ -255,7 +255,7 @@ private final class SkyGazeAdCardUIView: NativeAdView {
         badge.text = SkyGazeAdCardText.badge
         badge.textColor = .black
         badge.textAlignment = .center
-        badge.backgroundColor = .systemYellow
+        badge.backgroundColor = SkyGazeAdCardColors.badge
         badge.layer.cornerRadius = 4
         badge.clipsToBounds = true
         badge.accessibilityIdentifier = SkyGazeAdCardView.badgeIdentifier

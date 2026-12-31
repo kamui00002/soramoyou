@@ -299,3 +299,14 @@ enum SkyGazeAdCardText {
     /// 広告の部品の外のボタン
     static let next = "次の空へ"
 }
+
+// MARK: - 色
+
+/// 広告カードの決まった色
+enum SkyGazeAdCardColors {
+    /// 「広告」の札の紙の色（標準の明るい黄色と同じ値に固定する）。文字は黒
+    ///
+    /// `systemYellow` は使わない。端末の「コントラストを上げる」がオンだと暗い黄土色に変わり、
+    /// 黒い文字との差が、かえって小さくなるため
+    static let badge = UIColor(red: 1, green: 204 / 255, blue: 0, alpha: 1)
+}

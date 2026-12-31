@@ -268,6 +268,36 @@ final class SkyGazeAdCardTests: XCTestCase {
         XCTAssertGreaterThan(limit.headline.pointSize, SkyGazeAdCardFonts(category: .large).headline.pointSize)
     }
 
+    // MARK: - 札の色
+
+    /// 「広告」の札は、端末の「コントラストを上げる」やダークモードでも、黒い文字がはっきり読める明るい色のまま
+    func testBadgeStaysBrightInEveryAppearance() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            for contrast in [UIAccessibilityContrast.normal, .high] {
+                let traits = UITraitCollection { mutableTraits in
+                    mutableTraits.userInterfaceStyle = style
+                    mutableTraits.accessibilityContrast = contrast
+                }
+                let color = SkyGazeAdCardColors.badge.resolvedColor(with: traits)
+                // 黒との差（WCAG のコントラスト比）。7 は、小さな文字でも読みやすい目安（AAA）
+                let ratio = (relativeLuminance(of: color) + 0.05) / 0.05
+                XCTAssertGreaterThanOrEqual(ratio, 7, "見た目 \(style.rawValue)・コントラスト \(contrast.rawValue)")
+            }
+        }
+    }
+
+    /// 色の明るさ（WCAG の相対輝度。黒が 0・白が 1）
+    private func relativeLuminance(of color: UIColor) -> CGFloat {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        XCTAssertTrue(color.getRed(&red, green: &green, blue: &blue, alpha: nil), "前提: 色の値を読める")
+        let linear = [red, green, blue].map { value in
+            value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    }
+
     // MARK: - 空だけ表示
 
     func testAdPageKeepsTheCleanView() {
