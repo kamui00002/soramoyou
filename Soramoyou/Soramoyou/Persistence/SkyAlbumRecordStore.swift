@@ -143,6 +143,11 @@ extension SkyRecordCounts {
         let review = SkyAlbumRules.reviewList(counted)
         awaitingReview = review.sky.count + review.hold.count
     }
+
+    /// 判定済み（空・保留・空ではない）の写真が 1 枚以上あるか（未処理だけなら false・要件17.20・タスク23.5）
+    var hasJudged: Bool {
+        sky + hold + nonSky >= 1
+    }
 }
 
 // MARK: - 記録の口

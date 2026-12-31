@@ -300,6 +300,9 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// 自動追加のスイッチの向き（要件11.1・タスク21.4）。係の値の写しで、切り替えの間だけは押した向き
     @Published private(set) var isAutoAddEnabled: Bool
 
+    /// 初回スキャンの途中の記録があるか（係の値の写し。初回の前の画面が「再開」を出すため・要件17.20・タスク23.5）
+    @Published private(set) var hasUnfinishedInitialScan: Bool
+
     /// 自動追加の切り替えを保存している間か（画面はスイッチだけを押せなくする・タスク21.4）
     @Published private(set) var isSavingAutoAdd = false
 
@@ -377,6 +380,7 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         lastApplied = coordinator.lastApplied
         // 自動追加の向きも写す（係がまだ記録を読んでいなければ、係の最初の値＝オフ・タスク21.4）
         isAutoAddEnabled = coordinator.isAutoAddEnabled
+        hasUnfinishedInitialScan = coordinator.hasUnfinishedInitialScan
         // 件数の画面に足すもの（タスク15.5）。添え物はまだ読んでいないので、知らせと大きさは無し。名前は係がもう読んでいれば出す
         followedAlbumTitle = coordinator.albumTitle
         overviewExtras = Self.decideExtras(
@@ -431,6 +435,15 @@ final class SkyAlbumHomeViewModel: ObservableObject {
             .sink { [weak self] enabled in
                 MainActor.assumeIsolated {
                     self?.follow(isAutoAddEnabled: enabled)
+                }
+            }
+            .store(in: &subscriptions)
+        // 途中の記録があるかも追う（係は状態より先に入れるので、画面が替わる前に届く・タスク23.5）
+        coordinator.$hasUnfinishedInitialScan
+            .dropFirst()
+            .sink { [weak self] unfinished in
+                MainActor.assumeIsolated {
+                    self?.hasUnfinishedInitialScan = unfinished
                 }
             }
             .store(in: &subscriptions)
@@ -858,21 +871,25 @@ final class SkyAlbumHomeViewModel: ObservableObject {
     /// - 止まった直後：題「判定を止めました」・理由の文（エラーがあるときだけ。無い＝メモリの警告・背面・OFF などは区別できないので
     ///   文を出さない）・この回の件数・「再開」の案内（要件4.12・12.7）。操作は中断と同じ
     /// - 判定を組めなかった直後：題なし・先頭に理由の文（もう一度を促す）・案内の文。操作は「写真をスキャン」のまま（始めていない）
+    /// - 途中の記録がある（アプリを開き直した後など・要件17.20・タスク23.5）：最後の回なしと、判定を組めなかった直後だけ、案内の文と
+    ///   「写真をスキャン」の代わりに、「再開」の案内と「再開」（初回）を出す。中断・止まった直後は、もう「再開」なので変えない
     /// - 低電力の間は、どの形でも低電力の知らせの行を足す（「再開」の案内があればその前、無ければ最後・要件12.5）
     /// - 記録を消す操作は置かない（記録の無い端末に消すボタンを出さないため・タスク15.3 で Claudeが決めた）
     /// - Parameters:
     ///   - ending: 最後の回の終わり方（無ければ nil）
     ///   - lowPower: 低電力の知らせの行を出すか
+    ///   - hasUnfinished: 初回スキャンの途中の記録があるか（既定は無し）
     /// - Returns: 題・行・操作
-    static func readyContent(ending: ScanEnding?, lowPower: Bool) -> ScanContent {
+    static func readyContent(ending: ScanEnding?, lowPower: Bool, hasUnfinished: Bool = false) -> ScanContent {
         let lowPowerLines: [ScanLine] = lowPower ? [.text(.lowPowerNotice)] : []
+        // 始める案内と操作（途中の記録があれば「再開」。案内の置き場所は、中断・止まった直後とそろえて低電力の行の後）
+        let startLines: [ScanLine] = hasUnfinished
+            ? lowPowerLines + [.text(.resumeHint)]
+            : [.text(.initialScanHint)] + lowPowerLines
+        let startAction: ScanAction = hasUnfinished ? .resume(.initial) : .scan
         switch ending {
         case nil, .finished?:
-            return ScanContent(
-                title: nil,
-                lines: [.text(.initialScanHint)] + lowPowerLines,
-                actions: [.scan, .disable]
-            )
+            return ScanContent(title: nil, lines: startLines, actions: [startAction, .disable])
         case let .paused(progress)?:
             return ScanContent(
                 title: .pausedTitle,
@@ -888,8 +905,8 @@ final class SkyAlbumHomeViewModel: ObservableObject {
         case .classifierUnavailable?:
             return ScanContent(
                 title: nil,
-                lines: errorLines(.classifierUnavailable) + [.text(.initialScanHint)] + lowPowerLines,
-                actions: [.scan, .disable]
+                lines: errorLines(.classifierUnavailable) + startLines,
+                actions: [startAction, .disable]
             )
         }
     }

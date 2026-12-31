@@ -370,6 +370,11 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// 状態の行を読めたとき・設定を保存できたときに、state より先に入れる。記録を消せたときは false に戻す
     @Published private(set) var isAutoAddEnabled = false
 
+    /// 初回スキャンの途中の記録があるか（要件17.20・タスク23.5。アプリを開き直した後に、最初の画面が「再開」を出すため）。
+    /// 初回の前の画面にするときに件数を読み、判定済みが 1 枚以上なら true にして、state より先に入れる。
+    /// 件数が読めなければ false（今までどおり「写真をスキャン」。始めれば、続きだけを判定する）
+    @Published private(set) var hasUnfinishedInitialScan = false
+
     /// 許可の口（状態を読む。求めるのは説明の「続ける」からだけ）
     private let permission: any SkyLibraryPermissionProviding
     /// 端末の記録
@@ -2214,6 +2219,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         unannouncedCreatedAlbumID = nil
         unreachableExclusions = []
         isAutoAddEnabled = false
+        hasUnfinishedInitialScan = false
         state = .off
     }
 
@@ -2782,6 +2788,15 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
         switch SkyAlbumStateStep.decide(stored: stored, authorization: permission.currentStatus(), missingAlbumID: missingAlbumID) {
         case let .decided(decided):
+            // 途中かどうかは state より先に入れる（初回の前の画面が出たときに、ボタンがそろっているように・タスク23.5）。
+            // この状態になるのは ON を保存した後だけなので、読んでも新しい置き場はできない
+            var unfinished = false
+            if case .readyForInitialScan = decided {
+                unfinished = await (try? store.counts(omitting: unreachableExclusions))?.hasJudged ?? false
+            }
+            if hasUnfinishedInitialScan != unfinished {
+                hasUnfinishedInitialScan = unfinished
+            }
             state = decided
         case .readCounts:
             do {
