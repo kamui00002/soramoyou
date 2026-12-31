@@ -702,10 +702,15 @@ final class SkyAlbumCoordinator: ObservableObject {
     /// - 差分スキャンには譲ってもらい、譲らせた差分があったときだけ、比べる操作のすぐ後ろに並べ直す（タスク20.1 の段 3）
     /// - Returns: 並べた比べる操作の Task（本番は待たない。テストはこれで終わりを待つ）。並べ直した差分は待たない
     ///   （待たせると、判定の間ずっと最初の画面のボタンが出ないため）
+    /// - 列の番が来たときに背面で続けていれば、比べずに終わる（要件17.5・タスク23.4。次に戻った後の差分スキャンが比べる）
     @discardableResult
     func refreshOnOpen() -> Task<Void, Never> {
         let resumesDiff = yieldDiff()
         let comparison = schedule {
+            // 表示は、前に流れた操作が今に合わせてある
+            guard !self.isContinuingInBackground else {
+                return
+            }
             _ = await self.compareOnOpen()
         }
         if resumesDiff {
@@ -1450,9 +1455,10 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// この差分が判定した写真を、自動で加えてよいか（裏へ回った・本機能か自動追加を OFF にした後は加えない）
     ///
-    /// 譲る番号は見ない（譲るときは、加えてから譲る）。止まり方（final.phase）では、譲った・高温・裏へ回ったを見分けられないので札で見る
+    /// 譲る番号は見ない（譲るときは、加えてから譲る）。止まり方（final.phase）では、譲った・高温・裏へ回ったを見分けられないので札で見る。
+    /// 続ける許可がある回に譲っている途中で裏へ回ると、世代が進まないので、背面で続けている印も見る（要件17.5・タスク23.4）
     private func mayAutoAdd(_ ticket: DiffTicket) -> Bool {
-        ticket.stopGeneration == stopGeneration && ticket.autoAddGeneration == autoAddGeneration
+        ticket.stopGeneration == stopGeneration && ticket.autoAddGeneration == autoAddGeneration && !isContinuingInBackground
     }
 
     /// 高信頼度の空と判定した記録か

@@ -2,7 +2,7 @@
 //  SkyAlbumCoordinatorContinuingTests.swift ⭐️
 //  SoramoyouTests
 //
-//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・要件17.1〜17.10・17.12）
+//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・23.4・要件17.1〜17.10・17.12）
 //
 //  - 許可の口は偽物（FakeSkyScanContinuing）、背面と前面は知らせの係で起こす。操作は 1 枚目の画像の取り出しの直前にする
 //  - 許可の有無だけが違う双子の場面にする。知らせが届いた証拠に、後ろに並べた差分が始まらないことも見る
@@ -111,14 +111,14 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
 
         init(
             photos: [SkyPhotoID], records: [SkyPhotoRecord], state: SkyAlbumStoreState,
-            albums: [SkyAlbumCoordinatorApplyAlbum], flaw: Flaw
+            albums: [SkyAlbumCoordinatorApplyAlbum], flaw: Flaw, highConfidence: Bool = false
         ) {
             library = SkyAlbumCoordinatorApplyScript.makeLibrary(photos: photos, albums: albums)
             var stored = state
             stored.changeToken = library.token
             store = FakeSkyRecordStore(records: records, state: stored)
             let classifier = FakeSkyClassifier(library: library)
-            classifier.fallback = SkyClassification(verdict: .sky, isHighConfidence: false)
+            classifier.fallback = SkyClassification(verdict: .sky, isHighConfidence: highConfidence)
             let clock = Script.clock
             let scanner = SkyPhotoScanner(
                 reader: library, classifier: classifier, store: store, conditions: SkyScannerConditions(),
@@ -340,7 +340,113 @@ final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
         await stage.wait(second)
     }
 
+    // MARK: 背面で始めないもの（タスク23.4・要件17.5）
+
+    /// 初回スキャン済みで、アルバムに 1 枚入れてある端末（自動追加は ON・写真 5 と 4 がまだ判定していない）
+    private func laterStage(_ flaw: Flaw = .none, highConfidence: Bool = false) -> Stage {
+        Stage(
+            photos: [5, 4, 3, 2, 1].map(SkyFixture.photo), records: SkyAlbumDiffJudgeScript.records,
+            state: SkyAlbumDiffScript.on, albums: [SkyAlbumDiffScript.album(1)], flaw: flaw, highConfidence: highConfidence
+        )
+    }
+
+    private func diffStarts(_ stage: Stage) -> Int {
+        stage.log.events.filter {
+            if case .scanStarted(kind: .diff, totalCount: _) = $0 { true } else { false }
+        }.count
+    }
+
+    /// 戻る → 差分が並ぶ → また離れる、でも差分は始まらない。次に戻ると、差分が残りを拾う
+    func testDiffQueuedBetweenLeavesWaitsForNextReturn() async {
+        let stage = laterStage()
+        var diff: Task<Void, Never>?
+        await stage.scan(.newPhotos) { stage in
+            stage.port.grant(stage.grant)
+            stage.library.insertPhotos([SkyFixture.photo(6)])
+            stage.leave()
+            stage.comeBack()
+            diff = stage.coordinator.startDiffScan()
+            stage.leave()
+        }
+        if let diff {
+            await stage.wait(diff)
+        }
+        XCTAssertEqual(diffStarts(stage), 0)
+        XCTAssertEqual(stage.coordinator.lastScan?.phase, .completed)
+
+        stage.comeBack()
+        await stage.wait(stage.coordinator.startDiffScan())
+        XCTAssertEqual(diffStarts(stage), 1)
+        XCTAssertEqual(stage.center.activeCount, 0)
+    }
+
+    /// 画面を開いたときの比較が後ろに並んでいても、背面では比べない。離れない双子では比べる
+    private func comparesAfterScan(leaves: Bool, _ flaw: Flaw = .none) async -> Bool {
+        let stage = laterStage(flaw)
+        var comparison: Task<Void, Never>?
+        await stage.scan(.newPhotos) { stage in
+            stage.port.grant(stage.grant)
+            comparison = stage.coordinator.refreshOnOpen()
+            if leaves {
+                stage.leave()
+            }
+        }
+        if let comparison {
+            await stage.wait(comparison)
+        }
+        XCTAssertEqual(stage.coordinator.lastScan?.phase, .completed, "前提：判定は最後まで続く")
+        return stage.library.calls.contains(SkyAlbumDiffJudgeScript.compareCalls[0])
+    }
+
+    func testQueuedComparisonDoesNotRunInBackground() async {
+        let inBackground = await comparesAfterScan(leaves: true)
+        let inForeground = await comparesAfterScan(leaves: false)
+        XCTAssertFalse(inBackground)
+        XCTAssertTrue(inForeground)
+    }
+
+    /// 差分の途中でボタンを押し、すぐ離れる。譲る前の自動追加は、背面では入れない。離れない双子では入れる
+    private func autoAddsWhileYielding(leaves: Bool, _ flaw: Flaw = .none) async -> Bool {
+        let stage = laterStage(flaw, highConfidence: true)
+        stage.port.immediateGrant = stage.grant
+        var scan: Task<Void, Never>?
+        // 差分の 2 枚目の取り出しの直前（1 枚目は、もう高信頼度の空と判定している）
+        stage.library.setImageFetchHook { @MainActor _, number in
+            guard number == 2 else { return }
+            scan = stage.coordinator.startScan(.newPhotos)
+            if leaves {
+                stage.leave()
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        await stage.wait(stage.coordinator.startDiffScan())
+        XCTAssertNotNil(scan, "前提：差分が 2 枚目まで進む")
+        if let scan {
+            await stage.wait(scan)
+        }
+        stage.library.setImageFetchHook(nil)
+        XCTAssertEqual(stage.coordinator.lastScan?.phase, .completed, "前提：利用者の判定は最後まで続く")
+        return stage.log.events.contains {
+            if case .autoAdded = $0 { true } else { false }
+        }
+    }
+
+    func testYieldingDiffDoesNotAutoAddInBackground() async {
+        let inBackground = await autoAddsWhileYielding(leaves: true)
+        let inForeground = await autoAddsWhileYielding(leaves: false)
+        XCTAssertFalse(inBackground)
+        XCTAssertTrue(inForeground)
+    }
+
     // MARK: 陽性対照
+
+    /// 背面に回ったことを知らない作りでは、比較も自動追加も始まってしまう（上の 2 つの確かめが、始まったことを見分けられる証拠）
+    func testPositiveControlUnawareOfBackgroundStartsOtherWork() async {
+        let compares = await comparesAfterScan(leaves: true, .hearsNoBackground)
+        let autoAdds = await autoAddsWhileYielding(leaves: true, .hearsNoBackground)
+        XCTAssertTrue(compares)
+        XCTAssertTrue(autoAdds)
+    }
 
     func testPositiveControlIgnoresGrantFails() async {
         await assertCaught(.ignoresGrant, [
