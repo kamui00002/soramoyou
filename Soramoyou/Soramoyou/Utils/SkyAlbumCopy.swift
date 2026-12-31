@@ -286,6 +286,10 @@ enum SkyAlbumCopy {
         /// What's New の 1 枚の本文（2026-12-10 に利用者が承認した案。3 行目は、自動で入れることも書く文に
         /// 2026-12-27 に利用者が変えた。1 行では iPhone の幅に入らないので「、」の後で改行する）
         case whatsNewDescription
+        /// What's New の 1 枚の題：アプリを離れても判定がしばらく続く（タスク24・2026-12-31 に利用者が承認した文）
+        case whatsNewContinuingTitle
+        /// What's New の 1 枚の本文：同上。iOS 25 以下の人にも同じ 1 枚が出るので、使える版を本文に入れた
+        case whatsNewContinuingDescription
     }
 
     // MARK: - キー（アルバムの名前を含む文）
@@ -498,6 +502,9 @@ enum SkyAlbumCopy {
         case .whatsNewTitle: "空の写真を\nアルバムにまとめる"
         case .whatsNewDescription:
             "空の写真をこのiPhoneの中で探し\n「写真」アプリのアルバムに入れます\n確かめてから入れるか、\n自動で入れるか選べます\nプロフィールから"
+        case .whatsNewContinuingTitle: "アプリを離れても\nしばらく判定します"
+        case .whatsNewContinuingDescription:
+            "写真アプリのアルバムに入れる\n空の写真を探している間、\nほかのアプリへ移っても、\nしばらく続きます（iOS 26以上）\n止まったら、続きから再開できます"
         }
     }
 

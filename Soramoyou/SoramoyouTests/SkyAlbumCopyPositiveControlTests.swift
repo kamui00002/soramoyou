@@ -31,7 +31,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         "scanningNoteContinuing", "continuingTitle", "continuingSubtitle",
     ]
 
-    /// 写：写真アプリの言葉を含むべき行（22 行）
+    /// 写：写真アプリの言葉を含むべき行（23 行）
     private static let photosAppRows: Set<String> = [
         "settingsSectionTitle", "featureName", "albumNameLabel", "confirmAddButton", "albumMissingTitle",
         "featureSubtitle", "distinction", "disableNote", "eraseConfirmMessage", "conflictMessage", "removeConfirmTitle",
@@ -40,11 +40,13 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         "explainOneAlbum", "explainFullAccess", "confirmAddSummary", "addedSummary",
         // タスク17.1（2026-12-10 の承認済みの案から写した）
         "onboardingDescription", "whatsNewDescription",
+        // タスク24（2026-12-31 の承認済みの文）
+        "whatsNewContinuingDescription",
         // タスク21.4（2026-12-26 の承認済みの案から写した。下の 4 つの集まりも同じ）
         "autoAddNote",
     ]
 
-    /// ア：「アルバム」を含むべき行（44 行）
+    /// ア：「アルバム」を含むべき行（45 行）
     private static let albumRows: Set<String> = [
         "settingsSectionTitle", "featureName", "reviewTitle", "addedListTitle", "excludedListTitle", "albumNameLabel",
         "dropHint", "confirmAddButton", "conflictTitle", "conflictUseButton", "conflictCreateButton", "removeButton",
@@ -56,6 +58,8 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
         "explainOneAlbum", "explainFullAccess", "explainMayBeWrong", "addFailedCount", "confirmAddSummary", "addedSummary",
         // タスク17.1（2026-12-10 の承認済みの案から写した）
         "onboardingDescription", "whatsNewTitle", "whatsNewDescription",
+        // タスク24
+        "whatsNewContinuingDescription",
         // タスク21.4
         "autoAddToggleTitle", "autoAddExceptionNote", "autoAddOffNote", "autoAddedCountLabel", "autoAddNote",
     ]
@@ -374,7 +378,7 @@ final class SkyAlbumCopyPositiveControlTests: XCTestCase {
 
     // MARK: - 写・ア（要件13.1）
 
-    /// 陽性対照：写真アプリの 2 つの書き方を消した作りでは、写の 22 行が赤になる
+    /// 陽性対照：写真アプリの 2 つの書き方を消した作りでは、写の 23 行が赤になる
     /// （差し込む文には写真アプリの語が無いので、引は揃ったまま）
     func testTextPositiveControlPhotosAppRemovedFails() {
         SkyRuleTable.assertFlawCaught(

@@ -276,6 +276,9 @@ enum SkyAlbumCopyTable {
         Row(.onboardingDescription, [.photosApp, .album]),
         Row(.whatsNewTitle, [.album]),
         Row(.whatsNewDescription, [.photosApp, .album]),
+        // タスク24（2026-12-31 の承認済みの文）
+        Row(.whatsNewContinuingTitle, []),
+        Row(.whatsNewContinuingDescription, [.photosApp, .album]),
     ]
 
     // MARK: - 文の表（名前を含む 8 行）
