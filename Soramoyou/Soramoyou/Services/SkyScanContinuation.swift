@@ -39,6 +39,9 @@ protocol SkyScanContinuing {
 
 /// 何もしない口（iOS 25 以下）。許可は渡らないので、背面に回ったら今までどおり止まる（要件17.4）
 struct SkyScanNoContinuing: SkyScanContinuing {
+    /// 係の引数の既定値で作れるように、主スレッドに縛らない（中身を持たないので、どこで作っても同じ）
+    nonisolated init() {}
+
     func request(
         onGranted _: @escaping @MainActor (any SkyScanGrant) -> Void,
         onExpired _: @escaping @MainActor () -> Void

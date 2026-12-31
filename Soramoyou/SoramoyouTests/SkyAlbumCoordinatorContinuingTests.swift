@@ -1,0 +1,401 @@
+//
+//  SkyAlbumCoordinatorContinuingTests.swift ⭐️
+//  SoramoyouTests
+//
+//  アプリを離れても続ける係の動きのテストと陽性対照（Kiro sky-photo-auto-album タスク23.3・要件17.1〜17.10・17.12）
+//
+//  - 許可の口は偽物（FakeSkyScanContinuing）、背面と前面は知らせの係で起こす。操作は 1 枚目の画像の取り出しの直前にする
+//  - 許可の有無だけが違う双子の場面にする。知らせが届いた証拠に、後ろに並べた差分が始まらないことも見る
+//  - 限り：OS の本物の許可はシミュレーターで動かないので、ここでは見ていない（実機で確かめる・タスク25.2）
+//
+
+import Combine
+import Foundation
+@testable import Soramoyou
+import UIKit
+import XCTest
+
+// MARK: - 壊した部品
+
+/// 渡された許可を係に伝えない口（＝許可があるのに、無いと思って止める作り）
+@MainActor
+private struct DeafContinuing: SkyScanContinuing {
+    let base: any SkyScanContinuing
+
+    func request(
+        onGranted _: @escaping @MainActor (any SkyScanGrant) -> Void, onExpired: @escaping @MainActor () -> Void
+    ) -> @MainActor () -> Void {
+        base.request(onGranted: { _ in }, onExpired: onExpired)
+    }
+}
+
+/// 渡された許可を別の許可で包んで伝える口
+@MainActor
+private struct WrappingContinuing: SkyScanContinuing {
+    let base: any SkyScanContinuing
+    let wrap: @MainActor (any SkyScanGrant) -> any SkyScanGrant
+
+    func request(
+        onGranted: @escaping @MainActor (any SkyScanGrant) -> Void, onExpired: @escaping @MainActor () -> Void
+    ) -> @MainActor () -> Void {
+        base.request(onGranted: { onGranted(self.wrap($0)) }, onExpired: onExpired)
+    }
+}
+
+/// 許可の終わりを、いつも背面での終わりとして伝える口（＝前面でも止める作り）
+@MainActor
+private struct AlwaysBackgroundContinuing: SkyScanContinuing {
+    let base: any SkyScanContinuing
+    let center: NotificationCenter
+
+    func request(
+        onGranted: @escaping @MainActor (any SkyScanGrant) -> Void, onExpired: @escaping @MainActor () -> Void
+    ) -> @MainActor () -> Void {
+        base.request(onGranted: onGranted, onExpired: {
+            center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            onExpired()
+        })
+    }
+}
+
+/// 最後の 1 枚を終えたら、保存を待たずに終わりを返す許可
+private struct EarlyGrant: SkyScanGrant {
+    let base: any SkyScanGrant
+
+    func report(done: Int, total: Int) {
+        base.report(done: done, total: total)
+        if done == total {
+            base.complete(success: true)
+        }
+    }
+
+    func complete(success: Bool) {
+        base.complete(success: success)
+    }
+}
+
+/// 失敗の終わりを返し忘れる許可
+private struct ForgetfulGrant: SkyScanGrant {
+    let base: any SkyScanGrant
+
+    func report(done: Int, total: Int) {
+        base.report(done: done, total: total)
+    }
+
+    func complete(success: Bool) {
+        if success {
+            base.complete(success: success)
+        }
+    }
+}
+
+// MARK: - テスト
+
+@MainActor
+final class SkyAlbumCoordinatorContinuingTests: XCTestCase {
+    private typealias Script = SkyAlbumCoordinatorScript
+    private typealias Scan = SkyAlbumCoordinatorScanScript
+
+    // MARK: 台
+
+    /// 1 つの場面の部品
+    @MainActor
+    private final class Stage {
+        let port = FakeSkyScanContinuing()
+        let grant = FakeSkyScanGrant()
+        let center = SkyAlbumDiffCountingCenter()
+        let log = SkyAlbumCoordinatorEventLog()
+        let library: FakeSkyLibrary
+        let store: FakeSkyRecordStore
+        let coordinator: SkyAlbumCoordinator
+
+        init(
+            photos: [SkyPhotoID], records: [SkyPhotoRecord], state: SkyAlbumStoreState,
+            albums: [SkyAlbumCoordinatorApplyAlbum], flaw: Flaw
+        ) {
+            library = SkyAlbumCoordinatorApplyScript.makeLibrary(photos: photos, albums: albums)
+            var stored = state
+            stored.changeToken = library.token
+            store = FakeSkyRecordStore(records: records, state: stored)
+            let classifier = FakeSkyClassifier(library: library)
+            classifier.fallback = SkyClassification(verdict: .sky, isHighConfidence: false)
+            let clock = Script.clock
+            let scanner = SkyPhotoScanner(
+                reader: library, classifier: classifier, store: store, conditions: SkyScannerConditions(),
+                policy: Script.policy, now: { clock }
+            )
+            let parts = Script.parts(
+                library: library, store: store, scanner: scanner, conditions: FakeSkyDeviceConditions(),
+                notificationCenter: center, log: log
+            )
+            let continuing: any SkyScanContinuing = switch flaw {
+            case .none, .hearsNoBackground:
+                port
+            case .ignoresGrant:
+                DeafContinuing(base: port)
+            case .completesBeforeSaving:
+                WrappingContinuing(base: port) { EarlyGrant(base: $0) }
+            case .forgetsFailure:
+                WrappingContinuing(base: port) { ForgetfulGrant(base: $0) }
+            case .stopsOnForegroundExpiry:
+                AlwaysBackgroundContinuing(base: port, center: center)
+            }
+            coordinator = SkyAlbumCoordinator(
+                permission: parts.permission, store: parts.store, scanner: parts.scanner, reader: parts.reader,
+                history: parts.history, configuration: parts.configuration, conditions: parts.conditions, exit: parts.exit,
+                notificationCenter: flaw == .hearsNoBackground ? NotificationCenter() : center,
+                uptime: parts.uptime, now: parts.now, logEvent: parts.logEvent, recordError: parts.recordError,
+                continuing: continuing
+            )
+        }
+
+        func leave() {
+            center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        }
+
+        func comeBack() {
+            center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        }
+
+        /// 1 枚目の取り出しの直前に 1 手を入れて 1 回流し、終わりを待つ
+        func scan(_ kind: SkyScanKind = .initial, _ act: @escaping @MainActor (Stage) async -> Void) async {
+            library.setImageFetchHook { @MainActor [weak self] _, number in
+                guard number == 1, let self else { return }
+                await act(self)
+                // 止める知らせが届けば、取り出しの処理が取り消されてすぐ返る。届かなければこの秒数で進む
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            await wait(coordinator.startScan(kind))
+            library.setImageFetchHook(nil)
+        }
+
+        func wait(_ task: Task<Void, Never>) async {
+            await Scan.wait(task, upTo: Script.streamTimeoutSeconds)
+        }
+    }
+
+    /// 壊し方（none は本物）
+    private enum Flaw {
+        case none
+        /// 許可があるのに止める
+        case ignoresGrant
+        /// 許可が無いのに続ける
+        case hearsNoBackground
+        /// 保存の前に終わりを返す
+        case completesBeforeSaving
+        /// 始められなかった回・止まった回で返し忘れる
+        case forgetsFailure
+        /// 前面の許可の終わりで止める
+        case stopsOnForegroundExpiry
+    }
+
+    private func initialStage(
+        _ flaw: Flaw = .none, state: SkyAlbumStoreState = SkyAlbumCoordinatorScanScript.tokenState
+    ) -> Stage {
+        Stage(photos: SkyFixture.photos(1 ... 3), records: [], state: state, albums: [], flaw: flaw)
+    }
+
+    // MARK: 場面の表
+
+    /// 初回の 1 場面（写真は 3 枚。どれも空と判定する）
+    private struct Scene {
+        let label: String
+        var state = SkyAlbumCoordinatorScanScript.tokenState
+        /// 始める前にすること
+        var before: @MainActor (Stage) -> Void = { _ in }
+        /// 1 枚目の取り出しの直前にすること
+        var act: @MainActor (Stage) async -> Void = { _ in }
+        /// 判定できた枚数（始めなかった回は nil）
+        let judged: Int?
+        /// 初回スキャン済みが保存されたか
+        let completed: Bool
+        /// 許可に返した終わり
+        let completions: [Bool]
+        var cancels = 0
+    }
+
+    private static let scenes: [Scene] = [
+        Scene(
+            label: "許可ありで離れる", act: { $0.port.grant($0.grant); $0.leave() },
+            judged: 3, completed: true, completions: [true]
+        ),
+        Scene(label: "許可なしで離れる", act: { $0.leave() }, judged: 0, completed: false, completions: [], cancels: 1),
+        Scene(
+            label: "背面で許可が終わる", act: { $0.port.grant($0.grant); $0.leave(); $0.port.expire() },
+            judged: 0, completed: false, completions: [false]
+        ),
+        Scene(
+            label: "前面で許可が終わる", act: { $0.port.grant($0.grant); $0.port.expire() },
+            judged: 3, completed: true, completions: [false]
+        ),
+        Scene(
+            label: "前面で許可が終わってから離れる", act: { $0.port.grant($0.grant); $0.port.expire(); $0.leave() },
+            judged: 0, completed: false, completions: [false]
+        ),
+        Scene(
+            label: "離れて戻ってから許可が終わる",
+            act: { $0.port.grant($0.grant); $0.leave(); $0.comeBack(); $0.port.expire() },
+            judged: 3, completed: true, completions: [false]
+        ),
+        Scene(
+            label: "始められなかった回（OFF）", state: Scan.disabled(Scan.tokenState), before: { $0.port.immediateGrant = $0.grant },
+            judged: nil, completed: false, completions: [false]
+        ),
+        Scene(
+            label: "許可ありで中断", act: { $0.port.grant($0.grant); await $0.coordinator.pauseScan() },
+            judged: 0, completed: false, completions: [false]
+        ),
+        Scene(
+            label: "中断の後に渡る", act: { await $0.coordinator.pauseScan(); $0.port.grant($0.grant) },
+            judged: 0, completed: false, completions: [false]
+        ),
+    ]
+
+    /// 場面を全部流し、期待と違った「場面・項目」を返す
+    private func problems(_ flaw: Flaw = .none) async -> [String] {
+        var found: [String] = []
+        for scene in Self.scenes {
+            let stage = initialStage(flaw, state: scene.state)
+            scene.before(stage)
+            await stage.scan(.initial, scene.act)
+            let stored = try? await stage.store.loadState()
+            if stage.coordinator.lastScan?.judged != scene.judged || stored?.initialScanCompleted != scene.completed {
+                found.append("\(scene.label)・判定")
+            }
+            if stage.grant.completions != scene.completions || stage.port.cancelCount != scene.cancels {
+                found.append("\(scene.label)・終わり")
+            }
+            // 背面で続けた回は前面に戻る知らせまで受け取りを残し、戻ったら全部外す
+            stage.comeBack()
+            if stage.center.activeCount != 0 {
+                found.append("\(scene.label)・受け取り")
+            }
+        }
+        return found
+    }
+
+    private func assertCaught(_ flaw: Flaw, _ expected: [String], line: UInt = #line) async {
+        await SkyRuleTable.assertFlawCaught(problems(flaw), expected: expected, "壊した作りでは確かめが失敗するはず", line: line)
+    }
+
+    // MARK: 本物
+
+    func testScenesHold() async {
+        let problems = await problems()
+        XCTAssertEqual(SkyRuleTable.holdProblems(labels: Self.scenes.map(\.label), problems: problems), [])
+    }
+
+    /// 終わりは、初回スキャン済みの保存の後、表示を今に合わせる前に返す（要件17.12）
+    func testCompletesAfterSavingAndBeforeRefreshing() async {
+        let seen = await completionsAroundSave(.none)
+        XCTAssertEqual(seen.atSave, 0)
+        XCTAssertEqual(seen.atRefresh, 1)
+    }
+
+    /// 背面で続けている間は、後ろに並んだ差分を始めない。離れない双子では始まる（要件17.5）
+    func testQueuedDiffDoesNotStartInBackground() async {
+        for leaves in [true, false] {
+            let stage = Stage(
+                photos: [5, 4, 3, 2, 1].map(SkyFixture.photo), records: SkyAlbumDiffJudgeScript.records,
+                state: SkyAlbumDiffScript.on, albums: [SkyAlbumDiffScript.album(1)], flaw: .none
+            )
+            var diff: Task<Void, Never>?
+            await stage.scan(.newPhotos) { stage in
+                stage.port.grant(stage.grant)
+                stage.library.insertPhotos([SkyFixture.photo(6)])
+                diff = stage.coordinator.startDiffScan()
+                if leaves {
+                    stage.leave()
+                }
+            }
+            if let diff {
+                await stage.wait(diff)
+            }
+            let startedDiff = stage.log.events.contains {
+                if case .scanStarted(kind: .diff, totalCount: _) = $0 { true } else { false }
+            }
+            XCTAssertEqual(startedDiff, !leaves, "離れる=\(leaves)")
+            XCTAssertEqual(stage.coordinator.lastScan?.phase, .completed)
+            XCTAssertEqual(stage.grant.completions, [true])
+        }
+    }
+
+    /// 背面で走り終えても、前面に戻るまで受け取りを残す（残さないと印が下りない）
+    func testKeepsObservingUntilForeground() async {
+        let stage = initialStage()
+        await stage.scan { $0.port.grant($0.grant); $0.leave() }
+        XCTAssertEqual(stage.center.activeCount, 2)
+        stage.comeBack()
+        XCTAssertEqual(stage.center.activeCount, 0)
+    }
+
+    /// 二度押しで捨てる回では、許可を頼まない。頼むのは列に並べる前（要件17.1・17.2）
+    func testRequestsOncePerAcceptedStart() async {
+        let stage = initialStage()
+        let first = stage.coordinator.startScan(.initial)
+        XCTAssertEqual(stage.port.requestCount, 1)
+        let second = stage.coordinator.startScan(.initial)
+        XCTAssertEqual(stage.port.requestCount, 1)
+        await stage.wait(first)
+        await stage.wait(second)
+    }
+
+    // MARK: 陽性対照
+
+    func testPositiveControlIgnoresGrantFails() async {
+        await assertCaught(.ignoresGrant, [
+            "許可ありで離れる・判定", "許可ありで離れる・終わり", "背面で許可が終わる・終わり", "前面で許可が終わる・終わり",
+            "前面で許可が終わってから離れる・終わり", "離れて戻ってから許可が終わる・判定", "離れて戻ってから許可が終わる・終わり",
+            "始められなかった回（OFF）・終わり", "許可ありで中断・終わり", "中断の後に渡る・終わり",
+        ])
+    }
+
+    func testPositiveControlHearsNoBackgroundFails() async {
+        await assertCaught(.hearsNoBackground, [
+            "許可なしで離れる・判定", "背面で許可が終わる・判定", "前面で許可が終わってから離れる・判定",
+        ])
+    }
+
+    func testPositiveControlForgetsFailureFails() async {
+        await assertCaught(.forgetsFailure, [
+            "背面で許可が終わる・終わり", "前面で許可が終わる・終わり", "前面で許可が終わってから離れる・終わり",
+            "離れて戻ってから許可が終わる・終わり", "始められなかった回（OFF）・終わり", "許可ありで中断・終わり", "中断の後に渡る・終わり",
+        ])
+    }
+
+    func testPositiveControlStopsOnForegroundExpiryFails() async {
+        await assertCaught(.stopsOnForegroundExpiry, ["前面で許可が終わる・判定", "離れて戻ってから許可が終わる・判定"])
+    }
+
+    func testPositiveControlCompletesBeforeSavingFails() async {
+        let seen = await completionsAroundSave(.completesBeforeSaving)
+        XCTAssertEqual(seen.atSave, 1, "保存の前に返す作りでは、保存の時点でもう返っているはず")
+    }
+
+    // MARK: 道具
+
+    /// 初回スキャン済みの保存の直前と、表示がスキャン中を抜けた瞬間に、返っていた終わりの数
+    private func completionsAroundSave(_ flaw: Flaw) async -> (atSave: Int?, atRefresh: Int?) {
+        let stage = initialStage(flaw)
+        let grant = stage.grant
+        var atSave: Int?
+        var atRefresh: Int?
+        stage.store.setCommitHook { @MainActor batch, _ in
+            if batch.state?.initialScanCompleted == true {
+                atSave = grant.completions.count
+            }
+        }
+        var wasScanning = false
+        let follower = stage.coordinator.$state.sink { state in
+            if case .scanning = state {
+                wasScanning = true
+            } else if wasScanning, atRefresh == nil {
+                atRefresh = grant.completions.count
+            }
+        }
+        await stage.scan { $0.port.grant($0.grant); $0.leave() }
+        follower.cancel()
+        stage.store.setCommitHook(nil)
+        return (atSave, atRefresh)
+    }
+}

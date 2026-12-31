@@ -421,6 +421,14 @@ final class SkyAlbumCoordinator: ObservableObject {
     private var scanInFlight = false
     /// 背面に回った知らせの受け取り（startScan・startDiffScan から走り終わりまでだけ付ける）
     private var backgroundObserver: NSObjectProtocol?
+    /// 前面に戻る知らせの受け取り（背面の知らせと一緒に付けて外す・タスク23.3）
+    private var foregroundObserver: NSObjectProtocol?
+    /// 続ける許可を頼む口（既定は何もしない口＝背面に回ったら止まる・タスク23.3）
+    private let continuing: any SkyScanContinuing
+    /// 今の回の「続ける」の状態（startScan から走り終わりまで）
+    private var continuation: SkyScanContinuation?
+    /// 背面で続けている印。続ける許可がある回で背面に回ったときだけ立て、前面に戻るときに下ろす
+    private var isContinuingInBackground = false
     /// 利用者の操作に譲る番号（タスク20.1 の段 3）。差分だけが見る。stopGeneration と分けるのは、並んでいる利用者のスキャンまで消さないため
     private var yieldGeneration = 0
     /// 自動追加を OFF にした番号（タスク21.3）。差分が、判定した写真を入れる前に見る。譲る番号と分けるのは、譲るときは入れてから譲るため
@@ -467,6 +475,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   - now: 時刻の時計（記録を書き換える時刻。既定はクロージャで包む＝出口と同じ形）
     ///   - logEvent: 計測を送る口（既定は既存の窓口へ送る SkyAlbumAnalytics.log）
     ///   - recordError: ログの行を書く口（既定は端末のログと Crashlytics の記録の行へ渡す SkyAlbumAnalytics.record・タスク14.5）
+    ///   - continuing: 続ける許可を頼む口（既定は何もしない口・タスク23.3）
     init(
         permission: any SkyLibraryPermissionProviding,
         store: any SkyAlbumRecordStoring,
@@ -480,7 +489,8 @@ final class SkyAlbumCoordinator: ObservableObject {
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         now: @escaping @Sendable () -> Date = { Date() },
         logEvent: @escaping (SkyAlbumEvent) -> Void = { SkyAlbumAnalytics.log($0) },
-        recordError: @escaping (SkyAlbumError, Int) -> Void = { SkyAlbumAnalytics.record($0, count: $1) }
+        recordError: @escaping (SkyAlbumError, Int) -> Void = { SkyAlbumAnalytics.record($0, count: $1) },
+        continuing: any SkyScanContinuing = SkyScanNoContinuing()
     ) {
         self.permission = permission
         self.store = store
@@ -495,6 +505,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         self.now = now
         self.logEvent = logEvent
         self.recordError = recordError
+        self.continuing = continuing
     }
 
     // MARK: - 操作
@@ -592,6 +603,7 @@ final class SkyAlbumCoordinator: ObservableObject {
     ///   写真の並びを読む前に今の印を書く。写真の並びと記録を読み、規則で対象を決めてスキャンを始め、進み具合を表示に写す。
     ///   初回が回し終えたら、初回スキャン済みを書く
     /// - 止める知らせ（OFF・中断・背面）が始める前に来ていたら始めない（表示は今に合わせる・計測は送らない）
+    /// - 列に並べる前に、アプリを離れても続ける許可を頼む。返事は待たない（要件17.1・17.2・タスク23.3）
     /// - Parameter kind: スキャンの種類（再開は、止まった回と同じ種類で呼び直す）
     /// - Returns: 列の操作を待つだけの別の Task（本番は待たない。テストはこれで終わりを待つ）。
     ///   取り消しても、スキャンは止まらない（画面を離れても続ける・要件5.11。中断は pauseScan で）
@@ -604,8 +616,11 @@ final class SkyAlbumCoordinator: ObservableObject {
         scanInFlight = true
         let generation = stopGeneration
         observeBackground()
+        let continuation = SkyScanContinuation()
+        self.continuation = continuation
+        requestContinuing(continuation, generation: generation)
         let operation = schedule {
-            await self.runScan(kind, generation: generation)
+            await self.performScan(kind, generation: generation, continuation: continuation)
         }
         // 列の操作の Task をそのまま返すと、取り消しで進み具合の流れが手放され、スキャンが止まる。待つだけの Task で包む
         return Task {
@@ -623,16 +638,29 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// 背面に回った（D11）。世代を進め、スキャンに止める知らせを届ける Task を返す（列に並ばない）
     ///
+    /// 続ける許可がある回だけは止めない（要件17.3・タスク23.3）。背面で続けている印を立て、後ろに並んだ差分は始めさせない（要件17.5）。
     /// OS の「背面に回った」の知らせを受けたときに、係が自分で呼ぶ（受け取りはスキャンの間だけ付ける・利用者の決定）。
     /// 前面に戻っても、止まったスキャンは自動で続けない（利用者の決定。初回スキャンの後の残りは、戻った後の差分スキャンが判定する）
     /// - Returns: 止める知らせを届ける Task（本番は捨てる。テストはこれで届いたのを待つ）
     @discardableResult
     func handleEnteredBackground() -> Task<Void, Never> {
+        if continuation?.isGranted == true {
+            isContinuingInBackground = true
+            yieldDiff()
+            return Task {}
+        }
         requestStop(.stop)
         let scanner = scanner
         return Task {
             await scanner.stop()
         }
+    }
+
+    /// 前面に戻る。背面で続けている印を下ろす（止まった判定は、ここでは始め直さない）
+    private func handleWillEnterForeground() {
+        isContinuingInBackground = false
+        // 背面にいる間に走り終えていたら、印のために残しておいた受け取りをここで外す
+        stopObservingBackgroundIfIdle()
     }
 
     /// スキャンの前に低電力モードの知らせを出すか（要件12.5。初回と再スキャンの前だけ。出すのは画面）
@@ -2317,17 +2345,64 @@ final class SkyAlbumCoordinator: ObservableObject {
         await refresh(stored: .success(changed))
     }
 
+    // MARK: - アプリを離れても続ける（タスク23.3）
+
+    /// 続ける許可を頼む（断られたら何も来ない＝今までどおり背面で止まる）
+    /// - Parameters:
+    ///   - continuation: この回の「続ける」の状態
+    ///   - generation: startScan が呼ばれたときの世代
+    private func requestContinuing(_ continuation: SkyScanContinuation, generation: Int) {
+        // 知らせが来たときの「今の回」は別の回になっていることがあるので、写した回と世代だけを使う
+        continuation.request(
+            from: continuing,
+            onGranted: { [weak self] in
+                guard let self, self.stopGeneration == generation else {
+                    // もう止まる途中の回：続けないので、すぐ終わりを返す（要件17.13）
+                    continuation.finish(success: false)
+                    return
+                }
+            },
+            onExpired: { [weak self] in
+                guard let self, self.isContinuingInBackground else {
+                    // 前面：判定は続け、許可だけを終える（要件17.7）。この後に背面へ回れば止まる
+                    continuation.finish(success: false)
+                    return
+                }
+                self.stopAfterExpiring(generation: generation)
+            }
+        )
+    }
+
+    /// 背面で許可が終わった：判定を止める。終わりは、保存の後に performScan の側が返す（要件17.6）
+    private func stopAfterExpiring(generation: Int) {
+        guard stopGeneration == generation else {
+            // 中断・OFF でもう止まる途中：止める知らせを出し直さない（最後の知らせの種類を変えないため）
+            return
+        }
+        requestStop(.stop)
+        let scanner = scanner
+        Task {
+            await scanner.stop()
+        }
+    }
+
+    /// スキャンを 1 回流す（列の中で呼ぶ）。どの道で戻っても、ここで許可の終わりを返し、「始めている」の印を下ろす（要件17.12）
+    private func performScan(_ kind: SkyScanKind, generation: Int, continuation: SkyScanContinuation) async {
+        await runScan(kind, generation: generation, continuation: continuation)
+        // 回し終えた道はもう返しているので、ここで返るのは、始めなかった・保存に失敗したなどの道だけ（2 回目は何もしない）
+        continuation.finish(success: false)
+        self.continuation = nil
+        endScanAttempt()
+    }
+
     // MARK: - スキャンの本体（タスク14.3）
 
     /// スキャンの本体（列の中で呼ぶ）。await のたびと、スキャンを始めた直後に世代を見る
     /// - Parameters:
     ///   - kind: スキャンの種類
     ///   - generation: startScan が呼ばれたときの世代
-    private func runScan(_ kind: SkyScanKind, generation: Int) async {
-        // どの道で終わっても、「始めている」の印を下ろし、背面の知らせの受け取りを外す
-        defer {
-            endScanAttempt()
-        }
+    ///   - continuation: この回の「続ける」の状態（済んだ枚数を数え、保存の後に終わりを返す・タスク23.3）
+    private func runScan(_ kind: SkyScanKind, generation: Int, continuation: SkyScanContinuation) async {
         // 並んで待つ間に止める知らせが来ていたら始めない
         if await abandonIfStopped(since: generation) {
             return
@@ -2425,7 +2500,9 @@ final class SkyAlbumCoordinator: ObservableObject {
         }
 
         let startedAt = uptime()
-        let stream = await scanner.start(kind: kind, targets: targets)
+        let counter = continuation.counter
+        counter.setTotal(targets.count)
+        let stream = await scanner.start(kind: kind, targets: targets, onPhotoFinished: { counter.photoFinished() })
         // ここから最初の進み具合を待つまで await を挟まない（始めたこと・scanning の表示を、スキャンが流す値より先に出すため）
         if stopGeneration != generation {
             // 始める前に出した止める知らせは、走っていないスキャンには空振りしている。同じ知らせを出し直し、閉じるまで読み捨てる
@@ -2459,6 +2536,8 @@ final class SkyAlbumCoordinator: ObservableObject {
 
         // 初回を回し終えたら、状態の行を読み直して初回スキャン済みを立てる（ほかの項目は今の行のまま）
         guard kind == .initial, final.phase == .completed else {
+            // 写真の記録は、流れが閉じる前に保存済み。件数の読み直しは写真が多いと長いので、先に終わりを返す（要件17.12）
+            continuation.finish(success: final.phase == .completed)
             await refresh(stored: .success(stored))
             return
         }
@@ -2472,6 +2551,8 @@ final class SkyAlbumCoordinator: ObservableObject {
                 fail(Self.featureError(error, otherwise: .saveFailed))
                 return
             }
+            // 初回スキャン済みを保存した後に返す（先に返すと、OS がアプリを眠らせて保存が残らない恐れがあるため・要件17.12）
+            continuation.finish(success: true)
             await refresh(stored: .success(completed))
         case let .failure(error):
             fail(error)
@@ -2596,7 +2677,7 @@ final class SkyAlbumCoordinator: ObservableObject {
         recordError(error, count)
     }
 
-    /// 背面に回った知らせの受け取りを付ける（付いていれば何もしない）
+    /// 背面に回った知らせと、前面に戻る知らせの受け取りを付ける（付いていれば何もしない）
     private func observeBackground() {
         guard backgroundObserver == nil else {
             return
@@ -2613,6 +2694,17 @@ final class SkyAlbumCoordinator: ObservableObject {
                 _ = self.handleEnteredBackground()
             }
         }
+        foregroundObserver = notificationCenter.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard let self else {
+                return
+            }
+            // 上と同じ理由で、主スレッドのまま受ける
+            MainActor.assumeIsolated {
+                self.handleWillEnterForeground()
+            }
+        }
     }
 
     /// 「始めている」の印を下ろし、ほかに使う物が無ければ背面の知らせの受け取りを外す
@@ -2623,12 +2715,16 @@ final class SkyAlbumCoordinator: ObservableObject {
 
     /// 利用者のスキャンも差分も残っていなければ、背面の知らせの受け取りを外す
     /// （片方の終わりだけで外すと、後ろに並んだもう一方が背面で止まらなくなる・D11）
+    /// 背面で続けている印が立っている間も外さない（外すと、前面に戻る知らせが来ず、印が下りなくなる・タスク23.3）
     private func stopObservingBackgroundIfIdle() {
-        guard !scanInFlight, diffTickets.isEmpty, let observer = backgroundObserver else {
+        guard !scanInFlight, diffTickets.isEmpty, !isContinuingInBackground else {
             return
         }
-        notificationCenter.removeObserver(observer)
+        for observer in [backgroundObserver, foregroundObserver].compactMap({ $0 }) {
+            notificationCenter.removeObserver(observer)
+        }
         backgroundObserver = nil
+        foregroundObserver = nil
     }
 
     /// この種類のスキャンを、今の状態の行で始めてよいか
