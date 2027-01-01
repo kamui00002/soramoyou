@@ -42,6 +42,24 @@ class LoggingService {
         PostHogSDK.shared.setup(config)
     }
 
+    // MARK: - フラグ
+
+    /// フラグの読み込みが終わった知らせの名前（読めなかったときも来る。SDK がメインで出す）
+    static let featureFlagsDidLoad = PostHogSDK.didReceiveFeatureFlags
+
+    /// フラグを 1 つ読む ☁️（フラグを読んだことは記録に送らない）
+    /// - Returns: 届いている値。まだ読めていない・サーバーが返していないなら nil
+    func featureFlag(_ key: String) -> FeatureFlagValue? {
+        PostHogSDK.shared.getFeatureFlagResult(key, sendFeatureFlagEvent: false).map {
+            FeatureFlagValue(isEnabled: $0.enabled, payload: $0.payload)
+        }
+    }
+
+    /// フラグを読み直す ☁️（終わると `featureFlagsDidLoad` が来る）
+    func reloadFeatureFlags() {
+        PostHogSDK.shared.reloadFeatureFlags()
+    }
+
     /// 画面表示を計測する（SwiftUI の自動計測が使えないため手動で呼ぶ）
     /// - Parameter name: PostHog 上に出す画面名。日本語で構わない（例: "ホーム"）
     func logScreen(_ name: String) {
@@ -312,6 +330,15 @@ class LoggingService {
     private func sanitizeValue(_ value: String?) -> String? {
         sanitizeContext(value)
     }
+}
+
+// MARK: - FeatureFlagValue
+
+/// 届いたフラグ 1 つの値（使う側が PostHog の型を知らずに済むように包む）
+struct FeatureFlagValue {
+    let isEnabled: Bool
+    /// フラグに付けた JSON を読んだ物（付いていなければ nil）
+    let payload: Any?
 }
 
 // MARK: - LogLevel
