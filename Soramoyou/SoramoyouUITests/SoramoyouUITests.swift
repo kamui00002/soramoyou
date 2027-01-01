@@ -376,7 +376,7 @@ final class SoramoyouUITests: XCTestCase {
     func testPostFlow_LoginAndPost() throws {
         // Given: Emulator にアカウントがあり、アプリが起動している
         _ = try UITestEmulatorSeeder.resetAndSeed()
-        app.relaunchSkippingOnboarding()
+        app.relaunchDenyingTracking()
 
         // Step 1: ログイン
         app.submitLogin(UITestEmulatorSeeder.tester)

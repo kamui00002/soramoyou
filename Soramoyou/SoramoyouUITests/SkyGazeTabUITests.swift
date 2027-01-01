@@ -67,6 +67,8 @@ final class SkyGazeTabUITests: XCTestCase {
             // 初回のオンボーディングを飛ばす
             "-hasCompletedOnboarding", "YES",
         ]
+        // トラッキングの許可を「まだ聞いていない」に戻す。答えは端末に残るので、戻さないと、入れたばかりの端末でだけ窓が出る
+        app.resetAuthorizationStatus(for: .userTracking)
         app.launch()
     }
 
@@ -301,6 +303,7 @@ final class SkyGazeTabUITests: XCTestCase {
     /// 開き直すのは、ログインの直後に、どのボタンも押せない判定になることがあるため
     /// （写らない形で残ったパスワード保存の案内が、画面全体の指を受けている見込み）。
     private func performLogin(_ account: UITestEmulatorSeeder.Account) {
+        app.denyTracking()
         let loginButton = app.buttons["ログイン"]
         XCTAssertTrue(loginButton.waitForExistence(timeout: 15), "ウェルカム画面のログインボタンが表示されない")
         loginButton.tap()
@@ -326,8 +329,9 @@ final class SkyGazeTabUITests: XCTestCase {
         // パスワード欄は改行でログインする
         passwordField.typeText(account.password + "\n")
         XCTAssertTrue(tabButton("ホーム").waitForExistence(timeout: 20), "ログイン後にホーム画面が表示されない")
+        // お知らせは、ここでは閉じない（上の理由で押せないことがある）。閉じなければ、開き直した後にもう一度出る。
+        // パスワードの保存の案内は遅れて出ることもあるので、2 回見る
         dismissSystemSheets()
-        dismissWhatsNewIfShown()
         dismissSystemSheets()
         sleep(2)
 
@@ -337,7 +341,7 @@ final class SkyGazeTabUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(tabButton("ホーム").waitForExistence(timeout: 30), "開き直した後にホーム画面が表示されない")
         dismissSystemSheets()
-        dismissWhatsNewIfShown()
+        app.dismissWhatsNewIfShown()
         sleep(2)
     }
 
@@ -355,14 +359,6 @@ final class SkyGazeTabUITests: XCTestCase {
             if button.exists {
                 button.tap()
             }
-        }
-    }
-
-    /// What's New（新機能の紹介）が出ていたら閉じる
-    private func dismissWhatsNewIfShown() {
-        let closeButton = app.buttons["閉じる"]
-        if closeButton.waitForExistence(timeout: 4), closeButton.isHittable {
-            closeButton.tap()
         }
     }
 
