@@ -4,6 +4,8 @@ package com.yoshidometoru.soramoyou.data.image
 import com.yoshidometoru.soramoyou.contract.edit.ColorRecipe
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.mood.MoodFrameLayout
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 
 /** 画像の画素の寸法。 */
 internal data class ImageSize(val width: Int, val height: Int)
@@ -63,6 +65,12 @@ internal interface ImageCodec {
      * （Kiro android-edit-tools design.md:582-583。K0 が本物を入れる：design.md:358）。
      */
     fun readPixels(image: DecodedImage): IntArray
+
+    /**
+     * [photo] に額縁 [frame] を付けた新しい絵を返す。大きさと位置は [layout]。[photo] の寸法は [MoodFrameLayout.photo] と同じであること。
+     * [photo] は変えず、解放もしない（解放は [release]）。
+     */
+    fun composeFrame(photo: DecodedImage, frame: PhotoFrame, layout: MoodFrameLayout): DecodedImage
 
     /** [image] をそのままの寸法で、品質 [quality] の JPEG にする。出力に EXIF を書かない。[image] 自体は解放しない。 */
     fun encodeJpeg(image: DecodedImage, quality: Int): EncodedJpeg

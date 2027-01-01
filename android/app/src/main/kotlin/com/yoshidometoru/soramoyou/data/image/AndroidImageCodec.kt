@@ -16,6 +16,8 @@ import com.yoshidometoru.soramoyou.contract.edit.ColorKernel
 import com.yoshidometoru.soramoyou.contract.edit.ColorRecipe
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.mood.MoodFrameLayout
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -228,6 +230,22 @@ internal class AndroidImageCodec(private val resolver: ContentResolver) : ImageC
             throw e
         }
         return output
+    }
+
+    override fun composeFrame(photo: DecodedImage, frame: PhotoFrame, layout: MoodFrameLayout): DecodedImage {
+        val source = (photo as BitmapImage).bitmap
+        require(source.width == layout.photo.width && source.height == layout.photo.height) { "写真の寸法が額縁の計算と違う" }
+        val output = Bitmap.createBitmap(layout.width, layout.height, Bitmap.Config.ARGB_8888, false, ColorSpace.get(ColorSpace.Named.SRGB))
+        try {
+            val canvas = Canvas(output)
+            MoodFramePainter.draw(canvas, frame, layout)
+            // 写真は寸法を合わせてあるので、縮めずにそのまま重ねる
+            canvas.drawBitmap(source, layout.photo.left.toFloat(), layout.photo.top.toFloat(), null)
+        } catch (e: Throwable) {
+            output.recycle()
+            throw e
+        }
+        return BitmapImage(output)
     }
 
     override fun encodeJpeg(image: DecodedImage, quality: Int): EncodedJpeg {

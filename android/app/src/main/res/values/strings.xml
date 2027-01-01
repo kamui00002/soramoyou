@@ -300,6 +300,7 @@
     <string name="compose_count">%1$d / %2$d</string>
     <string name="compose_caption_too_long">キャプションは2000文字以内で入力してください</string>
     <string name="compose_hashtags_too_many">ハッシュタグは30個までにしてください</string>
+    <string name="compose_frame_caption_too_long">額縁のひとことは40文字以内で入力してください</string>
     <string name="compose_uploading">画像をアップロードしています（%1$d / %2$d）</string>
     <string name="compose_saving">投稿を保存しています</string>
     <string name="compose_saving_offline">接続が戻ると保存を続けます</string>

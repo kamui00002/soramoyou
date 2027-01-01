@@ -29,6 +29,7 @@ class FeedbackErrorMessagesTest {
             ValidationReason.TOO_MANY_IMAGES,
             ValidationReason.CAPTION_TOO_LONG,
             ValidationReason.TOO_MANY_HASHTAGS,
+            ValidationReason.FRAME_CAPTION_TOO_LONG,
             ValidationReason.PUBLISH_IN_PROGRESS,
             ValidationReason.DISPLAY_NAME_TOO_LONG,
             ValidationReason.BIO_TOO_LONG,

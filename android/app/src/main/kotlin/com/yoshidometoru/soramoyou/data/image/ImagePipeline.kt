@@ -4,6 +4,7 @@ package com.yoshidometoru.soramoyou.data.image
 import com.yoshidometoru.soramoyou.contract.AppResult
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 
 /**
  * フォトピッカーで選んだ 1 枚の写真。
@@ -82,6 +83,9 @@ interface ImagePipeline {
      *
      * K0 の時点では、[edit] のうちフィルターだけを見る（回転・切り抜き・ツールの値は見ない。それらと新しいフィルターの色は A1 が入れる：
      * design.md:871-879）。ナチュラル・ウォーム・クール・ビンテージは行列を持たないので、K0 では何もしない（design.md:360）。
+     *
+     * [frame] があれば、色を掛けた写真の外側に額縁を付ける（本体とサムネイルの両方）。長辺の上限と [PreparedPostImage] の寸法は、
+     * 額縁を含めた絵のもの。額縁を付けられなければ、額縁の無い写真を返さずに `ImageUnreadable` にする。
      */
-    suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit): AppResult<PreparedPostImage>
+    suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit, frame: PhotoFrame? = null): AppResult<PreparedPostImage>
 }

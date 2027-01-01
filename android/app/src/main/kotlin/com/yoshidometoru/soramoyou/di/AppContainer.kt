@@ -423,6 +423,7 @@ class AppContainer(context: Context) {
                 reader = com.yoshidometoru.soramoyou.data.remote.read.DefaultPostDocumentReader(remoteImageUrls),
                 createdPosts = createdPosts,
                 analytics = analytics,
+                moodFrameEnabled = com.yoshidometoru.soramoyou.BuildConfig.MOOD_FRAME_ENABLED,
             ),
             analytics = analytics,
             currentUid = { (authRepository.session.value as? com.yoshidometoru.soramoyou.data.repository.SessionState.SignedIn)?.uid },

@@ -4,6 +4,8 @@ package com.yoshidometoru.soramoyou.data.image
 import com.yoshidometoru.soramoyou.contract.edit.ColorRecipe
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.mood.MoodFrameLayout
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 
 /**
  * 呼ばれた順と引数を [calls] に記録する偽物。既定は 1000 × 750・向き 1・JPEG 1KB で、どれも成功する。
@@ -18,6 +20,7 @@ import com.yoshidometoru.soramoyou.contract.model.FilterId
  * - [applyColor] は `applyColor(画像, レシピ, 範囲, 全体の縦横比)` と記録し、引数を型のまま [colorCalls] にも控える
  * - [readPixels] は `readPixels(画像)` と記録し、幅 × 高さ個の、どれも [pixelColor] の配列を返す
  * - [encodeJpeg] は、[jpegBytesQueue] に残りがあれば先頭から 1 つずつ返し、空なら [jpegBytes] を返す
+ * - [composeFrame] は `composeFrame(写真, frameId, ひとこと)` と記録し、計算どおりの寸法の絵を `f1:2048x1583` のように返す。計算は [layouts] に控える
  * - 失敗の切り替え（[transformFailure]・[encodeFailure]・[applyColorFailure]・[readPixelsFailure]）は、どれも
  *   「何回目の呼び出しで（1 始まり）、どの例外を投げるか」。その回の呼び出しも記録してから投げる
  * - 解放されていない画像を [live] に持ち、同時に持った枚数の最大を [peakLive] に記録する。
@@ -38,6 +41,10 @@ internal class FakeImageCodec : ImageCodec {
     var applyColorFailure: Pair<Int, Exception>? = null
     /** 何回目の [readPixels] で失敗するか（1 始まり）と、その例外。 */
     var readPixelsFailure: Pair<Int, Exception>? = null
+    /** [composeFrame] で投げる例外。 */
+    var composeFailure: Exception? = null
+    /** [composeFrame] に渡された寸法の計算（呼ばれた順）。 */
+    val layouts = mutableListOf<MoodFrameLayout>()
     var jpegBytes = ByteArray(1024) { it.toByte() }
     val jpegBytesQueue = ArrayDeque<ByteArray>()
     /** [readPixels] が返す配列の、どの画素にも入れる色（不透明の ARGB）。既定は灰 128。 */
@@ -109,6 +116,15 @@ internal class FakeImageCodec : ImageCodec {
         calls += "readPixels($image)"
         readPixelsFailure?.let { (at, e) -> if (at == pixelReads) throw e }
         return IntArray(image.width * image.height) { pixelColor }
+    }
+
+    override fun composeFrame(photo: DecodedImage, frame: PhotoFrame, layout: MoodFrameLayout): DecodedImage {
+        calls += "composeFrame($photo, ${frame.frameId}, ${frame.caption})"
+        layouts += layout
+        composeFailure?.let { throw it }
+        // 本物と同じく、写真の寸法が計算と違えば断る
+        require(photo.width == layout.photo.width && photo.height == layout.photo.height) { "写真の寸法が違う" }
+        return hold(Decoded(layout.width, layout.height, label = "f${layouts.size}:"))
     }
 
     override fun encodeJpeg(image: DecodedImage, quality: Int): EncodedJpeg {

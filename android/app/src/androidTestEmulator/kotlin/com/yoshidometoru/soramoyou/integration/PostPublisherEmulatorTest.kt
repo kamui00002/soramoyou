@@ -20,6 +20,7 @@ import com.yoshidometoru.soramoyou.contract.document.UploadedImage
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
 import com.yoshidometoru.soramoyou.data.image.ImagePipeline
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
@@ -136,9 +137,9 @@ class PostPublisherEmulatorTest {
         val broken = File(dir, "broken.jpg").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
         var existedBeforeFailure = emptyList<Boolean>()
         val pipeline = object : ImagePipeline by container.imagePipeline {
-            override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit): AppResult<PreparedPostImage> {
+            override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit, frame: PhotoFrame?): AppResult<PreparedPostImage> {
                 if (photo.index == 1) existedBeforeFailure = paths.map { storageObject(it) != null }
-                return container.imagePipeline.preparePost(photo, edit)
+                return container.imagePipeline.preparePost(photo, edit, frame)
             }
         }
         val publisher = publisher(uid, pipeline) { _, _ -> error("保存まで進まないはず") }

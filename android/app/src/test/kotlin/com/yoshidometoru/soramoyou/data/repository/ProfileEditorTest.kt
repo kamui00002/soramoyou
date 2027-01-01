@@ -9,6 +9,7 @@ import com.yoshidometoru.soramoyou.contract.WriteCapability
 import com.yoshidometoru.soramoyou.contract.document.FsDocument
 import com.yoshidometoru.soramoyou.contract.document.FsValue
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.data.image.ImagePipeline
 import com.yoshidometoru.soramoyou.data.image.JpegSpec
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
@@ -610,7 +611,7 @@ class ProfileEditorTest {
             return result ?: AppResult.Ok(output)
         }
 
-        override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit): AppResult<PreparedPostImage> =
+        override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit, frame: PhotoFrame?): AppResult<PreparedPostImage> =
             error("プロフィールの保存は投稿用の変換を使わない")
     }
 

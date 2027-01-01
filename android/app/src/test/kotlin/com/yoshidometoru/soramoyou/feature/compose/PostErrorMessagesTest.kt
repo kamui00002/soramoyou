@@ -25,6 +25,7 @@ class PostErrorMessagesTest {
     fun `キャプションとハッシュタグの上限の超過は、入力欄の下の案内と同じ文言`() {
         assertEquals(R.string.compose_caption_too_long, postErrorMessageRes(validation(ValidationReason.CAPTION_TOO_LONG)))
         assertEquals(R.string.compose_hashtags_too_many, postErrorMessageRes(validation(ValidationReason.TOO_MANY_HASHTAGS)))
+        assertEquals(R.string.compose_frame_caption_too_long, postErrorMessageRes(validation(ValidationReason.FRAME_CAPTION_TOO_LONG)))
     }
 
     @Test

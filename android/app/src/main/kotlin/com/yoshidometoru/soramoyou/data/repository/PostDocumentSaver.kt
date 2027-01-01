@@ -40,6 +40,8 @@ import java.time.Instant
  *    [DefaultPostPublisher] はこれを取り消さずに呼ぶので、オフラインの間は保存中のまま止まる。表示は投稿画面（タスク 23.5）で扱う。
  *
  * @param reader 知らせる投稿を、書いた文書から作る（フィードが同じ文書を読み返したときと同じ形にするため。[PostView][com.yoshidometoru.soramoyou.data.model.PostView] を作るのは読み取りの部品だけ）。
+ * @param moodFrameEnabled このビルドで気分の額縁を出すか（`BuildConfig.MOOD_FRAME_ENABLED`）。false なら気分つきの契約を使わない。
+ *   画面が出さないので額縁は来ないはずだが、紛れ込んだときは、気分の項目が今までの契約の違反になって投稿が止まる。
  * @param clock 端末の時刻（設計書 QC）。1 回の保存で 1 度だけ読み、`createdAt` と `updatedAt` に使う。
  */
 class DefaultPostDocumentSaver(
@@ -48,13 +50,15 @@ class DefaultPostDocumentSaver(
     private val reader: PostDocumentReader,
     private val createdPosts: CreatedPosts,
     private val analytics: AnalyticsFacade,
+    private val moodFrameEnabled: Boolean,
     private val clock: Clock = Clock.systemUTC(),
 ) : PostDocumentSaver {
 
     override suspend fun save(post: PreparedPost, images: List<UploadedImage>): AppResult<Unit> {
         // 1. 文書の作成（形を契約で確かめてから書く。同じ postId への set は冪等なので、やり直しても投稿は重複しない）
         val document = DocumentBuilders.postCreate(newPostOf(post, images, Instant.now(clock)))
-        val created = gateway.create(WriteCapability.POST_CREATE, DocRef.post(post.postId), ShapeContracts.POST_CREATE, document)
+        val contract = if (moodFrameEnabled && post.frame != null) ShapeContracts.POST_CREATE_WITH_MOOD else ShapeContracts.POST_CREATE
+        val created = gateway.create(WriteCapability.POST_CREATE, DocRef.post(post.postId), contract, document)
         if (created is AppResult.Err) {
             analytics.recordForwardedWriteFailure(created.error, CONTEXT)
             return created
@@ -88,6 +92,7 @@ class DefaultPostDocumentSaver(
         skyType = post.skyType,
         skyColors = post.skyColors,
         colorTemperature = post.colorTemperature,
+        frame = post.frame,
     )
 
     private companion object {
@@ -102,7 +107,8 @@ class DefaultPostDocumentSaver(
  *
  * - `post_kind`＝`single`・`is_reedit`＝false（Android には合成の投稿と再編集が無い）
  * - `image_count`＝投稿した枚数 [imageCount]・`visibility`＝公開範囲の `raw`
- * - `has_mood`＝false・`mood`＝`none`・`has_location`＝false・`saved_original_images`＝false・`colors_from_sky`＝false・
+ * - `has_mood`＝額縁の有無・`mood`＝気分の `raw`（無ければ `none`）。ひとことの中身は送らない
+ * - `has_location`＝false・`saved_original_images`＝false・`colors_from_sky`＝false・
  *   `photo_source`＝`library`（アプリ内カメラが無い）・`edit_scope_sky_only`＝false
  * - `has_caption`＝前後の空白を取り除いて空でないか（[PreparedPost.caption] は取り除いた後で、空なら null）
  * - `has_captured_at`＝保存した撮影日時の有無・`captured_at_source`＝その出所（`exif`・`asset`。撮影日時が無ければ `none`）
@@ -115,8 +121,8 @@ internal fun postCompletedParams(post: PreparedPost, imageCount: Int): Map<Strin
     "is_reedit" to ParamValue.B(false),
     "image_count" to ParamValue.L(imageCount.toLong()),
     "visibility" to ParamValue.S(post.visibility.raw),
-    "has_mood" to ParamValue.B(false),
-    "mood" to ParamValue.S("none"),
+    "has_mood" to ParamValue.B(post.frame != null),
+    "mood" to ParamValue.S(post.frame?.mood?.raw ?: "none"),
     "has_caption" to ParamValue.B(post.caption != null),
     "has_location" to ParamValue.B(false),
     "saved_original_images" to ParamValue.B(false),

@@ -43,6 +43,14 @@ val emulatorWriteMilestone: String = milestoneProperty("soramoyou.emulatorMilest
     }
 }
 
+// 気分の額縁を本番向けで出すか。true・false 以外と、項目が無いときは、黙って既定値にせずビルドを止める
+val moodFrameEnabled: String = providers.gradleProperty("soramoyou.moodFrame").orNull.let { value ->
+    if (value != "true" && value != "false") {
+        throw GradleException("gradle.properties の soramoyou.moodFrame は true か false にしてください（今の値: $value）。")
+    }
+    value
+}
+
 android {
     namespace = "com.yoshidometoru.soramoyou"
     // compileSdk はビルド時にだけ使う値で、端末での動き（targetSdk 36）は変わらない。
@@ -68,6 +76,7 @@ android {
 
         // 書き込みの可否を決めるマイルストーン（上の writeMilestone）。Java の文字列の定数として焼き込むので、引用符で囲む
         buildConfigField("String", "WRITE_MILESTONE", "\"$writeMilestone\"")
+        buildConfigField("boolean", "MOOD_FRAME_ENABLED", moodFrameEnabled)
 
         // 端末で動かす結合テスト（src/androidTestEmulator）の実行役（タスク 11.1）
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -91,6 +100,7 @@ android {
             buildConfigField("boolean", "USE_FIREBASE_EMULATOR", "true")
             // defaultConfig の本番向けの値を、検証用のマイルストーンで上書きする（変種の値が defaultConfig より優先される）
             buildConfigField("String", "WRITE_MILESTONE", "\"$emulatorWriteMilestone\"")
+            buildConfigField("boolean", "MOOD_FRAME_ENABLED", "true")
         }
     }
 
