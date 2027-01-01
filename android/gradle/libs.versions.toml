@@ -45,6 +45,10 @@ posthog = "3.71.4"
 # 1.4.2 は Google Maven の maven-metadata.xml で 2026-10-07 時点の最新の安定版（latest・release とも 1.4.2）
 exifinterface = "1.4.2"
 
+# 空カメラ（android-sky-camera・2027-01-01 にユーザーが追加を承認）。1.7.0 は 2026-11-18 の安定版で、
+# compileSdk 36 以上・AGP 8.9.1 以上・minSdk 24 以上を求める。4 つの部品は同じ版にそろえる（camera-compose は camera-core の同じ版だけを受け付ける）
+camerax = "1.7.0"
+
 # JVM の単体テスト（:contract・:app 共通）。Maven Central の maven-metadata.xml で 2026-10-02 に実在を確認した。
 # JUnit 4 を使う理由：設計書は「JUnit」とだけ書いており、AGP の :app の単体テストが既定で使うのも JUnit 4 のため、
 # 2 つのモジュールで同じ枠組みにそろえられる（JUnit 5 は :app 側に追加の設定が要る）。
@@ -97,6 +101,12 @@ coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp"
 
 # 写真の EXIF の向き
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifinterface" }
+
+# 空カメラ（CameraX）。camera2 は端末のカメラとの橋渡しの実装、compose はプレビューの部品
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+androidx-camera-compose = { group = "androidx.camera", name = "camera-compose", version.ref = "camerax" }
 
 # 分析
 posthog-android = { group = "com.posthog", name = "posthog-android", version.ref = "posthog" }

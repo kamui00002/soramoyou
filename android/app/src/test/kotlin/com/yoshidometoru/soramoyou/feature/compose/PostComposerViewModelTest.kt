@@ -23,6 +23,7 @@ import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
+import com.yoshidometoru.soramoyou.data.camera.CapturedPhoto
 import com.yoshidometoru.soramoyou.data.edit.DraftId
 import com.yoshidometoru.soramoyou.data.edit.DraftOpenResult
 import com.yoshidometoru.soramoyou.data.edit.DraftSaveResult
@@ -43,6 +44,7 @@ import com.yoshidometoru.soramoyou.data.image.PreviewBase
 import com.yoshidometoru.soramoyou.data.image.SkyAnalysis
 import com.yoshidometoru.soramoyou.data.image.SkyAnalysisState
 import com.yoshidometoru.soramoyou.data.image.SkyAnalyzer
+import com.yoshidometoru.soramoyou.data.repository.PhotoSource
 import com.yoshidometoru.soramoyou.data.repository.PostDraft
 import com.yoshidometoru.soramoyou.data.repository.PostPhoto
 import com.yoshidometoru.soramoyou.data.repository.PostPublisher
@@ -110,6 +112,9 @@ class PostComposerViewModelTest {
         }
     }
 
+    /** 消した、撮った写真の一時ファイル。 */
+    private val discarded = mutableListOf<CapturedPhoto>()
+
     private val viewModel = newViewModel()
 
     /**
@@ -139,6 +144,7 @@ class PostComposerViewModelTest {
         saveDelayMillis,
         skyAnalyzer,
         { ZoneId.of("Asia/Tokyo") },
+        { discarded += it },
     )
 
     /** プロセスが落ちて、この画面を作り直した ViewModel（[savedState] の中身と、端末の中のファイル＝偽物の中身だけが戻る）。 */
@@ -2622,6 +2628,133 @@ class PostComposerViewModelTest {
         assertTrue("enabled = state.canEditSkyType" in info)
     }
 
+    // ── 空カメラで撮った写真（android-sky-camera 条件 1・2・4・9・10・15） ──
+
+    private val shutterAt = Instant.parse("2027-01-01T08:15:30Z")
+    private val captured = CapturedPhoto(File("/cache/captured_photos/a.jpg"), shutterAt, savedToAlbum = true)
+    private val capturedUri = captured.file.toURI().toString()
+
+    /** 投稿情報の段から投稿し、渡した写真の出どころを返す。 */
+    private fun publishedSource(vm: PostComposerViewModel = viewModel): PhotoSource {
+        vm.goToInfo()
+        vm.publish()
+        return publisher.drafts.last().photoSource
+    }
+
+    @Test
+    fun `撮った写真は選んだ写真と同じ道で編集に進み、写し終えたら一時ファイルを消す`() {
+        signIn()
+        assertTrue(viewModel.onPhotoCaptured(captured))
+        assertTrue(state.isEditing)
+        assertTrue(state.hasPicked)
+        assertEquals(listOf(PickedPhoto(capturedUri, 0)), probe.probed)
+        assertEquals(listOf("session/photo-0"), state.photos.map { it.photo.relativeFile })
+        assertEquals(listOf(captured), discarded)
+        assertEquals(PhotoSource.CAMERA, publishedSource())
+    }
+
+    @Test
+    fun `写せずに元のファイルのまま使う間は、一時ファイルを消さない`() {
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(listOf(capturedUri), state.photos.map { it.photo.uri })
+        assertEquals(emptyList(), discarded)
+    }
+
+    @Test
+    fun `写真に撮影日時が無ければシャッターの時刻を使い、あれば写真の日時のまま`() {
+        signIn()
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(CapturedAt(shutterAt, CapturedAtSource.ASSET), state.photos.single().photo.capturedAt)
+
+        val exif = CapturedAt(Instant.parse("2027-01-01T08:15:29Z"), CapturedAtSource.EXIF)
+        signIn(capturedAt = exif)
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(exif, state.photos.single().photo.capturedAt)
+    }
+
+    @Test
+    fun `選んだ写真には、シャッターの時刻を補わない`() {
+        signIn()
+        viewModel.onPhotosPicked(uris(1))
+        assertNull(state.photos.single().photo.capturedAt)
+        assertEquals(PhotoSource.LIBRARY, publishedSource())
+    }
+
+    @Test
+    fun `撮った後に写真を選び直すと、出どころは写真の選択に戻る`() {
+        signIn()
+        viewModel.onPhotoCaptured(captured)
+        viewModel.onPhotosPicked(uris(1))
+        assertEquals(PhotoSource.LIBRARY, publishedSource())
+    }
+
+    @Test
+    fun `撮った後に下書きを開くと、出どころは写真の選択になる`() {
+        signIn()
+        viewModel.onPhotoCaptured(captured)
+        prepareDraft()
+        viewModel.openDraft(draft1)
+        assertEquals(PhotoSource.LIBRARY, state.photoSource)
+        assertEquals(PhotoSource.LIBRARY, recreated().state.value.photoSource)
+    }
+
+    @Test
+    fun `撮った写真の編集の途中で作り直されても、出どころは残り、やめると残らない`() {
+        signIn()
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(PhotoSource.CAMERA, recreated().state.value.photoSource)
+        viewModel.requestLeave()
+        assertEquals(ComposeStep.SELECTING, state.step)
+        assertEquals(PhotoSource.LIBRARY, recreated().state.value.photoSource)
+    }
+
+    @Test
+    fun `写真アプリに残せなかったことだけを知らせ、次に写真を選ぶと消える`() {
+        viewModel.onPhotoCaptured(captured.copy(savedToAlbum = false))
+        assertTrue(state.albumSaveFailed)
+        viewModel.onPhotosPicked(uris(1))
+        assertFalse(state.albumSaveFailed)
+        // 残さない端末（Android 9 以下）では知らせない
+        viewModel.onPhotoCaptured(captured.copy(savedToAlbum = null))
+        assertFalse(state.albumSaveFailed)
+    }
+
+    @Test
+    fun `撮った写真を読めなければ、写真の選択の段のまま理由を出し、一時ファイルを消して記録する`() {
+        signIn()
+        probe.unreadable += capturedUri
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(ComposeStep.SELECTING, state.step)
+        assertEquals(listOf(1), state.unreadablePositions)
+        assertEquals(listOf(captured), discarded)
+        assertEquals(listOf(EventName.CAMERA_ERROR), events)
+    }
+
+    @Test
+    fun `アップロード中は、撮った写真も受け付けない`() {
+        publisher.state.value = PublishState.Uploading(0, 1)
+        assertFalse(viewModel.onPhotoCaptured(captured))
+        assertEquals(emptyList(), state.photos)
+    }
+
+    @Test
+    fun `撮るを出す端末では写真選択画面を自動で開かず、何も選ばずに閉じても留まる`() {
+        val empty = PostComposerUiState(draftCountLoaded = true)
+        assertTrue(opensPickerAtStart(empty, hasCamera = false))
+        assertFalse(opensPickerAtStart(empty, hasCamera = true))
+        assertFalse(opensPickerAtStart(empty.copy(draftCount = 1), hasCamera = false))
+        assertFalse(opensPickerAtStart(empty.copy(photos = listOf(editing("p"))), hasCamera = false))
+        assertTrue(shouldCloseAfterPicker(emptyList(), empty, hasCamera = false))
+        assertFalse(shouldCloseAfterPicker(emptyList(), empty, hasCamera = true))
+    }
+
+    @Test
+    fun `画面は、撮るをアップロード中と下書きの保存中は押せなくし、カメラの無い端末では出さない`() {
+        val take = blockAfter(screenCode(), "if (onTakePhoto != null)").replace(Regex("""\s+"""), " ")
+        assertTrue("onClick = onTakePhoto, enabled = state.progress !is PublishProgress.Uploading && !state.isSavingDraft," in take, take)
+        assertTrue("onTakePhoto = takePhoto," in appCode())
+    }
+
     // ── 画面の書き方（ソースの検査。レビュー R05・R18・Q07）──
 
     private val screenSource = File("src/main/kotlin/com/yoshidometoru/soramoyou/feature/compose/PostComposerScreen.kt")
@@ -2772,7 +2905,7 @@ class PostComposerViewModelTest {
             "if (state.draftCountLoaded && !pickerOpened)",
             "pickerOpened = true",
             // 下書きが無く、作り直しで途中を読み戻してもいない（写真が無い）ときだけ開く
-            "if (state.draftCount == 0 && state.photos.isEmpty()) launchPicker()",
+            "if (opensPickerAtStart(state, hasCamera)) launchPicker()",
         ).forEach { assertTrue(it in decide, "自動で開く判断に「$it」が無い: $decide") }
         // 画面を開いたらすぐ開く形（件数より先に開いてしまう）に戻っていない
         assertFalse("launchPicker()" in blockAfter(body, "LaunchedEffect(Unit)"), "画面を開いた時に、下書きの件数を待たずに写真選択画面を開いている")
@@ -2781,7 +2914,7 @@ class PostComposerViewModelTest {
     @Test
     fun `画面は何も選ばずに写真選択画面を閉じても、下書きがあるか件数をまだ読んでいなければ閉じない（利用者の判断U7）`() {
         assertTrue(
-            "if (shouldCloseAfterPicker(picked, state) && state.draftCountLoaded && state.draftCount == 0) onClose() " +
+            "if (shouldCloseAfterPicker(picked, state, hasCamera) && state.draftCountLoaded && state.draftCount == 0) onClose() " +
                 "else onPhotosPicked(picked)" in screenCode(),
             "何も選ばずに閉じたときに、下書きの有無を見ずに画面を閉じている",
         )

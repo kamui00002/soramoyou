@@ -147,6 +147,12 @@ dependencies {
     // 写真の変換：EXIF の向きを読む（タスク 16.1）
     implementation(libs.androidx.exifinterface)
 
+    // 空カメラ：撮影とプレビュー（android-sky-camera）
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.compose)
+
     // 分析：PostHog（iOS 版と同じプロジェクト）
     implementation(libs.posthog.android)
 

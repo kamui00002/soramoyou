@@ -260,6 +260,24 @@
          読めない写真の案内は iOS に画面の文言が無い（ログだけ：Services/ImagePickerService.swift:111）ので、
          「何枚目」の言い方を ImagePickerService.swift:362（1 始まり）にそろえて Android で足す -->
     <string name="compose_pick_photos">写真を選択</string>
+    <!-- 空カメラ（android-sky-camera）。compose_take_photo・camera_denied_title・camera_open_settings・camera_close・camera_grid・camera_horizon・
+         camera_shutter・camera_error_title・camera_flash_* は iOS と同じ文（CameraStringsTest が突き合わせる）。残りは Android だけの文言 -->
+    <string name="compose_take_photo">撮る</string>
+    <string name="camera_denied_title">カメラを使えません</string>
+    <string name="camera_denied_message">端末の設定の「そらもよう」から、カメラへのアクセスを許可してください。</string>
+    <string name="camera_open_settings">設定を開く</string>
+    <string name="camera_close">カメラを閉じる</string>
+    <string name="camera_grid">グリッド</string>
+    <string name="camera_horizon">水平線ガイド</string>
+    <string name="camera_shutter">撮影</string>
+    <string name="camera_flash_off">フラッシュ オフ</string>
+    <string name="camera_flash_auto">フラッシュ 自動</string>
+    <string name="camera_flash_on">フラッシュ オン</string>
+    <string name="camera_error_title">カメラエラー</string>
+    <string name="camera_error_unavailable">カメラを使えません。ほかのアプリがカメラを使っていないか確かめてください。</string>
+    <string name="camera_error_preparation">カメラの準備に失敗しました。</string>
+    <string name="camera_error_capture">撮影に失敗しました。もう一度お試しください。</string>
+    <string name="camera_album_save_failed">撮った写真を写真アプリに残せませんでした。投稿はこのまま続けられます。</string>
     <string name="compose_edit_title">編集</string>
     <string name="compose_filter_label">フィルター</string>
     <string name="compose_filter_none">なし</string>

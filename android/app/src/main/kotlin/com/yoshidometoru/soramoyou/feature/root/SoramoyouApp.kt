@@ -61,6 +61,7 @@ import com.yoshidometoru.soramoyou.feature.calendar.onThisDayHomeCard
 import com.yoshidometoru.soramoyou.feature.calendar.skyCalendarProfileEntry
 import com.yoshidometoru.soramoyou.feature.calendar.streakHomeCard
 import com.yoshidometoru.soramoyou.feature.comments.postCommentsSlot
+import com.yoshidometoru.soramoyou.feature.camera.skyCameraEntry
 import com.yoshidometoru.soramoyou.feature.compose.PostComposerScreen
 import com.yoshidometoru.soramoyou.feature.compose.PostComposerViewModel
 import com.yoshidometoru.soramoyou.feature.dailypick.dailyPickHomeCard
@@ -117,6 +118,7 @@ import com.yoshidometoru.soramoyou.ui.component.SkyBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlin.reflect.KClass
 
@@ -473,12 +475,14 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.currentUid,
                                 container.appScope,
                                 skyAnalyzer = container.skyAnalyzer,
+                                discardCaptured = { photo -> container.appScope.launch(Dispatchers.IO) { photo.file.delete() } },
                             )
                         }
                     },
                 )
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                val takePhoto = skyCameraEntry(container, onCaptured = { viewModel.onPhotoCaptured(it) })
                 PostComposerScreen(
                     state = state,
                     isOnline = isOnline,
@@ -524,6 +528,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onPublish = viewModel::publish,
                     onDismissPublishError = viewModel::dismissPublishError,
                     onClose = { navController.popFrom(entry) },
+                    onTakePhoto = takePhoto,
                 )
             }
             composable<PostDetailRoute> { backStackEntry ->

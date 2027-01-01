@@ -7,7 +7,7 @@ import com.yoshidometoru.soramoyou.contract.Uid
 /**
  * 分析イベントの名前。iOS 版の実際の文字列をそのまま使う（設計書「分析イベント一覧」）。
  *
- * コンストラクタを private にして、下の定数（[entries] の 6 つ）しか作れないようにしている。
+ * コンストラクタを private にして、下の定数（[entries]）しか作れないようにしている。
  * 「iOS 版に無いイベントを新設しない」（タスク 4.1・要件 15.2）をコンパイルで守るためである。
  * 増やすときは、iOS 版と同時に名前を決めてから、ここと [entries] に足す。
  */
@@ -110,6 +110,15 @@ value class EventName private constructor(val value: String) {
         /** 反応してくれた人の一覧を読み終えたとき（iOS: ReactedUsersViewModel.swift）。項目は [ReactedUsersEventParam]。 */
         val REACTED_USERS_LOADED = EventName("reacted_users_loaded")
 
+        /** 空カメラを開こうとしたとき。許可が無くて開けなかったときも送る（iOS: CameraCaptureService.swift）。項目は [CameraEventParam]。 */
+        val CAMERA_OPENED = EventName("camera_opened")
+
+        /** 空カメラで 1 枚撮れたとき（iOS: CameraCaptureService.swift）。項目は [CameraEventParam]。 */
+        val CAMERA_CAPTURE = EventName("camera_capture")
+
+        /** 空カメラの準備か撮影に失敗したとき（iOS: CameraCaptureService.swift）。項目は [CameraEventParam.REASON]。 */
+        val CAMERA_ERROR = EventName("camera_error")
+
         /** 送ってよいイベント名の全て。 */
         val entries: List<EventName> =
             listOf(
@@ -119,6 +128,7 @@ value class EventName private constructor(val value: String) {
                 SKY_CALENDAR_VIEWED, STREAK_CHIP_TAPPED, SKY_ZUKAN_VIEWED,
                 FOLLOW_LIST_OPENED, FOLLOW_LIST_FOLLOWED, FOLLOW_LIST_UNFOLLOWED, FOLLOWER_REMOVED, TAG_FOLLOW_TOGGLED,
                 HOME_FEED_SEGMENT_CHANGED, FOR_YOU_FEED_LOADED, FAVORITE_TOGGLED, FAVORITES_VIEWED, COMMENT_DECODE_FAILED, REACTED_USERS_LOADED,
+                CAMERA_OPENED, CAMERA_CAPTURE, CAMERA_ERROR,
             )
     }
 }
@@ -241,6 +251,29 @@ object ReactedUsersEventParam {
     const val USER_COUNT = "user_count"
     const val POST_WINDOW = "post_window"
     const val LIKE_COUNT = "like_count"
+}
+
+/** 空カメラのイベントの項目の名前と値（iOS: CameraCaptureService.swift）。写真・場所・例外の文は入れない。 */
+object CameraEventParam {
+    // camera_opened
+    const val AUTHORIZATION = "authorization"
+    const val AUTHORIZATION_AUTHORIZED = "authorized"
+    const val AUTHORIZATION_DENIED = "denied"
+
+    // camera_capture
+    const val GRID_ENABLED = "grid_enabled"
+    const val HORIZON_ENABLED = "horizon_enabled"
+    const val IS_LEVEL = "is_level"
+    const val ROLL_DEG = "roll_deg"
+    const val SAVED_TO_LIBRARY = "saved_to_library"
+    const val ZOOM = "zoom"
+    const val FLASH_MODE = "flash_mode"
+
+    /** camera_error。値は決まった言葉だけ（CameraFailure の reason か [REASON_DECODE_FAILED]）。 */
+    const val REASON = "reason"
+
+    /** 撮れたが、編集で読めなかった。 */
+    const val REASON_DECODE_FAILED = "decode_failed"
 }
 
 /**

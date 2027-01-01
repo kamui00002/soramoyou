@@ -19,6 +19,7 @@ import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.rules.HashtagExtractor
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
+import com.yoshidometoru.soramoyou.data.camera.CapturedPhoto
 import com.yoshidometoru.soramoyou.data.edit.DraftId
 import com.yoshidometoru.soramoyou.data.edit.DraftOpenResult
 import com.yoshidometoru.soramoyou.data.edit.DraftSaveResult
@@ -29,6 +30,7 @@ import com.yoshidometoru.soramoyou.data.edit.LocalDraftSummary
 import com.yoshidometoru.soramoyou.data.edit.SessionLoad
 import com.yoshidometoru.soramoyou.data.edit.WorkingPhoto
 import com.yoshidometoru.soramoyou.data.edit.WorkingPhotoImporter
+import com.yoshidometoru.soramoyou.data.image.CapturedAt
 import com.yoshidometoru.soramoyou.data.image.CapturedAtSource
 import com.yoshidometoru.soramoyou.data.image.EditPreviewRenderer
 import com.yoshidometoru.soramoyou.data.image.PhotoProbe
@@ -37,12 +39,16 @@ import com.yoshidometoru.soramoyou.data.image.PreviewBase
 import com.yoshidometoru.soramoyou.data.image.PreviewImage
 import com.yoshidometoru.soramoyou.data.image.SkyAnalysisState
 import com.yoshidometoru.soramoyou.data.image.SkyAnalyzer
+import com.yoshidometoru.soramoyou.data.repository.PhotoSource
 import com.yoshidometoru.soramoyou.data.repository.PostDraft
 import com.yoshidometoru.soramoyou.data.repository.PostPhoto
 import com.yoshidometoru.soramoyou.data.repository.PostPublisher
 import com.yoshidometoru.soramoyou.data.repository.PublishState
 import com.yoshidometoru.soramoyou.data.repository.timeOfDayOf
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
+import com.yoshidometoru.soramoyou.platform.CameraEventParam
+import com.yoshidometoru.soramoyou.platform.EventName
+import com.yoshidometoru.soramoyou.platform.ParamValue
 import com.yoshidometoru.soramoyou.platform.ScreenName
 import java.time.ZoneId
 import java.util.Locale
@@ -154,6 +160,8 @@ sealed interface PublishProgress {
  *   （タスク 20.5・利用者の決定 2026-11-14）。design.md:727 の表に無い項目。
  * @property skyAnalysis 1 枚目の写真の空の自動判定（Kiro android-sky-analysis）。投稿情報の段に入ると始まる。
  * @property manualSkyType 手で選んだ空の種類。選んでいなければ null。自動判定が後から届いても変えない。
+ * @property photoSource 今の写真の出どころ（android-sky-camera D5）。下書きから開いたら [PhotoSource.LIBRARY]（iOS も同じ）。
+ * @property albumSaveFailed 撮った写真を、写真アプリに残せなかった（投稿は続けられる）。
  */
 data class PostComposerUiState(
     val photos: List<EditingPhoto> = emptyList(),
@@ -195,6 +203,9 @@ data class PostComposerUiState(
     // ── 空の自動判定（Kiro android-sky-analysis） ──
     val skyAnalysis: SkyAnalysisState = SkyAnalysisState.Idle,
     val manualSkyType: SkyType? = null,
+    // ── 空カメラ（android-sky-camera） ──
+    val photoSource: PhotoSource = PhotoSource.LIBRARY,
+    val albumSaveFailed: Boolean = false,
 ) {
     /** 投稿に保存する空の種類：手の選択、無ければ自動判定。どちらも無ければ null。 */
     val effectiveSkyType: SkyType?
@@ -269,8 +280,17 @@ data class PostComposerUiState(
  * 写真選択画面から [uris] が返ってきたときに、投稿の作成の画面ごと閉じるか。
  * この画面で一度も写真を選ばないうちに、何も選ばずに閉じたら閉じる（選ぶ写真が無い投稿の画面に留めない。タスク 21.1）。
  * 一度でも選んだ後（編集から写真の選択に戻った後や、選んだ写真が全て読めなかった後）は、何も選ばなくても留まる。
+ * 「撮る」を出す端末（[hasCamera]）では、写真の選択は自分で開いたものなので、いつも留まる（android-sky-camera D1）。
  */
-fun shouldCloseAfterPicker(uris: List<String>, state: PostComposerUiState): Boolean = uris.isEmpty() && !state.hasPicked
+fun shouldCloseAfterPicker(uris: List<String>, state: PostComposerUiState, hasCamera: Boolean = false): Boolean =
+    !hasCamera && uris.isEmpty() && !state.hasPicked
+
+/**
+ * 投稿の画面を開いて、下書きの件数を読み終えたときに、写真選択画面を自動で開くか。下書きも写真も無いときだけ開く（利用者の判断 U7）。
+ * 「撮る」を出す端末（[hasCamera]）では開かず、「写真を選択」と「撮る」の 2 つを並べて見せる（android-sky-camera D1）。
+ */
+fun opensPickerAtStart(state: PostComposerUiState, hasCamera: Boolean): Boolean =
+    !hasCamera && state.draftCount == 0 && state.photos.isEmpty()
 
 /**
  * 投稿の作成の画面の ViewModel（設計書の部品 PostComposerViewModel。Kiro android-edit-tools design.md:970-991）。
@@ -342,6 +362,8 @@ class PostComposerViewModel(
     private val skyAnalyzer: SkyAnalyzer,
     /** 判定に使う時間帯を決めるタイムゾーン（投稿に保存する時間帯と同じ決め方） */
     private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
+    /** 撮った写真の一時ファイルを消す（編集へ写し終えた後に呼ぶ） */
+    private val discardCaptured: (CapturedPhoto) -> Unit = {},
 ) : ViewModel(scope) {
 
     // ※ ここから init までの変数は、init の中で走らせる処理が使うので、全て init より上に置く（下に置くと、init で入れた値が後の初期化で消える）
@@ -352,6 +374,7 @@ class PostComposerViewModel(
             hasPicked = savedState.get<Boolean>(KEY_HAS_PICKED) ?: false,
             caption = savedState.get<String>(KEY_CAPTION) ?: "",
             visibility = Visibility.fromRaw(savedState.get<String>(KEY_VISIBILITY)) ?: Visibility.PUBLIC,
+            photoSource = PhotoSource.fromRaw(savedState.get<String>(KEY_PHOTO_SOURCE)),
         ),
     )
 
@@ -452,11 +475,21 @@ class PostComposerViewModel(
      * まだ見せていないので、ダイアログの OK まで残す（レビュー Q07）。
      */
     fun onPhotosPicked(uris: List<String>) {
-        if (uris.isEmpty()) return
+        if (uris.isNotEmpty()) takePhotos(uris, captured = null)
+    }
+
+    /**
+     * 空カメラで撮った写真を、選んだ写真と同じ道で受け取る（android-sky-camera 条件 9・10・15）。
+     * 写真に撮影日時が無ければ、シャッターを押した時刻を使う。写し終えたら一時ファイルを消す（写せずに元のファイルのまま使うときは残す。
+     * 次の起動で消える）。受け付けなかったら false。
+     */
+    fun onPhotoCaptured(photo: CapturedPhoto): Boolean = takePhotos(listOf(photo.file.toURI().toString()), photo)
+
+    private fun takePhotos(uris: List<String>, captured: CapturedPhoto?): Boolean {
         // アップロード中は受け付けない：写しが先に session/ を消し、進行中の投稿の残りの写真が読めなくなるため（問い 22・利用者の決定 2026-11-12）
-        if (mutableState.value.progress is PublishProgress.Uploading) return
+        if (mutableState.value.progress is PublishProgress.Uploading) return false
         // 下書きを保存している間も受け付けない：保存が終わると session/ を消して画面を閉じるので、選んだ写真が失われる（問い 34）
-        if (mutableState.value.isSavingDraft) return
+        if (mutableState.value.isSavingDraft) return false
         val selection = PhotoSelection.accept(uris)
         checkJob?.cancel()
         mutableState.update { it.copy(hasPicked = true, isChecking = true, isOpeningDraft = false) }
@@ -475,7 +508,19 @@ class PostComposerViewModel(
                     }
                 }
             }
-            val working: List<WorkingPhoto> = if (readable.isEmpty()) emptyList() else importOrKeep(currentUid(), readable)
+            val imported: List<WorkingPhoto> = if (readable.isEmpty()) emptyList() else importOrKeep(currentUid(), readable)
+            val working = if (captured == null) imported else imported.map { it.datedBy(captured) }
+            if (captured != null) {
+                if (working.all { it.relativeFile != null }) discardCaptured(captured)
+                if (working.isEmpty()) {
+                    analytics.logEvent(
+                        EventName.CAMERA_ERROR,
+                        mapOf(CameraEventParam.REASON to ParamValue.S(CameraEventParam.REASON_DECODE_FAILED)),
+                    )
+                }
+            }
+            val source = if (captured == null) PhotoSource.LIBRARY else PhotoSource.CAMERA
+            savedState[KEY_PHOTO_SOURCE] = source.raw
             val wasEditing = mutableState.value.isEditing
             previewGeneration++
             dropSkyRun()
@@ -489,13 +534,20 @@ class PostComposerViewModel(
                     // 選び直しは編集の段からだけ行う。投稿情報の段のまま写真が変わらないよう、編集の段に置く
                     isEnteringInfo = false,
                     sessionUnreadable = false,
+                    photoSource = source,
+                    albumSaveFailed = captured?.savedToAlbum == false,
                 )
             }
             // 読めた写真が 0 枚なら写真の選択の段に戻るので、途中があることの印も消す（design.md:985）
             if (working.isEmpty()) savedState.remove<Boolean>(KEY_HAS_SESSION) else savedState[KEY_HAS_SESSION] = true
             if (!wasEditing && working.isNotEmpty()) analytics.logScreen(ScreenName.EDIT)
         }
+        return true
     }
+
+    /** 撮影日時が無ければ、シャッターを押した時刻を補う。出所は写真選択画面の日時と同じ扱いにする（iOS の makeExternalEditInfo と同じ）。 */
+    private fun WorkingPhoto.datedBy(captured: CapturedPhoto): WorkingPhoto =
+        copy(capturedAt = capturedAt ?: CapturedAt(captured.shutterAt, CapturedAtSource.ASSET))
 
     /** 今の利用者のフォルダへ写す。ログインしていなければ写さず、選んだ写真の URI のまま返す（relativeFile は null）。 */
     private suspend fun importOrKeep(uid: Uid?, photos: List<PickedPhoto>): List<WorkingPhoto> =
@@ -798,6 +850,7 @@ class PostComposerViewModel(
         }
         forgetInputs()
         savedState.remove<Boolean>(KEY_HAS_SESSION)
+        savedState.remove<String>(KEY_PHOTO_SOURCE)
     }
 
     // ── 入力 ──
@@ -920,9 +973,12 @@ class PostComposerViewModel(
                 isOpeningDraft = false,
                 showDrafts = false,
                 sessionUnreadable = false,
+                photoSource = PhotoSource.LIBRARY,
+                albumSaveFailed = false,
             )
         }
         savedState[KEY_HAS_PICKED] = true
+        savedState.remove<String>(KEY_PHOTO_SOURCE)
         savedState[KEY_CAPTION] = document.caption
         savedState[KEY_VISIBILITY] = visibility.raw
         savedState[KEY_SKY_TYPE] = manualSkyType?.raw ?: SKY_TYPE_AUTO
@@ -974,6 +1030,7 @@ class PostComposerViewModel(
             firstPhotoCapturedAt = state.photos.first().photo.capturedAt,
             manualSkyType = state.manualSkyType,
             skyAnalysis = skyRun.value?.state,
+            photoSource = state.photoSource,
         )
         // 投稿が結果を待つ間は、画面を閉じても編集をやり直しても、この判定を取りやめない
         val sky = skyRun.value?.also { it.usedByPublish = true }
@@ -1317,6 +1374,7 @@ class PostComposerViewModel(
         const val KEY_HAS_PICKED = "hasPicked"
         const val KEY_HAS_SESSION = "hasSession"
         const val KEY_SKY_TYPE = "skyType"
+        const val KEY_PHOTO_SOURCE = "photoSource"
 
         /** [KEY_SKY_TYPE] の「自動に戻した・選んでいない」の値（鍵が無いのは「残していない」で、途中の文書の値を使う）。 */
         const val SKY_TYPE_AUTO = ""

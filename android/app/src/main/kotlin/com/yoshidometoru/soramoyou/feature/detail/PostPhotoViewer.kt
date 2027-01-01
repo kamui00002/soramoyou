@@ -107,7 +107,7 @@ internal fun PostPhotoViewer(image: PostImageView, onDismiss: () -> Unit) {
 
 /** 写真に集中できるよう、上の時刻や電池の表示を隠す（iOS の statusBarHidden）。ダイアログが閉じれば窓ごと無くなるので元に戻す処理は要らない。 */
 @Composable
-private fun HideStatusBar() {
+internal fun HideStatusBar() {
     val view = LocalView.current
     DisposableEffect(view) {
         val window = (view.parent as? DialogWindowProvider)?.window
@@ -388,5 +388,5 @@ private fun clampedPan(offset: Offset, scale: Float, geo: ViewerGeometry): Offse
 }
 
 /** 閉じるの × のアイコン。Material Icons の Close と同じ形（24×24 の座標）。依存を足さずに形だけを書く（作り方は [pathIcon]）。 */
-private val CloseIcon: ImageVector =
+internal val CloseIcon: ImageVector =
     pathIcon("Close", "M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z")

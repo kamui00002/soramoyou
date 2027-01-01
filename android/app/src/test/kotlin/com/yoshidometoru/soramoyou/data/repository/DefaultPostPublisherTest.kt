@@ -504,6 +504,12 @@ class DefaultPostPublisherTest {
         assertEquals(PublishState.Succeeded(PostId("ID-1")), publisher.state.value)
     }
 
+    @Test
+    fun `写真の出どころを保存に渡す`() = runBlocking {
+        publisher().publish(draft(count = 1).copy(photoSource = PhotoSource.CAMERA))
+        assertEquals(PhotoSource.CAMERA, saver.calls.single().first.photoSource)
+    }
+
     // ── 空の自動判定の受け渡し（Kiro android-sky-analysis タスク 5・要件 4.1〜4.3・5.5） ──
     // 陽性対照：withSky の待ちの上限（withTimeoutOrNull）を外す → 「上限までに終わらなければ」が赤（見張りが終わらせる）
 
