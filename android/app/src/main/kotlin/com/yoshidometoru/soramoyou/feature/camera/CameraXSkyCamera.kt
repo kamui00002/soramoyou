@@ -80,13 +80,6 @@ internal class CameraXSkyCamera(private val context: Context) : SkyCameraDevice 
         return Session(owner, preview, imageCapture, camera)
     }
 
-    private fun CameraState.toStatus(): DeviceStatus = when {
-        error?.type == CameraState.ErrorType.CRITICAL -> DeviceStatus.BROKEN
-        error != null -> DeviceStatus.WAITING
-        type == CameraState.Type.OPEN -> DeviceStatus.OPEN
-        else -> DeviceStatus.OPENING
-    }
-
     override fun onDisplayRotation(rotation: Int) {
         session?.preview?.targetRotation = rotation
     }
@@ -130,4 +123,12 @@ internal class CameraXSkyCamera(private val context: Context) : SkyCameraDevice 
         /** 編集と投稿でもう一度圧縮するので、ここでは画質を落としすぎない。 */
         const val JPEG_QUALITY = 95
     }
+}
+
+/** PENDING_OPEN は、カメラが空くのを待っている状態（エラーが付かないこともある）。 */
+internal fun CameraState.toStatus(): DeviceStatus = when {
+    error?.type == CameraState.ErrorType.CRITICAL -> DeviceStatus.BROKEN
+    error != null || type == CameraState.Type.PENDING_OPEN -> DeviceStatus.WAITING
+    type == CameraState.Type.OPEN -> DeviceStatus.OPEN
+    else -> DeviceStatus.OPENING
 }

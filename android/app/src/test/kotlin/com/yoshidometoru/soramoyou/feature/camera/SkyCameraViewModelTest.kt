@@ -189,6 +189,31 @@ class SkyCameraViewModelTest {
     }
 
     @Test
+    fun `横に構えてから真上を向けて撮ったら、横の構えのまま撮る`() {
+        val viewModel = ready()
+        tilt.reading.value = HorizonMath.reading(9.80665, 0.0)
+        tilt.reading.value = HorizonMath.reading(0.0, 0.0)
+        viewModel.shoot()
+        assertEquals(1, device.shots.single().rotation)
+    }
+
+    @Test
+    fun `傾きを測れない端末では、開いた後に回した画面の向きで撮る`() {
+        tilt.isAvailable = false
+        val viewModel = ready()
+        viewModel.onDisplayRotation(3)
+        viewModel.shoot()
+        assertEquals(3, device.shots.single().rotation)
+    }
+
+    @Test
+    fun `傾きが求まらないときは、ずれを0で計測する`() {
+        tilt.reading.value = HorizonReading(rollDegrees = 30.0, isLevel = false, isReliable = false, deviceDegrees = 0)
+        ready().shoot()
+        assertEquals(ParamValue.L(0), events(EventName.CAMERA_CAPTURE).single()["roll_deg"])
+    }
+
+    @Test
     fun `シャッターを押した時刻と、写真アプリに残せたかを渡す`() {
         val viewModel = ready()
         viewModel.shoot()
@@ -274,6 +299,15 @@ class SkyCameraViewModelTest {
     }
 
     @Test
+    fun `思わぬ例外でも落ちずに、撮影の失敗として知らせる`() {
+        device.crash = IllegalStateException()
+        val viewModel = ready()
+        viewModel.shoot()
+        assertEquals(CameraFailure.CAPTURE_FAILED, viewModel.now.failure)
+        assertEquals(emptyList(), files())
+    }
+
+    @Test
     fun `準備に失敗したら理由を出す`() {
         device.openFailure = CameraFailure.CONFIGURATION_FAILED
         assertEquals(CameraFailure.CONFIGURATION_FAILED, ready().now.failure)
@@ -343,6 +377,7 @@ class SkyCameraViewModelTest {
         var statusOnOpen = DeviceStatus.OPEN
         var openFailure: CameraFailure? = null
         var failure: CameraFailure? = null
+        var crash: Exception? = null
         var hold: CompletableDeferred<Unit>? = null
         var writesBeforeHold = false
         val openedZooms = mutableListOf<Float>()
@@ -363,6 +398,7 @@ class SkyCameraViewModelTest {
             if (writesBeforeHold) file.writeBytes(JPEG)
             hold?.await()
             file.writeBytes(JPEG)
+            crash?.let { throw it }
             failure?.let { throw CameraException(it) }
         }
 

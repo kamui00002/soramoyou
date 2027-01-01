@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -82,11 +84,14 @@ internal fun SkyCameraScreen(viewModel: SkyCameraViewModel, state: SkyCameraUiSt
     ) {
         HideStatusBar()
         val displayRotation = rememberDisplayRotation(viewModel::onDisplayRotation)
+        // 裏にいる間に回っていても、戻ったときの回転を渡す
+        val latestRotation by rememberUpdatedState(displayRotation)
         LifecycleStartEffect(viewModel) {
-            viewModel.onStart(displayRotation)
+            viewModel.onStart(latestRotation)
             onStopOrDispose { viewModel.onStop() }
         }
-        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        // 真上の空を撮る姿勢は画面が下を向くので、伏せて置いたと見なされて消えてしまう
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).keepScreenOn()) {
             val isPortrait = maxHeight >= maxWidth
             CameraPreview(viewModel, state, isPortrait, displayRotation, Modifier.align(Alignment.Center))
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {

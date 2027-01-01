@@ -57,8 +57,12 @@ internal fun skyCameraEntry(container: AppContainer, onCaptured: (CapturedPhoto)
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
     var isDenied by rememberSaveable { mutableStateOf(false) }
+    // 続けて 2 回聞くと、2 回目がすぐ「許可なし」で返ってくる
+    var isAsking by remember { mutableStateOf(false) }
     val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        isAsking = false
         if (granted) {
+            isDenied = false
             viewModel.show()
         } else {
             isDenied = true
@@ -86,7 +90,8 @@ internal fun skyCameraEntry(container: AppContainer, onCaptured: (CapturedPhoto)
         // 設定で許可して戻ってきたときのために、押すたびに見る
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             viewModel.show()
-        } else {
+        } else if (!isAsking) {
+            isAsking = true
             askPermission.launch(Manifest.permission.CAMERA)
         }
     }

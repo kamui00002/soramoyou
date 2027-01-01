@@ -10,7 +10,6 @@ import com.yoshidometoru.soramoyou.platform.CameraEventParam
 import com.yoshidometoru.soramoyou.platform.EventName
 import com.yoshidometoru.soramoyou.platform.ParamValue
 import java.io.File
-import java.io.IOException
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.round
@@ -61,6 +60,7 @@ class SkyCameraViewModel(
     /** 開き直したときに戻す拡大率（画面の回転や、裏から戻ったとき）。 */
     private var zoomRatio = 1f
 
+    /** 撮る向き。空の真上を向けると傾きが求まらないので、最後に求まった構えを覚えておく。 */
     private var captureRotation = 0
 
     init {
@@ -76,6 +76,9 @@ class SkyCameraViewModel(
                     else -> Unit
                 }
             }
+        }
+        scope.launch {
+            tilt.reading.collect { captureRotation = HorizonMath.captureRotation(captureRotation, it) }
         }
     }
 
@@ -108,7 +111,11 @@ class SkyCameraViewModel(
         if (!mutableState.value.isCapturing) closeDevice()
     }
 
-    fun onDisplayRotation(rotation: Int) = device.onDisplayRotation(rotation)
+    fun onDisplayRotation(rotation: Int) {
+        // 傾きを測れる端末では、構えのほうを使う
+        if (!tilt.isAvailable) captureRotation = rotation
+        device.onDisplayRotation(rotation)
+    }
 
     private fun openDevice() {
         openJob?.cancel()
@@ -194,9 +201,8 @@ class SkyCameraViewModel(
             taken = CapturedPhoto(file, shot.at, saved)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: CameraException) {
-            return null
-        } catch (e: IOException) {
+        } catch (e: Exception) {
+            // 端末のカメラが思わぬ例外を投げても、アプリを落とさず撮影の失敗として知らせる
             return null
         } finally {
             if (taken == null) file?.delete()
@@ -249,7 +255,7 @@ class SkyCameraViewModel(
         CameraEventParam.GRID_ENABLED to ParamValue.B(settings.grid),
         CameraEventParam.HORIZON_ENABLED to ParamValue.B(settings.horizon && tilt.isAvailable),
         CameraEventParam.IS_LEVEL to ParamValue.B(reading?.isLevel == true),
-        CameraEventParam.ROLL_DEG to ParamValue.L(reading?.rollDegrees?.roundToLong() ?: 0L),
+        CameraEventParam.ROLL_DEG to ParamValue.L(reading?.takeIf { it.isReliable }?.rollDegrees?.roundToLong() ?: 0L),
         CameraEventParam.SAVED_TO_LIBRARY to ParamValue.B(photo.savedToAlbum == true),
         CameraEventParam.ZOOM to ParamValue.D(round(zoomRatio * 10.0) / 10.0),
         CameraEventParam.FLASH_MODE to ParamValue.S(flash.raw),
