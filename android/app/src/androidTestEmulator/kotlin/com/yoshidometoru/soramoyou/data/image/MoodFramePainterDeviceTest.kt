@@ -66,7 +66,7 @@ class MoodFramePainterDeviceTest {
     }
 
     @Test
-    fun 写真は額縁の内側にそのまま残り_線は写真のすぐ外_帯は写真のすぐ下にある() = runBlocking {
+    fun 入口から通しで_写真は額縁の内側にそのまま残り_寸法は額縁を含めた絵のもの() = runBlocking {
         val green = Color.rgb(0, 153, 0)
         val photo = Bitmap.createBitmap(1000, 700, Bitmap.Config.ARGB_8888).apply { eraseColor(green) }
         val file = File(dir, "green.png").also { f -> f.outputStream().use { photo.compress(Bitmap.CompressFormat.PNG, 100, it) } }
@@ -109,6 +109,24 @@ class MoodFramePainterDeviceTest {
             assertColor("上辺の線", Color.rgb(255, 217, 153), b.getPixel(500, plate.top + 3))
             assertColor("線のすぐ下は暗い", Color.rgb(25, 21, 15), b.getPixel(500, plate.top + 9), tolerance = 26)
             assertColor("下の端", Color.rgb(103, 88, 62), b.getPixel(500, plate.bottom - 1), tolerance = 6)
+        }
+    }
+
+    @Test
+    fun 線は写真のすぐ外から始まり_写真に重ならない() {
+        // クラシックの線は 5.5 画素・マットは 6.72 画素。写真の端のすぐ外は線の色で、すぐ内側は余白と同じ塗りのまま
+        for ((style, mood) in listOf(FrameStyle.CLASSIC to Mood.DIGNIFIED, FrameStyle.MATTE to Mood.DIGNIFIED)) {
+            val (l, b) = draw(PhotoFrame.of(mood, style, "空"))
+            val p = l.photo
+            val x = (p.left + p.right) / 2
+            val y = (p.top + p.bottom) / 2
+            fun bright(px: Int, py: Int) = Color.red(b.getPixel(px, py))
+            // クラシックは暗い塗りに白い線、マットは白い余白に暗い線
+            val isLine: (Int) -> Boolean = if (style == FrameStyle.CLASSIC) ({ it > 200 }) else ({ it < 80 })
+            val outside = listOf(bright(x, p.top - 2), bright(x, p.bottom + 1), bright(p.left - 2, y), bright(p.right + 1, y))
+            val inside = listOf(bright(x, p.top + 1), bright(x, p.bottom - 2), bright(p.left + 1, y), bright(p.right - 2, y))
+            assertTrue("$style すぐ外は線: $outside", outside.all(isLine))
+            assertTrue("$style すぐ内側は線でない: $inside", inside.none(isLine))
         }
     }
 

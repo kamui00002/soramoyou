@@ -24,6 +24,14 @@ class MoodFrameBuildSettingTest {
     }
 
     @Test
+    fun `文書の保存の部品には、焼き込んだ設定をそのまま渡す`() {
+        // ここに true を直に書いても、ほかの試験はどれも緑のままで、本番向けの守りだけが外れるため、書き方を固定する
+        val container = File("src/main/kotlin/com/yoshidometoru/soramoyou/di/AppContainer.kt").readText()
+        val passed = Regex("moodFrameEnabled\\s*=\\s*(\\S+?),?\\s").findAll(container).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("com.yoshidometoru.soramoyou.BuildConfig.MOOD_FRAME_ENABLED"), passed)
+    }
+
+    @Test
     fun `検証用の変種はいつも出し、書き込みの段階とは別の設定にする`() {
         val script = File("build.gradle.kts").readText()
         val emulator = script.substringAfter("create(\"emulator\")").substringBefore("\n        }")
