@@ -89,6 +89,7 @@ class DefaultFollowStateStore(
     private val blockedUsers: BlockedUsers,
     sessionManager: SessionManager,
     scope: CoroutineScope,
+    private val edits: FollowEdits = FollowEdits(),
 ) : FollowStateStore, SessionScopedState {
 
     private val exactState = MutableStateFlow<Map<Uid, ExactFollow>>(emptyMap())
@@ -169,6 +170,7 @@ class DefaultFollowStateStore(
         if (result is AppResult.Ok && !(blocked && desired)) {
             // 何も書かなかった成功（UNCHANGED）でも、望む状態だと確かめられたので入れる
             putExact(target, desired)
+            edits.bump()
             if (result.value == FollowWrite.CHANGED) changesFlow.tryEmit(FollowChange(target, if (desired) 1 else -1))
         }
         inFlightState.value -= target

@@ -96,6 +96,15 @@ class DefaultFirestoreReaderTest {
     }
 
     @Test
+    fun `自分の投稿1件の有無は、投稿者の条件と文書IDの両方で数える形に展開する`() {
+        // 投稿者の条件が無いと rules に断られる。文書 ID の条件が無いと、ほかの投稿まで数える
+        assertEquals(
+            CountPlan(collection = "posts", equalTo = listOf("userId" to "u1"), documentId = "P1"),
+            DefaultFirestoreReader.countPlanOf(CountSpec.OwnPost(Uid("u1"), PostId("P1"))),
+        )
+    }
+
+    @Test
     fun `退会の取得のうち、自分がフォローした側は、followsのfollowerIdが自分のものを並び順なしで50件取る形に展開する`() {
         // 並び順を付けない：付けると複合インデックスが要り、deploy 漏れで退会が丸ごと失敗する経路が増える（iOS FirestoreService.swift:956-958）。
         // 件数を付ける：follows の rules は list に limit <= 50 を課し、上限なしの取得は PERMISSION_DENIED になる（firestore.rules の follows の list）
@@ -260,6 +269,53 @@ class DefaultFirestoreReaderTest {
 
             assertEquals(listOf(ReadSource.SERVER, ReadSource.SERVER), client.queries.map { it.second }, "$kind")
         }
+    }
+
+    @Test
+    fun `組4の5つの形は、呼び出し側が既定の取得元を指定しても、必ずサーバーで取る`() = runBlocking {
+        val specs = listOf(
+            QuerySpec.PublicPostsByUsers(listOf(Uid("u1")), after = null),
+            QuerySpec.PublicPostsByTags(listOf("空"), after = null),
+            QuerySpec.LikesOnPosts(listOf(PostId("P1"))),
+            QuerySpec.Favorites(Uid("u1"), after = null),
+            QuerySpec.Comments(PostId("P1"), after = null),
+        )
+        specs.forEach { spec ->
+            val client = FakeFirestoreReadClient()
+            val reader = DefaultFirestoreReader(client)
+
+            assertOk(reader.query(spec, ReadSource.DEFAULT))
+            assertOk(reader.query(spec))
+
+            assertEquals(listOf(ReadSource.SERVER, ReadSource.SERVER), client.queries.map { it.second }, "$spec")
+        }
+    }
+
+    @Test
+    fun `「どれかに当たる」条件は、値が1個から30個までだけ作れ、配列の条件とは併用できない`() {
+        val ids = (1..31).map { "v$it" }
+        AnyOf.Match.entries.forEach { match ->
+            listOf(1, 30).forEach { assertEquals(it, AnyOf("f", ids.take(it), match).values.size) }
+            listOf(0, 31).forEach { count ->
+                assertFailsWith<IllegalArgumentException>("$match $count 個") { AnyOf("f", ids.take(count), match) }
+            }
+        }
+
+        // 配列の条件（タグ詳細）に足せるのは、配列でない方だけ
+        val tagPosts = DefaultFirestoreReader.planOf(QuerySpec.TagPosts("空", after = null))
+        tagPosts.copy(anyOf = AnyOf("userId", listOf("u1"), AnyOf.Match.EQUALS))
+        assertFailsWith<IllegalArgumentException> { tagPosts.copy(anyOf = AnyOf("hashtags", listOf("海"), AnyOf.Match.ARRAY_CONTAINS)) }
+    }
+
+    @Test
+    fun `人・タグ・投稿で絞る形は、0件と31件では作れない`() {
+        val counts = listOf(0, 31)
+        counts.forEach { count ->
+            assertFailsWith<IllegalArgumentException>("人 $count") { QuerySpec.PublicPostsByUsers(List(count) { Uid("u$it") }, after = null) }
+            assertFailsWith<IllegalArgumentException>("タグ $count") { QuerySpec.PublicPostsByTags(List(count) { "t$it" }, after = null) }
+            assertFailsWith<IllegalArgumentException>("投稿 $count") { QuerySpec.LikesOnPosts(List(count) { PostId("P$it") }) }
+        }
+        assertEquals(30, QuerySpec.PublicPostsByUsers(List(30) { Uid("u$it") }, after = null).uids.size)
     }
 
     @Test

@@ -1,6 +1,7 @@
 // ⭐️ 読み取り口が受け付けるクエリと集計の形の閉じた集合（タスク 7.1・15.1・23.1・31.1・要件 1.4・4.1・4.2・7.19・10.2・10.4・10.5・12.3）
 package com.yoshidometoru.soramoyou.data.remote.read
 
+import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
@@ -204,6 +205,99 @@ sealed interface QuerySpec {
             const val PAGE_SIZE: Int = 30
         }
     }
+
+    // ── 組4（あなた向け・反応してくれた人・お気に入り・コメント）。5 つとも取得元は常にサーバー ──
+
+    /**
+     * この人たちの公開投稿：`posts` の `visibility == public` かつ `userId` が [uids] のどれかを、`createdAt` の新しい順に [PAGE_SIZE] 件。
+     * iOS の同じ形は ForYouFeedSourceBuilder.swift。インデックスは複合 `visibility+userId+createdAt`。
+     *
+     * @property uids 1〜[MAX_ANY_OF] 人。31 人以上は呼ぶ側が `chunked(MAX_ANY_OF)` で分け、0 人なら呼ばない。
+     * @property after 続きの起点。null なら先頭から。
+     */
+    data class PublicPostsByUsers(val uids: List<Uid>, val after: RawCursor?) : QuerySpec {
+        init {
+            requireAnyOfSize(uids.size)
+        }
+
+        companion object {
+            /** 1 ページの件数（iOS のあなた向けと同じ 20 件）。 */
+            const val PAGE_SIZE: Int = 20
+        }
+    }
+
+    /**
+     * このタグのどれかが付いた公開投稿：`posts` の `visibility == public` かつ `hashtags` に [tags] のどれかを含むものを、
+     * `createdAt` の新しい順に [PAGE_SIZE] 件。iOS の同じ形は ForYouFeedSourceBuilder.swift。
+     * インデックスは複合 `visibility+hashtags+createdAt`。
+     *
+     * @property tags 1〜[MAX_ANY_OF] 個。`#` を含まない、投稿に保存されたままの文字。
+     * @property after 続きの起点。null なら先頭から。
+     */
+    data class PublicPostsByTags(val tags: List<String>, val after: RawCursor?) : QuerySpec {
+        init {
+            requireAnyOfSize(tags.size)
+        }
+
+        companion object {
+            /** 1 ページの件数（iOS のあなた向けと同じ 20 件）。 */
+            const val PAGE_SIZE: Int = 20
+        }
+    }
+
+    /**
+     * この投稿たちへのいいね：`likes` の `postId` が [postIds] のどれかを、最大 [LIMIT] 件（続きは読まない）。
+     * 並び順は付けない（付けると複合インデックスが要る）。件数が [LIMIT] に達したら、数え漏らしている。
+     *
+     * @property postIds 1〜[MAX_ANY_OF] 件。
+     */
+    data class LikesOnPosts(val postIds: List<PostId>) : QuerySpec {
+        init {
+            requireAnyOfSize(postIds.size)
+        }
+
+        companion object {
+            /** 読む件数の上限。 */
+            const val LIMIT: Int = 500
+        }
+    }
+
+    /**
+     * 自分のお気に入り：`users/{uid}/favorites` を `createdAt`（保存した日時）の新しい順に [PAGE_SIZE] 件。
+     * 条件が無く並びも 1 項目だけなので、単一フィールドの自動のインデックスで足りる。
+     *
+     * @property uid ログイン中のユーザーの uid。
+     * @property after 続きの起点。null なら先頭から。
+     */
+    data class Favorites(val uid: Uid, val after: RawCursor?) : QuerySpec {
+        companion object {
+            /** 1 ページの件数（iOS の FavoritesViewModel と同じ 30 件）。 */
+            const val PAGE_SIZE: Int = 30
+        }
+    }
+
+    /**
+     * 投稿のコメント：`comments` の `postId == postId` を `createdAt` の新しい順に [PAGE_SIZE] 件。
+     * インデックスは複合 `postId+createdAt`。
+     *
+     * @property after 続きの起点。null なら先頭から。
+     */
+    data class Comments(val postId: PostId, val after: RawCursor?) : QuerySpec {
+        companion object {
+            /** 1 ページの件数。 */
+            const val PAGE_SIZE: Int = 20
+        }
+    }
+
+    companion object {
+        /** 「どれかに当たる」条件（`in`・`array-contains-any`）に並べられる値の数の上限（Firestore の決まり）。 */
+        const val MAX_ANY_OF: Int = 30
+    }
+}
+
+/** 「どれかに当たる」条件の値の数 [size] が 1〜[QuerySpec.MAX_ANY_OF] であることを確かめる。 */
+private fun requireAnyOfSize(size: Int) {
+    require(size in 1..QuerySpec.MAX_ANY_OF) { "値の数が 1〜${QuerySpec.MAX_ANY_OF} でない: $size" }
 }
 
 /**
@@ -282,11 +376,21 @@ sealed interface CountSpec {
      * @property uid ログイン中のユーザーの uid。
      */
     data class OwnPublicPosts(val uid: Uid) : CountSpec
+
+    /**
+     * 自分の投稿 1 件がサーバーにあるか（1 か 0）：`posts` の `userId == uid` かつ文書 ID が [postId] のものを数える。
+     * 文書を読む方法（get）では、無い文書の読み取りも rules が断るので、「無い」と「読めない」を区別できない。
+     * 集計なら、無ければ 0、読めなければ失敗になる。端末のキャッシュや、まだ送っていない書き込みも結果に混ざらない。
+     *
+     * @property uid ログイン中のユーザーの uid。
+     */
+    data class OwnPost(val uid: Uid, val postId: PostId) : CountSpec
 }
 
 /**
  * 読み取りの取得元（設計書 :689）。SERVER はキャッシュを使わない（退会の取得などで、キャッシュの一部を全件と誤認しないため）。
- * 退会の取得（[QuerySpec.DrainByField]・[QuerySpec.AllOwned]）とフォローの一覧（[QuerySpec.Follows]）は、ここで何を渡しても SERVER で読む。
+ * 退会の取得（[QuerySpec.DrainByField]・[QuerySpec.AllOwned]）とフォローの一覧（[QuerySpec.Follows]）、
+ * 組4 の 5 つの形（[QuerySpec.PublicPostsByUsers] から [QuerySpec.Comments] まで）は、ここで何を渡しても SERVER で読む。
  */
 enum class ReadSource { DEFAULT, SERVER }
 

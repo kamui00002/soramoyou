@@ -223,9 +223,9 @@ object ShapeContracts {
      *   `commentsCount` の変化は ±1 だけ
      * - iOS（FirestoreService.swift:1069・1083 `deleteReaction`）：退会のときに `commentsCount` の `increment(-1)` だけを書く
      *
-     * 許すのは **-1 だけ**（[POST_LIKE_COUNTER] の ±1 より狭い）。Android の MVP はコメントを作らない（コメントは MVP 外）ので、
-     * +1 を書く呼び出し元が無い。使われない書き込みの口を開けておかない（許可リスト方式。このファイルの冒頭）。
-     * コメントの作成を Android に足すときに、この範囲を ±1 に広げる。
+     * 許すのは **-1 だけ**（[POST_LIKE_COUNTER] の ±1 より狭い）。退会はコメントを消すだけなので、+1 を書く呼び出し元が無い。
+     * 使われない書き込みの口を開けておかない（許可リスト方式。このファイルの冒頭）。
+     * この範囲は広げない。コメントの作成と削除の操作は、別の契約 [POST_COMMENT_DELTA]（±1）を使う。
      *
      * 書かないもの：`updatedAt`（同時に書くと isCountOnlyUpdate で拒否される）、`likesCount`（いいねは [POST_LIKE_COUNTER]）、
      * 他の全ての項目。値で上書きする（`Int64`）書き方も許さない（手元の古い値で他人のコメントの数を巻き戻してしまうため）。
@@ -234,6 +234,68 @@ object ShapeContracts {
         id = ContractId.POST_COMMENT_COUNTER,
         fields = listOf(
             FieldRule("commentsCount", setOf(ValueKind.INCREMENT), true, Basis.COUNT_ONLY_UPDATE, ValueConstraint.IncrementIn(setOf(-1L))),
+        ),
+    )
+
+    // ---- お気に入り・コメント（組4） ----
+
+    /**
+     * `users/{uid}/favorites/{postId}` の作成（`FAVORITE_CREATE`）。
+     *
+     * 根拠：rules の favorites の create（この 2 項目だけを許し、`postId` が文書の ID と同じ）と、iOS の書き込み（Favorite.swift）。
+     * `createdAt` は端末の時刻で、一覧の並びに使う。
+     *
+     * 書かないもの（契約に無いので違反になる）：2 項目以外の全て。持ち主の uid は場所で決まるので、項目に書かない。
+     */
+    val FAVORITE_CREATE: ShapeContract = ShapeContract(
+        id = ContractId.FAVORITE_CREATE,
+        fields = listOf(
+            FieldRule("postId", setOf(ValueKind.STR), true, Basis.RULES_VALUE, ValueConstraint.EqualsDocumentId),
+            FieldRule("createdAt", setOf(ValueKind.TIME), true, Basis.RULES_HAS_ALL),
+        ),
+    )
+
+    /**
+     * `comments/{commentId}` の作成（`COMMENT_CREATE`）。文書の ID は縛らない（iOS と同じ大文字の UUID を、書く側が作る）。
+     *
+     * 根拠：
+     * - rules の comments の create：`userId` が自分の uid、`content` の長さが 1〜500（**UTF-16 の単位**）
+     * - iOS の書き込み（Comment.swift:50-65）：4 項目を常に、`authorName`・`authorPhotoURL` を値があるときだけ。`createdAt` は端末の時刻
+     *
+     * 本文の判定は [FEEDBACK_CREATE] と同じく、空白だけでなく、UTF-16 の長さが上限以下。前後の空白を取り除くのは入力の段階の責任。
+     *
+     * 書かないもの（契約に無いので違反になる）：6 項目以外の全て（`updatedAt` など）。
+     */
+    val COMMENT_CREATE: ShapeContract = ShapeContract(
+        id = ContractId.COMMENT_CREATE,
+        fields = listOf(
+            FieldRule("userId", setOf(ValueKind.STR), true, Basis.RULES_VALUE, ValueConstraint.EqualsAuthUid),
+            FieldRule("postId", setOf(ValueKind.STR), true, Basis.RULES_HAS_ALL, NON_EMPTY),
+            FieldRule(
+                "content", setOf(ValueKind.STR), true, Basis.RULES_VALUE,
+                ValueConstraint.NonBlankUtf16LengthAtMost(TextLimits.COMMENT_MAX),
+            ),
+            FieldRule("createdAt", setOf(ValueKind.TIME), true, Basis.RULES_HAS_ALL),
+            // 以下は値があるときだけ。長さの上限は無い（表示名の上限はプロフィールの入力で見る）が、空白だけの名前は書かない
+            FieldRule(
+                "authorName", setOf(ValueKind.STR), false, Basis.OPTIONAL,
+                ValueConstraint.NonBlankUtf16LengthAtMost(Int.MAX_VALUE),
+            ),
+            FieldRule("authorPhotoURL", setOf(ValueKind.STR), false, Basis.OPTIONAL, IMAGE_URL),
+        ),
+    )
+
+    /**
+     * `posts/{postId}` のコメント数の増減（`POST_COMMENT_DELTA`）。コメントの作成（+1）・削除（-1）と同じトランザクションで書く。
+     *
+     * 根拠は [POST_COMMENT_COUNTER] と同じ（rules の `isCountOnlyUpdate`）。退会用の契約は -1 だけのまま残し、範囲の違うものを分けた。
+     *
+     * 書かないもの：`updatedAt`（同時に書くと拒否される）、`likesCount`、他の全ての項目。値での上書き（`Int64`）も許さない。
+     */
+    val POST_COMMENT_DELTA: ShapeContract = ShapeContract(
+        id = ContractId.POST_COMMENT_DELTA,
+        fields = listOf(
+            FieldRule("commentsCount", setOf(ValueKind.INCREMENT), true, Basis.COUNT_ONLY_UPDATE, ValueConstraint.IncrementIn(setOf(1L, -1L))),
         ),
     )
 
@@ -296,8 +358,8 @@ object ShapeContracts {
      *   `collageLayout`・`panelLabels`（iOS も 1 枚の投稿では `postKind` を書かない：PostViewModel.swift:901）
      * - 位置 `location`（要件 7.17）
      *
-     * 投稿の更新の契約は、いいね数の増減（[POST_LIKE_COUNTER]）と、退会のときのコメント数の減算（[POST_COMMENT_COUNTER]）だけで、
-     * 他は作らない。iOS で編集した投稿の編集情報などを Android が書き換えないためである（要件 8.2）。
+     * 投稿の更新の契約は、いいね数の増減（[POST_LIKE_COUNTER]）、退会のときのコメント数の減算（[POST_COMMENT_COUNTER]）、
+     * コメントの操作でのコメント数の増減（[POST_COMMENT_DELTA]）だけで、他は作らない。iOS で編集した投稿の編集情報などを Android が書き換えないためである（要件 8.2）。
      */
     val POST_CREATE: ShapeContract = ShapeContract(
         id = ContractId.POST_CREATE,

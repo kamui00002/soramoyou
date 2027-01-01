@@ -26,6 +26,9 @@ import java.time.Instant
  *   （Android の投稿の作成は、このキーを書かない）。既定値の null は、作るのが PostDocumentReader だけなので、試験の投稿を作る所を変えないためのもの。
  * @property skyColors 投稿の主な色（`#87CEEB` のような文字。iOS の `Post.skyColors`）。検索でハッシュタグと色を両方選んだときに、端末の側で
  *   色を絞るのに使う（PostQueryBuilder.swift:149-155）。文字の配列でなければ null。中の文字の形は確かめていない（他人が書いた値）。
+ * @property commentsCount コメント数。無い・整数でないなら null（0 と区別する）。負の値はそのまま持つ。画面には [displayedCommentsCount] を出す。
+ * @property hasLikesCount いいね数が整数で入っていたか（[likesCount] の 0 が「無い」のか「0」なのかを区別する）。
+ *   この 2 つの既定値は、件数を変えられない側（[acceptsCountUpdates] が false）に倒してある。
  */
 data class PostView(
     val postId: PostId,
@@ -41,7 +44,15 @@ data class PostView(
     val skyType: SkyType?,
     val musicTrackId: String? = null,
     val skyColors: List<String>? = null,
+    val commentsCount: Long? = null,
+    val hasLikesCount: Boolean = false,
 ) {
+    /** 件数の +1・-1 をサーバーが受け付ける形か（いいね数とコメント数の両方が整数で入っていることが要る）。 */
+    val acceptsCountUpdates: Boolean get() = commentsCount != null && hasLikesCount
+
+    /** 画面に出すコメント数（無ければ 0、0 未満も 0）。 */
+    val displayedCommentsCount: Long get() = (commentsCount ?: 0L).coerceAtLeast(0L)
+
     /** 一覧で見せる 1 枚（`order` が最小の画像。要件 4.8）。[images] は `order` の昇順で、空にならない。 */
     val coverImage: PostImageView get() = images.first()
 

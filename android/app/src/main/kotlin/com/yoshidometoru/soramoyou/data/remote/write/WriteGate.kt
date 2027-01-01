@@ -7,11 +7,11 @@ import java.util.Collections
 import java.util.EnumSet
 
 /**
- * ビルドのマイルストーン（設計書「マイルストーンと有効化の範囲」）。宣言の順は M1 → M7 の進む順で、比較（`>=`）に使う。
+ * ビルドのマイルストーン（設計書「マイルストーンと有効化の範囲」）。宣言の順は M1 → M9 の進む順で、比較（`>=`）に使う。
  * gradle.properties の `soramoyou.milestone` を、:app のビルドが `BuildConfig.WRITE_MILESTONE` に焼き込む。
- * 名前は gradle.properties に書く値と同じ（app/build.gradle.kts が M1〜M7 以外の値ではビルドを止める）。
+ * 名前は gradle.properties に書く値と同じ（app/build.gradle.kts が M1〜M9 以外の値ではビルドを止める）。
  */
-enum class Milestone { M1, M2, M3, M4, M5, M6, M7 }
+enum class Milestone { M1, M2, M3, M4, M5, M6, M7, M8, M9 }
 
 /**
  * マイルストーン [milestone] で有効な書き込みの集合（設計書「マイルストーンと有効化の範囲」の表）。返す集合は変更できない。
@@ -19,6 +19,7 @@ enum class Milestone { M1, M2, M3, M4, M5, M6, M7 }
  * - M1 は空集合（ログインとフィードの読み取りだけ。本番への書き込みゼロ）
  * - 前のマイルストーンの集合に足していくだけで、外すことはない。M6（公開）は M5 と同じ
  * - M7 は M6 に [WriteCapability.FOLLOW] を足す（android-follow の設計書「決定4」）
+ * - M8 は M7 に [WriteCapability.FAVORITE] を、M9 は M8 に [WriteCapability.COMMENT] を足す（組4）
  * - 自分の投稿の削除（[WriteCapability.POST_DELETE]）は、未決事項 Q8 を「MVP に含める」と決めた設計書 :51 に従い M4 に入れる
  */
 fun writeCapabilitiesOf(milestone: Milestone): Set<WriteCapability> {
@@ -47,6 +48,14 @@ fun writeCapabilitiesOf(milestone: Milestone): Set<WriteCapability> {
     // M7：フォロー・解除・フォロワー削除・タグのフォローと解除
     if (milestone >= Milestone.M7) {
         enabled += WriteCapability.FOLLOW
+    }
+    // M8：お気に入りの保存・解除
+    if (milestone >= Milestone.M8) {
+        enabled += WriteCapability.FAVORITE
+    }
+    // M9：コメントの作成・削除
+    if (milestone >= Milestone.M9) {
+        enabled += WriteCapability.COMMENT
     }
     // EnumSet のままだと、受け取った側が add で可否を書き換えられる。変更できない包みで返す
     return Collections.unmodifiableSet(enabled)

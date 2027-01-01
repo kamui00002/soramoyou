@@ -92,6 +92,24 @@ value class EventName private constructor(val value: String) {
         /** タグのフォローと解除の成功（iOS: TagDetailViewModel.swift の `toggleFollowTag`）。項目は STATE だけ（タグの文字は送らない）。 */
         val TAG_FOLLOW_TOGGLED = EventName("tag_follow_toggled")
 
+        /** ホームの「すべて」と「あなた向け」を切り替えたとき（iOS: HomeView.swift）。項目は [HomeFeedEventParam]。 */
+        val HOME_FEED_SEGMENT_CHANGED = EventName("home_feed_segment_changed")
+
+        /** あなた向けの先頭を読み終えたとき。失敗では送らない（iOS: ForYouFeedViewModel.swift）。項目は [ForYouEventParam]。 */
+        val FOR_YOU_FEED_LOADED = EventName("for_you_feed_loaded")
+
+        /** お気に入りの保存・解除の成功（iOS: FavoriteManager.swift）。項目は [FavoriteEventParam] の IS_FAVORITED・SOURCE・IS_OWN_POST。 */
+        val FAVORITE_TOGGLED = EventName("favorite_toggled")
+
+        /** 自分のお気に入りの一覧を読み終えたとき（iOS: FavoritesViewModel.swift）。項目は [FavoriteEventParam] の COUNT・UNAVAILABLE_COUNT・STALLED_WITH_MORE。 */
+        val FAVORITES_VIEWED = EventName("favorites_viewed")
+
+        /** 読み込んだコメントを 1 件変換できず飛ばしたとき（iOS: FirestoreDocumentDecoder.swift）。送るのは [logCommentDecodeFailed]。 */
+        val COMMENT_DECODE_FAILED = EventName("comment_decode_failed")
+
+        /** 反応してくれた人の一覧を読み終えたとき（iOS: ReactedUsersViewModel.swift）。項目は [ReactedUsersEventParam]。 */
+        val REACTED_USERS_LOADED = EventName("reacted_users_loaded")
+
         /** 送ってよいイベント名の全て。 */
         val entries: List<EventName> =
             listOf(
@@ -100,12 +118,13 @@ value class EventName private constructor(val value: String) {
                 RANKING_LOADED, TAG_DETAIL_OPENED, DAILY_PICK_SHOWN, DAILY_PICK_TAPPED, DAILY_PICK_UNAVAILABLE,
                 SKY_CALENDAR_VIEWED, STREAK_CHIP_TAPPED, SKY_ZUKAN_VIEWED,
                 FOLLOW_LIST_OPENED, FOLLOW_LIST_FOLLOWED, FOLLOW_LIST_UNFOLLOWED, FOLLOWER_REMOVED, TAG_FOLLOW_TOGGLED,
+                HOME_FEED_SEGMENT_CHANGED, FOR_YOU_FEED_LOADED, FAVORITE_TOGGLED, FAVORITES_VIEWED, COMMENT_DECODE_FAILED, REACTED_USERS_LOADED,
             )
     }
 }
 
 /**
- * PostHog に送る画面名。iOS 版が計測している画面のうちの 11 だけ（設計書「画面名」・Q10）。
+ * PostHog に送る画面名。iOS 版が計測している画面のうちの 13 だけ（設計書「画面名」・Q10）。
  * [EventName] と同じく、コンストラクタを private にして集合を閉じている。
  */
 @JvmInline
@@ -144,17 +163,27 @@ value class ScreenName private constructor(val value: String) {
         /** フォロー中一覧（iOS: FollowListView.swift の `.task`）。 */
         val FOLLOWING_LIST = ScreenName("フォロー中一覧")
 
+        /** 自分のお気に入りの一覧（iOS: FavoritesView.swift）。 */
+        val FAVORITES = ScreenName("私のお気に入りの空")
+
+        /** 反応してくれた人の一覧（iOS: ReactedUsersView.swift）。 */
+        val REACTED_USERS = ScreenName("反応してくれた人")
+
         /** 送ってよい画面名の全て。 */
         val entries: List<ScreenName> = listOf(
             HOME, POST, EDIT, PROFILE, GALLERY, SEARCH, TAG_DETAIL, SKY_CALENDAR, SKY_ZUKAN, FOLLOWERS_LIST, FOLLOWING_LIST,
+            FAVORITES, REACTED_USERS,
         )
     }
 }
 
 /** フォローのイベントの項目の名前と値（iOS 版の送り口と同じ）。uid・名前・文書 ID・タグの文字は項目にしない。 */
 object FollowEventParam {
-    /** 一覧の種類。値は `FollowListKind.analyticsValue`（`followers` か `following`）。 */
+    /** 一覧の種類。値は `FollowListKind.analyticsValue`（`followers` か `following`）か、[LIST_TYPE_REACTED_USERS]。 */
     const val LIST_TYPE = "list_type"
+
+    /** 反応してくれた人の一覧の行からフォロー・解除したときの [LIST_TYPE] の値（iOS: ReactedUsersViewModel.swift）。 */
+    const val LIST_TYPE_REACTED_USERS = "reacted_users"
 
     /**
      * 真偽値。意味はイベントで違う（iOS と同じ）。`follow_list_opened` では「自分の一覧か」、
@@ -166,6 +195,52 @@ object FollowEventParam {
     const val STATE = "state"
     const val STATE_FOLLOWED = "followed"
     const val STATE_UNFOLLOWED = "unfollowed"
+}
+
+/** `home_feed_segment_changed` の項目の名前と値（iOS: HomeView.swift）。 */
+object HomeFeedEventParam {
+    /** 切り替えた先。値は [SEGMENT_ALL] か [SEGMENT_FOR_YOU]。 */
+    const val SEGMENT = "segment"
+    const val SEGMENT_ALL = "all"
+    const val SEGMENT_FOR_YOU = "for_you"
+
+    /** 切り替え方。値は [VIA_TAP]（上の切り替えを押した）か [VIA_SWIPE]（横にめくった）。 */
+    const val VIA = "via"
+    const val VIA_TAP = "tap"
+    const val VIA_SWIPE = "swipe"
+}
+
+/** `for_you_feed_loaded` の項目の名前と値（iOS: ForYouFeedViewModel.swift）。件数と出所の種類だけで、uid もタグの文字も入れない。 */
+object ForYouEventParam {
+    const val POST_COUNT = "post_count"
+    const val FOLLOWEE_COUNT = "followee_count"
+    const val TAG_COUNT = "tag_count"
+
+    /** タグの出所。値は [TAG_SOURCE_FOLLOWED]（フォロー中）・[TAG_SOURCE_INFERRED]（自分の投稿から補った）・[TAG_SOURCE_NONE]。 */
+    const val TAG_SOURCE = "tag_source"
+    const val TAG_SOURCE_FOLLOWED = "followed"
+    const val TAG_SOURCE_INFERRED = "inferred"
+    const val TAG_SOURCE_NONE = "none"
+}
+
+/** お気に入りのイベントの項目の名前（iOS: FavoriteManager.swift・FavoritesViewModel.swift）。 */
+object FavoriteEventParam {
+    // favorite_toggled。SOURCE の値は FavoriteSource の raw
+    const val IS_FAVORITED = "is_favorited"
+    const val SOURCE = "source"
+    const val IS_OWN_POST = "is_own_post"
+
+    // favorites_viewed
+    const val COUNT = "count"
+    const val UNAVAILABLE_COUNT = "unavailable_count"
+    const val STALLED_WITH_MORE = "stalled_with_more"
+}
+
+/** `reacted_users_loaded` の項目の名前（iOS: ReactedUsersViewModel.swift）。 */
+object ReactedUsersEventParam {
+    const val USER_COUNT = "user_count"
+    const val POST_WINDOW = "post_window"
+    const val LIKE_COUNT = "like_count"
 }
 
 /**
