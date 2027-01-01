@@ -67,6 +67,9 @@ enum class ContractId {
 
     /** コメントの作成・削除に伴う、投稿のコメント数の ±1（組4）。退会用の [POST_COMMENT_COUNTER]（-1 だけ）とは別にする。 */
     POST_COMMENT_DELTA,
+
+    /** 気分（額縁）つきの投稿の作成。気分の無い投稿は [POST_CREATE] のまま。 */
+    POST_CREATE_WITH_MOOD,
 }
 
 /**

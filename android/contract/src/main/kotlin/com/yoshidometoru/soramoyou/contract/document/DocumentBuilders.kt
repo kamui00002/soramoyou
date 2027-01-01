@@ -9,6 +9,7 @@ import com.yoshidometoru.soramoyou.contract.model.ReportReason
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import java.time.Instant
 
 // 組み立ては純関数で、Firebase の型を参照しない（設計書 :500-552）。Firebase の値（Timestamp など）への変換は
@@ -91,6 +92,7 @@ data class UploadedImage(
  * @property skyType 空の種類（手で選んだ値か、自動判定の値）。得られなければ `null`（キーを書かない）。
  * @property skyColors 主な色（`#RRGGBB`・1〜5 個）。得られなければ `null`。空の一覧は直さずに出し、契約が止める。
  * @property colorTemperature 色温度（K）。得られなければ `null`。
+ * @property frame 写真に焼き込んだ額縁。気分を選ばなければ `null`（どのキーも書かない）。
  */
 data class NewPost(
     val postId: PostId,
@@ -105,6 +107,7 @@ data class NewPost(
     val skyType: SkyType? = null,
     val skyColors: List<String>? = null,
     val colorTemperature: Int? = null,
+    val frame: PhotoFrame? = null,
 )
 
 /**
@@ -298,11 +301,12 @@ object DocumentBuilders {
     }
 
     /**
-     * `posts/{postId}` の作成（契約 [ShapeContracts.POST_CREATE]、画像は [ShapeContracts.POST_IMAGE]）。
+     * `posts/{postId}` の作成（契約 [ShapeContracts.POST_CREATE]、額縁があれば [ShapeContracts.POST_CREATE_WITH_MOOD]。画像は [ShapeContracts.POST_IMAGE]）。
      *
      * - 常に書く：`postId`・`userId`・`images`・`visibility`・`likesCount`＝0・`commentsCount`＝0・`createdAt`・`updatedAt`（`createdAt` と同値）
      * - 値があるときだけ書く：`caption`（`null` なら省略）・`hashtags`（空なら省略）・`capturedAt`・`timeOfDay`・
      *   `skyType`・`skyColors`・`colorTemperature`（`null` なら省略）
+     * - 額縁があるときだけ書く：`mood`・`frameId`・（ひとことがあれば）`frameCaption`
      *
      * 空文字のキャプション・31 個以上のハッシュタグ・範囲外の幅などは、直さずにそのまま出す。契約が止める
      * （取り違えを黙って直さない。userCreate の email・likeCounter と同じ方針）。
@@ -325,6 +329,11 @@ object DocumentBuilders {
         input.skyType?.let { put("skyType", FsValue.Str(it.raw)) }
         input.skyColors?.let { put("skyColors", FsValue.StrList(it)) }
         input.colorTemperature?.let { put("colorTemperature", FsValue.Int64(it.toLong())) }
+        input.frame?.let { frame ->
+            put("mood", FsValue.Str(frame.mood.raw))
+            put("frameId", FsValue.Str(frame.frameId))
+            frame.caption?.let { put("frameCaption", FsValue.Str(it)) }
+        }
     }
 
     /**
