@@ -229,6 +229,13 @@ class DefaultPostDocumentSaverTest {
     }
 
     @Test
+    fun `空カメラで撮った写真の投稿は、photo_sourceをcameraにする`() {
+        val params = postCompletedParams(prepared().copy(photoSource = PhotoSource.CAMERA), imageCount = 1)
+        assertEquals(ParamValue.S("camera"), params["photo_source"])
+        assertEquals(listOf(PhotoSource.CAMERA, PhotoSource.LIBRARY, PhotoSource.LIBRARY), listOf("camera", "library", null).map { PhotoSource.fromRaw(it) })
+    }
+
+    @Test
     fun `キャプションが無ければhas_captionはfalse、撮影日時が無ければ出所によらずcaptured_at_sourceはnone`() {
         // 出所が EXIF のまま撮影日時だけが無い（食い違った）入力でも、iOS の capturedAtSourceForEvent と同じく none にする
         val params = postCompletedParams(prepared(caption = null, capturedAt = null, timeOfDay = null, source = CapturedAtSource.EXIF), 1)

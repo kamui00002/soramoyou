@@ -42,6 +42,8 @@ class MainActivity : ComponentActivity() {
         // 前に共有で渡した写真を消す。利用者がアプリを開いたときだけにする（Application の起動で消すと、渡した相手が後から読みに来て
         // プロセスが起きただけで、その写真が消えてしまう）
         if (savedInstanceState == null) container.appScope.launch(Dispatchers.IO) { container.sharedPhotoFolder.clear() }
+        // 前の起動で、撮った後に編集へ写し終えられなかった写真を消す
+        if (savedInstanceState == null) container.appScope.launch(Dispatchers.IO) { container.capturedPhotoFolder.clear() }
         setContent {
             SoramoyouTheme {
                 SoramoyouApp(container)
