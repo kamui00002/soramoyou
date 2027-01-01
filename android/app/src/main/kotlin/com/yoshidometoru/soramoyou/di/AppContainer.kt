@@ -651,6 +651,11 @@ class AppContainer(context: Context) {
         com.yoshidometoru.soramoyou.data.repository.FavoritesParts(this)
     }
 
+    /** 自分の最近の投稿にいいねした人の読み取り。最初に使うときに作る。読めずに飛ばしたいいねは、理由だけを Logcat の警告に出す（ID には uid が入る）。 */
+    val reactedUsersRepository: com.yoshidometoru.soramoyou.data.repository.ReactedUsersRepository by lazy {
+        com.yoshidometoru.soramoyou.data.repository.DefaultReactedUsersRepository(firestoreReader) { reason -> reportUnreadableDocument("likes", reason) }
+    }
+
     /** 握りつぶした失敗を Logcat の警告に出す（各部品の reportFailure。[where] は「送信先.操作」の名前で、値を含まない）。 */
     private fun logFailure(where: String, error: Exception) {
         Log.w(LOG_TAG, "失敗を握りつぶした: $where", error)

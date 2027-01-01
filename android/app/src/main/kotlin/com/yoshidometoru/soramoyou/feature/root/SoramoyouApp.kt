@@ -665,7 +665,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                         { navController.navigateFrom(entry, SettingsRoute) }
                     },
                     zukanEntry = skyZukanProfileEntry { navController.navigateFrom(entry, SkyZukanRoute) },
-                    reactedEntry = reactedUsersProfileEntry(container) { navController.navigateFrom(entry, ReactedUsersRoute) },
+                    reactedEntry = reactedUsersProfileEntry { navController.navigateFrom(entry, ReactedUsersRoute) },
                     favoritesEntry = favoritesProfileEntry(container) { navController.navigateFrom(entry, FavoritesRoute) },
                     calendarEntry = skyCalendarProfileEntry { navController.navigateFrom(entry, SkyCalendarRoute) },
                     // 編集の書き込みが有効なビルドだけ、編集の導線を出す（要件 10.6・M1 では出さない）

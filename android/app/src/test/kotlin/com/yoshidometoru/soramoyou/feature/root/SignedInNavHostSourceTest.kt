@@ -34,7 +34,7 @@ import kotlin.test.assertTrue
  *   設定の入口がプロフィールへ移り、空カレンダー 2 つとタグ詳細 1 つが増えた。
  *   空図鑑で、ホームの連続日数の行き先が空カレンダーから空図鑑に替わり、プロフィールに 1 つ増えた（13 → 14）。
  *   フォローで、2 つのプロフィールにフォローの一覧が 1 つずつ増えた（14 → 16）。
- *   組4 の土台で、プロフィールに反応してくれた人とお気に入りが増えた（16 → 18。入口はまだ出ない）
+ *   組4 の土台で、プロフィールに反応してくれた人とお気に入りが増えた（16 → 18）
  * - 機能ごとの NavGraph の数は [featureGraphCounts]
  * 下のタブの切り替えは本文の外（MainTabNavigation.kt）にあるので、MainTabNavigationSourceTest と MainTabTest が見る。
  *
@@ -54,7 +54,7 @@ class SignedInNavHostSourceTest {
         "favorites/FavoritesNavGraph.kt" to (1 to 1), // お気に入りの一覧の戻る・投稿の詳細
         "follow/FollowNavGraph.kt" to (1 to 1), // フォローの一覧の戻る・行の人のプロフィール
         "gallery/GalleryNavGraph.kt" to (0 to 1), // 投稿の詳細
-        "reaction/ReactionNavGraph.kt" to (0 to 0), // 組4 の土台では空の画面
+        "reaction/ReactionNavGraph.kt" to (1 to 1), // 反応してくれた人の戻る・行の人のプロフィール
         "search/SearchNavGraph.kt" to (1 to 2), // タグ詳細の戻る・検索とタグ詳細から投稿の詳細
         "zukan/ZukanNavGraph.kt" to (1 to 0), // 空図鑑の戻る
     )

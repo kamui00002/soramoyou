@@ -78,6 +78,25 @@ class Group4ReadEmulatorTest {
     }
 
     @Test
+    fun 反応してくれた人は_フォロワー限定を含み非公開を除いた自分の投稿へのいいねから_人ごとにまとまる() = runBlocking {
+        val me = createAccount()
+        EmulatorBackend.seedMany(
+            "posts",
+            listOf("open" to post(me, "public"), "limited" to post(me, "followers"), "closed" to post(me, "private"), "theirs" to post(Uid("u1"), "public")),
+        )
+        val likes = listOf("u1" to "open", "u1" to "limited", "u2" to "limited", me.value to "open", "u3" to "closed", "u3" to "theirs")
+        EmulatorBackend.seedMany("likes", likes.map { (user, postId) -> "${user}_$postId" to reaction(user, postId) })
+
+        val found = when (val result = container.reactedUsersRepository.load(me)) {
+            is AppResult.Ok -> result.value
+            is AppResult.Err -> throw AssertionError("読めない: ${result.error}")
+        }
+        assertEquals(listOf("u1" to 2, "u2" to 1), found.users.map { it.uid.value to it.reactionCount })
+        assertEquals(2, found.postWindow)
+        assertEquals(4, found.likeCount)
+    }
+
+    @Test
     fun 自分のお気に入りは_31件目が続きで届く() = runBlocking {
         val me = createAccount()
         EmulatorBackend.seedMany("users/${me.value}/favorites", ids("f", 31).map { it to """"postId":{"stringValue":"$it"},$CREATED_AT""" })
