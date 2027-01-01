@@ -201,4 +201,10 @@ enum class WriteCapability {
 
     /** フォロー・解除・フォロワー削除・タグのフォローと解除（M7。android-follow の設計書「決定4」）。 */
     FOLLOW,
+
+    /** お気に入りの保存・解除（M8。組4）。 */
+    FAVORITE,
+
+    /** コメントの作成・削除と、それに伴う投稿のコメント数の増減（M9。組4）。 */
+    COMMENT,
 }

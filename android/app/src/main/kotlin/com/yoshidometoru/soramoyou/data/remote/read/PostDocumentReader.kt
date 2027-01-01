@@ -95,6 +95,8 @@ class DefaultPostDocumentReader(private val imageUrls: RemoteImageUrlPolicy) : P
                 // 曲の ID は、文字列で形が合うときだけ（数値・空・形の違う値は曲なしとして読み、投稿は落とさない。設計書 §1.2）
                 musicTrackId = (data["musicTrackId"] as? String)?.takeIf { MusicTrackId.isValid(it) },
                 skyColors = stringsOf(data["skyColors"]),
+                commentsCount = data["commentsCount"] as? Long,
+                hasLikesCount = data["likesCount"] is Long,
             ),
         )
     }

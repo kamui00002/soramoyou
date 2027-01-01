@@ -16,6 +16,7 @@ import com.yoshidometoru.soramoyou.data.repository.BlockedUsers
 import com.yoshidometoru.soramoyou.data.repository.LikeCountOverride
 import com.yoshidometoru.soramoyou.data.repository.LikeStateStore
 import com.yoshidometoru.soramoyou.data.repository.SessionState
+import com.yoshidometoru.soramoyou.data.repository.ShownPostsListener
 import com.yoshidometoru.soramoyou.data.repository.TagFollowRepository
 import com.yoshidometoru.soramoyou.feature.feed.FeedUiState
 import com.yoshidometoru.soramoyou.feature.feed.FeedViewModel
@@ -52,6 +53,7 @@ import kotlinx.coroutines.launch
  * - タグのフォローは [tagFollow] が別に持つ（一覧が 0 件や失敗でも使えるように）。
  *
  * @param tag `#` を含まないタグ。
+ * @param shownPosts 表示する投稿を 1 ページ読むたびに、いいねの確認と並べて呼ぶ口（お気に入りの確認）。既定は何もしない。
  */
 class TagDetailViewModel(
     val tag: String,
@@ -67,6 +69,7 @@ class TagDetailViewModel(
     blockedUsers: BlockedUsers,
     tagFollowRepository: TagFollowRepository,
     deletedPosts: Flow<PostId> = emptyFlow(),
+    private val shownPosts: ShownPostsListener = ShownPostsListener.NONE,
 ) : ViewModel(scope) {
 
     private val mutableState = MutableStateFlow(FeedUiState())
@@ -251,6 +254,7 @@ class TagDetailViewModel(
                         scope.launch { authorProfileCache.ensure(uids) }
                         val postIds = added.map { it.postId }
                         scope.launch { likeStateStore.refresh(postIds) }
+                        scope.launch { shownPosts.onShown(postIds) }
                     }
                     // 表示が 0 件で続きがあるページだけ、上限まで続けて読む（続きの有無はページの reachedEnd だけで決める）
                     if (page.posts.isNotEmpty() || page.reachedEnd || followUps >= FeedViewModel.MAX_EMPTY_PAGE_FOLLOW_UPS) break

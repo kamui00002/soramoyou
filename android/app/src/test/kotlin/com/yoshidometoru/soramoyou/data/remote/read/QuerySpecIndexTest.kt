@@ -1,6 +1,7 @@
 // ⭐️ 読み取り口の全ての問い合わせの形が、firestore.indexes.json に今あるインデックスで動くことの単体テスト（組1）
 package com.yoshidometoru.soramoyou.data.remote.read
 
+import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
@@ -19,6 +20,7 @@ import kotlin.test.assertTrue
  * 要るかどうかの決まり（ここで見る範囲）：
  * - 並び順も範囲も無く、等値の条件だけ → 自動の単一フィールドのインデックスで足りる
  * - 条件が無く、範囲と並び順が同じ 1 つの項目だけ → 同じく足りる
+ * - 「どれかと等しい」（`in`）は等値と、「どれかを含む」（`array-contains-any`）は「配列に含む」と同じインデックスを使う（公式文書の index-overview）
  * - それ以外 → 等値と「配列に含む」の項目（順は問わない）の後に、並び順の項目が続く複合インデックスが、そのままの形で 1 つ要る
  *
  * Firestore は複数のインデックスを組み合わせて答えることもあるが、それに頼る形は「当たらない」とみなす（厳しい側に倒す）。
@@ -46,9 +48,14 @@ class QuerySpecIndexTest {
 
     /** [plan] が、今あるインデックス（自動の単一フィールドのものを含む）で動くか。 */
     private fun isServed(plan: QueryPlan, indexes: List<Index> = this.indexes): Boolean {
-        val filters = plan.equalTo.map { it.first to "ASCENDING" } + listOfNotNull(plan.arrayContains?.let { it.first to "CONTAINS" })
+        val filters = plan.equalTo.map { it.first to "ASCENDING" } +
+            listOfNotNull(
+                plan.arrayContains?.let { it.first to "CONTAINS" },
+                plan.anyOf?.let { it.field to if (it.match == AnyOf.Match.ARRAY_CONTAINS) "CONTAINS" else "ASCENDING" },
+            )
+        val hasArray = plan.arrayContains != null || plan.anyOf?.match == AnyOf.Match.ARRAY_CONTAINS
         val sorted = (plan.orderByDescending + listOfNotNull(plan.range?.field)).distinct()
-        if (sorted.isEmpty() && plan.arrayContains == null) return true
+        if (sorted.isEmpty() && !hasArray) return true
         if (filters.isEmpty() && sorted.size == 1) return true
         val order = sorted.map { it to "DESCENDING" }
         return indexes.any { index ->
@@ -82,6 +89,11 @@ class QuerySpecIndexTest {
         add(QuerySpec.TagPosts("空", after = null))
         add(QuerySpec.OwnPostsForCalendar(uid))
         FollowListKind.entries.forEach { add(QuerySpec.Follows(it, uid, after = null)) }
+        add(QuerySpec.PublicPostsByUsers(listOf(uid), after = null))
+        add(QuerySpec.PublicPostsByTags(listOf("空"), after = null))
+        add(QuerySpec.LikesOnPosts(listOf(PostId("P1"))))
+        add(QuerySpec.Favorites(uid, after = null))
+        add(QuerySpec.Comments(PostId("P1"), after = null))
     }
 
     /** 形の名前。新しい形を足すと、この when が網羅でなくなりコンパイルが止まる（上の一覧にも足させるため）。 */
@@ -99,6 +111,11 @@ class QuerySpecIndexTest {
         is QuerySpec.TagPosts -> "TagPosts"
         is QuerySpec.OwnPostsForCalendar -> "OwnPostsForCalendar"
         is QuerySpec.Follows -> "Follows"
+        is QuerySpec.PublicPostsByUsers -> "PublicPostsByUsers"
+        is QuerySpec.PublicPostsByTags -> "PublicPostsByTags"
+        is QuerySpec.LikesOnPosts -> "LikesOnPosts"
+        is QuerySpec.Favorites -> "Favorites"
+        is QuerySpec.Comments -> "Comments"
     }
 
     /**
@@ -134,7 +151,7 @@ class QuerySpecIndexTest {
 
     @Test
     fun `全ての問い合わせの形が、今あるインデックスで動く`() {
-        assertEquals(13, specs.map(::nameOf).toSet().size, "確かめていない形がある")
+        assertEquals(18, specs.map(::nameOf).toSet().size, "確かめていない形がある")
 
         val unserved = specs.filterNot { isServed(DefaultFirestoreReader.planOf(it)) }
         assertEquals(emptyList(), unserved, "インデックスの無い問い合わせの形がある")
@@ -158,6 +175,33 @@ class QuerySpecIndexTest {
         assertFalse(isServed(hashtag.copy(equalTo = emptyList())))
         // インデックスが 1 つも無ければ、複合の要る形は動かない
         assertFalse(isServed(hashtag, indexes = emptyList()))
+    }
+
+    /** 今あるインデックスから、[collection] の [fields] の 1 つを抜いたもの。抜けていなければ失敗させる（空振りで通らないように）。 */
+    private fun indexesWithout(collection: String, vararg fields: Pair<String, String>): List<Index> {
+        val target = Index(collection, "COLLECTION", fields.toList())
+        assertTrue(target in indexes, "抜くインデックスが見つからない: $target")
+        return indexes - target
+    }
+
+    @Test
+    fun `陽性対照：「どれかに当たる」条件の項目を、インデックスの突き合わせで見落とさない`() {
+        val byUsers = plan(QuerySpec.PublicPostsByUsers(listOf(uid), after = null))
+        val byTags = plan(QuerySpec.PublicPostsByTags(listOf("空"), after = null))
+        val likes = plan(QuerySpec.LikesOnPosts(listOf(PostId("P1"))))
+        val comments = plan(QuerySpec.Comments(PostId("P1"), after = null))
+        // もとの形は動く（下の false が、変えた所によるものだと言えるように）
+        listOf(byUsers, byTags, likes, comments).forEach { assertTrue(isServed(it), "$it") }
+
+        // 条件を見落とすと、公開の投稿の並びだけのインデックスに当たって「動く」になる
+        val withoutUsers = indexesWithout("posts", "visibility" to "ASCENDING", "userId" to "ASCENDING", "createdAt" to "DESCENDING")
+        assertFalse(isServed(byUsers, withoutUsers))
+        val withoutTags = indexesWithout("posts", "visibility" to "ASCENDING", "hashtags" to "CONTAINS", "createdAt" to "DESCENDING")
+        assertFalse(isServed(byTags, withoutTags))
+        // 並び順を足すと複合インデックスが要る
+        assertFalse(isServed(likes.copy(orderByDescending = listOf("createdAt"))))
+        val withoutComments = indexesWithout("comments", "postId" to "ASCENDING", "createdAt" to "DESCENDING")
+        assertFalse(isServed(comments, withoutComments))
     }
 
     // ── 展開した形（条件・並び・件数。iOS の出どころは QuerySpec の各形の説明） ──
@@ -252,6 +296,57 @@ class QuerySpecIndexTest {
         )
         // follows の list は 50 件を超える取得を断られる
         assertTrue(QuerySpec.Follows.PAGE_SIZE <= 50)
+    }
+
+    @Test
+    fun `人で絞る公開投稿は、公開範囲と投稿者のどれかで、20件ずつ新しい順に読む`() {
+        val cursor = RawCursor("前のページの最後の1件")
+        assertEquals(
+            publicPosts(limit = 20, after = cursor).copy(anyOf = AnyOf("userId", listOf("u1", "u2"), AnyOf.Match.EQUALS)),
+            plan(QuerySpec.PublicPostsByUsers(listOf(Uid("u1"), Uid("u2")), cursor)),
+        )
+    }
+
+    @Test
+    fun `タグで絞る公開投稿は、公開範囲とタグのどれかで、タグの文字を変えずに20件ずつ新しい順に読む`() {
+        val cursor = RawCursor("前のページの最後の1件")
+        assertEquals(
+            publicPosts(limit = 20, after = cursor).copy(anyOf = AnyOf("hashtags", listOf("Sky", " 夕焼け "), AnyOf.Match.ARRAY_CONTAINS)),
+            plan(QuerySpec.PublicPostsByTags(listOf("Sky", " 夕焼け "), cursor)),
+        )
+    }
+
+    @Test
+    fun `投稿たちへのいいねは、並び順を付けずに500件まで読む`() {
+        assertEquals(
+            QueryPlan(
+                collection = "likes",
+                equalTo = emptyList(),
+                orderByDescending = emptyList(),
+                limit = 500,
+                after = null,
+                anyOf = AnyOf("postId", listOf("P1", "P2"), AnyOf.Match.EQUALS),
+            ),
+            plan(QuerySpec.LikesOnPosts(listOf(PostId("P1"), PostId("P2")))),
+        )
+    }
+
+    @Test
+    fun `お気に入りは、自分のusersの下のfavoritesを、条件なしで30件ずつ保存の新しい順に読む`() {
+        val cursor = RawCursor("前のページの最後の1件")
+        assertEquals(
+            QueryPlan("users/u1/favorites", emptyList(), listOf("createdAt"), limit = 30, after = cursor),
+            plan(QuerySpec.Favorites(uid, cursor)),
+        )
+    }
+
+    @Test
+    fun `コメントは、その投稿のものを20件ずつ新しい順に読む`() {
+        val cursor = RawCursor("前のページの最後の1件")
+        assertEquals(
+            QueryPlan("comments", listOf("postId" to "P1"), listOf("createdAt"), limit = 20, after = cursor),
+            plan(QuerySpec.Comments(PostId("P1"), cursor)),
+        )
     }
 
     private companion object {

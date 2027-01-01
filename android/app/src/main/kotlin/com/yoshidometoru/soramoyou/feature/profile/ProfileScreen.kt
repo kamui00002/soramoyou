@@ -97,7 +97,9 @@ data class ProfileFollow(
  * @param onBack 前の画面へ戻る。null なら「戻る」を出さない（下のタブの一番上の画面：戻る先が無い）。
  * @param onOpenSettings 設定を開く。null なら設定の入口を出さない（下のタブの一番上のプロフィールだけで出す）。
  * @param zukanEntry 見出しのカードの下に置く「空図鑑を見る」。受け取る Modifier はカードの面（ガラス）で、根に付ける。null なら場所も作らない。
- * @param calendarEntry その下に置く「空カレンダーを見る」。作りは [zukanEntry] と同じ。
+ * @param reactedEntry その下に置く「反応してくれた人を見る」。作りは [zukanEntry] と同じ。
+ * @param favoritesEntry その下に置く「私のお気に入りの空」。作りは [zukanEntry] と同じ。
+ * @param calendarEntry 一番下に置く「空カレンダーを見る」。作りは [zukanEntry] と同じ。
  * @param onEdit プロフィール編集を開く。null なら編集の導線を出さない（他人のプロフィールと、編集の書き込みが無効なビルド：タスク 16.3）。
  * @param onOpenFollowList フォロワーかフォロー中の一覧を開く。null なら 2 つの人数を出さない。
  * @param follow この人へのフォロー。null なら何も出さない（自分のプロフィール）。
@@ -125,6 +127,8 @@ fun ProfileScreen(
     onOpenFollowList: ((FollowListKind) -> Unit)? = null,
     follow: ProfileFollow? = null,
     moderationMenu: (@Composable () -> Unit)? = null,
+    reactedEntry: (@Composable (Modifier) -> Unit)? = null,
+    favoritesEntry: (@Composable (Modifier) -> Unit)? = null,
 ) {
     // 投稿の並べ方。最初はグリッド。詳細から戻ってきても保つ（rememberSaveable）。切り替えは見せ方だけで、読み直さない
     var displayMode by rememberSaveable { mutableStateOf(ProfileDisplayMode.GRID) }
@@ -173,7 +177,7 @@ fun ProfileScreen(
             val top: @Composable () -> Unit = {
                 Column {
                     ProfileHeader(header, isOnline, onRetryHeader, onOpenFollowList, follow)
-                    ProfileEntries(listOfNotNull(zukanEntry, calendarEntry))
+                    ProfileEntries(listOfNotNull(zukanEntry, reactedEntry, favoritesEntry, calendarEntry))
                 }
             }
             // 状態の表示の再試行は、ガラスのボタンで出す（android-ui-ios-parity 要件 2.1。文言と読み上げは同じ）
@@ -208,7 +212,7 @@ fun ProfileScreen(
     }
 }
 
-/** 見出しのカードの下に置く入口のカード（空図鑑・空カレンダー）。上の間は見出しのカード（2 つ目は 1 つ目）の外の余白が持つので、左右と下だけに付ける。 */
+/** 見出しのカードの下に置く入口のカード（空図鑑・空カレンダーなど）。上の間は見出しのカード（2 つ目からは前のカード）の外の余白が持つので、左右と下だけに付ける。 */
 @Composable
 private fun ProfileEntries(entries: List<@Composable (Modifier) -> Unit>) {
     entries.forEach { entry ->

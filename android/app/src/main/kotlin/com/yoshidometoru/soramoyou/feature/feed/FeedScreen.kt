@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -60,6 +61,7 @@ import com.yoshidometoru.soramoyou.ui.component.GlassButton
 import com.yoshidometoru.soramoyou.ui.component.LikeButton
 import com.yoshidometoru.soramoyou.ui.component.LoadingContent
 import com.yoshidometoru.soramoyou.ui.component.OfflineContent
+import com.yoshidometoru.soramoyou.ui.component.PostActionRow
 import com.yoshidometoru.soramoyou.ui.component.glassSurface
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
@@ -79,8 +81,9 @@ private const val LOAD_MORE_THRESHOLD = 3
  * @param moderationActionsFor 投稿ごとに出す通報・ブロックの操作（自分の投稿には空：要件 11.7）。投稿の右上の「…」のメニューに出す。
  * @param moderationHandlers 通報・ブロックの操作の入口。
  * @param topCards 投稿の一覧の一番上に、この順で出すカード（空なら何も出さない）。一覧と一緒に流れる。
+ * @param bookmark カードに出す 🔖。null なら、いいねだけを今のまま出す。
+ * @param frame 見出しの下を包む口（「すべて／あなた向け」の切り替え）。null なら「すべて」だけをそのまま置く。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(
     state: FeedUiState,
@@ -96,6 +99,8 @@ fun FeedScreen(
     moderationHandlers: ModerationHandlers,
     modifier: Modifier = Modifier,
     topCards: List<HomeTopCard> = emptyList(),
+    bookmark: PostBookmark? = null,
+    frame: HomeFeedFrame? = null,
 ) {
     // 投稿ごとの「…」のメニュー（他人の投稿にだけ出る。オフラインと送信中は押せない）
     val moderationMenu: @Composable (PostView) -> Unit = { post ->
@@ -117,27 +122,90 @@ fun FeedScreen(
         // 通報・ブロックを送っている間の案内（要件 16.2）。送信中は全ての投稿の「…」の項目が押せなくなるので、その理由も兼ねて一覧の上に出す。
         // 横の余白は見出しの行と同じ画面の端の余白
         ModerationSendingNotice(moderation, modifier = Modifier.padding(horizontal = DesignTokens.Spacing.screenMargin))
-        // 引っ張って更新の表示は、投稿があるときの読み直しだけに出す（投稿が無いときは LoadingContent が出る）
-        PullToRefreshBox(
-            isRefreshing = state.isRefreshing && state.posts.isNotEmpty(),
-            onRefresh = onRefresh,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            // 状態の表示の再試行は、ガラスのボタンで出す（android-ui-ios-parity 要件 2.1。文言と読み上げは同じ）
-            when (feedContentOf(state)) {
-                FeedContent.LOADING -> LoadingContent()
-                FeedContent.ERROR -> ErrorContent(
-                    onRetry = onRefresh,
-                    message = stringResource(feedErrorMessageRes(requireNotNull(state.error))),
-                    buttonLook = ButtonLook.GLASS,
-                )
-                FeedContent.OFFLINE -> OfflineContent(isOnline = isOnline, onRetry = onRefresh, buttonLook = ButtonLook.GLASS)
-                FeedContent.EMPTY -> EmptyContent(message = stringResource(R.string.feed_empty_title))
-                FeedContent.LIST -> PostList(state, authors, likes, onLoadMore, onToggleLike, onOpenPost, moderationMenu, topCards)
-            }
+        // 「すべて」の中身。切り替えを出さないビルドでは、包まずにそのまま置く
+        val allFeed: @Composable (Modifier) -> Unit = { feedModifier ->
+            FeedBody(
+                state = state,
+                authors = authors,
+                isOnline = isOnline,
+                likes = likes,
+                onRefresh = onRefresh,
+                onLoadMore = onLoadMore,
+                onToggleLike = onToggleLike,
+                onOpenPost = onOpenPost,
+                moderationMenu = moderationMenu,
+                topCards = topCards,
+                bookmark = bookmark,
+                modifier = feedModifier,
+            )
         }
+        if (frame == null) allFeed(Modifier) else frame(allFeed)
     }
     ModerationDialogs(moderation, moderationHandlers)
+    bookmark?.notice?.invoke()
+}
+
+/**
+ * フィードの見出しの下：引っ張って更新と、[feedContentOf] で決めた表示。「あなた向け」も、失敗・オフライン・続きの表示をそろえるために使う。
+ *
+ * 最後の 4 つは「あなた向け」のための口で、「すべて」は既定値のまま呼ぶ。
+ *
+ * @param content 出すもの。失敗の表示を渡すときは、[state] の error も入れる（文を決めるのに使う）。
+ * @param empty 0 件の表示。null なら「投稿がありません」。
+ * @param listState 一覧の位置。null なら、この中で作って覚える。
+ * @param active この一覧が選ばれているか。false の間（めくりの途中で組み立てられただけの間）は、続きを読まない。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FeedBody(
+    state: FeedUiState,
+    authors: Map<Uid, AuthorDisplay>,
+    isOnline: Boolean,
+    likes: LikeDisplay,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    onToggleLike: (PostView) -> Unit,
+    onOpenPost: (PostId) -> Unit,
+    moderationMenu: @Composable (PostView) -> Unit,
+    topCards: List<HomeTopCard>,
+    bookmark: PostBookmark?,
+    modifier: Modifier = Modifier,
+    content: FeedContent = feedContentOf(state),
+    empty: (@Composable () -> Unit)? = null,
+    listState: LazyListState? = null,
+    active: Boolean = true,
+) {
+    // 引っ張って更新の表示は、投稿があるときの読み直しだけに出す（投稿が無いときは LoadingContent が出る）
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing && state.posts.isNotEmpty(),
+        onRefresh = onRefresh,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        // 状態の表示の再試行は、ガラスのボタンで出す（android-ui-ios-parity 要件 2.1。文言と読み上げは同じ）
+        when (content) {
+            FeedContent.LOADING -> LoadingContent()
+            FeedContent.ERROR -> ErrorContent(
+                onRetry = onRefresh,
+                message = stringResource(feedErrorMessageRes(requireNotNull(state.error))),
+                buttonLook = ButtonLook.GLASS,
+            )
+            FeedContent.OFFLINE -> OfflineContent(isOnline = isOnline, onRetry = onRefresh, buttonLook = ButtonLook.GLASS)
+            FeedContent.EMPTY -> if (empty == null) EmptyContent(message = stringResource(R.string.feed_empty_title)) else empty()
+            FeedContent.LIST -> PostList(
+                state,
+                authors,
+                likes,
+                onLoadMore,
+                onToggleLike,
+                onOpenPost,
+                moderationMenu,
+                topCards,
+                bookmark,
+                listState ?: rememberLazyListState(),
+                active,
+            )
+        }
+    }
 }
 
 /** 投稿の一覧。末尾付近が見えたら [onLoadMore] を呼ぶ（要件 4.2）。末尾には、続きの読み込み中・失敗と再試行・続きなしを出す。 */
@@ -151,8 +219,10 @@ private fun PostList(
     onOpenPost: (PostId) -> Unit,
     moderationMenu: @Composable (PostView) -> Unit,
     topCards: List<HomeTopCard>,
+    bookmark: PostBookmark?,
+    listState: LazyListState,
+    active: Boolean,
 ) {
-    val listState = rememberLazyListState()
     // 一覧の先頭を見ている間に上のカードが届いたら、先頭に留める。一覧は、見えていた項目を鍵で追いかけて動かないので、
     // 何もしないと、カードが画面の上の外に入って気づけない
     val cardKeys = topCards.map { it.key }
@@ -163,7 +233,7 @@ private fun PostList(
             if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) listState.requestScrollToItem(0)
         }
     }
-    val nearEnd by remember {
+    val nearEnd by remember(listState) {
         derivedStateOf {
             // 項目が 0 なのは、まだ 1 度も配置していないとき（一覧には末尾の表示が必ずある）。末尾が見えたと取り違えて続きを読まない
             val info = listState.layoutInfo
@@ -172,9 +242,10 @@ private fun PostList(
         }
     }
     // 件数が増えた・読み込みが終わったときにも判定し直す（末尾が見えたままでも続きを読む。0 件の先読みを上限で止めたときの経路）。
-    // 失敗の後は自動で読み直さない（再試行のボタンを押したときだけ）
-    LaunchedEffect(nearEnd, state.posts.size, state.isLoadingMore, state.isRefreshing) {
-        if (nearEnd && state.error == null) onLoadMore()
+    // 失敗の後は自動で読み直さない（再試行のボタンを押したときだけ）。
+    // active も鍵に入れる。入れないと、選ばれる前に組み立てた短い一覧が、選ばれた後も続きを読まないまま止まる
+    LaunchedEffect(nearEnd, state.posts.size, state.isLoadingMore, state.isRefreshing, active) {
+        if (active && nearEnd && state.error == null) onLoadMore()
     }
     // 余白は iOS のフィード（HomeView の LazyVStack）と同じ選び方にする（android-ui-ios-parity 要件 5.1）。
     // 画面の端は screenMargin（20dp）・上は sm（8dp）・カードの間は lg（24dp）。末尾の表示も同じ端の余白の内側に置く。
@@ -211,6 +282,7 @@ private fun PostList(
                 // 1 枚目は一覧の上の余白、2 枚目から後はカードの間（上の注記）。ガラスの面と押せる塊の外に付けるので、
                 // カードの大きさと押せる範囲は変わらない
                 modifier = Modifier.padding(top = if (index == 0 && topCards.isEmpty()) DesignTokens.Spacing.sm else DesignTokens.Spacing.lg),
+                bookmark = bookmark?.let { { it.button(post) } },
             )
         }
         item(key = "footer") { ListFooter(state, onLoadMore, modifier = Modifier.padding(top = DesignTokens.Spacing.lg)) }
@@ -261,6 +333,8 @@ private fun ListFooter(state: FeedUiState, onRetry: () -> Unit, modifier: Modifi
  *   写真の切り抜き・縦横の比・角丸 12dp は今のまま（要件 8.3。角丸 12dp はトークンに無い外した値として設計書の表にある）
  *
  * 検索の結果とタグ詳細の一覧も同じカードを使うので internal（iOS も HomeView の PostCard を使い回す：TagDetailView.swift:8-9）。
+ *
+ * @param bookmark いいねの隣に置く 🔖。null なら、いいねだけを今のまま置く（行で包まない）。
  */
 @Composable
 internal fun PostCard(
@@ -271,6 +345,7 @@ internal fun PostCard(
     onClick: () -> Unit,
     moderationMenu: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    bookmark: (@Composable () -> Unit)? = null,
 ) {
     // 2 回押しのハートを出す合図（増えるたびにハートが出る。0 は出していない）。写真の中央のハートが読む
     var heartTrigger by remember { mutableIntStateOf(0) }
@@ -351,12 +426,22 @@ internal fun PostCard(
             }
         }
         // ボタンを押してもカードの「詳細を開く」は動かない（中のボタンが押下を受け取る）
-        LikeButton(
-            isLiked = isLiked,
-            count = likes.countOf(post),
-            enabled = likes.canLike,
-            onClick = onToggleLike,
-        )
+        val likeButton: @Composable () -> Unit = {
+            LikeButton(
+                isLiked = isLiked,
+                count = likes.countOf(post),
+                enabled = likes.canLike,
+                onClick = onToggleLike,
+            )
+        }
+        if (bookmark == null) {
+            likeButton()
+        } else {
+            PostActionRow {
+                likeButton()
+                bookmark()
+            }
+        }
     }
 }
 

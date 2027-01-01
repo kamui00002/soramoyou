@@ -17,13 +17,14 @@ plugins {
 }
 
 // ── 書き込みの可否を決めるマイルストーン（タスク 6.1・要件 2.2）──
-// gradle.properties の soramoyou.milestone（M1〜M7）を読み、下の defaultConfig で BuildConfig.WRITE_MILESTONE に焼き込む。
+// gradle.properties の soramoyou.milestone（M1〜M9）を読み、下の defaultConfig で BuildConfig.WRITE_MILESTONE に焼き込む。
 // 有効な書き込みの集合は、アプリの WriteGate がこの定数だけから決める（M1 は空集合）。実行時に変える経路は作らない。
-// 値が無い・M1〜M7 以外のときは、黙って既定値にせずビルドを止める（どのマイルストーンでビルドしたかを曖昧にしない）。
+// ⚠️ M10 を足すときは、下の検査だけでなく、大小の比べ方も変える（文字の並びで比べているので、"M10" は "M9" より小さくなる）。
+// 値が無い・M1〜M9 以外のときは、黙って既定値にせずビルドを止める（どのマイルストーンでビルドしたかを曖昧にしない）。
 fun milestoneProperty(name: String): String = providers.gradleProperty(name).orNull.let { value ->
-    if (value == null || !value.matches(Regex("M[1-7]"))) {
+    if (value == null || !value.matches(Regex("M[1-9]"))) {
         throw GradleException(
-            "gradle.properties の $name は M1〜M7 のどれかにしてください（今の値: $value）。" +
+            "gradle.properties の $name は M1〜M9 のどれかにしてください（今の値: $value）。" +
                 "書き込みの可否はこの値で決まります（設計書「マイルストーンと有効化の範囲」）。",
         )
     }
@@ -60,10 +61,10 @@ android {
         // AGP 9.4.1 は、コマンドラインの -Pandroid.injected.version.code・name を APK にも BuildConfig にも反映しない（2026-10-13 に確認）。
         // Play へ提出するたびに versionCode を 1 つ以上増やす（Play は同じ・小さい値を受け付けない。一度上げた値は下げられない）。
         // フィードバックの appVersion は「versionName (versionCode)」で送る（タスク 30・設計書）
-        // 5 / 1.1.0 は、下のタブ・ギャラリー・検索・今日のおすすめ・空カレンダー（#307）、空の自動判定（#308）、空図鑑（#310）、
-        // フォロー（#316・#317）を足した版。製品版で公開中の 4 / 1.0.3 の次
-        versionCode = 5
-        versionName = "1.1.0"
+        // 6 / 1.2.0 は、ホームの「あなた向け」（#330）を足し、キーボードを出したときの画面のずれ（#329）と
+        // 投稿の削除の後始末（#326）を直した版。製品版で公開中の 5 / 1.1.0 の次
+        versionCode = 6
+        versionName = "1.2.0"
 
         // 書き込みの可否を決めるマイルストーン（上の writeMilestone）。Java の文字列の定数として焼き込むので、引用符で囲む
         buildConfigField("String", "WRITE_MILESTONE", "\"$writeMilestone\"")

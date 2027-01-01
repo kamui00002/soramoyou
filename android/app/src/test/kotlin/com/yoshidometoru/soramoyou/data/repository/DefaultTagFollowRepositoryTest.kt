@@ -25,6 +25,7 @@ class DefaultTagFollowRepositoryTest {
     private val path = "users/ME"
     private val now: Instant = Instant.parse("2026-12-25T05:00:00Z")
     private val analytics = RecordingAnalytics()
+    private val edits = FollowEdits()
 
     private fun user(tags: Any?) = RawDocument("ME", mapOf("displayName" to "そら", "followedTags" to tags))
 
@@ -41,6 +42,7 @@ class DefaultTagFollowRepositoryTest {
         analytics = analytics,
         currentUid = { signedInUid },
         clock = Clock.fixed(now, ZoneOffset.UTC),
+        edits = edits,
     )
 
     private fun tags(count: Int) = (1..count).map { "t$it" }
@@ -112,6 +114,23 @@ class DefaultTagFollowRepositoryTest {
             assertEquals(AppResult.Ok(TagFollowWrite.FOLLOWED), repository(client).setFollowing("夕焼け", desired = true), "followedTags=$broken")
             assertEquals(1, client.writes().size, "followedTags=$broken")
         }
+    }
+
+    // ── フォローを変えた回数 ──
+
+    @Test
+    fun `フォローを変えた回数は、フォローと解除の成功で1つずつ進み、上限と失敗では進まない`() = runBlocking {
+        repository(clientWith(tags(1))).setFollowing("夕焼け", desired = true)
+        assertEquals(1L, edits.revision.value, "フォロー")
+        repository(clientWith(tags(1))).setFollowing("t1", desired = false)
+        assertEquals(2L, edits.revision.value, "解除")
+
+        repository(clientWith(tags(30))).setFollowing("夕焼け", desired = true)
+        assertEquals(2L, edits.revision.value, "上限")
+        repository(FakeFirestoreWriteClient()).setFollowing("夕焼け", desired = true)
+        assertEquals(2L, edits.revision.value, "自分の文書が無い")
+        repository(signedInUid = null).setFollowing("夕焼け", desired = true)
+        assertEquals(2L, edits.revision.value, "未ログイン")
     }
 
     // ── 解除 ──

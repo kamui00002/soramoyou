@@ -448,6 +448,7 @@ sealed interface MusicUiState {
 | `post_completed`（既存・`PostViewModel.swift` L623-662） | iOS・投稿が完了した | 追加: `has_music: Bool`（常に）。曲つきのときだけ `music_track_id`・`music_track_title`・`music_track_mood` |
 | `music_played` | iOS・Android・詳細で再生を始めた（止めるときは送らない）。iOS は「空を仰ぐ」で音のボタンを押して鳴らした分も送る | `track_id`・`track_title`・`is_own_post: Bool`・`source`（「空を仰ぐ」の分だけに付く。値は `sky_gaze`） |
 | `music_autoplayed` | iOS・「空を仰ぐ」で、音オンのまま進んで自動で鳴った | `track_id`・`track_title`・`is_own_post: Bool`（`source` は付けない。押した数と混ぜないため、別のイベントにしている） |
+| `onboarding_music_previewed` | iOS・初回の案内「空を奏でる」で ▶ を押した（止めるときは送らない） | `track_id`・`track_title` |
 | `music_play_failed` | iOS・Android・再生の用意に失敗した | `track_id`・`reason`（`network` / `size_mismatch` / `playback`） |
 | `music_track_decode_failed` | iOS・一覧の 1 件が壊れていた | `path`・`error` |
 

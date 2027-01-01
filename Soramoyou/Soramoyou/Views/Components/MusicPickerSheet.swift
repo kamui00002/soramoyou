@@ -99,7 +99,8 @@ struct MusicPickerSheet: View {
 
     // MARK: - 一覧
 
-    private static let failureMessage = "曲を読み込めませんでした"
+    /// 曲の音声を用意できなかったときの短い文（案内の試し聴きも同じ文を出すので、ここ 1 か所に置く）
+    static let failureMessage = "曲を読み込めませんでした"
 
     @ViewBuilder
     private var content: some View {

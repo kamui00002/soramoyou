@@ -21,6 +21,7 @@ import com.yoshidometoru.soramoyou.data.repository.MusicTrackRepository
 import com.yoshidometoru.soramoyou.data.repository.PostDeleter
 import com.yoshidometoru.soramoyou.data.repository.PostLookup
 import com.yoshidometoru.soramoyou.data.repository.PostReadRepository
+import com.yoshidometoru.soramoyou.data.repository.ShownPostsListener
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationAction
 import com.yoshidometoru.soramoyou.feature.moderation.ModerationUiState
 import com.yoshidometoru.soramoyou.feature.moderation.PostModeration
@@ -168,6 +169,7 @@ fun detailDateText(instant: Instant, zone: ZoneId): String = DETAIL_DATE_FORMAT.
  * @param musicTrackRepository 投稿に付いた曲の読み取りと、音声の端末への保存。
  * @param musicPlayer 曲を鳴らす部品（アプリ全体で 1 つ）。
  * @param deletedPosts 自分が消した投稿の知らせ（DeletedPosts.events）。
+ * @param shownPosts 表示する投稿を 1 ページ読むたびに、いいねの確認と並べて呼ぶ口（お気に入りの確認）。既定は何もしない。
  */
 class PostDetailViewModel(
     private val postId: PostId,
@@ -185,6 +187,7 @@ class PostDetailViewModel(
     private val musicTrackRepository: MusicTrackRepository,
     private val musicPlayer: MusicPlayer,
     deletedPosts: Flow<PostId> = emptyFlow(),
+    private val shownPosts: ShownPostsListener = ShownPostsListener.NONE,
 ) : ViewModel(scope) {
 
     private val mutableState = MutableStateFlow<PostDetailUiState>(PostDetailUiState.Loading)
@@ -470,6 +473,7 @@ class PostDetailViewModel(
                     } else {
                         scope.launch { authorProfileCache.ensure(setOf(lookup.post.userId)) }
                         scope.launch { likeStateStore.refresh(listOf(lookup.post.postId)) }
+                        scope.launch { shownPosts.onShown(listOf(lookup.post.postId)) }
                         // 曲の付いた投稿だけ、曲を引く（取得を待たずに投稿を表示する。ボタンは引けてから出る）
                         lookup.post.musicTrackId?.let { trackId -> scope.launch { loadMusic(lookup.post, trackId) } }
                         PostDetailUiState.Loaded(lookup.post)
