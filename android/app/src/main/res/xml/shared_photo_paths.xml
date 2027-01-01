@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ⭐️ ほかのアプリへ渡せるファイルの場所（android-photo-save-share）。共有する写真を 1 枚だけ置くフォルダに限る。
+     場所を足したり path を広げたりすると、画像のキャッシュ・編集の途中の写真・下書きまで渡せる形になる（SharedPhotoManifestTest で固定） -->
+<paths>
+    <cache-path
+        name="photo"
+        path="shared_photos/" />
+</paths>

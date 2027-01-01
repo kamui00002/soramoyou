@@ -66,6 +66,7 @@ import com.yoshidometoru.soramoyou.feature.compose.PostComposerViewModel
 import com.yoshidometoru.soramoyou.feature.dailypick.dailyPickHomeCard
 import com.yoshidometoru.soramoyou.feature.detail.PostDetailScreen
 import com.yoshidometoru.soramoyou.feature.detail.PostDetailViewModel
+import com.yoshidometoru.soramoyou.feature.photoexport.photoExportSlot
 import com.yoshidometoru.soramoyou.feature.favorites.FavoriteSource
 import com.yoshidometoru.soramoyou.feature.favorites.FavoritesRoute
 import com.yoshidometoru.soramoyou.feature.favorites.favoriteBookmark
@@ -608,6 +609,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onOpenTag = { tag -> tagDetailRouteOf(tag)?.let { navController.navigateFrom(backStackEntry, it) } },
                     bookmark = favoriteBookmark(container, FavoriteSource.POST_DETAIL),
                     comments = postCommentsSlot(container, state, onOpenAuthor = openAuthor, onClose = close),
+                    photoExport = photoExportSlot(container, state),
                 )
             }
             composable<ProfileRoute> { entry ->

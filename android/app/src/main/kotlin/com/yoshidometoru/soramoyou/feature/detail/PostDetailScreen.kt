@@ -88,13 +88,14 @@ import java.time.ZoneId
  * @param deleteState 自分の投稿の削除の状態。
  * @param moderation 通報・ブロックの状態（ダイアログと、送っている間の案内を出す。ブロックできたら画面の外が詳細を閉じる）。
  * @param moderationActions 表示している投稿に出す通報・ブロックの操作。他人の投稿を表示できたときだけ空でない（要件 11.7）。
- *   戻るの右に「…」のメニューで出す（iOS の ellipsis.circle の Menu。自分の投稿の削除とは同時に出ない）。
+ *   戻るの右に「…」のメニューで出す（iOS の ellipsis.circle の Menu）。
  * @param moderationHandlers 通報・ブロックの操作の入口。
  * @param music 投稿に付いた曲のボタンの状態（曲 PR 8）。[MusicUiState.None] ならボタンを出さない。
  * @param onToggleMusic 曲のボタンを押した（止まっていれば鳴らし、鳴っていれば止める）。
  * @param onOpenTag ハッシュタグのタグ詳細を開く（`#` を含まないタグを渡す）。ハッシュタグの 1 つずつが押せる（iOS: HashtagChipRow.swift）。
  * @param bookmark いいねの隣に出す 🔖。null なら出さない。
  * @param comments コメント（いいねの横の件数・カードの下の欄・ダイアログ）。null なら出さない。
+ * @param photoExport 写真の保存と共有（「…」の項目・進み具合・ダイアログ）。null なら出さない。
  */
 @Composable
 fun PostDetailScreen(
@@ -120,6 +121,7 @@ fun PostDetailScreen(
     onOpenTag: (String) -> Unit = {},
     bookmark: PostBookmark? = null,
     comments: PostCommentsSlot? = null,
+    photoExport: PostPhotoExportSlot? = null,
 ) {
     // コメントの入力欄をキーボードに隠さない。下の余白のうちナビゲーションバーの分は画面の外が空けているので、二重にしない
     val keyboardPadding = if (comments == null) {
@@ -147,7 +149,7 @@ fun PostDetailScreen(
                     Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
                 }
             }
-            // 他人の投稿の通報・ブロック（自分の投稿・表示できない投稿では moderationActions が空なので出ない）
+            // 写真の保存と共有（どの投稿でも）と、他人の投稿の通報・ブロック（自分の投稿では moderationActions が空なので出ない）
             (state as? PostDetailUiState.Loaded)?.post?.let { post ->
                 ModerationMenuButton(
                     actions = moderationActions,
@@ -155,12 +157,14 @@ fun PostDetailScreen(
                     sending = moderation.sending,
                     onReport = { moderationHandlers.onRequestReport(post) },
                     onBlock = { moderationHandlers.onRequestBlock(post) },
+                    leadingItems = photoExport?.menuItems,
                 )
             }
         }
         DeleteNotice(deleteState, isOnline)
         // 通報・ブロックを送っている間の案内（要件 16.2）。削除中の案内と同じ位置・同じ形（削除と通報・ブロックは同じ投稿に同時に出ない）
         ModerationSendingNotice(moderation, modifier = Modifier.padding(horizontal = DesignTokens.Spacing.lg))
+        photoExport?.progress?.invoke()
         // 状態の表示の再試行は、ガラスのボタンで出す（android-ui-ios-parity 要件 2.1。文言と読み上げは同じ）
         when (state) {
             PostDetailUiState.Loading -> LoadingContent()
@@ -186,6 +190,7 @@ fun PostDetailScreen(
                 onOpenTag = onOpenTag,
                 bookmark = bookmark,
                 comments = comments,
+                onPhotoShown = photoExport?.onPhotoShown ?: {},
             )
         }
     }
@@ -193,6 +198,7 @@ fun PostDetailScreen(
     ModerationDialogs(moderation, moderationHandlers)
     bookmark?.notice?.invoke()
     comments?.overlay?.invoke()
+    photoExport?.overlay?.invoke()
 }
 
 /**
@@ -265,6 +271,7 @@ private fun PostDetail(
     onOpenTag: (String) -> Unit,
     bookmark: PostBookmark?,
     comments: PostCommentsSlot?,
+    onPhotoShown: (Int) -> Unit,
 ) {
     val zone = ZoneId.systemDefault()
     // 縦に送る面は画面いっぱい。カードはその中で、外の余白の内側に置く（カードの高さは中身の量で決まる）
@@ -301,7 +308,7 @@ private fun PostDetail(
             }
             // 全ての画像を表示順に（images は order の昇順に並んでいる）、横にめくって見る。1 回押すと全画面で開く。
             // 一覧と違い、サムネイルでなく本体を読む。縦に送るこの画面の中でも、縦の送りと横のめくりは両立する
-            PostPhotoPager(images = post.images)
+            PostPhotoPager(images = post.images, onPhotoShown = onPhotoShown)
             post.caption?.let { Text(text = it, style = MaterialTheme.typography.bodyLarge) }
             // ハッシュタグは # を外して保存されている（設計書：ハッシュタグ）ので、表示で付ける
             // 1 つずつ押せる（押すとそのタグの詳細へ。空のタグは行き先の側が開かない）。折り返して全部出す（文字を大きくしても切れない）

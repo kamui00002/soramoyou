@@ -18,9 +18,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,16 +60,20 @@ import com.yoshidometoru.soramoyou.ui.theme.LocalSkyPalette
  * ⚠️ 未検証：実機・TalkBack・画面の回転。
  *
  * @param images 表示順に並んだ写真（空にならない）
+ * @param onPhotoShown 見ている写真の番号（点の印と同じ）。最初と、めくって変わるたびに呼ぶ
  */
 @Composable
 internal fun PostPhotoPager(
     images: List<PostImageView>,
     modifier: Modifier = Modifier,
+    onPhotoShown: (Int) -> Unit = {},
 ) {
     val aspect = remember(images) {
         PostPhotoViewerMath.carouselAspectRatio(images.map { PostPhotoViewerMath.aspectRatio(it.width, it.height) })
     }
     val pagerState = rememberPagerState { images.size }
+    val currentOnPhotoShown by rememberUpdatedState(onPhotoShown)
+    LaunchedEffect(pagerState.currentPage) { currentOnPhotoShown(pagerState.currentPage) }
     // 全画面で開いている写真の番号（開いていなければ null）。向きの変更で画面が作り直されても、同じ写真を開き直す
     var viewerIndex by rememberSaveable { mutableStateOf<Int?>(null) }
     val photoDescription = stringResource(R.string.detail_photo_description)
