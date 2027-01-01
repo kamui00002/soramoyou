@@ -11,6 +11,8 @@ import androidx.activity.enableEdgeToEdge
 import com.yoshidometoru.soramoyou.feature.root.SoramoyouApp
 import com.yoshidometoru.soramoyou.platform.UmpConsentGateway
 import com.yoshidometoru.soramoyou.ui.theme.SoramoyouTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * 単一 Activity（設計書「採用するパターン」）。依存は [SoramoyouApplication.container] から受け取る。
@@ -37,6 +39,9 @@ class MainActivity : ComponentActivity() {
         // 回転などで作り直されて 2 回目以降に呼ばれても、AdsController は取得中・初期化中・準備完了などなら何もしない。
         // 前回が「広告を要求してよいと答えなかった」で終わったときだけ、ここで渡すこの Activity の窓口で、同意の情報の更新からやり直す（レビュー R22）
         container.adsController.start(UmpConsentGateway(this))
+        // 前に共有で渡した写真を消す。利用者がアプリを開いたときだけにする（Application の起動で消すと、渡した相手が後から読みに来て
+        // プロセスが起きただけで、その写真が消えてしまう）
+        if (savedInstanceState == null) container.appScope.launch(Dispatchers.IO) { container.sharedPhotoFolder.clear() }
         setContent {
             SoramoyouTheme {
                 SoramoyouApp(container)

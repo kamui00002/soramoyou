@@ -39,7 +39,7 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 
 /**
  * 「…」のボタンと、押すと開く通報・ブロックのメニュー（iOS の ellipsis.circle の Menu：HomeView.swift:1096-1150）。
- * [actions] が空なら何も出さない（自分の投稿など：要件 11.7）。
+ * [actions] も [leadingItems] も無ければ何も出さない（自分の投稿など：要件 11.7）。
  *
  * アイコンの部品は依存に無い（設定への入口と同じ理由）ので、「…」を文字で出し、TalkBack には「その他の操作」と読ませる
  * （「…」そのものは読ませない。要件 16.5）。オフラインの間と送信中は、メニューの項目を押せなくし、オフラインならその旨を出す。
@@ -52,6 +52,7 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
  * @param onBlock 「このユーザーをブロック」を押した（確認を出す）。
  * @param offlineMessage オフラインの間にメニューへ出す理由。通報を出さないプロフィールは、ブロックだけの文を渡す。
  * @param itemsLocked 画面の都合で項目を押せなくするか（プロフィールは、フォローの通信中に true にする）。
+ * @param leadingItems 通報・ブロックの上に置く項目（投稿詳細の写真の保存と共有）。受け取る関数でメニューを閉じる。あれば [actions] が空でもボタンを出す。
  */
 @Composable
 fun ModerationMenuButton(
@@ -63,8 +64,9 @@ fun ModerationMenuButton(
     modifier: Modifier = Modifier,
     @StringRes offlineMessage: Int = R.string.moderation_offline,
     itemsLocked: Boolean = false,
+    leadingItems: (@Composable (closeMenu: () -> Unit) -> Unit)? = null,
 ) {
-    if (actions.isEmpty()) return
+    if (actions.isEmpty() && leadingItems == null) return
     var expanded by remember { mutableStateOf(false) }
     val description = stringResource(R.string.action_more_description)
     val enabled = isOnline && !sending && !itemsLocked
@@ -75,6 +77,7 @@ fun ModerationMenuButton(
             Text(stringResource(R.string.action_more), modifier = Modifier.clearAndSetSemantics {})
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            leadingItems?.invoke { expanded = false }
             if (ModerationAction.REPORT in actions) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_report_post)) },
@@ -97,7 +100,7 @@ fun ModerationMenuButton(
                     colors = itemColors,
                 )
             }
-            if (!isOnline) {
+            if (!isOnline && actions.isNotEmpty()) {
                 Text(
                     text = stringResource(offlineMessage),
                     style = MaterialTheme.typography.bodySmall,

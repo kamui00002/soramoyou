@@ -57,6 +57,19 @@
                 android:value="" />
         </service>
 
+        <!-- 写真の「共有」で、写真 1 枚をほかのアプリに読ませる入口（android-photo-save-share。SharedPhotoManifestTest で固定）。
+             外からは開けず（exported="false"）、渡した相手にだけ、渡した 1 枚を読む許しを出す。渡せる場所は shared_photo_paths.xml の 1 つだけ。
+             名前にアプリ ID を入れるのは、本番と検証用のアプリを同じ端末に入れられるようにするため -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.sharedphotos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_photo_paths" />
+        </provider>
+
         <!-- 起動の入口（タスク 8.3。MainActivityManifestTest で固定）。入口は exported="true" が必要。
              windowSoftInputMode：キーボードの高さを画面に渡し、窓は動かさない。書かないと、端末や向きによって窓ごと上へずれるか、
              入力欄がキーボードに隠れる。余白は SoramoyouApp.kt の本文の修飾子が付ける -->
