@@ -663,23 +663,30 @@ class AppContainer(context: Context) {
     /** ほかのアプリへ渡す写真の一時ファイルの置き場（cacheDir/shared_photos。res/xml/shared_photo_paths.xml と同じ名前）。 */
     val sharedPhotoFolder = com.yoshidometoru.soramoyou.data.photoexport.SharedPhotoFolder(java.io.File(appContext.cacheDir, "shared_photos"))
 
+    /** 空カメラで撮った写真の一時ファイルの置き場（android-sky-camera 条件 15）。編集へ写し終えたら消し、残っても次の起動で消す。 */
+    val capturedPhotoFolder = com.yoshidometoru.soramoyou.data.camera.CapturedPhotoFolder(java.io.File(appContext.cacheDir, "captured_photos"))
+
     init {
+        // 撮った写真を、別の人の編集に出さない
+        sessionManager.register { appScope.launch(kotlinx.coroutines.Dispatchers.IO) { capturedPhotoFolder.clear() } }
         // ログアウト・退会でも、渡した写真の写しを端末に残さない。登録口は速く終わる処理だけの約束なので、ファイルは別のスレッドで消す
         sessionManager.register { appScope.launch(kotlinx.coroutines.Dispatchers.IO) { sharedPhotoFolder.clear() } }
     }
 
-    /** 投稿の写真の保存と共有の用意。失敗は例外の型の名前だけを Logcat の警告に出す（写真の URL は秘密の文字を含むので出さない）。 */
+    /** 写真の保存と共有の失敗の記録。例外の型の名前だけを Logcat の警告に出す（写真の URL は秘密の文字を含むので出さない）。 */
+    val reportPhotoFailure: (where: String, type: String) -> Unit = { where, type -> Log.w(LOG_TAG, "失敗: $where type=$type") }
+
+    /** 投稿の写真の保存と共有の用意。失敗は [reportPhotoFailure] に出す。 */
     val photoExporter: com.yoshidometoru.soramoyou.data.photoexport.PhotoExporter by lazy {
-        val report: (String, String) -> Unit = { where, type -> Log.w(LOG_TAG, "失敗: $where type=$type") }
         com.yoshidometoru.soramoyou.data.photoexport.DefaultPhotoExporter(
             policy = remoteImageUrls,
             source = com.yoshidometoru.soramoyou.data.photoexport.CoilPhotoSource(appContext),
             album = com.yoshidometoru.soramoyou.data.photoexport.photoAlbumFor(android.os.Build.VERSION.SDK_INT) {
-                com.yoshidometoru.soramoyou.data.photoexport.MediaStorePhotoAlbum(appContext.contentResolver, report)
+                com.yoshidometoru.soramoyou.data.photoexport.MediaStorePhotoAlbum(appContext.contentResolver, reportPhotoFailure)
             },
             sharedPhotos = sharedPhotoFolder,
             io = kotlinx.coroutines.Dispatchers.IO,
-            report = report,
+            report = reportPhotoFailure,
         )
     }
 

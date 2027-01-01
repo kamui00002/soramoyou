@@ -45,6 +45,21 @@ import kotlin.time.Duration.Companion.seconds
  */
 data class PostPhoto(val photo: PickedPhoto, val edit: PhotoEdit)
 
+/** 写真の出どころ。[raw] は `post_completed` の `photo_source` の値（iOS の PostPhotoSource と同じ）。 */
+enum class PhotoSource(val raw: String) {
+    /** 写真選択画面で選んだ。 */
+    LIBRARY("library"),
+
+    /** アプリのカメラ（空カメラ）で撮った。 */
+    CAMERA("camera"),
+    ;
+
+    companion object {
+        /** 知らない値と null は [LIBRARY]。 */
+        fun fromRaw(raw: String?): PhotoSource = entries.find { it.raw == raw } ?: LIBRARY
+    }
+}
+
 /**
  * 投稿の入力（設計書 :854。形は Kiro android-edit-tools タスク 2.3・K0 で design.md:610-615 にした）。投稿画面の値をそのまま渡す。
  * 名前は今のまま（端末の下書きは LocalDraft と呼ぶ）。
@@ -56,6 +71,7 @@ data class PostPhoto(val photo: PickedPhoto, val edit: PhotoEdit)
  *   写真から読み直さない（写しのファイルからは撮影日時を引けないため。Kiro android-edit-tools タスク 7・A2・design.md:912）。
  *   読めていなければ null（撮影日時・時間帯とも無し）
  * @property manualSkyType 手で選んだ空の種類。選んでいなければ null（自動判定の種類を使う）
+ * @property photoSource 写真の出どころ（計測だけに使い、投稿の文書には書かない）
  * @property skyAnalysis 1 枚目の空の自動判定。画像を上げ終えた後に、上限の時間まで終わりを待つ。null なら待たない
  * @property frame 全部の写真に付ける額縁。気分を選んでいなければ null
  */
@@ -66,6 +82,7 @@ data class PostDraft(
     val firstPhotoCapturedAt: CapturedAt?,
     val manualSkyType: SkyType? = null,
     val skyAnalysis: StateFlow<SkyAnalysisState>? = null,
+    val photoSource: PhotoSource = PhotoSource.LIBRARY,
     val frame: PhotoFrame? = null,
 )
 
@@ -121,6 +138,7 @@ data class PreparedPost(
     val skyType: SkyType? = null,
     val skyColors: List<String>? = null,
     val colorTemperature: Int? = null,
+    val photoSource: PhotoSource = PhotoSource.LIBRARY,
     val frame: PhotoFrame? = null,
 )
 
@@ -293,6 +311,7 @@ class DefaultPostPublisher(
             capturedAt = captured?.instant,
             timeOfDay = timeOfDayOf(captured, deviceZone()),
             capturedAtSource = captured?.source ?: CapturedAtSource.NONE,
+            photoSource = draft.photoSource,
             frame = draft.frame,
         )
     }

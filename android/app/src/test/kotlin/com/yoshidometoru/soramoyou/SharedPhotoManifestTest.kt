@@ -22,9 +22,18 @@ class SharedPhotoManifestTest {
         getElementsByTagName(tag).let { list -> (0 until list.length).map { list.item(it) as Element } }
 
     @Test
-    fun `アプリが宣言する権限は、接続の有無の1つだけ`() {
+    fun `アプリが宣言する権限は、接続の有無とカメラの2つだけ`() {
         val permissions = listOf("uses-permission", "uses-permission-sdk-23").flatMap { manifest.all(it) }
-        assertEquals(listOf("android.permission.ACCESS_NETWORK_STATE"), permissions.map { it.getAttribute("android:name") })
+        assertEquals(
+            listOf("android.permission.ACCESS_NETWORK_STATE", "android.permission.CAMERA"),
+            permissions.map { it.getAttribute("android:name") },
+        )
+    }
+
+    @Test
+    fun `カメラとオートフォーカスは必須にせず、カメラの無い端末にもPlayで出す`() {
+        val features = manifest.all("uses-feature").associate { it.getAttribute("android:name") to it.getAttribute("android:required") }
+        assertEquals(mapOf("android.hardware.camera" to "false", "android.hardware.camera.autofocus" to "false"), features)
     }
 
     @Test

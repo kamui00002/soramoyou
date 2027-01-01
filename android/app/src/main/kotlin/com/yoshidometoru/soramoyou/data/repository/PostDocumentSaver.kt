@@ -108,8 +108,8 @@ class DefaultPostDocumentSaver(
  * - `post_kind`＝`single`・`is_reedit`＝false（Android には合成の投稿と再編集が無い）
  * - `image_count`＝投稿した枚数 [imageCount]・`visibility`＝公開範囲の `raw`
  * - `has_mood`＝額縁の有無・`mood`＝気分の `raw`（無ければ `none`）。ひとことの中身は送らない
- * - `has_location`＝false・`saved_original_images`＝false・`colors_from_sky`＝false・
- *   `photo_source`＝`library`（アプリ内カメラが無い）・`edit_scope_sky_only`＝false
+ * - `has_location`＝false・`saved_original_images`＝false・`colors_from_sky`＝false・`edit_scope_sky_only`＝false
+ * - `photo_source`＝写真の出どころ（[PhotoSource]）
  * - `has_caption`＝前後の空白を取り除いて空でないか（[PreparedPost.caption] は取り除いた後で、空なら null）
  * - `has_captured_at`＝保存した撮影日時の有無・`captured_at_source`＝その出所（`exif`・`asset`。撮影日時が無ければ `none`）
  * - `sky_coverage` はキーごと送らない（iOS も空のマスクを作れなかったときは送らない）
@@ -130,6 +130,6 @@ internal fun postCompletedParams(post: PreparedPost, imageCount: Int): Map<Strin
     // 保存した撮影日時が無ければ、出所によらず none（iOS の capturedAtSourceForEvent：PostViewModel.swift:406-418）
     "captured_at_source" to ParamValue.S(if (post.capturedAt == null) CapturedAtSource.NONE.raw else post.capturedAtSource.raw),
     "colors_from_sky" to ParamValue.B(false),
-    "photo_source" to ParamValue.S("library"),
+    "photo_source" to ParamValue.S(post.photoSource.raw),
     "edit_scope_sky_only" to ParamValue.B(false),
 )
