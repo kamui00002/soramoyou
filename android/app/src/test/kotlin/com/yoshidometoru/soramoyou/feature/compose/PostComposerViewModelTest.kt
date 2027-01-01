@@ -19,9 +19,12 @@ import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.edit.ToolValues
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
 import com.yoshidometoru.soramoyou.data.camera.CapturedPhoto
 import com.yoshidometoru.soramoyou.data.edit.DraftId
@@ -106,9 +109,13 @@ class PostComposerViewModelTest {
 
     /** 送ったイベントの名前（新しいイベントを送らないことを見る。RecordingFeatureAnalytics はイベントを残さないので、ここで拾う）。 */
     private val events = mutableListOf<EventName>()
+
+    /** 送ったイベントの名前と項目。 */
+    private val sentEvents = mutableListOf<Pair<EventName, Map<String, ParamValue>>>()
     private val recordingAnalytics: AnalyticsFacade = object : AnalyticsFacade by analytics {
         override fun logEvent(name: EventName, params: Map<String, ParamValue>) {
             events += name
+            sentEvents += name to params
         }
     }
 
@@ -127,6 +134,7 @@ class PostComposerViewModelTest {
         photoProbe: PhotoProbe = probe,
         saveDelayMillis: Long = Long.MAX_VALUE,
         scope: CoroutineScope = immediateScope(),
+        moodFrameEnabled: Boolean = false,
     ) = PostComposerViewModel(
         photoProbe,
         recordingAnalytics,
@@ -145,6 +153,7 @@ class PostComposerViewModelTest {
         skyAnalyzer,
         { ZoneId.of("Asia/Tokyo") },
         { discarded += it },
+        moodFrameEnabled,
     )
 
     /** プロセスが落ちて、この画面を作り直した ViewModel（[savedState] の中身と、端末の中のファイル＝偽物の中身だけが戻る）。 */
@@ -2753,6 +2762,258 @@ class PostComposerViewModelTest {
         val take = blockAfter(screenCode(), "if (onTakePhoto != null)").replace(Regex("""\s+"""), " ")
         assertTrue("onClick = onTakePhoto, enabled = state.progress !is PublishProgress.Uploading && !state.isSavingDraft," in take, take)
         assertTrue("onTakePhoto = takePhoto," in appCode())
+    }
+
+    // ── 気分フレーム（android-mood-frame タスク 6） ──
+
+    /** 気分フレームを出すビルドの ViewModel（既定の [viewModel] は出さないビルドの形）。 */
+    private fun moodViewModel(handle: SavedStateHandle = SavedStateHandle(), scope: CoroutineScope = immediateScope()) =
+        newViewModel(handle = handle, scope = scope, moodFrameEnabled = true)
+
+    /** 写真を 1 枚選んで投稿情報の段に進み、切ない・バンド・ひとことを選ぶ。 */
+    private fun PostComposerViewModel.enterInfoWithFrame(caption: String = "ひみつ") {
+        onPhotosPicked(uris(1))
+        goToInfo()
+        toggleMood(Mood.WISTFUL)
+        selectFrameStyle(FrameStyle.BOTTOM_BAND)
+        onFrameCaptionChange(caption)
+    }
+
+    private val wistfulBand = PhotoFrame.of(Mood.WISTFUL, FrameStyle.BOTTOM_BAND, "ひみつ")
+
+    /** 気分・枠・ひとことが初めのまま（額縁を付けない）。 */
+    private fun assertNoFrame(vm: PostComposerViewModel, handle: SavedStateHandle) {
+        val s = vm.state.value
+        assertEquals(Triple<Mood?, FrameStyle, String>(null, FrameStyle.CLASSIC, ""), Triple(s.mood, s.frameStyle, s.frameCaption))
+        assertEquals(emptySet(), handle.keys() intersect setOf("mood", "frameStyle", "frameCaption"))
+    }
+
+    @Test
+    fun `気分を押すと選び、同じ気分をもう一度押すと外れ、枠とひとことは残る。選んだ時と枠を変えた時だけ送る`() {
+        val vm = moodViewModel()
+        vm.onPhotosPicked(uris(1))
+        vm.goToInfo()
+        assertNull(vm.state.value.frame)
+
+        vm.toggleMood(Mood.CALM)
+        vm.selectFrameStyle(FrameStyle.CLASSIC)
+        vm.selectFrameStyle(FrameStyle.MATTE)
+        vm.selectFrameStyle(FrameStyle.MATTE)
+        vm.onFrameCaptionChange(" ひみつ ")
+        assertEquals(PhotoFrame.of(Mood.CALM, FrameStyle.MATTE, "ひみつ"), vm.state.value.frame)
+
+        vm.toggleMood(Mood.CALM)
+        assertNull(vm.state.value.frame)
+        vm.toggleMood(Mood.DREAMY)
+        assertEquals(PhotoFrame.of(Mood.DREAMY, FrameStyle.MATTE, "ひみつ"), vm.state.value.frame)
+
+        assertEquals(
+            listOf<Pair<EventName, Map<String, ParamValue>>>(
+                EventName.MOOD_SELECTED to mapOf("mood" to ParamValue.S("calm")),
+                EventName.FRAME_STYLE_SELECTED to mapOf("frame_style" to ParamValue.S("matte")),
+                EventName.MOOD_SELECTED to mapOf("mood" to ParamValue.S("dreamy")),
+            ),
+            sentEvents,
+        )
+    }
+
+    @Test
+    fun `気分を出さないビルドでは、選べず、残っていた値も戻さず、投稿に額縁を渡さない`() {
+        val handle = SavedStateHandle(mapOf("mood" to "calm", "frameStyle" to "matte", "frameCaption" to "ひみつ"))
+        val vm = newViewModel(handle = handle)
+        vm.onPhotosPicked(uris(1))
+        vm.goToInfo()
+        vm.toggleMood(Mood.WISTFUL)
+        vm.selectFrameStyle(FrameStyle.BOTTOM_BAND)
+        vm.onFrameCaptionChange("ほか")
+        assertEquals(Triple<Mood?, FrameStyle, String>(null, FrameStyle.CLASSIC, ""), vm.state.value.run { Triple(mood, frameStyle, frameCaption) })
+
+        vm.publish()
+        assertNull(publisher.drafts.single().frame)
+        assertEquals(emptyList(), sentEvents)
+    }
+
+    @Test
+    fun `投稿には額縁を渡し、できたら1回だけ送る。ひとことの中身は送らず、has_captionはふつうのキャプションの有無`() {
+        for ((caption, hasCaption) in listOf("" to false, "\u3000\n" to false, "夕焼け" to true)) {
+            val vm = moodViewModel()
+            vm.enterInfoWithFrame()
+            vm.onCaptionChange(caption)
+            sentEvents.clear()
+            vm.publish()
+
+            assertEquals(wistfulBand, publisher.drafts.last().frame)
+            val params = mapOf(
+                "mood" to ParamValue.S("wistful"),
+                "frame_style" to ParamValue.S("bottomBand"),
+                "has_caption" to ParamValue.B(hasCaption),
+                "has_custom_text_color" to ParamValue.B(false),
+                "font_style" to ParamValue.S("default"),
+            )
+            assertEquals(listOf(EventName.POST_WITH_MOOD to params), sentEvents, "キャプション「$caption」")
+        }
+    }
+
+    @Test
+    fun `投稿に失敗したら気分つきの投稿を送らず、気分も消さない`() {
+        publisher.result = AppResult.Err(AppError.Network)
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        sentEvents.clear()
+        vm.publish()
+        assertEquals(emptyList(), sentEvents)
+        assertEquals(wistfulBand, vm.state.value.frame)
+        assertEquals("wistful", handle.get<String>("mood"))
+    }
+
+    @Test
+    fun `保存中に画面を閉じても、投稿できたら気分つきの投稿を送る`() {
+        val scope = immediateScope()
+        val vm = moodViewModel(scope = scope)
+        val posting = CompletableDeferred<AppResult<PostId>>()
+        publisher.gate = posting
+        vm.enterInfoWithFrame()
+        sentEvents.clear()
+        vm.publish()
+        scope.cancel()
+        assertEquals(emptyList(), sentEvents)
+        posting.complete(AppResult.Ok(PostId("P1")))
+        assertEquals(listOf(EventName.POST_WITH_MOOD), sentEvents.map { it.first })
+    }
+
+    @Test
+    fun `ひとことは40文字まで投稿でき、超えても切らずに投稿を止める。前後の空白は数えず、気分を外せば止めない`() {
+        val vm = moodViewModel()
+        vm.enterInfoWithFrame("空".repeat(40) + " ")
+        assertEquals(40, vm.state.value.frameCaptionLength)
+        assertFalse(vm.state.value.isFrameCaptionTooLong)
+        assertTrue(vm.state.value.canPublish)
+
+        vm.onFrameCaptionChange("空".repeat(45))
+        assertEquals("空".repeat(45), vm.state.value.frameCaption)
+        assertEquals(45, vm.state.value.frameCaptionLength)
+        assertTrue(vm.state.value.isFrameCaptionTooLong)
+        assertFalse(vm.state.value.canPublish)
+        vm.publish()
+        assertEquals(emptyList(), publisher.drafts)
+
+        vm.toggleMood(Mood.WISTFUL)
+        assertFalse(vm.state.value.isFrameCaptionTooLong)
+        assertTrue(vm.state.value.canPublish)
+    }
+
+    @Test
+    fun `貼り付けた改行は空白にする`() {
+        val vm = moodViewModel()
+        vm.enterInfoWithFrame("朝の\r\n空\nきれい")
+        assertEquals("朝の 空 きれい", vm.state.value.frameCaption)
+    }
+
+    @Test
+    fun `気分は、編集の段に戻っても、写真を選び直しても残り、写真の選択の段に戻ると消える`() {
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        vm.backToEditing()
+        vm.onPhotosPicked(uris(2, prefix = "q"))
+        assertEquals(wistfulBand, vm.state.value.frame)
+
+        // ほかに変更が無くても、気分を選んでいれば離れる前に確かめる
+        vm.requestLeave()
+        assertEquals(LeaveQuestion.DISCARD_OR_DRAFT, vm.state.value.leaveQuestion)
+        vm.answerLeave(LeaveChoice.DISCARD)
+        assertEquals(ComposeStep.SELECTING, vm.state.value.step)
+        assertNoFrame(vm, handle)
+    }
+
+    @Test
+    fun `気分は、下書きを開いた時と投稿できた時に消える`() {
+        signIn()
+        prepareDraft()
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        vm.openDraft(draft1)
+        assertEquals(draft1, vm.state.value.draftId)
+        assertNoFrame(vm, handle)
+
+        vm.enterInfoWithFrame()
+        vm.publish()
+        assertTrue(vm.state.value.published)
+        assertNoFrame(vm, handle)
+    }
+
+    @Test
+    fun `裏で終わって作り直されても、気分・枠・ひとことは残る`() {
+        signIn()
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        sessionStore.loadResults[uid] = SessionLoad.Restored(writtenSession(vm), vm.state.value.photos.map { it.photo })
+        val again = moodViewModel(handle.afterProcessDeath())
+        assertEquals(ComposeStep.INFO, again.state.value.step)
+        assertEquals(wistfulBand, again.state.value.frame)
+    }
+
+    @Test
+    fun `投稿の途中・投稿できた後・下書きの保存中は、気分を変えられない`() {
+        signIn()
+        val vm = moodViewModel()
+        fun changeAll() {
+            vm.toggleMood(Mood.CALM)
+            vm.selectFrameStyle(FrameStyle.MATTE)
+            vm.onFrameCaptionChange("ほか")
+        }
+        vm.enterInfoWithFrame()
+        val saving = holdDraftSaveThenFail()
+        vm.saveDraft()
+        sentEvents.clear()
+        changeAll()
+        assertEquals(wistfulBand, vm.state.value.frame)
+        saving.complete(Unit)
+
+        val posting = CompletableDeferred<AppResult<PostId>>()
+        publisher.gate = posting
+        vm.publish()
+        changeAll()
+        assertEquals(wistfulBand, vm.state.value.frame)
+        assertEquals(emptyList(), sentEvents)
+
+        posting.complete(AppResult.Ok(PostId("P1")))
+        changeAll()
+        assertNull(vm.state.value.frame)
+        assertEquals("", vm.state.value.frameCaption)
+    }
+
+    @Test
+    fun `プレビューの絵は、縮める前の寸法を持つ`() {
+        renderer.loadBaseResult = { _, _, _ -> AppResult.Ok(PreviewBase(IntArray(6), 3, 2, sourceWidth = 6000, sourceHeight = 4000)) }
+        viewModel.onPhotosPicked(uris(1))
+        assertEquals(6000 to 4000, state.previews.getValue(0).run { sourceWidth to sourceHeight })
+    }
+
+    @Test
+    fun `画面は気分を、プレビューとキャプションの間に、出すビルドでだけ置き、額縁は投稿情報の段のプレビューにだけ付ける`() {
+        val info = blockAfter(screenCode(), "private fun InfoContent(")
+        val order = listOf("EditedPhotoPreview(", "if (moodFrameEnabled)", "MoodSection(", "compose_caption_label").map { info.indexOf(it) }
+        assertTrue(order.all { it >= 0 } && order == order.sorted(), "並び: $order")
+        assertTrue("MoodSection(" in blockAfter(info, "if (moodFrameEnabled)"))
+        assertTrue("enabled = editable" in argumentsAfter(info, "MoodSection("))
+        assertTrue("frame = state.frame" in argumentsAfter(info, "EditedPhotoPreview("))
+        assertFalse("state.frame" in blockAfter(screenCode(), "private fun EditingContent("))
+        val app = appCode()
+        listOf(
+            "moodFrameEnabled = viewModel.moodFrameEnabled", "onToggleMood = viewModel::toggleMood",
+            "onSelectFrameStyle = viewModel::selectFrameStyle", "onFrameCaptionChange = viewModel::onFrameCaptionChange",
+        ).forEach { assertTrue(it in app, it) }
+    }
+
+    @Test
+    fun `画面には、焼き込んだ設定をそのまま渡す`() {
+        // true を直に書くと、本番向けの守りだけが外れて、ほかの試験は緑のままになる
+        val passed = Regex("""moodFrameEnabled\s*=\s*([^,\s]+)""").findAll(argumentsAfter(appCode(), "PostComposerViewModel(")).map { it.groupValues[1] }
+        assertEquals(listOf("BuildConfig.MOOD_FRAME_ENABLED"), passed.toList())
     }
 
     // ── 画面の書き方（ソースの検査。レビュー R05・R18・Q07）──

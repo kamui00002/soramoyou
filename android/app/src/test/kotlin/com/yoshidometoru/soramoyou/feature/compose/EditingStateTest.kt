@@ -9,6 +9,7 @@ import com.yoshidometoru.soramoyou.contract.edit.Loadout
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.data.edit.WorkingPhoto
@@ -337,5 +338,10 @@ class EditingStateTest {
         assertFalse(EditingState.hasWork(three(), "   ", Visibility.PUBLIC))
         // 空の種類を手で選んだだけでも、変更ありとみなす（android-sky-analysis・利用者の決定）
         assertTrue(EditingState.hasWork(three(), "", Visibility.PUBLIC, SkyType.STORM))
+    }
+
+    @Test
+    fun `hasWork は気分を選んだだけでも真`() {
+        assertTrue(EditingState.hasWork(three(), "", Visibility.PUBLIC, mood = Mood.CALM))
     }
 }

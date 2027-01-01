@@ -2,6 +2,9 @@
 package com.yoshidometoru.soramoyou.feature.compose
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -16,12 +19,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
@@ -36,9 +42,16 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
+import com.yoshidometoru.soramoyou.contract.mood.MoodFrameLayout
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
+import com.yoshidometoru.soramoyou.data.image.EditPreviewRenderer
+import com.yoshidometoru.soramoyou.data.image.MoodFramePainter
 import com.yoshidometoru.soramoyou.data.image.PreviewImage
+import com.yoshidometoru.soramoyou.data.image.cropPixelSize
 import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /*
  * 編集の段と投稿情報の段で、編集を掛けた写真を見せる部品（design.md:997）。PostComposerScreen が 2 つの段で呼ぶ
@@ -65,6 +78,7 @@ import kotlin.math.roundToInt
  * @param failedPreviews 土台を読めなかった写真の位置（0 始まり）。そのページには「この写真を表示できませんでした」を出す
  *   （今の文言の鍵 compose_preview_failed）。絵が無いだけのページ（まだ描いていない・表示中の両隣より外）には出さない。
  *   絵は届いたのに画像にできない（寸法が 0・画素が足りない）ページにも同じ文言を出す
+ * @param frame 写真に付ける気分の額縁（投稿情報の段だけが渡す）。焼き込みと同じ部品で描く。null なら写真だけ
  */
 @Composable
 fun EditedPhotoPreview(
@@ -74,6 +88,7 @@ fun EditedPhotoPreview(
     modifier: Modifier = Modifier,
     showWholeImage: Boolean = false,
     failedPreviews: Set<Int> = emptySet(),
+    frame: PhotoFrame? = null,
 ) {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         HorizontalPager(
@@ -89,7 +104,17 @@ fun EditedPhotoPreview(
             val crop = if (showWholeImage) NormalizedRect.FULL else photos.getOrNull(page)?.edit?.geometry?.crop ?: NormalizedRect.FULL
             val image = previews[page]
             val bitmap = remember(image) { image?.let(::previewImageBitmapOf) }
-            val painter = remember(bitmap, crop) { bitmap?.let { croppedPainterOf(it, crop) } }
+            val photoOnly = remember(bitmap, crop) { bitmap?.let { croppedPainterOf(it, crop) } }
+            // 額縁は画面のスレッドの外で描く（ひとことを 1 文字打つたびに描き直すため）。描いている間は前の絵を出したままにし、
+            // 初めて描く間は写真だけを出す
+            val framed by produceState<BitmapPainter?>(null, bitmap, image, crop, frame) {
+                value = if (frame == null || image == null || bitmap == null) {
+                    null
+                } else {
+                    withContext(Dispatchers.Default) { BitmapPainter(framedPreviewOf(bitmap, image, crop, frame), filterQuality = FilterQuality.Medium) }
+                }
+            }
+            val painter = framed?.takeIf { frame != null && photoOnly != null } ?: photoOnly
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -145,12 +170,44 @@ private fun croppedPainterOf(bitmap: ImageBitmap, crop: NormalizedRect): BitmapP
 }
 
 /**
+ * [image] を画像にした [bitmap] の [crop] の範囲に、額縁 [frame] を付けた絵。
+ * 寸法は焼き込み（DefaultImagePipeline）と同じく、回転・切り抜きの後の縮める前の大きさで決める。違うのは倍率だけなので、
+ * ひとことの折り返しも仕上がりと同じになる。小さく切り抜いた写真は引き伸ばす（字をぼかさないため。見本だけの扱い）。
+ */
+internal fun framedPreviewOf(bitmap: ImageBitmap, image: PreviewImage, crop: NormalizedRect, frame: PhotoFrame): ImageBitmap {
+    val safe = safeCrop(crop)
+    val source = cropPixelSize(image.sourceWidth, image.sourceHeight, safe)
+    val layout = MoodFrameLayout.of(
+        photoWidth = source.width,
+        photoHeight = source.height,
+        style = frame.style,
+        hasCaption = frame.caption != null,
+        maxLongSide = EditPreviewRenderer.PREVIEW_LONG_EDGE,
+    )
+    val output = Bitmap.createBitmap(layout.width, layout.height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(output)
+    MoodFramePainter.draw(canvas, frame, layout)
+    val (offset, size) = previewSourceRect(bitmap.width, bitmap.height, safe)
+    val photo = layout.photo
+    canvas.drawBitmap(
+        bitmap.asAndroidBitmap(),
+        Rect(offset.x, offset.y, offset.x + size.width, offset.y + size.height),
+        Rect(photo.left, photo.top, photo.right, photo.bottom),
+        Paint(Paint.FILTER_BITMAP_FLAG),
+    )
+    return output.asImageBitmap()
+}
+
+/** 範囲に数でない値（NaN）が入っていれば全体にする（壊れた値で画面を落とさない）。 */
+private fun safeCrop(crop: NormalizedRect): NormalizedRect =
+    if (crop.left.isNaN() || crop.top.isNaN() || crop.right.isNaN() || crop.bottom.isNaN()) NormalizedRect.FULL else crop
+
+/**
  * 幅 [width]・高さ [height]（どちらも 1 以上）の絵の中の、[crop] の範囲の画素の左上と寸法。
  * 各辺は四捨五入し、必ず絵の内側・各辺 1 画素以上に収める（BitmapPainter は絵の外を指す範囲を受け付けないため）。
- * 範囲に数でない値（NaN）が入っていれば全体にする（壊れた値で画面を落とさない）。
  */
 private fun previewSourceRect(width: Int, height: Int, crop: NormalizedRect): Pair<IntOffset, IntSize> {
-    val safe = if (crop.left.isNaN() || crop.top.isNaN() || crop.right.isNaN() || crop.bottom.isNaN()) NormalizedRect.FULL else crop
+    val safe = safeCrop(crop)
     val left = (safe.left * width).roundToInt().coerceIn(0, width - 1)
     val top = (safe.top * height).roundToInt().coerceIn(0, height - 1)
     val right = (safe.right * width).roundToInt().coerceIn(left + 1, width)

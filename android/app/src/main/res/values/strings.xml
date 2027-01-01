@@ -306,6 +306,12 @@
     <string name="compose_sky_type_manual">手で選択中</string>
     <string name="compose_sky_type_reset">自動判定に戻す</string>
     <string name="compose_sky_type_clear">選択を消す</string>
+    <!-- 気分フレーム。見出しと説明・枠の見出しは iOS の MoodSelectorView.swift と同じ。ほかは Android だけの文言。気分と枠の名前は :contract の displayName -->
+    <string name="compose_mood_label">気分</string>
+    <string name="compose_mood_hint">選ぶと、その気分の額縁が写真の外側に付きます（任意）</string>
+    <string name="compose_frame_style_label">枠のスタイル</string>
+    <string name="compose_frame_caption_label">額縁のひとこと（任意）</string>
+    <string name="compose_mood_not_in_draft">ひとことは、キャプションやハッシュタグとは別です。気分とひとことは下書きに残りません。</string>
     <string name="compose_visibility_label">公開設定</string>
     <string name="compose_publish">投稿</string>
     <string name="compose_publishing">投稿中...</string>
