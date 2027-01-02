@@ -43,7 +43,7 @@
 | 5 | キャプション・ハッシュタグ・コメント・アプリ内フィードバック本文・そらとものグループ名と投稿のキャプション・そらとものリアクション（決まった 7 種類から選んだ 1 つの名前と時刻。投稿の `reactions`） |
 | 6 | 投稿に位置情報を付けた場合の緯度・経度（`posts.location`）。**付けるかは投稿ごとに選択制** |
 | 7 | 「空を動かす」回数パックの `transactionId` / `productId` / 購入日時。**決済情報は Apple が処理し受け取らない** |
-| 8 | `LoggingService` → Firebase Analytics の画面表示・主要操作イベント（PII は sanitize 済み）。そらとものリアクションのイベント（`soratomo_reaction_added`・`soratomo_reaction_removed`・`soratomo_reaction_failed`・`soratomo_reactions_viewed` と、`soratomo_notification_opened` の `type`=`reaction`）も同じ窓口から送る（uid・グループID・投稿ID・名前は入れない） |
+| 8 | `LoggingService` → Firebase Analytics の画面表示・主要操作イベント（PII は sanitize 済み）。そらとものリアクションのイベント（`soratomo_reaction_added`・`soratomo_reaction_removed`・`soratomo_reaction_failed`・`soratomo_reactions_viewed` と、`soratomo_notification_opened` の `type`=`reaction`）も同じ窓口から送る（uid・グループID・投稿ID・名前は入れない）。1.22.0 から、`sky_album_scan_finished` に `ran_in_background`（アプリを離れている間に判定が進んだか）と `stopped_by_os`（OS に止められたか）の 2 つの真偽値が付く。種類は増えない |
 | 9 | Crashlytics。`setUserID` で内部UIDを紐づけているため「リンクあり」 |
 | 10 | `LoggingService` → Firebase Analytics と PostHog の、処理にかかった時間。空写真の自動アルバムの 1 枚あたりの判定の時間（`sky_album_scan_finished` の `ms_per_photo`）。同じ種類の既存の項目に、編集の `duration_ms` がある。製品の操作（#8）と同じ窓口で内部UIDと一緒に送るため「リンクあり」 |
 | 11 | 「空を仰ぐ」で見た広告カードの枚数（`sky_gaze_session_ended` の `ads_viewed`・1.21.0 から）。製品の操作（#8）と同じ窓口で送る。広告の中身は送らない。広告を押した（`sky_gaze_ad_tapped`・`ad_tapped`）と、広告で終わった（`ended_on_ad`）は、製品の操作（#8）の範囲と読んだ |
