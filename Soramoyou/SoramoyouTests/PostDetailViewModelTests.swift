@@ -83,7 +83,8 @@ final class PostDetailViewModelTests: XCTestCase {
         // Arrange: 公開プロフィールの取得が失敗する（未作成ユーザー・ネットワーク断など）
         let mock = MockFirestoreServiceForPostDetail()
         mock.stubbedPublicProfileError = FirestoreServiceError.notFound
-        let viewModel = PostDetailViewModel(firestoreService: mock)
+        // 失敗の計測（post_detail_load_failed）を本番の PostHog に送らないよう、送り先を空にする
+        let viewModel = PostDetailViewModel(firestoreService: mock, sendAnalytics: { _, _ in })
 
         // Act
         await viewModel.loadAuthor(userId: "u1")
@@ -93,6 +94,80 @@ final class PostDetailViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.author)
         XCTAssertNil(viewModel.errorMessage, "アラート導線が無い画面なので errorMessage には出さない（ログのみ）")
         XCTAssertFalse(viewModel.isLoadingAuthor, "失敗時もローディング表示は畳むべき")
+    }
+
+    // MARK: - 読み込みの失敗と再読み込み（Sprint 1・PR #305）⭐️
+
+    /// 送ったイベントを記録する
+    private final class SentEvents {
+        var items: [(name: String, parameters: [String: Any]?)] = []
+        var send: GrowthAnalytics.Sender {
+            { [unowned self] name, parameters in items.append((name, parameters)) }
+        }
+    }
+
+    /// 読み込みが終わるまでは「終わった」印が立たない（名無しの表示を一瞬出さないため）
+    func testAuthorLoadIsNotFinishedBeforeLoading() {
+        let viewModel = PostDetailViewModel(firestoreService: MockFirestoreServiceForPostDetail(), sendAnalytics: { _, _ in })
+        XCTAssertFalse(viewModel.hasFinishedAuthorLoad)
+        XCTAssertNil(viewModel.authorLoadError)
+    }
+
+    /// 電波の失敗は network として覚え、種類だけを送る（エラー文は送らない）
+    func testLoadAuthorFailureRecordsTypeAndSendsEvent() async {
+        let mock = MockFirestoreServiceForPostDetail()
+        mock.stubbedPublicProfileError = FirestoreServiceError.fetchFailed(
+            NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet,
+                    userInfo: [NSLocalizedDescriptionKey: "user123 のデータ"])
+        )
+        let sent = SentEvents()
+        let viewModel = PostDetailViewModel(firestoreService: mock, sendAnalytics: sent.send)
+
+        await viewModel.loadAuthor(userId: "u1")
+
+        XCTAssertEqual(viewModel.authorLoadError, .network)
+        XCTAssertTrue(viewModel.hasFinishedAuthorLoad)
+        XCTAssertEqual(sent.items.map(\.name), ["post_detail_load_failed"])
+        let parameters = sent.items.first?.parameters ?? [:]
+        XCTAssertEqual(parameters["target"] as? String, "author")
+        XCTAssertEqual(parameters["error_type"] as? String, "network")
+        // 種類と対象の 2 つだけ（エラー文などは載せない）
+        XCTAssertEqual(Set(parameters.keys), ["target", "error_type"])
+    }
+
+    /// 再読み込みは押したことを送ってから読み直し、成功したら失敗の印を消す
+    func testReloadAuthorSendsTapAndClearsError() async {
+        let mock = MockFirestoreServiceForPostDetail()
+        mock.stubbedPublicProfileError = FirestoreServiceError.fetchFailed(
+            NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        )
+        let sent = SentEvents()
+        let viewModel = PostDetailViewModel(firestoreService: mock, sendAnalytics: sent.send)
+        await viewModel.loadAuthor(userId: "u1")
+        XCTAssertEqual(viewModel.authorLoadError, .timeout)
+
+        mock.stubbedPublicProfileError = nil
+        mock.stubbedPublicProfile = PublicProfile(id: "u1", displayName: "そらまめ", photoURL: nil)
+        await viewModel.reloadAuthor(userId: "u1")
+
+        XCTAssertNil(viewModel.authorLoadError)
+        XCTAssertEqual(viewModel.author?.id, "u1")
+        XCTAssertEqual(sent.items.map(\.name), ["post_detail_load_failed", "post_detail_reload_tapped"])
+        XCTAssertEqual(sent.items.last?.parameters?["target"] as? String, "author")
+    }
+
+    /// 公開プロフィールが無い（not_found）ときは、再読み込みで直らないのでボタンを出さない
+    func testNotFoundAuthorIsNotRetryable() async {
+        let mock = MockFirestoreServiceForPostDetail()
+        mock.stubbedPublicProfileError = FirestoreServiceError.notFound
+        let sent = SentEvents()
+        let viewModel = PostDetailViewModel(firestoreService: mock, sendAnalytics: sent.send)
+
+        await viewModel.loadAuthor(userId: "u1")
+
+        XCTAssertEqual(viewModel.authorLoadError, .notFound)
+        XCTAssertEqual(viewModel.authorLoadError?.isRetryable, false)
+        XCTAssertEqual(sent.items.first?.parameters?["error_type"] as? String, "not_found")
     }
 
     // MARK: - ブロック通知 ⭐️

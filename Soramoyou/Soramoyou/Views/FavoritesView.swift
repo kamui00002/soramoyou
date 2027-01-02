@@ -56,6 +56,14 @@ struct FavoritesView: View {
     // MARK: - Body
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(viewModel.isViewingOtherUser ? .userFavorites : .favorites)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         ZStack {
             // 空のグラデーション背景（他画面と統一）
             LinearGradient(
@@ -90,9 +98,7 @@ struct FavoritesView: View {
             viewModel.syncFavorited(ids: ids)
         }
         .task {
-            // push 画面なので画面ログは自前で送る（.onAppear は複数回発火するため .task）
-            // 他人用は別の名前にする（「私のお気に入りの空」の画面の数に他人の分を混ぜない）
-            LoggingService.shared.logScreen(viewModel.isViewingOtherUser ? "他人のお気に入りの空" : "私のお気に入りの空")
+            // 画面名の記録は body の `.trackScreen` が行う（他人用は user_favorites。旧: 「私の／他人のお気に入りの空」）
             await viewModel.load()
             await reflectLoadedPosts()
         }

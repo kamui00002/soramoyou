@@ -21,6 +21,14 @@ struct WelcomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.welcome)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         ZStack {
             // 空のグラデーション背景
             LinearGradient(

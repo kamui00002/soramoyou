@@ -14,6 +14,14 @@ struct FeedbackView: View {
     @StateObject private var viewModel = FeedbackViewModel()
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.feedback)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         NavigationView {
             ZStack {
                 LinearGradient(

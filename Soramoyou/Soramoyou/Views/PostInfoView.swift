@@ -90,6 +90,14 @@ struct PostInfoView: View {
     }
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.postInfo)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         NavigationView {
             ZStack {
                 // 空のグラデーション背景
@@ -196,10 +204,12 @@ struct PostInfoView: View {
                         showMapView = false
                     }
                 )
+                .trackScreen(.postInfoMap)
             }
             // ⚠️ musicSection に付けない。シートを開いている間に曲が 0 件になると節ごと消え、シートも閉じてしまう
             .sheet(isPresented: $showMusicPicker) {
                 MusicPickerSheet(viewModel: viewModel)
+                    .trackScreen(.postInfoMusicPicker)
             }
             .task {
                 await viewModel.loadMusicTracks()

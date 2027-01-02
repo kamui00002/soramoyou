@@ -16,6 +16,13 @@ class PostDetailViewModel: ObservableObject {
     /// 他人のドキュメントは読めないため（HomeViewModel / UserProfileViewModel と同じ方針）。
     @Published var author: PublicProfile?
     @Published var isLoadingAuthor = false
+    /// 投稿者の読み込みを一度でも終えたか ⭐️
+    /// 画面を開いてから読み込みが始まるまでの一瞬に、読み込み中でも失敗でもない「名無し」の表示が出ないよう、
+    /// 終わるまでは読み込み中として扱うために使う
+    @Published private(set) var hasFinishedAuthorLoad = false
+    /// 投稿者の読み込みに失敗した種類（nil＝失敗していない）⭐️
+    /// 再読み込みで直る見込みがあるとき（`isRetryable`）だけ、画面に「再読み込み」ボタンを出す
+    @Published private(set) var authorLoadError: LoadErrorType?
     @Published var errorMessage: String?
     /// 通報・ブロック処理のエラー
     @Published var reportError: String?
@@ -25,14 +32,18 @@ class PostDetailViewModel: ObservableObject {
     private let firestoreService: FirestoreServiceProtocol
     private let authService: AuthServiceProtocol
     private let storageService: StorageServiceProtocol
+    /// 計測の送り先（テストでは記録用の関数を渡す）
+    private let sendAnalytics: GrowthAnalytics.Sender
 
     init(firestoreService: FirestoreServiceProtocol = FirestoreService(),
          authService: AuthServiceProtocol = AuthService(),
-         storageService: StorageServiceProtocol = StorageService())
+         storageService: StorageServiceProtocol = StorageService(),
+         sendAnalytics: @escaping GrowthAnalytics.Sender = GrowthAnalytics.defaultSender)
     {
         self.firestoreService = firestoreService
         self.authService = authService
         self.storageService = storageService
+        self.sendAnalytics = sendAnalytics
     }
 
     /// 投稿の最新状態を取り直す。
@@ -68,14 +79,30 @@ class PostDetailViewModel: ObservableObject {
     /// - Parameter userId: 投稿者のユーザーID
     func loadAuthor(userId: String) async {
         isLoadingAuthor = true
+        authorLoadError = nil
 
         do {
             author = try await firestoreService.fetchPublicProfile(userId: userId)
         } catch {
             ErrorHandler.logError(error, context: "PostDetailViewModel.loadAuthor")
+            // 失敗の種類だけを計測に送る（エラー文は送らない・取り消しは数えない）⭐️
+            if let errorType = LoadErrorType.classify(error) {
+                authorLoadError = errorType
+                GrowthAnalytics.logPostDetailLoadFailed(target: .author, errorType: errorType, send: sendAnalytics)
+            }
         }
 
         isLoadingAuthor = false
+        hasFinishedAuthorLoad = true
+    }
+
+    /// 「再読み込み」ボタンから投稿者を読み込み直す（押した回数も計測に送る）⭐️
+    /// - Parameter userId: 投稿者のユーザーID
+    func reloadAuthor(userId: String) async {
+        // 読み込み中に何度も押されても、重ねて読みに行かない
+        guard !isLoadingAuthor else { return }
+        GrowthAnalytics.logPostDetailReloadTapped(target: .author, send: sendAnalytics)
+        await loadAuthor(userId: userId)
     }
 
     // MARK: - Report & Block

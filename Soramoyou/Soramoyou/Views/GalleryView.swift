@@ -182,6 +182,8 @@ struct GalleryView: View {
         // 投稿の詳細の `.sheet(item:)` は中の ZStack に付いているので、同じビューに 2 つ重ねないよう、いちばん外に付ける。
         .fullScreenCover(isPresented: $isSearchPresented) {
             SearchView(onClose: { isSearchPresented = false })
+                // 画面名 search（全面の画面なので、親.シート名ではなく自分の名前。camera と同じ扱い）
+                .trackScreen(.search)
                 .environmentObject(likeManager)
                 .environmentObject(favoriteManager)
                 // 検索にはタブバーが無い。タブの側が流した空きが全面の画面にも引き継がれ、広告が浮くのを防ぐ
@@ -205,13 +207,13 @@ struct GalleryView: View {
         .accessibilityIdentifier("Gallery.searchButton")
     }
 
-    /// 検索を開き、画面名「検索」を 1 回だけ記録する（要件 2.4）
+    /// 検索を開く（要件 2.1・2.2）
     ///
-    /// 今まではタブの切り替え（`MainTabView`）が記録していた分。`onAppear` は 2 回以上呼ばれることがあるので、押したときに記録する。
-    /// 開く動きの間に続けて押されても 2 回記録しないよう、開いていれば何もしない。
+    /// 画面名 search の記録は、開いた画面の `.trackScreen(.search)` が行う ⭐️（要件 2.4。旧: ここで logScreen("検索")）。
+    /// ScreenTracker は「今の画面が変わったときだけ」記録するので、onAppear が重なっても 1 回のまま。
+    /// 開く動きの間に続けて押されても 2 回開かないよう、開いていれば何もしない。
     private func openSearch() {
         guard !isSearchPresented else { return }
-        LoggingService.shared.logScreen("検索")
         isSearchPresented = true
     }
 

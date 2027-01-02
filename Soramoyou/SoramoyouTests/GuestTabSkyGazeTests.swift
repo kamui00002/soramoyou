@@ -40,16 +40,17 @@ final class GuestTabSkyGazeTests: XCTestCase {
 
     // MARK: - 2. 画面名
 
-    func testExistingScreenNamesAreUnchanged() {
-        // 変えると、PostHog の今までの数とつながらなくなる
-        XCTAssertEqual(GuestTabView.Tab.home.screenName, "ゲスト: ホーム")
-        XCTAssertEqual(GuestTabView.Tab.search.screenName, "ゲスト: 検索")
-        XCTAssertEqual(GuestTabView.Tab.login.screenName, "ゲスト: ログイン促進")
+    func testScreenNamesAreFixedEnglishNames() {
+        // 画面名は英語の固定名（一覧は docs/analytics-screen-names.md。旧: 「ゲスト: ホーム」などの日本語）
+        XCTAssertEqual(GuestTabView.Tab.home.screen.rawValue, "guest_home")
+        XCTAssertEqual(GuestTabView.Tab.search.screen.rawValue, "guest_search")
+        XCTAssertEqual(GuestTabView.Tab.login.screen.rawValue, "guest_signup_prompt")
     }
 
     func testSkyGazeScreenNameIsForGuest() {
-        // ログインした人の「空を仰ぐ」とは別の名前（要件 10.4）
-        XCTAssertEqual(GuestTabView.Tab.skyGaze.screenName, "ゲスト: 空を仰ぐ")
+        // ログインした人の「空を仰ぐ」（sky_gaze）とは別の名前（要件 10.4）
+        XCTAssertEqual(GuestTabView.Tab.skyGaze.screen.rawValue, "guest_sky_gaze")
+        XCTAssertNotEqual(GuestTabView.Tab.skyGaze.screen, AppScreen.skyGaze)
     }
 
     // MARK: - 3. タブバーを隠すか

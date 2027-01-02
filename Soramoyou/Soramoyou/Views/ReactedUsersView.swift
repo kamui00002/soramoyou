@@ -38,6 +38,14 @@ struct ReactedUsersView: View {
     // MARK: - Body
 
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.reactedUsers)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         ZStack {
             // 空のグラデーション背景（他画面と統一）
             LinearGradient(
@@ -63,8 +71,7 @@ struct ReactedUsersView: View {
             }
         }
         .task {
-            // push 画面なので画面ログは自前で送る（.onAppear は複数回発火するため .task）
-            LoggingService.shared.logScreen("反応してくれた人")
+            // 画面名の記録は body の `.trackScreen(.reactedUsers)` が行う（旧: logScreen("反応してくれた人")）
             await viewModel.load()
         }
     }

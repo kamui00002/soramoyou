@@ -18,7 +18,8 @@ struct GalleryDetailView: View {
     @EnvironmentObject private var favoriteManager: FavoriteManager
     /// 投稿者情報の取得にはPostDetailViewModelを使用（GalleryDetailViewModelとの二重定義を解消）
     @StateObject private var viewModel = PostDetailViewModel()
-    @StateObject private var commentViewModel = CommentViewModel()
+    /// 投稿詳細の計測（読み込みの失敗・再読み込み）を送る ⭐️（空を仰ぐのシートは送らない）
+    @StateObject private var commentViewModel = CommentViewModel(reportsPostDetailAnalytics: true)
     @State private var commentText = ""
     @State private var showingOriginalImage = false
     @State private var showingReportSheet = false
@@ -54,6 +55,14 @@ struct GalleryDetailView: View {
     ///    そこで「中身＋ツールバー」と「アラート・ダイアログ群」の 2 つの式に割っている。
     ///    付ける相手（スクロール本体）も順序も元のままなので、見た目・ふるまいは変わらない。
     var body: some View {
+        screenBody
+            // PostHog の $screen_name に入れる画面名 ⭐️（一覧は ScreenTracking.swift の AppScreen）
+            .trackScreen(.myPostDetail)
+    }
+
+    /// 画面の中身（画面名の記録 `.trackScreen` を外側に付けるため body から分けた）
+    @ViewBuilder
+    private var screenBody: some View {
         NavigationView {
             withDialogs(contentWithToolbar)
                 // おすすめの空の結果アラート ⭐️（withDialogs のチェーンを伸ばさないよう、ここで 1 つだけ足す）
@@ -70,7 +79,8 @@ struct GalleryDetailView: View {
                 // InlineLoadingViewを使用して統一されたローディング表示
                 if let user = viewModel.author {
                     authorSection(user: user)
-                } else if viewModel.isLoadingAuthor {
+                } else if viewModel.isLoadingAuthor || !viewModel.hasFinishedAuthorLoad {
+                    // ⭐️ 読み込みが始まる前の一瞬も「読み込み中」にする（名無しの表示を一瞬出さない）
                     InlineLoadingView(message: "投稿者情報を読み込み中...")
                         .padding()
                 } else {
@@ -79,6 +89,16 @@ struct GalleryDetailView: View {
                     // このビューは自分のアルバムからのみ開かれるため、旧アカウントで
                     // 「今まで出ていた自分の名前が消える」回帰を防ぐのが主目的。
                     authorSection(user: nil)
+                    // ⭐️ 電波などで読めなかったときは再読み込みを出す（無いもの＝not_found には出さない）
+                    if viewModel.authorLoadError?.isRetryable == true {
+                        LoadFailedRetryView(
+                            message: "投稿者を読み込めませんでした",
+                            isLoading: viewModel.isLoadingAuthor
+                        ) {
+                            Task { await viewModel.reloadAuthor(userId: post.userId) }
+                        }
+                        .padding(.horizontal)
+                    }
                 }
 
                 // 画像表示（編集前後切り替え対応）
@@ -352,6 +372,7 @@ struct GalleryDetailView: View {
             // 共有シート
             .sheet(isPresented: $showingShareSheet) {
                 ImageShareSheet(images: shareImages)
+                    .trackScreen(.myPostDetailShare)
             }
             // 保存中／再編集の元画像DL中オーバーレイ（G1: Menu 内ボタンの「準備中…」は見えないため）
             .overlay {

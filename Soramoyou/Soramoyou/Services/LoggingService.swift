@@ -39,6 +39,18 @@ class LoggingService {
         // PresentationHostingController<AnyView> になる）ため無効化し、
         // 必要な画面では logScreen(_:) を明示的に呼ぶ方針にする。
         config.captureScreenViews = false
+        // 送る直前に `$screen_name` を今の画面名（ScreenTracker・英語の固定名）に付け替える ⭐️
+        // 怒りタップ（$rageclick）や自動計測のタップには SDK が SwiftUI の内部の型名を入れてくるため。
+        // 詳しくは ScreenTracking.swift の頭のコメント。
+        let stampScreenName: BeforeSendBlock = { event in
+            event.properties = ScreenNameStamper.stamped(
+                event: event.event,
+                properties: event.properties,
+                currentScreen: ScreenTracker.shared.current
+            )
+            return event
+        }
+        config.setBeforeSend([stampScreenName])
         PostHogSDK.shared.setup(config)
     }
 
