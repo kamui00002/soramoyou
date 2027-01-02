@@ -199,6 +199,12 @@ enum SkyAlbumCopy {
         case scanningTitle
         /// スキャン中に画面を離れても続き、アプリを閉じると止まることの案内（要件5.11・D11・要件10.15）
         case scanningNote
+        /// スキャン中に、ほかのアプリへ移ってもしばらく続くことの案内（続ける許可がある間だけ・要件17.15・17.16・タスク23.6）
+        case scanningNoteContinuing
+        /// 続ける許可で OS が出す進み具合の表示の題（OS の「…は15%完了しました」の文に入る・要件17.14）
+        case continuingTitle
+        /// 続ける許可で OS が出す進み具合の表示の副題（要件17.14）
+        case continuingSubtitle
         /// 対象の総数の見出し（要件5.4。値は CountKey.photoCount で並べる）
         case progressTotalLabel
         /// 判定した数の見出し（要件5.4）
@@ -280,6 +286,10 @@ enum SkyAlbumCopy {
         /// What's New の 1 枚の本文（2026-12-10 に利用者が承認した案。3 行目は、自動で入れることも書く文に
         /// 2026-12-27 に利用者が変えた。1 行では iPhone の幅に入らないので「、」の後で改行する）
         case whatsNewDescription
+        /// What's New の 1 枚の題：アプリを離れても判定がしばらく続く（タスク24・2026-12-31 に利用者が承認した文）
+        case whatsNewContinuingTitle
+        /// What's New の 1 枚の本文：同上。iOS 25 以下の人にも同じ 1 枚が出るので、使える版を本文に入れた
+        case whatsNewContinuingDescription
     }
 
     // MARK: - キー（アルバムの名前を含む文）
@@ -444,6 +454,10 @@ enum SkyAlbumCopy {
         case .scanningTitle: "写真を判定しています"
         // 「ほかの画面」を、ほかのアプリのことと読んで止まってしまう人がいたので、どこまで続くかを書き分けた（2026-12-28 に利用者が選んだ）
         case .scanningNote: "そらもようの中なら、ほかの画面へ移っても続きます。ほかのアプリやホーム画面に移ると止まります。"
+        // 続ける許可の 3 つは、2026-12-31 に利用者が承認した文（最後まで続くとは約束しない）
+        case .scanningNoteContinuing: "ほかのアプリに移っても、しばらく続きます。途中で止まったら、続きから再開できます。"
+        case .continuingTitle: "空の写真の判定"
+        case .continuingSubtitle: "そらもよう"
         case .progressTotalLabel: "対象の写真"
         case .progressJudgedLabel: "判定した写真"
         case .nonSkyLabel: "空ではない"
@@ -488,6 +502,9 @@ enum SkyAlbumCopy {
         case .whatsNewTitle: "空の写真を\nアルバムにまとめる"
         case .whatsNewDescription:
             "空の写真をこのiPhoneの中で探し\n「写真」アプリのアルバムに入れます\n確かめてから入れるか、\n自動で入れるか選べます\nプロフィールから"
+        case .whatsNewContinuingTitle: "アプリを離れても\nしばらく判定します"
+        case .whatsNewContinuingDescription:
+            "写真アプリのアルバムに入れる\n空の写真を探している間、\nほかのアプリへ移っても、\nしばらく続きます（iOS 26以上）\n止まったら、続きから再開できます"
         }
     }
 

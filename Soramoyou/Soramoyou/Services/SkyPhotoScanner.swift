@@ -59,6 +59,9 @@
 //  - 始めるときに組めなければ、走っている印も端末の状態の流れも取らずに、stopped(classifierUnavailable) を 1 つ流して閉じる
 //    （印を立ててから失敗すると、印が残って次の start が空振りし続けるため。係はいつも先に版を聞くので、係の道では起きない。
 //    スキャンを直接呼ぶ口のための守り・Claudeが決めた）。判定を渡して作る口（init(reader:classifier:...)）も残す
+//  - 1 枚終えるごとに呼ぶ口（onPhotoFinished・タスク23.1・要件17.11）：判定の子の処理が 1 つ返るたびに 1 回呼ぶ
+//    （未処理・途中で止まった写真も数える）。OS へ進み具合を知らせるためだけの口で、進み具合の流れ・保存・数え方は変えない。
+//    保存の前に呼ぶので、呼ばれた数は「記録に残った数」ではない
 //
 
 import Foundation
@@ -213,6 +216,22 @@ actor SkyPhotoScanner {
     ///   - targets: 判定する写真（規則が決めた並び。この並びのまま判定する）
     /// - Returns: 進み具合の流れ（終わると閉じる）
     func start(kind: SkyScanKind, targets: [SkyPhotoID]) -> AsyncStream<SkyScanProgress> {
+        start(kind: kind, targets: targets, onPhotoFinished: nil)
+    }
+
+    /// 1 枚終えるごとの知らせつきで始める（タスク23.1・要件17.11）。ほかは start(kind:targets:) と同じ
+    ///
+    /// 既定値の引数にせず口を分けたのは、テストの口（SkyScannerUnderTest）が start(kind:targets:) の形を求めるため
+    /// - Parameters:
+    ///   - kind: スキャンの種類
+    ///   - targets: 判定する写真（この並びのまま判定する）
+    ///   - onPhotoFinished: 判定の子の処理が 1 つ返るたびに、次の写真を始める前に 1 回呼ぶ（この actor の上で呼ぶので、すぐ戻ること）
+    /// - Returns: 進み具合の流れ（終わると閉じる）
+    func start(
+        kind: SkyScanKind,
+        targets: [SkyPhotoID],
+        onPhotoFinished: (@Sendable () -> Void)?
+    ) -> AsyncStream<SkyScanProgress> {
         // すでに走っていれば、2 つ目の流れは何も流さずにすぐ閉じる（1 つ目は続ける）。
         // 印はこの中で同期に立てるので、続けて呼ばれても 2 つ目が走り出すことはない（利用者が承認した案）
         guard control == nil else {
@@ -246,7 +265,7 @@ actor SkyPhotoScanner {
             Task {
                 await self.run(
                     kind: kind, targets: targets, classifier: classifier, events: events, control: control,
-                    continuation: continuation
+                    onPhotoFinished: onPhotoFinished, continuation: continuation
                 )
             }
         }
@@ -322,6 +341,7 @@ actor SkyPhotoScanner {
         classifier: any SkyPhotoClassifying,
         events: AsyncStream<SkyDeviceConditionEvent>,
         control: SkyScanControl,
+        onPhotoFinished: (@Sendable () -> Void)?,
         continuation: AsyncStream<SkyScanProgress>.Continuation
     ) async {
         // 端末の状態の知らせを読み、印へ渡す（1 つの流れを読むのは、ここ 1 か所だけ・タスク11.1）。
@@ -331,7 +351,10 @@ actor SkyPhotoScanner {
                 control.handle(event)
             }
         }
-        await scan(kind: kind, targets: targets, classifier: classifier, control: control, continuation: continuation)
+        await scan(
+            kind: kind, targets: targets, classifier: classifier, control: control,
+            onPhotoFinished: onPhotoFinished, continuation: continuation
+        )
         // どの道で終わっても、知らせを読むのをやめ、読む処理が終わるまで待つ（ここで OS の知らせの受け取りが外れる・利用者が承認した案）
         listener.cancel()
         await listener.value
@@ -347,6 +370,7 @@ actor SkyPhotoScanner {
         targets: [SkyPhotoID],
         classifier: any SkyPhotoClassifying,
         control: SkyScanControl,
+        onPhotoFinished: (@Sendable () -> Void)?,
         continuation: AsyncStream<SkyScanProgress>.Continuation
     ) async {
         var tally = Tally(kind: kind, total: targets.count)
@@ -374,7 +398,9 @@ actor SkyPhotoScanner {
 
             let window = Array(targets[position ..< min(position + step, targets.count)])
             // 始めた写真（窓の頭から started 枚）だけに結果（判定済みか未処理）が付く。窓の並びのまま
-            let judged = await judge(window, startingAt: position, classifier: classifier, control: control)
+            let judged = await judge(
+                window, startingAt: position, classifier: classifier, control: control, onPhotoFinished: onPhotoFinished
+            )
             position += judged.started
             // 1 枚も始めなかった窓（窓を作った直後に知らせが来た）は、読まずに頭から見直す
             guard !judged.photos.isEmpty else {
@@ -457,12 +483,14 @@ actor SkyPhotoScanner {
     ///   - base: 窓の先頭の、対象の中での位置（印の中で写真を見分ける鍵にする）
     ///   - classifier: この走りの判定（start で覚えた判定から取ったもの・タスク15.1）
     ///   - control: この走りの印
+    ///   - onPhotoFinished: 1 枚終えるごとに呼ぶ口（無ければ nil・タスク23.1）
     /// - Returns: 始めた写真（窓の頭から started 枚）の結果を窓の並びにしたものと、始めた枚数
     private func judge(
         _ window: [SkyPhotoID],
         startingAt base: Int,
         classifier: any SkyPhotoClassifying,
-        control: SkyScanControl
+        control: SkyScanControl,
+        onPhotoFinished: (@Sendable () -> Void)?
     ) async -> (photos: [PhotoOutcome], started: Int) {
         // 子の処理に渡す値を手元に写す（actor の中の値を子の処理から読まないため）
         let reader = self.reader
@@ -500,6 +528,8 @@ actor SkyPhotoScanner {
             // 1 枚終わるたびに次の 1 枚を始める（同時に判定する数を上限のまま保つ）
             while let finished = await group.next() {
                 finishedOutcomes.append((offset: finished.0, judgement: finished.1))
+                // 窓の終わりを待たずに知らせる（窓ごとだと、背面で間が空いて OS に止まったと見なされる恐れがあるため・要件17.11）
+                onPhotoFinished?()
                 guard !blocked, next < window.count else {
                     continue
                 }

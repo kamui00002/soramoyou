@@ -3,6 +3,17 @@
 <plist version="1.0">
 <dict>
 	<!--
+	⭐️ アプリを離れても、空の写真の判定をしばらく続けるための申告（iOS 26 以上・2026-12-31・Kiro sky-photo-auto-album タスク23.8・要件17.1）。
+	BGContinuedProcessingTask の ID は回ごとに変えるので、最後を「*」にする（BGTaskRequest.h の決まり。前半はアプリの ID で始める）。
+	頼む側の前半は Services/SkyScanSystemContinuing.swift の identifierPrefix。食い違うと、許可を頼めず黙って止まる。
+	この種類に UIBackgroundModes は要らないので足さない。
+	確かめるテスト: SoramoyouTests/SkyScanSystemContinuingTests
+	-->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.yoshidometoru.Soramoyou.skyAlbumScan.*</string>
+	</array>
+	<!--
 	⭐️ アプリが日本語に対応していると iOS に申告する（2026-10-07）。
 	これが無いと、日本語の端末でも iOS に作らせる文字（日付・OS の部品のボタン）が英語になる
 	（「8 hours ago」「5 minutes ago」#165 / #168）。en を残すのは、英語の端末を今までどおり英語にするため。

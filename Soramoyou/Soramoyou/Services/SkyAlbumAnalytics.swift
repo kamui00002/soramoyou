@@ -192,6 +192,10 @@ enum SkyAlbumEvent: Equatable, Sendable {
     /// スキャンが終わった・一時停止した・止まった
     /// - `pendingCount`: まだ判定できていない写真の枚数（理由ごとの数を合わせたもの）
     /// - `msPerPhoto`: 判定が 0 枚の回は nil（ms_per_photo を付けない）
+    /// - `ranInBackground`: アプリを離れて続けている間に、1 枚以上終えたか（要件17.17・タスク23.7）
+    /// - `stoppedByOS`: 離れている間に続ける許可が終わって止まったか（回し終えていれば false）
+    ///
+    /// 下の 2 つは利用者が始めた回だけに付け、差分には付けない
     case scanFinished(
         kind: SkyScanKind,
         result: SkyAlbumScanResult,
@@ -199,7 +203,9 @@ enum SkyAlbumEvent: Equatable, Sendable {
         holdCount: Int,
         nonSkyCount: Int,
         pendingCount: Int,
-        msPerPhoto: SkyAlbumMsPerPhoto?
+        msPerPhoto: SkyAlbumMsPerPhoto?,
+        ranInBackground: Bool = false,
+        stoppedByOS: Bool = false
     )
     /// 確認の後に追加を確定した
     /// - `excludedCount`: その確定で、確認の画面でチェックを外した「空」と、採らなかった「保留」の合計（要件 15 の補足）
@@ -234,12 +240,15 @@ enum SkyAlbumEvent: Equatable, Sendable {
             ["status": .value(status.analyticsValue), "requested": .bool(requested)]
         case let .scanStarted(kind, totalCount):
             ["kind": .value(kind.analyticsValue), "total_count": .int(totalCount)]
-        case let .scanFinished(kind, result, skyCount, holdCount, nonSkyCount, pendingCount, msPerPhoto):
+        case let .scanFinished(
+            kind, result, skyCount, holdCount, nonSkyCount, pendingCount, msPerPhoto, ranInBackground, stoppedByOS
+        ):
             Self.scanFinishedParameters(
                 kind: kind,
                 result: result,
                 counts: (sky: skyCount, hold: holdCount, nonSky: nonSkyCount, pending: pendingCount),
-                msPerPhoto: msPerPhoto
+                msPerPhoto: msPerPhoto,
+                leaving: (ranInBackground: ranInBackground, stoppedByOS: stoppedByOS)
             )
         case let .applied(addedCount, excludedCount, adoptedHoldCount, album):
             [
@@ -257,12 +266,14 @@ enum SkyAlbumEvent: Equatable, Sendable {
         }
     }
 
-    /// `sky_album_scan_finished` のパラメータ。判定が 0 枚の回（msPerPhoto が nil）は ms_per_photo を付けない
+    /// `sky_album_scan_finished` のパラメータ。判定が 0 枚の回（msPerPhoto が nil）は ms_per_photo を付けない。
+    /// アプリを離れたときの 2 つの値は、差分には付けない（差分は離れると必ず止まるので、混ぜると割合が読めなくなるため・要件17.17）
     private static func scanFinishedParameters(
         kind: SkyScanKind,
         result: SkyAlbumScanResult,
         counts: (sky: Int, hold: Int, nonSky: Int, pending: Int),
-        msPerPhoto: SkyAlbumMsPerPhoto?
+        msPerPhoto: SkyAlbumMsPerPhoto?,
+        leaving: (ranInBackground: Bool, stoppedByOS: Bool)
     ) -> [String: SkyAlbumAnalyticsValue] {
         var parameters: [String: SkyAlbumAnalyticsValue] = [
             "kind": .value(kind.analyticsValue),
@@ -274,6 +285,10 @@ enum SkyAlbumEvent: Equatable, Sendable {
         ]
         if let msPerPhoto {
             parameters["ms_per_photo"] = .int(msPerPhoto.milliseconds)
+        }
+        if kind != .diff {
+            parameters["ran_in_background"] = .bool(leaving.ranInBackground)
+            parameters["stopped_by_os"] = .bool(leaving.stoppedByOS)
         }
         return parameters
     }
