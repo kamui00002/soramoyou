@@ -253,12 +253,15 @@ final class SkyGazeTabUITests: XCTestCase {
         // 投稿が届く前に払っても進まないので、先に待つ（届かなければ、下の「終わりの文字」が見つからずに落ちる）
         _ = app.otherElements["PostCard"].firstMatch.waitForExistence(timeout: 15)
         let endText = app.staticTexts["すべての投稿を表示しました"].firstMatch
+        // 終わりの文字は、画面のはるか下にあるうちから木に出る（カードの LazyVStack の外にあるため）。
+        // 「木にあるか」で止めると途中で終わるので、「枠が画面の中に入ったか」で止める
+        let screenBottom = app.windows.firstMatch.frame.maxY
         var swipes = 0
-        while !endText.exists, swipes < 40 {
+        while !(endText.exists && endText.frame.maxY <= screenBottom), swipes < 40 {
             app.swipeUp(velocity: .fast)
             swipes += 1
         }
-        // 木に出ただけでは画面の下にあることがあるので、いちばん下まで送り切る
+        // 画面に入っただけでは、タブバーや広告の裏にあることがあるので、いちばん下まで送り切る
         for _ in 0 ..< 2 {
             app.swipeUp(velocity: .fast)
         }

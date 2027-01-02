@@ -408,146 +408,152 @@ struct HomeView: View {
     ///   - pageViewModel: このページの VM（一覧・ページ送り・引っ張って更新の対象）
     private func feedView(segment: HomeFeedSegment, pageViewModel: HomeViewModel) -> some View {
         ScrollView(showsIndicators: false) {
-            LazyVStack(spacing: DesignTokens.Spacing.lg) {
-                // ストリークチップ・On This Day は「すべて」セグメントのみ表示 ⭐️ PR-7
-                // （あなた向けは「フォロー由来の投稿だけが流れる場所」として純度を保つ）
-                if segment == .all {
-                    // 「最初の1枚」カード — ログイン済みで投稿 0 枚の人にだけ、一番上に出す ⭐️
-                    // （今日のおすすめより上。出す・出さないは FirstPostCardViewModel が決める。
-                    //   「あなた向け」はフォロー由来の投稿だけが流れる場所なので出さない）
-                    if firstPostCardViewModel.isVisible, let onStartFirstPost {
-                        FirstPostCardView(
-                            onAction: { action in
-                                let impact = UIImpactFeedbackGenerator(style: .light)
-                                impact.impactOccurred()
-                                firstPostCardViewModel.recordTapped(action)
-                                onStartFirstPost(action)
-                            },
-                            onDismiss: {
-                                withAnimation(Motion.animation(DesignTokens.Animation.smoothSpring, reduceMotion: reduceMotion)) {
-                                    firstPostCardViewModel.dismiss()
+            // いちばん外は普通の VStack。カードの並びだけを、中の LazyVStack に入れる ⭐️
+            // ⚠️ 末尾の「読み込み中」と「すべて表示しました」の行を、LazyVStack の中へ戻さない。
+            //    中に置くと、下まで送った時に、iOS 26.2 のシミュレーターで画面が固まる（2027-01-02 に確かめた）。
+            //    行をいつも出しておく形や、高さを決めた形でも固まった。外に出した形では固まらなかった。
+            VStack(spacing: DesignTokens.Spacing.lg) {
+                LazyVStack(spacing: DesignTokens.Spacing.lg) {
+                    // ストリークチップ・On This Day は「すべて」セグメントのみ表示 ⭐️ PR-7
+                    // （あなた向けは「フォロー由来の投稿だけが流れる場所」として純度を保つ）
+                    if segment == .all {
+                        // 「最初の1枚」カード — ログイン済みで投稿 0 枚の人にだけ、一番上に出す ⭐️
+                        // （今日のおすすめより上。出す・出さないは FirstPostCardViewModel が決める。
+                        //   「あなた向け」はフォロー由来の投稿だけが流れる場所なので出さない）
+                        if firstPostCardViewModel.isVisible, let onStartFirstPost {
+                            FirstPostCardView(
+                                onAction: { action in
+                                    let impact = UIImpactFeedbackGenerator(style: .light)
+                                    impact.impactOccurred()
+                                    firstPostCardViewModel.recordTapped(action)
+                                    onStartFirstPost(action)
+                                },
+                                onDismiss: {
+                                    withAnimation(Motion.animation(DesignTokens.Animation.smoothSpring, reduceMotion: reduceMotion)) {
+                                        firstPostCardViewModel.dismiss()
+                                    }
                                 }
+                            )
+                            .transition(.opacity)
+                            .onAppear {
+                                firstPostCardViewModel.noteShown()
                             }
-                        )
-                        .transition(.opacity)
-                        .onAppear {
-                            firstPostCardViewModel.noteShown()
                         }
-                    }
 
-                    // ストリークチップ（🔥◯日連続）— 継続中のみ表示、タップで図鑑へ ⭐️
-                    SkyStreakChipView(streak: onThisDayViewModel.streak) {
-                        LoggingService.shared.logEvent("streak_chip_tapped", parameters: [
-                            "current_streak": onThisDayViewModel.streak.currentStreak,
-                        ])
-                        showingStreakZukan = true
-                    }
+                        // ストリークチップ（🔥◯日連続）— 継続中のみ表示、タップで図鑑へ ⭐️
+                        SkyStreakChipView(streak: onThisDayViewModel.streak) {
+                            LoggingService.shared.logEvent("streak_chip_tapped", parameters: [
+                                "current_streak": onThisDayViewModel.streak.currentStreak,
+                            ])
+                            showingStreakZukan = true
+                        }
 
-                    // 今日のおすすめのそらもよう — 決まっているときだけ表示する ⭐️
-                    // （load は HomeView の onAppear / refreshable。「あなた向け」には出さない）
-                    DailyPickCardView(viewModel: dailyPickViewModel) { post in
-                        let impact = UIImpactFeedbackGenerator(style: .light)
-                        impact.impactOccurred()
-                        dailyPickViewModel.recordTapped()
-                        // ズームせず、今までどおり下から出す ⭐️ PR-H
-                        // 今日のおすすめのカードは、ズームの出どころ（PostCard の写真）ではないため。
-                        // 目印はシートを閉じても消えないので、直前にカードから開いた目印が残っていると、
-                        // そのカードの写真から広がってしまう。`selectedPost` を入れる**前**に消しておく。
-                        detailZoomSourceID = nil
-                        selectedPost = post
-                    }
-
-                    // On This Day（1年前の空）— 同月日の過去投稿がある時だけ表示する ⭐️
-                    // VM はチップと共有（1回の投稿取得から両方を導出、load は HomeView の task）
-                    OnThisDayCardView(viewModel: onThisDayViewModel)
-                }
-
-                ForEach(Array(pageViewModel.posts.enumerated()), id: \.element.id) { index, post in
-                    PostCard(
-                        post: post,
-                        author: pageViewModel.authorsByUserId[post.userId],
-                        isLiked: likeManager.isLiked(post.id),
-                        likeCount: likeManager.likeCount(for: post),
-                        isFavorited: favoriteManager.isFavorited(post.id),
-                        onLikeTapped: {
-                            Task {
-                                await likeManager.toggleLike(post: post, source: "home_card", method: .button)
-                            }
-                        },
-                        onFavoriteTapped: {
-                            Task {
-                                await favoriteManager.toggleFavorite(post: post, source: "home_card")
-                            }
-                        },
-                        onCardTapped: {
+                        // 今日のおすすめのそらもよう — 決まっているときだけ表示する ⭐️
+                        // （load は HomeView の onAppear / refreshable。「あなた向け」には出さない）
+                        DailyPickCardView(viewModel: dailyPickViewModel) { post in
                             let impact = UIImpactFeedbackGenerator(style: .light)
                             impact.impactOccurred()
-                            // 詳細をこのカードの写真から広げて開くための目印 ⭐️ PR-H（iOS 18 以上で効く）
-                            // `selectedPost` を入れる**前**に入れる＝シートの中身を作る時点で、どの写真から広がるかが決まっているように。
-                            // ページ名も混ぜた値なので、同じ投稿が両方のページに出ていても、今触ったページの写真から広がる。
-                            detailZoomSourceID = HomeDetailZoom.sourceID(segment: segment, postID: post.id)
+                            dailyPickViewModel.recordTapped()
+                            // ズームせず、今までどおり下から出す ⭐️ PR-H
+                            // 今日のおすすめのカードは、ズームの出どころ（PostCard の写真）ではないため。
+                            // 目印はシートを閉じても消えないので、直前にカードから開いた目印が残っていると、
+                            // そのカードの写真から広がってしまう。`selectedPost` を入れる**前**に消しておく。
+                            detailZoomSourceID = nil
                             selectedPost = post
-                        },
-                        onAuthorTapped: {
-                            // 自分の投稿の場合はプロフィールタブへの遷移を促すか
-                            // 既存仕様に任せる。ここでは他ユーザーであれば UserProfileView を開く
-                            if let currentUserId = pageViewModel.currentUserId,
-                               currentUserId == post.userId
-                            {
-                                // 自分の投稿: プロフィールタブで見るほうが自然なので何もしない
-                                return
-                            }
-                            selectedAuthorUserId = post.userId
-                        },
-                        onHashtagTapped: { tag in
-                            selectedTag = tag
-                        },
-                        // 写真を 2 回タップでいいね（付けるだけ）⭐️ PR-H
-                        // ゲスト（未ログイン）には付けない（nil）＝写真の 1 回タップも遅れない。
-                        // 理由: toggleLike はゲストだと showLoginPrompt を立てて戻るだけで、その旗を読む画面がまだ無い。
-                        // 付けるとハートと触覚は出るのにいいねされず、誤解を招く（2026-10-28 利用者の決定）。
-                        // 判定は Picker・feedPages と同じ `viewModel.currentUserId`。
-                        onDoubleTapLike: viewModel.currentUserId == nil ? nil : { addLikeFromDoubleTap(post) },
-                        shareSource: "home_card",
-                        // 詳細を開くとき、このカードの写真から広がる（ズーム遷移・iOS 18 以上）⭐️ PR-H
-                        // 目印は onCardTapped で detailZoomSourceID に入れる値と同じ式（ページ名＋投稿 ID）にする。
-                        // 2 つがずれると、写真と詳細が結び付かず写真から広がらない。
-                        zoomTransition: PostCardZoomTransition(
-                            sourceID: HomeDetailZoom.sourceID(segment: segment, postID: post.id),
-                            namespace: detailZoomNamespace
+                        }
+
+                        // On This Day（1年前の空）— 同月日の過去投稿がある時だけ表示する ⭐️
+                        // VM はチップと共有（1回の投稿取得から両方を導出、load は HomeView の task）
+                        OnThisDayCardView(viewModel: onThisDayViewModel)
+                    }
+
+                    ForEach(Array(pageViewModel.posts.enumerated()), id: \.element.id) { index, post in
+                        PostCard(
+                            post: post,
+                            author: pageViewModel.authorsByUserId[post.userId],
+                            isLiked: likeManager.isLiked(post.id),
+                            likeCount: likeManager.likeCount(for: post),
+                            isFavorited: favoriteManager.isFavorited(post.id),
+                            onLikeTapped: {
+                                Task {
+                                    await likeManager.toggleLike(post: post, source: "home_card", method: .button)
+                                }
+                            },
+                            onFavoriteTapped: {
+                                Task {
+                                    await favoriteManager.toggleFavorite(post: post, source: "home_card")
+                                }
+                            },
+                            onCardTapped: {
+                                let impact = UIImpactFeedbackGenerator(style: .light)
+                                impact.impactOccurred()
+                                // 詳細をこのカードの写真から広げて開くための目印 ⭐️ PR-H（iOS 18 以上で効く）
+                                // `selectedPost` を入れる**前**に入れる＝シートの中身を作る時点で、どの写真から広がるかが決まっているように。
+                                // ページ名も混ぜた値なので、同じ投稿が両方のページに出ていても、今触ったページの写真から広がる。
+                                detailZoomSourceID = HomeDetailZoom.sourceID(segment: segment, postID: post.id)
+                                selectedPost = post
+                            },
+                            onAuthorTapped: {
+                                // 自分の投稿の場合はプロフィールタブへの遷移を促すか
+                                // 既存仕様に任せる。ここでは他ユーザーであれば UserProfileView を開く
+                                if let currentUserId = pageViewModel.currentUserId,
+                                   currentUserId == post.userId
+                                {
+                                    // 自分の投稿: プロフィールタブで見るほうが自然なので何もしない
+                                    return
+                                }
+                                selectedAuthorUserId = post.userId
+                            },
+                            onHashtagTapped: { tag in
+                                selectedTag = tag
+                            },
+                            // 写真を 2 回タップでいいね（付けるだけ）⭐️ PR-H
+                            // ゲスト（未ログイン）には付けない（nil）＝写真の 1 回タップも遅れない。
+                            // 理由: toggleLike はゲストだと showLoginPrompt を立てて戻るだけで、その旗を読む画面がまだ無い。
+                            // 付けるとハートと触覚は出るのにいいねされず、誤解を招く（2026-10-28 利用者の決定）。
+                            // 判定は Picker・feedPages と同じ `viewModel.currentUserId`。
+                            onDoubleTapLike: viewModel.currentUserId == nil ? nil : { addLikeFromDoubleTap(post) },
+                            shareSource: "home_card",
+                            // 詳細を開くとき、このカードの写真から広がる（ズーム遷移・iOS 18 以上）⭐️ PR-H
+                            // 目印は onCardTapped で detailZoomSourceID に入れる値と同じ式（ページ名＋投稿 ID）にする。
+                            // 2 つがずれると、写真と詳細が結び付かず写真から広がらない。
+                            zoomTransition: PostCardZoomTransition(
+                                sourceID: HomeDetailZoom.sourceID(segment: segment, postID: post.id),
+                                namespace: detailZoomNamespace
+                            )
                         )
-                    )
-                    // スタガードアニメーション（改善）
-                    // ⭐️ PR-H: 「視差効果を減らす」ON のときは下からの移動と拡大をやめ、順にふわっと出るだけにする。
-                    // 画面の動きで気分が悪くなる原因（移動・拡大）を含めないため（PostCard の 2 回タップのハートと同じ考え方）。
-                    // `Motion.animation` は ON のとき nil（動かさない）を返すので、ON のときの出方は fastEase に差し替える。
-                    // 順番の遅れ（stagger）は ON でも残す（薄く出る順番がずれるだけで、移動・拡大は含まないため）。
-                    .opacity(animateCards ? 1 : 0)
-                    .offset(y: reduceMotion || animateCards ? 0 : 30)
-                    .scaleEffect(reduceMotion || animateCards ? 1 : 0.95)
-                    .animation(
-                        (Motion.animation(DesignTokens.Animation.smoothSpring, reduceMotion: reduceMotion) ?? DesignTokens.Animation.fastEase)
-                            .delay(Double(index) * DesignTokens.Animation.staggerDelay),
-                        value: animateCards
-                    )
-                    .onAppear {
-                        // ページネーション: 最後の投稿が表示されたら次のページを読み込む ☁️
-                        // 重複リクエスト防止: 読み込み中の場合はスキップ
-                        if post.id == pageViewModel.posts.last?.id,
-                           !pageViewModel.isLoadingMore,
-                           pageViewModel.hasMorePosts
-                        {
-                            Task {
-                                // await 中のセグメント切替で件数計算と照合対象の VM が
-                                // 食い違わないよう、処理全体を同じ参照で完結させる（レビュー D6）
-                                // ⭐️ PR-H: 引数で受けたこのページの VM なので、途中でめくっても参照は変わらない
-                                let targetViewModel = pageViewModel
-                                let previousCount = targetViewModel.posts.count
-                                await targetViewModel.loadMorePosts()
-                                // 新しく読み込んだ投稿のいいね状態をチェック
-                                let newPosts = Array(targetViewModel.posts.dropFirst(previousCount))
-                                await likeManager.checkLikeStatus(for: newPosts)
-                                await favoriteManager.checkFavoriteStatus(for: newPosts)
+                        // スタガードアニメーション（改善）
+                        // ⭐️ PR-H: 「視差効果を減らす」ON のときは下からの移動と拡大をやめ、順にふわっと出るだけにする。
+                        // 画面の動きで気分が悪くなる原因（移動・拡大）を含めないため（PostCard の 2 回タップのハートと同じ考え方）。
+                        // `Motion.animation` は ON のとき nil（動かさない）を返すので、ON のときの出方は fastEase に差し替える。
+                        // 順番の遅れ（stagger）は ON でも残す（薄く出る順番がずれるだけで、移動・拡大は含まないため）。
+                        .opacity(animateCards ? 1 : 0)
+                        .offset(y: reduceMotion || animateCards ? 0 : 30)
+                        .scaleEffect(reduceMotion || animateCards ? 1 : 0.95)
+                        .animation(
+                            (Motion.animation(DesignTokens.Animation.smoothSpring, reduceMotion: reduceMotion) ?? DesignTokens.Animation.fastEase)
+                                .delay(Double(index) * DesignTokens.Animation.staggerDelay),
+                            value: animateCards
+                        )
+                        .onAppear {
+                            // ページネーション: 最後の投稿が表示されたら次のページを読み込む ☁️
+                            // 重複リクエスト防止: 読み込み中の場合はスキップ
+                            if post.id == pageViewModel.posts.last?.id,
+                               !pageViewModel.isLoadingMore,
+                               pageViewModel.hasMorePosts
+                            {
+                                Task {
+                                    // await 中のセグメント切替で件数計算と照合対象の VM が
+                                    // 食い違わないよう、処理全体を同じ参照で完結させる（レビュー D6）
+                                    // ⭐️ PR-H: 引数で受けたこのページの VM なので、途中でめくっても参照は変わらない
+                                    let targetViewModel = pageViewModel
+                                    let previousCount = targetViewModel.posts.count
+                                    await targetViewModel.loadMorePosts()
+                                    // 新しく読み込んだ投稿のいいね状態をチェック
+                                    let newPosts = Array(targetViewModel.posts.dropFirst(previousCount))
+                                    await likeManager.checkLikeStatus(for: newPosts)
+                                    await favoriteManager.checkFavoriteStatus(for: newPosts)
+                                }
                             }
                         }
                     }
