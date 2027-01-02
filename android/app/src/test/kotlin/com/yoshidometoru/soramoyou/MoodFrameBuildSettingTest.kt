@@ -5,7 +5,6 @@ import java.io.File
 import java.util.Properties
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** 単体テストは本番向けの変種（prodDebug）で走る。作業ディレクトリはモジュール直下（android/app）。 */
@@ -18,9 +17,10 @@ class MoodFrameBuildSettingTest {
     }
 
     @Test
-    fun `本番向けではまだ出さない`() {
-        // true にすると、本番の投稿に mood・frameId・frameCaption を書き始める。利用者の OK を取った変更で、このテストも一緒に書き換える
-        assertFalse(BuildConfig.MOOD_FRAME_ENABLED)
+    fun `本番向けでも出す`() {
+        // 本番の投稿に mood・frameId・frameCaption を書く（2027-01-02 利用者の OK で false から true にした）。
+        // 値を変えるときは利用者の OK を取り、このテストも一緒に書き換える
+        assertTrue(BuildConfig.MOOD_FRAME_ENABLED)
     }
 
     @Test
