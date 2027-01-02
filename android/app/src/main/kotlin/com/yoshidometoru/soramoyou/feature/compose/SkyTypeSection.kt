@@ -75,7 +75,7 @@ internal fun SkyTypeSection(
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.sm),
     ) {
         SkyType.entries.forEach { type ->
-            SkyTypeChoice(label = type.displayName, selected = type == effective, enabled = enabled, onClick = { onSelect(type) })
+            ChoiceBox(label = type.displayName, selected = type == effective, enabled = enabled, onClick = { onSelect(type) })
         }
     }
     // 戻すボタンは、手で選んでいない間も消さずに使えない状態で残す。消すと、押した直後に TalkBack の位置が
@@ -94,11 +94,12 @@ internal fun SkyTypeSection(
 }
 
 /**
- * 選択肢 1 つ。選択中は太い枠・太字・✓（色だけに頼らない：要件 7.5）。1 つだけ選ぶ組なので、ラジオボタンと選択中かを読ませる。
+ * 選択肢 1 つ（気分の欄 [MoodSection] も使う）。選択中は太い枠・太字・✓（色だけに頼らない：要件 7.5）。1 つだけ選ぶ組なので、
+ * ラジオボタンと選択中かを読ませる。もう一度押すと外れる組では、[role] をボタンにする。
  * 高さは固定せず最低 48dp にして、文字 200% でも欠けないようにする（要件 7.2・7.3）。
  */
 @Composable
-private fun SkyTypeChoice(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun ChoiceBox(label: String, selected: Boolean, enabled: Boolean, role: Role = Role.RadioButton, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
     val color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant
@@ -108,7 +109,7 @@ private fun SkyTypeChoice(label: String, selected: Boolean, enabled: Boolean, on
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(shape)
             .border(if (selected) 2.dp else 1.dp, if (selected) scheme.primary else scheme.outline, shape)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, role = role, onClick = onClick)
             .padding(horizontal = DesignTokens.Spacing.md, vertical = DesignTokens.Spacing.sm),
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.xs, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,

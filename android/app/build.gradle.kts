@@ -43,6 +43,14 @@ val emulatorWriteMilestone: String = milestoneProperty("soramoyou.emulatorMilest
     }
 }
 
+// 気分の額縁を本番向けで出すか。true・false 以外と、項目が無いときは、黙って既定値にせずビルドを止める
+val moodFrameEnabled: String = providers.gradleProperty("soramoyou.moodFrame").orNull.let { value ->
+    if (value != "true" && value != "false") {
+        throw GradleException("gradle.properties の soramoyou.moodFrame は true か false にしてください（今の値: $value）。")
+    }
+    value
+}
+
 android {
     namespace = "com.yoshidometoru.soramoyou"
     // compileSdk はビルド時にだけ使う値で、端末での動き（targetSdk 36）は変わらない。
@@ -61,13 +69,14 @@ android {
         // AGP 9.4.1 は、コマンドラインの -Pandroid.injected.version.code・name を APK にも BuildConfig にも反映しない（2026-10-13 に確認）。
         // Play へ提出するたびに versionCode を 1 つ以上増やす（Play は同じ・小さい値を受け付けない。一度上げた値は下げられない）。
         // フィードバックの appVersion は「versionName (versionCode)」で送る（タスク 30・設計書）
-        // 5 / 1.1.0 は、下のタブ・ギャラリー・検索・今日のおすすめ・空カレンダー（#307）、空の自動判定（#308）、空図鑑（#310）、
-        // フォロー（#316・#317）を足した版。製品版で公開中の 4 / 1.0.3 の次
-        versionCode = 5
-        versionName = "1.1.0"
+        // 6 / 1.2.0 は、ホームの「あなた向け」（#330）を足し、キーボードを出したときの画面のずれ（#329）と
+        // 投稿の削除の後始末（#326）を直した版。製品版で公開中の 5 / 1.1.0 の次
+        versionCode = 6
+        versionName = "1.2.0"
 
         // 書き込みの可否を決めるマイルストーン（上の writeMilestone）。Java の文字列の定数として焼き込むので、引用符で囲む
         buildConfigField("String", "WRITE_MILESTONE", "\"$writeMilestone\"")
+        buildConfigField("boolean", "MOOD_FRAME_ENABLED", moodFrameEnabled)
 
         // 端末で動かす結合テスト（src/androidTestEmulator）の実行役（タスク 11.1）
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -91,6 +100,7 @@ android {
             buildConfigField("boolean", "USE_FIREBASE_EMULATOR", "true")
             // defaultConfig の本番向けの値を、検証用のマイルストーンで上書きする（変種の値が defaultConfig より優先される）
             buildConfigField("String", "WRITE_MILESTONE", "\"$emulatorWriteMilestone\"")
+            buildConfigField("boolean", "MOOD_FRAME_ENABLED", "true")
         }
     }
 
@@ -146,6 +156,12 @@ dependencies {
 
     // 写真の変換：EXIF の向きを読む（タスク 16.1）
     implementation(libs.androidx.exifinterface)
+
+    // 空カメラ：撮影とプレビュー（android-sky-camera）
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.compose)
 
     // 分析：PostHog（iOS 版と同じプロジェクト）
     implementation(libs.posthog.android)

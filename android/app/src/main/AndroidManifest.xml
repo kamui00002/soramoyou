@@ -7,6 +7,16 @@
          firebase-auth なども同じ権限を宣言しているが、自分のコードが直接使うので明示する -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- 投稿の画面の「撮る」（android-sky-camera）。使う直前に許可を聞き、断られても写真の選択からの投稿はできる -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- CAMERA を宣言すると、Play はカメラとオートフォーカスを「必須」とみなし、無い端末に出さなくなる。どちらも必須でないと書いて防ぐ -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
+
     <!-- 起動時に依存の組み立て（AppContainer）と接続先の確認を行う Application（タスク 5.1。ApplicationClassManifestTest で固定） -->
     <!-- android:theme は、アクションバーの無いプラットフォームのテーマに、空のいちばん上の色の窓の背景を付けたもの（android-ui-ios-parity タスク 6.1。WindowThemeTest で固定）。
          ライトとダークは res/values と res/values-night の同じ名前のテーマで分ける。画面（activity）には別のテーマを付けず、全ての画面がこの 1 つを使う -->
@@ -56,6 +66,19 @@
                 android:name="photopicker_activity:0:required"
                 android:value="" />
         </service>
+
+        <!-- 写真の「共有」で、写真 1 枚をほかのアプリに読ませる入口（android-photo-save-share。SharedPhotoManifestTest で固定）。
+             外からは開けず（exported="false"）、渡した相手にだけ、渡した 1 枚を読む許しを出す。渡せる場所は shared_photo_paths.xml の 1 つだけ。
+             名前にアプリ ID を入れるのは、本番と検証用のアプリを同じ端末に入れられるようにするため -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.sharedphotos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_photo_paths" />
+        </provider>
 
         <!-- 起動の入口（タスク 8.3。MainActivityManifestTest で固定）。入口は exported="true" が必要。
              windowSoftInputMode：キーボードの高さを画面に渡し、窓は動かさない。書かないと、端末や向きによって窓ごと上へずれるか、

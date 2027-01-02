@@ -19,10 +19,14 @@ import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.edit.ToolValues
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
+import com.yoshidometoru.soramoyou.data.camera.CapturedPhoto
 import com.yoshidometoru.soramoyou.data.edit.DraftId
 import com.yoshidometoru.soramoyou.data.edit.DraftOpenResult
 import com.yoshidometoru.soramoyou.data.edit.DraftSaveResult
@@ -43,6 +47,7 @@ import com.yoshidometoru.soramoyou.data.image.PreviewBase
 import com.yoshidometoru.soramoyou.data.image.SkyAnalysis
 import com.yoshidometoru.soramoyou.data.image.SkyAnalysisState
 import com.yoshidometoru.soramoyou.data.image.SkyAnalyzer
+import com.yoshidometoru.soramoyou.data.repository.PhotoSource
 import com.yoshidometoru.soramoyou.data.repository.PostDraft
 import com.yoshidometoru.soramoyou.data.repository.PostPhoto
 import com.yoshidometoru.soramoyou.data.repository.PostPublisher
@@ -104,11 +109,18 @@ class PostComposerViewModelTest {
 
     /** 送ったイベントの名前（新しいイベントを送らないことを見る。RecordingFeatureAnalytics はイベントを残さないので、ここで拾う）。 */
     private val events = mutableListOf<EventName>()
+
+    /** 送ったイベントの名前と項目。 */
+    private val sentEvents = mutableListOf<Pair<EventName, Map<String, ParamValue>>>()
     private val recordingAnalytics: AnalyticsFacade = object : AnalyticsFacade by analytics {
         override fun logEvent(name: EventName, params: Map<String, ParamValue>) {
             events += name
+            sentEvents += name to params
         }
     }
+
+    /** 消した、撮った写真の一時ファイル。 */
+    private val discarded = mutableListOf<CapturedPhoto>()
 
     private val viewModel = newViewModel()
 
@@ -122,6 +134,7 @@ class PostComposerViewModelTest {
         photoProbe: PhotoProbe = probe,
         saveDelayMillis: Long = Long.MAX_VALUE,
         scope: CoroutineScope = immediateScope(),
+        moodFrameEnabled: Boolean = false,
     ) = PostComposerViewModel(
         photoProbe,
         recordingAnalytics,
@@ -139,6 +152,8 @@ class PostComposerViewModelTest {
         saveDelayMillis,
         skyAnalyzer,
         { ZoneId.of("Asia/Tokyo") },
+        { discarded += it },
+        moodFrameEnabled,
     )
 
     /** プロセスが落ちて、この画面を作り直した ViewModel（[savedState] の中身と、端末の中のファイル＝偽物の中身だけが戻る）。 */
@@ -2622,6 +2637,404 @@ class PostComposerViewModelTest {
         assertTrue("enabled = state.canEditSkyType" in info)
     }
 
+    // ── 空カメラで撮った写真（android-sky-camera 条件 1・2・4・9・10・15） ──
+
+    private val shutterAt = Instant.parse("2027-01-01T08:15:30Z")
+    private val captured = CapturedPhoto(File("/cache/captured_photos/a.jpg"), shutterAt, savedToAlbum = true)
+    private val capturedUri = captured.file.toURI().toString()
+
+    /** 投稿情報の段から投稿し、渡した写真の出どころを返す。 */
+    private fun publishedSource(vm: PostComposerViewModel = viewModel): PhotoSource {
+        vm.goToInfo()
+        vm.publish()
+        return publisher.drafts.last().photoSource
+    }
+
+    @Test
+    fun `撮った写真は選んだ写真と同じ道で編集に進み、写し終えたら一時ファイルを消す`() {
+        signIn()
+        assertTrue(viewModel.onPhotoCaptured(captured))
+        assertTrue(state.isEditing)
+        assertTrue(state.hasPicked)
+        assertEquals(listOf(PickedPhoto(capturedUri, 0)), probe.probed)
+        assertEquals(listOf("session/photo-0"), state.photos.map { it.photo.relativeFile })
+        assertEquals(listOf(captured), discarded)
+        assertEquals(PhotoSource.CAMERA, publishedSource())
+    }
+
+    @Test
+    fun `写せずに元のファイルのまま使う間は、一時ファイルを消さない`() {
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(listOf(capturedUri), state.photos.map { it.photo.uri })
+        assertEquals(emptyList(), discarded)
+    }
+
+    @Test
+    fun `写真に撮影日時が無ければシャッターの時刻を使い、あれば写真の日時のまま`() {
+        signIn()
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(CapturedAt(shutterAt, CapturedAtSource.ASSET), state.photos.single().photo.capturedAt)
+
+        val exif = CapturedAt(Instant.parse("2027-01-01T08:15:29Z"), CapturedAtSource.EXIF)
+        signIn(capturedAt = exif)
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(exif, state.photos.single().photo.capturedAt)
+    }
+
+    @Test
+    fun `選んだ写真には、シャッターの時刻を補わない`() {
+        signIn()
+        viewModel.onPhotosPicked(uris(1))
+        assertNull(state.photos.single().photo.capturedAt)
+        assertEquals(PhotoSource.LIBRARY, publishedSource())
+    }
+
+    @Test
+    fun `撮った後に写真を選び直すと、出どころは写真の選択に戻る`() {
+        signIn()
+        viewModel.onPhotoCaptured(captured)
+        viewModel.onPhotosPicked(uris(1))
+        assertEquals(PhotoSource.LIBRARY, publishedSource())
+    }
+
+    @Test
+    fun `撮った後に下書きを開くと、出どころは写真の選択になる`() {
+        signIn()
+        viewModel.onPhotoCaptured(captured)
+        prepareDraft()
+        viewModel.openDraft(draft1)
+        assertEquals(PhotoSource.LIBRARY, state.photoSource)
+        assertEquals(PhotoSource.LIBRARY, recreated().state.value.photoSource)
+    }
+
+    @Test
+    fun `撮った写真の編集の途中で作り直されても、出どころは残り、やめると残らない`() {
+        signIn()
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(PhotoSource.CAMERA, recreated().state.value.photoSource)
+        viewModel.requestLeave()
+        assertEquals(ComposeStep.SELECTING, state.step)
+        assertEquals(PhotoSource.LIBRARY, recreated().state.value.photoSource)
+    }
+
+    @Test
+    fun `写真アプリに残せなかったことだけを知らせ、次に写真を選ぶと消える`() {
+        viewModel.onPhotoCaptured(captured.copy(savedToAlbum = false))
+        assertTrue(state.albumSaveFailed)
+        viewModel.onPhotosPicked(uris(1))
+        assertFalse(state.albumSaveFailed)
+        // 残さない端末（Android 9 以下）では知らせない
+        viewModel.onPhotoCaptured(captured.copy(savedToAlbum = null))
+        assertFalse(state.albumSaveFailed)
+    }
+
+    @Test
+    fun `撮った写真を読めなければ、写真の選択の段のまま理由を出し、一時ファイルを消して記録する`() {
+        signIn()
+        probe.unreadable += capturedUri
+        viewModel.onPhotoCaptured(captured)
+        assertEquals(ComposeStep.SELECTING, state.step)
+        assertEquals(listOf(1), state.unreadablePositions)
+        assertEquals(listOf(captured), discarded)
+        assertEquals(listOf(EventName.CAMERA_ERROR), events)
+    }
+
+    @Test
+    fun `アップロード中は、撮った写真も受け付けない`() {
+        publisher.state.value = PublishState.Uploading(0, 1)
+        assertFalse(viewModel.onPhotoCaptured(captured))
+        assertEquals(emptyList(), state.photos)
+    }
+
+    @Test
+    fun `撮るを出す端末では写真選択画面を自動で開かず、何も選ばずに閉じても留まる`() {
+        val empty = PostComposerUiState(draftCountLoaded = true)
+        assertTrue(opensPickerAtStart(empty, hasCamera = false))
+        assertFalse(opensPickerAtStart(empty, hasCamera = true))
+        assertFalse(opensPickerAtStart(empty.copy(draftCount = 1), hasCamera = false))
+        assertFalse(opensPickerAtStart(empty.copy(photos = listOf(editing("p"))), hasCamera = false))
+        assertTrue(shouldCloseAfterPicker(emptyList(), empty, hasCamera = false))
+        assertFalse(shouldCloseAfterPicker(emptyList(), empty, hasCamera = true))
+    }
+
+    @Test
+    fun `画面は、撮るをアップロード中と下書きの保存中は押せなくし、カメラの無い端末では出さない`() {
+        val take = blockAfter(screenCode(), "if (onTakePhoto != null)").replace(Regex("""\s+"""), " ")
+        assertTrue("onClick = onTakePhoto, enabled = state.progress !is PublishProgress.Uploading && !state.isSavingDraft," in take, take)
+        assertTrue("onTakePhoto = takePhoto," in appCode())
+    }
+
+    // ── 気分フレーム（android-mood-frame タスク 6） ──
+
+    /** 気分フレームを出すビルドの ViewModel（既定の [viewModel] は出さないビルドの形）。 */
+    private fun moodViewModel(handle: SavedStateHandle = SavedStateHandle(), scope: CoroutineScope = immediateScope()) =
+        newViewModel(handle = handle, scope = scope, moodFrameEnabled = true)
+
+    /** 写真を 1 枚選んで投稿情報の段に進み、切ない・バンド・ひとことを選ぶ。 */
+    private fun PostComposerViewModel.enterInfoWithFrame(caption: String = "ひみつ") {
+        onPhotosPicked(uris(1))
+        goToInfo()
+        toggleMood(Mood.WISTFUL)
+        selectFrameStyle(FrameStyle.BOTTOM_BAND)
+        onFrameCaptionChange(caption)
+    }
+
+    private val wistfulBand = PhotoFrame.of(Mood.WISTFUL, FrameStyle.BOTTOM_BAND, "ひみつ")
+
+    /** 気分・枠・ひとことが初めのまま（額縁を付けない）。 */
+    private fun assertNoFrame(vm: PostComposerViewModel, handle: SavedStateHandle) {
+        val s = vm.state.value
+        assertEquals(Triple<Mood?, FrameStyle, String>(null, FrameStyle.CLASSIC, ""), Triple(s.mood, s.frameStyle, s.frameCaption))
+        assertEquals(emptySet(), handle.keys() intersect setOf("mood", "frameStyle", "frameCaption"))
+    }
+
+    @Test
+    fun `気分を押すと選び、同じ気分をもう一度押すと外れ、枠とひとことは残る。選んだ時と枠を変えた時だけ送る`() {
+        val vm = moodViewModel()
+        vm.onPhotosPicked(uris(1))
+        vm.goToInfo()
+        assertNull(vm.state.value.frame)
+
+        vm.toggleMood(Mood.CALM)
+        vm.selectFrameStyle(FrameStyle.CLASSIC)
+        vm.selectFrameStyle(FrameStyle.MATTE)
+        vm.selectFrameStyle(FrameStyle.MATTE)
+        vm.onFrameCaptionChange(" ひみつ ")
+        assertEquals(PhotoFrame.of(Mood.CALM, FrameStyle.MATTE, "ひみつ"), vm.state.value.frame)
+
+        vm.toggleMood(Mood.CALM)
+        assertNull(vm.state.value.frame)
+        vm.toggleMood(Mood.DREAMY)
+        assertEquals(PhotoFrame.of(Mood.DREAMY, FrameStyle.MATTE, "ひみつ"), vm.state.value.frame)
+
+        assertEquals(
+            listOf<Pair<EventName, Map<String, ParamValue>>>(
+                EventName.MOOD_SELECTED to mapOf("mood" to ParamValue.S("calm")),
+                EventName.FRAME_STYLE_SELECTED to mapOf("frame_style" to ParamValue.S("matte")),
+                EventName.MOOD_SELECTED to mapOf("mood" to ParamValue.S("dreamy")),
+            ),
+            sentEvents,
+        )
+    }
+
+    @Test
+    fun `気分を出さないビルドでは、選べず、残っていた値も戻さず、投稿に額縁を渡さない`() {
+        val handle = SavedStateHandle(mapOf("mood" to "calm", "frameStyle" to "matte", "frameCaption" to "ひみつ"))
+        val vm = newViewModel(handle = handle)
+        vm.onPhotosPicked(uris(1))
+        vm.goToInfo()
+        vm.toggleMood(Mood.WISTFUL)
+        vm.selectFrameStyle(FrameStyle.BOTTOM_BAND)
+        vm.onFrameCaptionChange("ほか")
+        assertEquals(Triple<Mood?, FrameStyle, String>(null, FrameStyle.CLASSIC, ""), vm.state.value.run { Triple(mood, frameStyle, frameCaption) })
+
+        vm.publish()
+        assertNull(publisher.drafts.single().frame)
+        assertEquals(emptyList(), sentEvents)
+    }
+
+    @Test
+    fun `投稿には額縁を渡し、できたら1回だけ送る。ひとことの中身は送らず、has_captionはふつうのキャプションの有無`() {
+        for ((caption, hasCaption) in listOf("" to false, "\u3000\n" to false, "夕焼け" to true)) {
+            val vm = moodViewModel()
+            vm.enterInfoWithFrame()
+            vm.onCaptionChange(caption)
+            sentEvents.clear()
+            vm.publish()
+
+            assertEquals(wistfulBand, publisher.drafts.last().frame)
+            val params = mapOf(
+                "mood" to ParamValue.S("wistful"),
+                "frame_style" to ParamValue.S("bottomBand"),
+                "has_caption" to ParamValue.B(hasCaption),
+                "has_custom_text_color" to ParamValue.B(false),
+                "font_style" to ParamValue.S("default"),
+            )
+            assertEquals(listOf(EventName.POST_WITH_MOOD to params), sentEvents, "キャプション「$caption」")
+        }
+    }
+
+    @Test
+    fun `投稿に失敗したら気分つきの投稿を送らず、気分も消さない`() {
+        publisher.result = AppResult.Err(AppError.Network)
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        sentEvents.clear()
+        vm.publish()
+        assertEquals(emptyList(), sentEvents)
+        assertEquals(wistfulBand, vm.state.value.frame)
+        assertEquals("wistful", handle.get<String>("mood"))
+    }
+
+    @Test
+    fun `保存中に画面を閉じても、投稿できたら気分つきの投稿を送る`() {
+        val scope = immediateScope()
+        val vm = moodViewModel(scope = scope)
+        val posting = CompletableDeferred<AppResult<PostId>>()
+        publisher.gate = posting
+        vm.enterInfoWithFrame()
+        sentEvents.clear()
+        vm.publish()
+        scope.cancel()
+        assertEquals(emptyList(), sentEvents)
+        posting.complete(AppResult.Ok(PostId("P1")))
+        assertEquals(listOf(EventName.POST_WITH_MOOD), sentEvents.map { it.first })
+    }
+
+    @Test
+    fun `ひとことは40文字まで投稿でき、超えても切らずに投稿を止める。前後の空白は数えず、気分を外せば止めない`() {
+        val vm = moodViewModel()
+        vm.enterInfoWithFrame("空".repeat(40) + " ")
+        assertEquals(40, vm.state.value.frameCaptionLength)
+        assertFalse(vm.state.value.isFrameCaptionTooLong)
+        assertTrue(vm.state.value.canPublish)
+
+        vm.onFrameCaptionChange("空".repeat(45))
+        assertEquals("空".repeat(45), vm.state.value.frameCaption)
+        assertEquals(45, vm.state.value.frameCaptionLength)
+        assertTrue(vm.state.value.isFrameCaptionTooLong)
+        assertFalse(vm.state.value.canPublish)
+        vm.publish()
+        assertEquals(emptyList(), publisher.drafts)
+
+        vm.toggleMood(Mood.WISTFUL)
+        assertFalse(vm.state.value.isFrameCaptionTooLong)
+        assertTrue(vm.state.value.canPublish)
+    }
+
+    @Test
+    fun `貼り付けた改行は空白にする`() {
+        val vm = moodViewModel()
+        vm.enterInfoWithFrame("朝の\r\n空\nきれい")
+        assertEquals("朝の 空 きれい", vm.state.value.frameCaption)
+    }
+
+    @Test
+    fun `気分は、編集の段に戻っても、写真を選び直しても残り、写真の選択の段に戻ると消える`() {
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        vm.backToEditing()
+        vm.onPhotosPicked(uris(2, prefix = "q"))
+        assertEquals(wistfulBand, vm.state.value.frame)
+
+        // ほかに変更が無くても、気分を選んでいれば離れる前に確かめる
+        vm.requestLeave()
+        assertEquals(LeaveQuestion.DISCARD_OR_DRAFT, vm.state.value.leaveQuestion)
+        vm.answerLeave(LeaveChoice.DISCARD)
+        assertEquals(ComposeStep.SELECTING, vm.state.value.step)
+        assertNoFrame(vm, handle)
+    }
+
+    @Test
+    fun `写真が 1 枚も残らずに写真の選択の段から始まるときも、気分はキャプションと同じく残る`() {
+        // 選び直した写真が全部読めなかった
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        vm.onCaptionChange("夕焼け")
+        val broken = uris(2, prefix = "z")
+        probe.unreadable += broken
+        vm.onPhotosPicked(broken)
+        assertEquals(emptyList(), vm.state.value.photos)
+        assertEquals("夕焼け" to wistfulBand, vm.state.value.caption to vm.state.value.frame)
+
+        // 裏で終わり、編集の途中も読めなかった（ログインしていないので読み戻せない）
+        val again = moodViewModel(handle.afterProcessDeath())
+        assertEquals(emptyList(), again.state.value.photos)
+        assertEquals("夕焼け" to wistfulBand, again.state.value.caption to again.state.value.frame)
+    }
+
+    @Test
+    fun `気分は、下書きを開いた時と投稿できた時に消える`() {
+        signIn()
+        prepareDraft()
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        vm.openDraft(draft1)
+        assertEquals(draft1, vm.state.value.draftId)
+        assertNoFrame(vm, handle)
+
+        vm.enterInfoWithFrame()
+        vm.publish()
+        assertTrue(vm.state.value.published)
+        assertNoFrame(vm, handle)
+    }
+
+    @Test
+    fun `裏で終わって作り直されても、気分・枠・ひとことは残る`() {
+        signIn()
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        sessionStore.loadResults[uid] = SessionLoad.Restored(writtenSession(vm), vm.state.value.photos.map { it.photo })
+        val again = moodViewModel(handle.afterProcessDeath())
+        assertEquals(ComposeStep.INFO, again.state.value.step)
+        assertEquals(wistfulBand, again.state.value.frame)
+    }
+
+    @Test
+    fun `投稿の途中・投稿できた後・下書きの保存中は、気分を変えられない`() {
+        signIn()
+        val vm = moodViewModel()
+        fun changeAll() {
+            vm.toggleMood(Mood.CALM)
+            vm.selectFrameStyle(FrameStyle.MATTE)
+            vm.onFrameCaptionChange("ほか")
+        }
+        vm.enterInfoWithFrame()
+        val saving = holdDraftSaveThenFail()
+        vm.saveDraft()
+        sentEvents.clear()
+        changeAll()
+        assertEquals(wistfulBand, vm.state.value.frame)
+        saving.complete(Unit)
+
+        val posting = CompletableDeferred<AppResult<PostId>>()
+        publisher.gate = posting
+        vm.publish()
+        changeAll()
+        assertEquals(wistfulBand, vm.state.value.frame)
+        assertEquals(emptyList(), sentEvents)
+
+        posting.complete(AppResult.Ok(PostId("P1")))
+        changeAll()
+        assertNull(vm.state.value.frame)
+        assertEquals("", vm.state.value.frameCaption)
+    }
+
+    @Test
+    fun `プレビューの絵は、縮める前の寸法を持つ`() {
+        renderer.loadBaseResult = { _, _, _ -> AppResult.Ok(PreviewBase(IntArray(6), 3, 2, sourceWidth = 6000, sourceHeight = 4000)) }
+        viewModel.onPhotosPicked(uris(1))
+        assertEquals(6000 to 4000, state.previews.getValue(0).run { sourceWidth to sourceHeight })
+    }
+
+    @Test
+    fun `画面は気分を、プレビューとキャプションの間に、出すビルドでだけ置き、額縁は投稿情報の段のプレビューにだけ付ける`() {
+        val info = blockAfter(screenCode(), "private fun InfoContent(")
+        val order = listOf("EditedPhotoPreview(", "if (moodFrameEnabled)", "MoodSection(", "compose_caption_label").map { info.indexOf(it) }
+        assertTrue(order.all { it >= 0 } && order == order.sorted(), "並び: $order")
+        assertTrue("MoodSection(" in blockAfter(info, "if (moodFrameEnabled)"))
+        assertTrue("enabled = editable" in argumentsAfter(info, "MoodSection("))
+        assertTrue("frame = state.frame" in argumentsAfter(info, "EditedPhotoPreview("))
+        assertFalse("state.frame" in blockAfter(screenCode(), "private fun EditingContent("))
+        val app = appCode()
+        listOf(
+            "moodFrameEnabled = viewModel.moodFrameEnabled", "onToggleMood = viewModel::toggleMood",
+            "onSelectFrameStyle = viewModel::selectFrameStyle", "onFrameCaptionChange = viewModel::onFrameCaptionChange",
+        ).forEach { assertTrue(it in app, it) }
+    }
+
+    @Test
+    fun `画面には、焼き込んだ設定をそのまま渡す`() {
+        // true を直に書くと、本番向けの守りだけが外れて、ほかの試験は緑のままになる
+        val passed = Regex("""moodFrameEnabled\s*=\s*([^,\s]+)""").findAll(argumentsAfter(appCode(), "PostComposerViewModel(")).map { it.groupValues[1] }
+        assertEquals(listOf("BuildConfig.MOOD_FRAME_ENABLED"), passed.toList())
+    }
+
     // ── 画面の書き方（ソースの検査。レビュー R05・R18・Q07）──
 
     private val screenSource = File("src/main/kotlin/com/yoshidometoru/soramoyou/feature/compose/PostComposerScreen.kt")
@@ -2772,7 +3185,7 @@ class PostComposerViewModelTest {
             "if (state.draftCountLoaded && !pickerOpened)",
             "pickerOpened = true",
             // 下書きが無く、作り直しで途中を読み戻してもいない（写真が無い）ときだけ開く
-            "if (state.draftCount == 0 && state.photos.isEmpty()) launchPicker()",
+            "if (opensPickerAtStart(state, hasCamera)) launchPicker()",
         ).forEach { assertTrue(it in decide, "自動で開く判断に「$it」が無い: $decide") }
         // 画面を開いたらすぐ開く形（件数より先に開いてしまう）に戻っていない
         assertFalse("launchPicker()" in blockAfter(body, "LaunchedEffect(Unit)"), "画面を開いた時に、下書きの件数を待たずに写真選択画面を開いている")
@@ -2781,7 +3194,7 @@ class PostComposerViewModelTest {
     @Test
     fun `画面は何も選ばずに写真選択画面を閉じても、下書きがあるか件数をまだ読んでいなければ閉じない（利用者の判断U7）`() {
         assertTrue(
-            "if (shouldCloseAfterPicker(picked, state) && state.draftCountLoaded && state.draftCount == 0) onClose() " +
+            "if (shouldCloseAfterPicker(picked, state, hasCamera) && state.draftCountLoaded && state.draftCount == 0) onClose() " +
                 "else onPhotosPicked(picked)" in screenCode(),
             "何も選ばずに閉じたときに、下書きの有無を見ずに画面を閉じている",
         )

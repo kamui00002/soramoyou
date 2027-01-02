@@ -18,8 +18,11 @@ import com.yoshidometoru.soramoyou.contract.document.IosPostReadResult
 import com.yoshidometoru.soramoyou.contract.document.IosPostReaderContract
 import com.yoshidometoru.soramoyou.contract.document.UploadedImage
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
 import com.yoshidometoru.soramoyou.data.image.ImagePipeline
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
@@ -136,9 +139,9 @@ class PostPublisherEmulatorTest {
         val broken = File(dir, "broken.jpg").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
         var existedBeforeFailure = emptyList<Boolean>()
         val pipeline = object : ImagePipeline by container.imagePipeline {
-            override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit): AppResult<PreparedPostImage> {
+            override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit, frame: PhotoFrame?): AppResult<PreparedPostImage> {
                 if (photo.index == 1) existedBeforeFailure = paths.map { storageObject(it) != null }
-                return container.imagePipeline.preparePost(photo, edit)
+                return container.imagePipeline.preparePost(photo, edit, frame)
             }
         }
         val publisher = publisher(uid, pipeline) { _, _ -> error("保存まで進まないはず") }
@@ -209,7 +212,29 @@ class PostPublisherEmulatorTest {
         assertEquals("前からある投稿は変わらない", before, readPost(PostId(before.id)))
     }
 
+    /** 気分フレーム。検証用の変種は設定がいつも true なので、画面が無くても、アプリの配線どおりに通せる。 */
+    @Test
+    fun 額縁つきの投稿がルールを通り_寸法は額縁を含めた実寸で_選ばない投稿には気分の項目が無い() = runBlocking {
+        val uid = createAccount()
+        assertEquals(AppResult.Ok(Unit), container.accountBootstrapper.bootstrap(uid, EMAIL))
+        val photos = listOf(jpeg("a", 1000, 700, 0), jpeg("b", 300, 200, 1))
+
+        val framed = publishWithApp(draft(photos, "夕焼け").copy(frame = PhotoFrame.of(Mood.WISTFUL, FrameStyle.BOTTOM_BAND, " 静かな空に\n")))
+        val plain = publishWithApp(draft(photos, "夕焼け"))
+
+        assertEquals(listOf("wistful", "wistful_bottomBand", "静かな空に"), MOOD_KEYS.map { framed.data[it] })
+        assertEquals(listOf(1000L to 880L, 300L to 280L), sizesOf(framed))
+        assertEquals(IosPostReadResult.Readable(emptyList()), IosPostReaderContract.judge(framed.data))
+        assertEquals("選ばない投稿には書かない", emptyList<String>(), plain.data.keys.filter { it == "mood" || it.startsWith("frame") })
+        assertEquals(listOf(1000L to 700L, 300L to 200L), sizesOf(plain))
+    }
+
     // ── 下ごしらえ ──
+
+    private fun sizesOf(document: RawDocument): List<Pair<Any?, Any?>> {
+        @Suppress("UNCHECKED_CAST")
+        return (document.data["images"] as List<Map<String, Any?>>).map { it["width"] to it["height"] }
+    }
 
     /** アプリの配線どおりに投稿し、サーバーから読んだ文書を返す。上げた画像は後で消すために控える。 */
     private suspend fun publishWithApp(draft: PostDraft): RawDocument {
@@ -283,5 +308,6 @@ class PostPublisherEmulatorTest {
     private companion object {
         const val EMAIL = "sora@example.com"
         val SKY_KEYS = listOf("skyType", "skyColors", "colorTemperature")
+        val MOOD_KEYS = listOf("mood", "frameId", "frameCaption")
     }
 }

@@ -30,6 +30,7 @@ import com.yoshidometoru.soramoyou.platform.FirebaseAnalyticsSdkClient
 import com.yoshidometoru.soramoyou.platform.NetworkMonitor
 import com.yoshidometoru.soramoyou.platform.PostHogSdkClient
 import com.yoshidometoru.soramoyou.platform.PostHogSetup
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
 /** Storage のアップロード・削除・URL 取得の再試行を打ち切るまでの時間（ミリ秒）。SDK の既定は 10 分・10 分・2 分（レビュー R06）。 */
@@ -422,6 +423,7 @@ class AppContainer(context: Context) {
                 reader = com.yoshidometoru.soramoyou.data.remote.read.DefaultPostDocumentReader(remoteImageUrls),
                 createdPosts = createdPosts,
                 analytics = analytics,
+                moodFrameEnabled = com.yoshidometoru.soramoyou.BuildConfig.MOOD_FRAME_ENABLED,
             ),
             analytics = analytics,
             currentUid = { (authRepository.session.value as? com.yoshidometoru.soramoyou.data.repository.SessionState.SignedIn)?.uid },
@@ -649,6 +651,43 @@ class AppContainer(context: Context) {
     /** お気に入りの共有の部品（組4）。最初に使うときに作る。 */
     val favorites: com.yoshidometoru.soramoyou.data.repository.FavoritesParts by lazy {
         com.yoshidometoru.soramoyou.data.repository.FavoritesParts(this)
+    }
+
+    /** 自分の最近の投稿にいいねした人の読み取り。最初に使うときに作る。読めずに飛ばしたいいねは、理由だけを Logcat の警告に出す（ID には uid が入る）。 */
+    val reactedUsersRepository: com.yoshidometoru.soramoyou.data.repository.ReactedUsersRepository by lazy {
+        com.yoshidometoru.soramoyou.data.repository.DefaultReactedUsersRepository(firestoreReader) { reason -> reportUnreadableDocument("likes", reason) }
+    }
+
+    // ── 写真の保存と共有（android-photo-save-share）。ここでも完全修飾名で書く ──
+
+    /** ほかのアプリへ渡す写真の一時ファイルの置き場（cacheDir/shared_photos。res/xml/shared_photo_paths.xml と同じ名前）。 */
+    val sharedPhotoFolder = com.yoshidometoru.soramoyou.data.photoexport.SharedPhotoFolder(java.io.File(appContext.cacheDir, "shared_photos"))
+
+    /** 空カメラで撮った写真の一時ファイルの置き場（android-sky-camera 条件 15）。編集へ写し終えたら消し、残っても次の起動で消す。 */
+    val capturedPhotoFolder = com.yoshidometoru.soramoyou.data.camera.CapturedPhotoFolder(java.io.File(appContext.cacheDir, "captured_photos"))
+
+    init {
+        // 撮った写真を、別の人の編集に出さない
+        sessionManager.register { appScope.launch(kotlinx.coroutines.Dispatchers.IO) { capturedPhotoFolder.clear() } }
+        // ログアウト・退会でも、渡した写真の写しを端末に残さない。登録口は速く終わる処理だけの約束なので、ファイルは別のスレッドで消す
+        sessionManager.register { appScope.launch(kotlinx.coroutines.Dispatchers.IO) { sharedPhotoFolder.clear() } }
+    }
+
+    /** 写真の保存と共有の失敗の記録。例外の型の名前だけを Logcat の警告に出す（写真の URL は秘密の文字を含むので出さない）。 */
+    val reportPhotoFailure: (where: String, type: String) -> Unit = { where, type -> Log.w(LOG_TAG, "失敗: $where type=$type") }
+
+    /** 投稿の写真の保存と共有の用意。失敗は [reportPhotoFailure] に出す。 */
+    val photoExporter: com.yoshidometoru.soramoyou.data.photoexport.PhotoExporter by lazy {
+        com.yoshidometoru.soramoyou.data.photoexport.DefaultPhotoExporter(
+            policy = remoteImageUrls,
+            source = com.yoshidometoru.soramoyou.data.photoexport.CoilPhotoSource(appContext),
+            album = com.yoshidometoru.soramoyou.data.photoexport.photoAlbumFor(android.os.Build.VERSION.SDK_INT) {
+                com.yoshidometoru.soramoyou.data.photoexport.MediaStorePhotoAlbum(appContext.contentResolver, reportPhotoFailure)
+            },
+            sharedPhotos = sharedPhotoFolder,
+            io = kotlinx.coroutines.Dispatchers.IO,
+            report = reportPhotoFailure,
+        )
     }
 
     /** 握りつぶした失敗を Logcat の警告に出す（各部品の reportFailure。[where] は「送信先.操作」の名前で、値を含まない）。 */

@@ -162,6 +162,22 @@ object DesignTokens {
             Color(red = 0.05f, green = 0.10f, blue = 0.25f), // 濃い夜空
         )
 
+        /** 夕方の空のグラデーション（#F2A68C・#D98099・#7359A6）。気分の額縁に使う。 */
+        val eveningSkyGradient: List<Color> = listOf(
+            Color(red = 0.95f, green = 0.65f, blue = 0.55f), // 夕焼けオレンジ
+            Color(red = 0.85f, green = 0.50f, blue = 0.60f), // ピンクがかった紫
+            Color(red = 0.45f, green = 0.35f, blue = 0.65f), // 深い紫
+        )
+
+        /** 夕焼けのオレンジ（#FA9966）。気分の額縁に使う。 */
+        val sunsetOrange: Color = Color(red = 0.98f, green = 0.60f, blue = 0.40f)
+
+        /** ゴールデンアワー（#FFD999）。気分の額縁に使う。 */
+        val goldenHour: Color = Color(red = 1.0f, green = 0.85f, blue = 0.60f)
+
+        /** パステルの紫（#B38CD9）。気分の額縁に使う。 */
+        val pastelPurple: Color = Color(red = 0.70f, green = 0.55f, blue = 0.85f)
+
         /** 明るい背景の上の暗い文字の色（#262633）。 */
         val textDark: Color = Color(red = 0.15f, green = 0.15f, blue = 0.20f)
 

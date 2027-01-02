@@ -140,6 +140,26 @@
     <!-- 以下 2 つは Android だけの文言（iOS は削除中の表示が無く、オフラインでも削除を押せる） -->
     <string name="detail_deleting">削除しています</string>
     <string name="detail_delete_offline">オフラインのため削除できません</string>
+    <!-- 写真の保存と共有（android-photo-save-share）。iOS: Views/HomeView.swift の saveOptionButtons・saveImage・メニュー。
+         写真に保存・共有・保存オプション・結果の 2 つは iOS と同じ文（PhotoExportStringsTest が突き合わせる）。
+         「この画像を保存」「すべての画像を保存」は、iOS の「（編集済み）」を外した文（Android はオリジナルを保存しないので、分ける要が無い）。
+         残りは Android だけの文言。キャンセルは action_cancel、OK は action_ok -->
+    <string name="action_save_photo">写真に保存</string>
+    <string name="action_share_photo">共有</string>
+    <string name="photo_save_choice_title">保存オプション</string>
+    <string name="action_save_this_photo">この画像を保存</string>
+    <string name="action_save_all_photos">すべての画像を保存</string>
+    <string name="photo_saving">保存中…</string>
+    <string name="photo_share_preparing">共有の準備中…</string>
+    <string name="photo_saved_one">画像を保存しました</string>
+    <string name="photo_saved_many">%1$d枚の画像を保存しました</string>
+    <string name="photo_saved_partly">%1$d枚中%2$d枚を保存しました</string>
+    <string name="photo_save_failed">画像を保存できませんでした</string>
+    <string name="photo_share_failed">共有の準備ができませんでした</string>
+    <string name="photo_export_reason_load">写真を読み込めませんでした。通信環境を確認してください</string>
+    <string name="photo_export_reason_write">写真を書き込めませんでした。端末の空き容量を確認してください</string>
+    <string name="photo_export_offline">オフラインのため写真の保存と共有ができません</string>
+    <string name="photo_share_offline">オフラインのため写真を共有できません</string>
     <!-- 投稿に付いた曲のボタン（曲 PR 8・設計書 docs/design-music.md §4.2）。iOS: Views/Components/PostMusicButton.swift の
          失敗の文（failureMessage）と、TalkBack の読み上げ（accessibilityLabel・accessibilityValue）。MusicStringsTest が突き合わせる -->
     <string name="music_load_failed">曲を読み込めませんでした。通信環境を確認してください</string>
@@ -240,6 +260,24 @@
          読めない写真の案内は iOS に画面の文言が無い（ログだけ：Services/ImagePickerService.swift:111）ので、
          「何枚目」の言い方を ImagePickerService.swift:362（1 始まり）にそろえて Android で足す -->
     <string name="compose_pick_photos">写真を選択</string>
+    <!-- 空カメラ（android-sky-camera）。compose_take_photo・camera_denied_title・camera_open_settings・camera_close・camera_grid・camera_horizon・
+         camera_shutter・camera_error_title・camera_flash_* は iOS と同じ文（CameraStringsTest が突き合わせる）。残りは Android だけの文言 -->
+    <string name="compose_take_photo">撮る</string>
+    <string name="camera_denied_title">カメラを使えません</string>
+    <string name="camera_denied_message">端末の設定の「そらもよう」から、カメラへのアクセスを許可してください。</string>
+    <string name="camera_open_settings">設定を開く</string>
+    <string name="camera_close">カメラを閉じる</string>
+    <string name="camera_grid">グリッド</string>
+    <string name="camera_horizon">水平線ガイド</string>
+    <string name="camera_shutter">撮影</string>
+    <string name="camera_flash_off">フラッシュ オフ</string>
+    <string name="camera_flash_auto">フラッシュ 自動</string>
+    <string name="camera_flash_on">フラッシュ オン</string>
+    <string name="camera_error_title">カメラエラー</string>
+    <string name="camera_error_unavailable">カメラを使えません。ほかのアプリがカメラを使っていないか確かめてください。</string>
+    <string name="camera_error_preparation">カメラの準備に失敗しました。</string>
+    <string name="camera_error_capture">撮影に失敗しました。もう一度お試しください。</string>
+    <string name="camera_album_save_failed">撮った写真を写真アプリに残せませんでした。投稿はこのまま続けられます。</string>
     <string name="compose_edit_title">編集</string>
     <string name="compose_filter_label">フィルター</string>
     <string name="compose_filter_none">なし</string>
@@ -268,6 +306,12 @@
     <string name="compose_sky_type_manual">手で選択中</string>
     <string name="compose_sky_type_reset">自動判定に戻す</string>
     <string name="compose_sky_type_clear">選択を消す</string>
+    <!-- 気分フレーム。見出しと説明・枠の見出しは iOS の MoodSelectorView.swift と同じ。ほかは Android だけの文言。気分と枠の名前は :contract の displayName -->
+    <string name="compose_mood_label">気分</string>
+    <string name="compose_mood_hint">選ぶと、その気分の額縁が写真の外側に付きます（任意）</string>
+    <string name="compose_frame_style_label">枠のスタイル</string>
+    <string name="compose_frame_caption_label">額縁のひとこと（任意）</string>
+    <string name="compose_mood_not_in_draft">ひとことは、キャプションやハッシュタグとは別です。気分とひとことは下書きに残りません。</string>
     <string name="compose_visibility_label">公開設定</string>
     <string name="compose_publish">投稿</string>
     <string name="compose_publishing">投稿中...</string>
@@ -280,6 +324,7 @@
     <string name="compose_count">%1$d / %2$d</string>
     <string name="compose_caption_too_long">キャプションは2000文字以内で入力してください</string>
     <string name="compose_hashtags_too_many">ハッシュタグは30個までにしてください</string>
+    <string name="compose_frame_caption_too_long">額縁のひとことは40文字以内で入力してください</string>
     <string name="compose_uploading">画像をアップロードしています（%1$d / %2$d）</string>
     <string name="compose_saving">投稿を保存しています</string>
     <string name="compose_saving_offline">接続が戻ると保存を続けます</string>

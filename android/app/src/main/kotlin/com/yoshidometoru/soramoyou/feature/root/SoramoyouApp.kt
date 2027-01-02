@@ -42,6 +42,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.yoshidometoru.soramoyou.BuildConfig
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
@@ -61,11 +62,13 @@ import com.yoshidometoru.soramoyou.feature.calendar.onThisDayHomeCard
 import com.yoshidometoru.soramoyou.feature.calendar.skyCalendarProfileEntry
 import com.yoshidometoru.soramoyou.feature.calendar.streakHomeCard
 import com.yoshidometoru.soramoyou.feature.comments.postCommentsSlot
+import com.yoshidometoru.soramoyou.feature.camera.skyCameraEntry
 import com.yoshidometoru.soramoyou.feature.compose.PostComposerScreen
 import com.yoshidometoru.soramoyou.feature.compose.PostComposerViewModel
 import com.yoshidometoru.soramoyou.feature.dailypick.dailyPickHomeCard
 import com.yoshidometoru.soramoyou.feature.detail.PostDetailScreen
 import com.yoshidometoru.soramoyou.feature.detail.PostDetailViewModel
+import com.yoshidometoru.soramoyou.feature.photoexport.photoExportSlot
 import com.yoshidometoru.soramoyou.feature.favorites.FavoriteSource
 import com.yoshidometoru.soramoyou.feature.favorites.FavoritesRoute
 import com.yoshidometoru.soramoyou.feature.favorites.favoriteBookmark
@@ -116,6 +119,7 @@ import com.yoshidometoru.soramoyou.ui.component.SkyBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlin.reflect.KClass
 
@@ -472,12 +476,15 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.currentUid,
                                 container.appScope,
                                 skyAnalyzer = container.skyAnalyzer,
+                                discardCaptured = { photo -> container.appScope.launch(Dispatchers.IO) { photo.file.delete() } },
+                                moodFrameEnabled = BuildConfig.MOOD_FRAME_ENABLED,
                             )
                         }
                     },
                 )
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                val takePhoto = skyCameraEntry(container, onCaptured = { viewModel.onPhotoCaptured(it) })
                 PostComposerScreen(
                     state = state,
                     isOnline = isOnline,
@@ -523,6 +530,11 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onPublish = viewModel::publish,
                     onDismissPublishError = viewModel::dismissPublishError,
                     onClose = { navController.popFrom(entry) },
+                    moodFrameEnabled = viewModel.moodFrameEnabled,
+                    onToggleMood = viewModel::toggleMood,
+                    onSelectFrameStyle = viewModel::selectFrameStyle,
+                    onFrameCaptionChange = viewModel::onFrameCaptionChange,
+                    onTakePhoto = takePhoto,
                 )
             }
             composable<PostDetailRoute> { backStackEntry ->
@@ -608,6 +620,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onOpenTag = { tag -> tagDetailRouteOf(tag)?.let { navController.navigateFrom(backStackEntry, it) } },
                     bookmark = favoriteBookmark(container, FavoriteSource.POST_DETAIL),
                     comments = postCommentsSlot(container, state, onOpenAuthor = openAuthor, onClose = close),
+                    photoExport = photoExportSlot(container, state),
                 )
             }
             composable<ProfileRoute> { entry ->
@@ -665,7 +678,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                         { navController.navigateFrom(entry, SettingsRoute) }
                     },
                     zukanEntry = skyZukanProfileEntry { navController.navigateFrom(entry, SkyZukanRoute) },
-                    reactedEntry = reactedUsersProfileEntry(container) { navController.navigateFrom(entry, ReactedUsersRoute) },
+                    reactedEntry = reactedUsersProfileEntry { navController.navigateFrom(entry, ReactedUsersRoute) },
                     favoritesEntry = favoritesProfileEntry(container) { navController.navigateFrom(entry, FavoritesRoute) },
                     calendarEntry = skyCalendarProfileEntry { navController.navigateFrom(entry, SkyCalendarRoute) },
                     // 編集の書き込みが有効なビルドだけ、編集の導線を出す（要件 10.6・M1 では出さない）

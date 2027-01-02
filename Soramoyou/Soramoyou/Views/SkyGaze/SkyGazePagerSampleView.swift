@@ -1154,6 +1154,8 @@
             switch page {
             case let .post(id)?:
                 id
+            case .ad?:
+                "ad"
             case .finished?:
                 "finished"
             case .loadFailed?:
@@ -1319,6 +1321,8 @@
             switch page {
             case let .post(id):
                 id
+            case .ad:
+                "広告"
             case .finished:
                 "おわり"
             case .loadFailed:

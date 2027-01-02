@@ -58,6 +58,8 @@ import com.yoshidometoru.soramoyou.contract.edit.EditTool
 import com.yoshidometoru.soramoyou.contract.edit.Loadout
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
@@ -70,6 +72,8 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
  * 状態と操作は全て引数で受ける（ViewModel を参照しない。SoramoyouApp が ViewModel の公開の関数をつなぐ：design.md:733）。
  *
  * 写真の選択：
+ * - 「撮る」を出す端末では、写真選択画面を自動で開かず、「写真を選択」と「撮る」を並べて見せる（android-sky-camera D1）。
+ *   ここから下の、自動で開く・何も選ばずに閉じたら画面も閉じる、は「撮る」を出さない端末の決まり
  * - 写真選択画面を自動で開くかは、下書きの件数を読み終えてから 1 回だけ決める。下書きが 0 件で、写真がまだ無いときだけ開く
  *   （要件 6.1・利用者の判断 U7。件数は非同期で届くので、読み終える前の 0 は「まだ読んでいない」と読む。プロセスが落ちて作り直し、
  *   途中を読み戻したときは写真があるので開かない）。開かなかったときも、決めたことを [rememberSaveable] で覚える
@@ -123,6 +127,8 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
  * @param onSaveLoadout 装備の画面の保存（選んだツールを並びの順に並べた装備を渡す）。
  * @param onDismissSheet 装備の画面と下書きの一覧を閉じる。
  * @param onDismissNotice 下書きについての案内と、編集の途中を読めなかった案内の OK。
+ * @param moodFrameEnabled 気分の欄を出すか（このビルドの設定。出さないビルドでは、投稿情報の段は今までどおり）。
+ * @param onTakePhoto 「撮る」を押したとき（空カメラを開く）。背面のカメラが無い端末では null で、ボタンを出さず、写真選択画面を自動で開く。
  */
 @Composable
 fun PostComposerScreen(
@@ -164,13 +170,19 @@ fun PostComposerScreen(
     onPublish: () -> Unit,
     onDismissPublishError: () -> Unit,
     onClose: () -> Unit,
+    moodFrameEnabled: Boolean,
+    onToggleMood: (Mood) -> Unit,
+    onSelectFrameStyle: (FrameStyle) -> Unit,
+    onFrameCaptionChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onTakePhoto: (() -> Unit)? = null,
 ) {
+    val hasCamera = onTakePhoto != null
     val pickPhotos = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = TextLimits.IMAGES_MAX),
     ) { uris ->
         val picked = uris.map { it.toString() }
-        if (shouldCloseAfterPicker(picked, state) && state.draftCountLoaded && state.draftCount == 0) onClose() else onPhotosPicked(picked)
+        if (shouldCloseAfterPicker(picked, state, hasCamera) && state.draftCountLoaded && state.draftCount == 0) onClose() else onPhotosPicked(picked)
     }
     // 写真選択画面を開いたか、自動で開くかを決め終えたか。画面の回転で作り直されても、開き直さない・決め直さない
     var pickerOpened by rememberSaveable { mutableStateOf(false) }
@@ -183,7 +195,7 @@ fun PostComposerScreen(
     LaunchedEffect(state.draftCountLoaded) {
         if (state.draftCountLoaded && !pickerOpened) {
             pickerOpened = true
-            if (state.draftCount == 0 && state.photos.isEmpty()) launchPicker()
+            if (opensPickerAtStart(state, hasCamera)) launchPicker()
         }
     }
     // 裏に回ったら、編集の途中を待たずに書かせる（design.md:984。この画面の戻る履歴の 1 枚が止まった時）
@@ -279,6 +291,15 @@ fun PostComposerScreen(
                         ) {
                             Text(stringResource(R.string.compose_pick_photos))
                         }
+                        if (onTakePhoto != null) {
+                            OutlinedButton(
+                                onClick = onTakePhoto,
+                                enabled = state.progress !is PublishProgress.Uploading && !state.isSavingDraft,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.compose_take_photo))
+                            }
+                        }
                         // 下書きが 1 件以上あるときだけ（利用者の判断 U7）
                         if (state.draftCount > 0) {
                             OutlinedButton(onClick = onOpenDrafts, modifier = Modifier.fillMaxWidth()) {
@@ -317,6 +338,10 @@ fun PostComposerScreen(
                     onSelectVisibility = onSelectVisibility,
                     onSelectSkyType = onSelectSkyType,
                     onResetSkyType = onResetSkyType,
+                    moodFrameEnabled = moodFrameEnabled,
+                    onToggleMood = onToggleMood,
+                    onSelectFrameStyle = onSelectFrameStyle,
+                    onFrameCaptionChange = onFrameCaptionChange,
                     onPublish = onPublish,
                     onSaveDraft = onSaveDraft,
                 )
@@ -401,6 +426,7 @@ private fun SelectionNotices(state: PostComposerUiState) {
             Text(stringResource(R.string.compose_checking))
         }
     }
+    if (state.albumSaveFailed) Text(stringResource(R.string.camera_album_save_failed))
     if (state.exceeded) {
         Text(
             text = stringResource(R.string.compose_too_many, TextLimits.IMAGES_MAX),
@@ -530,11 +556,11 @@ private fun EditingContent(
 }
 
 /**
- * 投稿情報の段：プレビュー・キャプション・ハッシュタグ・空の種類・公開範囲・投稿ボタンと進み具合・下書きに保存
+ * 投稿情報の段：プレビュー・気分（出すビルドだけ）・キャプション・ハッシュタグ・空の種類・公開範囲・投稿ボタンと進み具合・下書きに保存
  * （要件 5.6・7.5・7.6・7.8・7.9・7.21・7.22・8.1・16.2）。
- * 並びは iOS の PostInfoView（:114-146）のうち MVP にあるものだけ（気分・位置・保存の選択肢は無い）。
+ * 並びは iOS の PostInfoView（:114-146）のうち MVP にあるものだけ（位置・保存の選択肢は無い）。
  *
- * - プレビューは編集の段と同じ部品で、各写真の編集を全て掛けた絵を出す（要件 5.6）
+ * - プレビューは編集の段と同じ部品で、各写真の編集を全て掛けた絵を出す（要件 5.6）。気分を選ぶと、全部の写真に額縁が付く
  * - キャプションは上限を超えても入力でき、文字数（UTF-16）と案内を出して投稿ボタンを押せなくする（ユーザー判断）
  * - ハッシュタグが 30 個を超えたら、同じく案内を出して投稿ボタンを押せなくする
  * - この画面の投稿が戻るまでは入力を変えさせない（送った内容と画面の内容を食い違わせない）。下書きに保存も同じ間は押せない
@@ -548,6 +574,10 @@ private fun InfoContent(
     onSelectVisibility: (Visibility) -> Unit,
     onSelectSkyType: (SkyType) -> Unit,
     onResetSkyType: () -> Unit,
+    moodFrameEnabled: Boolean,
+    onToggleMood: (Mood) -> Unit,
+    onSelectFrameStyle: (FrameStyle) -> Unit,
+    onFrameCaptionChange: (String) -> Unit,
     onPublish: () -> Unit,
     onSaveDraft: () -> Unit,
 ) {
@@ -558,7 +588,21 @@ private fun InfoContent(
         previews = state.previews,
         pagerState = pagerState,
         failedPreviews = state.failedPreviews,
+        frame = state.frame,
     )
+    if (moodFrameEnabled) {
+        MoodSection(
+            mood = state.mood,
+            frameStyle = state.frameStyle,
+            frameCaption = state.frameCaption,
+            frameCaptionLength = state.frameCaptionLength,
+            isFrameCaptionTooLong = state.isFrameCaptionTooLong,
+            enabled = editable,
+            onToggleMood = onToggleMood,
+            onSelectFrameStyle = onSelectFrameStyle,
+            onFrameCaptionChange = onFrameCaptionChange,
+        )
+    }
 
     Text(text = stringResource(R.string.compose_caption_label), style = MaterialTheme.typography.titleMedium)
     OutlinedTextField(
@@ -700,7 +744,7 @@ private fun Status(text: String) {
 
 /** 上限の超過の案内（エラーの色）。読み上げにも変化を伝える。 */
 @Composable
-private fun Notice(text: String) {
+internal fun Notice(text: String) {
     Text(
         text = text,
         color = MaterialTheme.colorScheme.error,

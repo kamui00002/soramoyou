@@ -118,7 +118,10 @@ class DefaultEditPreviewRenderer internal constructor(
             codec.release(decoded)
         }
         try {
-            return AppResult.Ok(PreviewBase(codec.readPixels(upright), upright.width, upright.height))
+            // 間引く前の、回した後の寸法（額縁の計算に使う）
+            val sourceWidth = if (fix.swapsAxes) stored.height else stored.width
+            val sourceHeight = if (fix.swapsAxes) stored.width else stored.height
+            return AppResult.Ok(PreviewBase(codec.readPixels(upright), upright.width, upright.height, sourceWidth, sourceHeight))
         } finally {
             codec.release(upright)
         }

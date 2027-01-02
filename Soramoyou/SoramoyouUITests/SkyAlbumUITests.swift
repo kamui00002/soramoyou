@@ -63,6 +63,8 @@ final class SkyAlbumUITests: XCTestCase {
         // 写真の許可を「まだ聞いていない」に戻す。前のテストが許可の窓を待ち切れずに終わると、OS は「許可しない」と覚え、
         // 後のテストが全部その巻き添えで落ちるため
         app.resetAuthorizationStatus(for: .photos)
+        // トラッキングの許可も戻す。答えは端末に残るので、戻さないと、入れたばかりの端末でだけ窓が出る
+        app.resetAuthorizationStatus(for: .userTracking)
     }
 
     override func tearDownWithError() throws {
@@ -194,6 +196,7 @@ final class SkyAlbumUITests: XCTestCase {
 
     /// Emulator に置いたアカウントでログインする
     private func login() {
+        denyTracking()
         tapWhenReady(app.buttons["ログイン"])
         let emailField = app.textFields["メールアドレス"]
         tapWhenReady(emailField)
@@ -205,11 +208,41 @@ final class SkyAlbumUITests: XCTestCase {
         XCTAssertTrue(app.buttons["ホーム"].firstMatch.waitForExistence(timeout: 15), "ログイン後にホーム画面が出ない")
     }
 
-    /// お知らせが出たら閉じる（出なければ何もしない）
+    /// OS のトラッキングの許可の窓に、「しないように要求」で答える
+    ///
+    /// 窓はウェルカム画面のすぐ後に出る。答えないまま「ログイン」を押すと空振りする（2027-01-01 の実走）。
+    /// setUp で「まだ聞いていない」に戻しているので、必ず出る
+    private func denyTracking() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        // 窓は、ボタンでなく題名で探す。答えた後、ボタンが消えても窓の枠だけが 2 秒以上残り、
+        // その間に下の画面を押しても空振りするため（2027-01-01 の実走）
+        let alert = springboard.alerts
+            .matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "トラッキング", "track")).firstMatch
+        let denyButton = alert.buttons
+            .matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "トラッキングしない", "Not to Track")).firstMatch
+        XCTAssertTrue(denyButton.waitForExistence(timeout: 30), "トラッキングの許可の窓が出ない")
+        close(alert, with: denyButton, orFail: "トラッキングの許可の窓が閉じない")
+    }
+
+    /// お知らせが出たら、閉じ切るまで待って閉じる（出なければ何もしない）
+    ///
+    /// お知らせは、ホームが出た 1.5 秒後に全画面で出る（MainTabView.swift）。Mac が重いと遅れるので、長めに待つ
     private func dismissWhatsNewIfShown() {
         let closeButton = app.buttons["閉じる"]
-        guard closeButton.waitForExistence(timeout: 4), closeButton.isHittable else { return }
-        closeButton.tap()
+        guard closeButton.waitForExistence(timeout: 8) else { return }
+        close(closeButton, with: closeButton, orFail: "お知らせが閉じない")
+    }
+
+    /// かぶさっている物をボタンで閉じ、消え切るまで待つ
+    ///
+    /// 出る動きの途中だと空振りすることがあるので、残っていればもう一度押す（allowFullPhotoAccess と同じ）。
+    /// 閉じる動きの途中で次へ進むと、下の画面を押す手が空振りする（2027-01-01 の実走）
+    private func close(_ cover: XCUIElement, with button: XCUIElement, orFail message: String) {
+        for _ in 0 ..< 3 {
+            if button.exists { button.tap() }
+            if cover.waitForNonExistence(timeout: 5) { return }
+        }
+        XCTFail(message)
     }
 
     /// どの状態から開いても、「写真をスキャン」の画面（記録が無く、オンで、許可もある）にそろえる

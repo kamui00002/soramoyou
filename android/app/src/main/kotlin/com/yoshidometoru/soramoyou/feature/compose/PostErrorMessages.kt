@@ -24,6 +24,7 @@ fun postErrorMessageRes(error: AppError): Int = when (error) {
         ValidationReason.PUBLISH_IN_PROGRESS -> R.string.compose_error_publish_in_progress
         ValidationReason.CAPTION_TOO_LONG -> R.string.compose_caption_too_long
         ValidationReason.TOO_MANY_HASHTAGS -> R.string.compose_hashtags_too_many
+        ValidationReason.FRAME_CAPTION_TOO_LONG -> R.string.compose_frame_caption_too_long
         ValidationReason.NO_IMAGES,
         ValidationReason.TOO_MANY_IMAGES,
         -> R.string.compose_error_no_images
