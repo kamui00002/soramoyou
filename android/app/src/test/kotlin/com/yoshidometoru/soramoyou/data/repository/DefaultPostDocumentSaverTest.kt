@@ -11,9 +11,12 @@ import com.yoshidometoru.soramoyou.contract.document.DocumentBuilders
 import com.yoshidometoru.soramoyou.contract.document.FsValue
 import com.yoshidometoru.soramoyou.contract.document.NewPost
 import com.yoshidometoru.soramoyou.contract.document.UploadedImage
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.data.image.CapturedAtSource
 import com.yoshidometoru.soramoyou.data.model.PostImageView
 import com.yoshidometoru.soramoyou.data.model.PostView
@@ -68,12 +71,14 @@ class DefaultPostDocumentSaverTest {
         enabled: Set<WriteCapability> = ALL_WRITES_ENABLED,
         signedInUid: Uid? = uid,
         reader: PostDocumentReader = DefaultPostDocumentReader(RemoteImageUrlPolicy.PRODUCTION),
+        moodFrameEnabled: Boolean = false,
     ) = DefaultPostDocumentSaver(
         gateway = realWriteGateway(client, analytics, enabled, signedInUid),
         countSynchronizer = counter,
         reader = reader,
         createdPosts = createdPosts,
         analytics = analytics,
+        moodFrameEnabled = moodFrameEnabled,
         clock = Clock.fixed(now, ZoneOffset.UTC),
     )
 
@@ -199,6 +204,44 @@ class DefaultPostDocumentSaverTest {
         }
 
         assertEquals(listOf(all - "skyType", all - "skyColors", all - "colorTemperature"), saved)
+    }
+
+    // ── 気分の額縁 ──
+
+    @Test
+    fun `額縁があれば気分・額縁・ひとことを文書に書き、post_completedに気分を載せ、ひとことは送らない`() = runBlocking {
+        val post = prepared().copy(frame = PhotoFrame.of(Mood.WISTFUL, FrameStyle.BOTTOM_BAND, "ひみつのひとこと"))
+
+        assertEquals(AppResult.Ok(Unit), saver(moodFrameEnabled = true).save(post, images))
+
+        val keys = setOf("mood", "frameId", "frameCaption")
+        val expected = mapOf<String, FsValue>(
+            "mood" to FsValue.Str("wistful"), "frameId" to FsValue.Str("wistful_bottomBand"), "frameCaption" to FsValue.Str("ひみつのひとこと"),
+        )
+        assertEquals(expected, client.calls.single().data!!.filterKeys { it in keys })
+        // 変わるのは 2 つの値だけ
+        val params = analytics.events.single().params
+        assertEquals(postCompletedParams(prepared(), 2) + mapOf("has_mood" to ParamValue.B(true), "mood" to ParamValue.S("wistful")), params)
+        assertEquals(1, received.size)
+    }
+
+    @Test
+    fun `気分を出すビルドでも、選ばなければ今までの文書のまま`() = runBlocking {
+        assertEquals(AppResult.Ok(Unit), saver(moodFrameEnabled = true).save(prepared(), images))
+        assertEquals(AppResult.Ok(Unit), saver(moodFrameEnabled = false).save(prepared(), images))
+        assertEquals(client.calls[0], client.calls[1])
+        assertEquals(emptySet(), client.calls[0].data!!.keys.filter { "mood" in it || "frame" in it }.toSet())
+    }
+
+    @Test
+    fun `気分を出さないビルドに額縁が紛れ込んだら、文書を書かずに止まる`() = runBlocking {
+        val post = prepared().copy(frame = PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, ""))
+
+        val result = saver(moodFrameEnabled = false).save(post, images)
+
+        assertIs<AppError.ShapeViolation>((result as AppResult.Err).error)
+        assertEquals(emptyList<FakeFirestoreWriteClient.Call>(), client.calls)
+        assertEquals(emptyList<RecordingAnalytics.LoggedEvent>(), analytics.events)
     }
 
     // ── post_completed（要件 15.3・設計書 :985）──

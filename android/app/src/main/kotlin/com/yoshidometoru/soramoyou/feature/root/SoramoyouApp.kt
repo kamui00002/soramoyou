@@ -42,6 +42,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.yoshidometoru.soramoyou.BuildConfig
 import com.yoshidometoru.soramoyou.contract.PostId
 import com.yoshidometoru.soramoyou.contract.Uid
 import com.yoshidometoru.soramoyou.contract.WriteCapability
@@ -476,6 +477,7 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                                 container.appScope,
                                 skyAnalyzer = container.skyAnalyzer,
                                 discardCaptured = { photo -> container.appScope.launch(Dispatchers.IO) { photo.file.delete() } },
+                                moodFrameEnabled = BuildConfig.MOOD_FRAME_ENABLED,
                             )
                         }
                     },
@@ -528,6 +530,10 @@ private fun SignedInNavHost(container: AppContainer, navController: NavHostContr
                     onPublish = viewModel::publish,
                     onDismissPublishError = viewModel::dismissPublishError,
                     onClose = { navController.popFrom(entry) },
+                    moodFrameEnabled = viewModel.moodFrameEnabled,
+                    onToggleMood = viewModel::toggleMood,
+                    onSelectFrameStyle = viewModel::selectFrameStyle,
+                    onFrameCaptionChange = viewModel::onFrameCaptionChange,
                     onTakePhoto = takePhoto,
                 )
             }

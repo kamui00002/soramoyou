@@ -8,6 +8,8 @@ import com.yoshidometoru.soramoyou.contract.edit.EditGeometry
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.mood.MoodFrameLayout
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.data.remote.write.StorageGateway
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -27,6 +29,8 @@ import kotlinx.coroutines.withContext
  *    描き終えたら、成否によらず復号した画像を解放する。アイコンは切り抜き・利用者の回転・色を持たない（全体・0 回・フィルターなし）
  * 5. 色（投稿だけ）：編集の色（`ColorRecipe.of`）が中立でも「今の 6 種だけ」でもなければ、正立の画像に [ImageCodec.applyColor] で掛ける。
  *    位置の範囲は切り抜きの範囲、縦横比は回した後の全体の絵の 幅÷高さ（ビンテージの周辺減光の位置に使う）
+ *    額縁（投稿で気分を選んだときだけ）：4 の出力の寸法は、額縁の計算（[MoodFrameLayout]）が決めた写真の大きさにし（2 回縮めない）、
+ *    色を掛けた後で額縁の付いた絵を作って（[ImageCodec.composeFrame]）、元の正立の画像はすぐに解放する。6・7 はこの絵で行う
  * 6. JPEG：正立の画像を規格の品質で JPEG にする。5MB 以上なら `ImageTooLarge`
  *    （`storage.rules` は「5MB 未満」。値は [StorageGateway.MAX_UPLOAD_BYTES] と共有）
  * 7. サムネイル（投稿だけ）：正立の画像（＝本体と同じ、色を掛けた後の画素）を長辺 [JpegSpec.POST_THUMBNAIL] 以下へ縮小し、品質 80 の JPEG にする。
@@ -35,7 +39,8 @@ import kotlinx.coroutines.withContext
  * 編集が無い（[PhotoEdit.NONE]）ときと、今の 6 種のフィルターだけのときは、[ImageCodec.transform] に渡る引数も描画も、
  * 編集の機能を入れる前と同じになる（design.md:882-883）。
  *
- * 同時に持つ画像は、4 の間は「復号した画像＋正立の画像」、5・6 の間は正立の画像だけ（5 はほかに 64 行の帯を 1 つ持つ）、
+ * 同時に持つ画像は、4 の間は「復号した画像＋正立の画像」、5・6 の間は正立の画像だけ（5 はほかに 64 行の帯を 1 つ持つ。
+ * 額縁を付ける間だけは「正立の画像＋額縁の付いた画像」の 2 枚）、
  * 7 の間は「正立の画像＋サムネイルの画像」の 2 枚までにする
  * （ほかに [ImageCodec.transform] の中で、モアレを防ぐための縮小の途中の画像を 1 枚持つことがある。タスク 25.4）
  * （要件「画像は 1 枚ずつ順に処理し、同時に持つ画像を最小にする」）。どの画像も、使い終えたら失敗・例外でも解放する。
@@ -52,7 +57,7 @@ class DefaultImagePipeline internal constructor(
 
     override suspend fun prepare(photo: PickedPhoto, spec: JpegSpec): AppResult<PreparedImage> = guarded(photo) {
         // アイコンは編集を持たない：切り抜きは全体・利用者の回転は 0 回・フィルターなし（描画は編集の機能を入れる前と同じ）
-        withUpright(photo, spec, EditGeometry.NONE, legacyFilter = null) { upright, _ ->
+        withUpright(photo, spec, EditGeometry.NONE, legacyFilter = null) { upright ->
             val jpeg = codec.encodeJpeg(upright, spec.quality)
             tooLarge(photo, jpeg) ?: AppResult.Ok(PreparedImage(jpeg.bytes, jpeg.width, jpeg.height))
         }
@@ -66,19 +71,30 @@ class DefaultImagePipeline internal constructor(
      * - それ以外（新しい 3 種・ツールが 1 つでも付いた）：描画では行列を掛けず（`legacyFilter = null`）、描いた後に [ImageCodec.applyColor] で
      *   レシピ全体（今の 6 種の行列も含む）を掛ける
      */
-    override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit): AppResult<PreparedPostImage> = guarded(photo) {
+    override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit, frame: PhotoFrame?): AppResult<PreparedPostImage> = guarded(photo) {
         val recipe = ColorRecipe.of(edit)
-        withUpright(photo, JpegSpec.POST_BODY, edit.geometry, recipe.legacyMatrixOnly) { upright, fullAspect ->
-            // 色（上の説明の 5・design.md:877）：中立でも「今の 6 種だけ」でもなければ、出力の絵をその場で書き換える（位置の範囲は切り抜きの範囲）
-            if (!recipe.isIdentity && recipe.legacyMatrixOnly == null) {
-                codec.applyColor(upright, recipe, frame = edit.geometry.crop, fullAspect = fullAspect)
-            }
-            val body = codec.encodeJpeg(upright, JpegSpec.POST_BODY.quality)
+        var layout: MoodFrameLayout? = null
+        withUpright(
+            photo, JpegSpec.POST_BODY, edit.geometry, recipe.legacyMatrixOnly,
+            outputSize = { original, readable ->
+                layout = frame?.let { layoutOf(it, original, readable) }
+                layout?.photo?.let { ImageSize(it.width, it.height) } ?: fittedSize(readable.width, readable.height, JpegSpec.POST_BODY.longEdge)
+            },
+            finish = { upright, fullAspect ->
+                // 色（上の説明の 5・design.md:877）：中立でも「今の 6 種だけ」でもなければ、出力の絵をその場で書き換える（位置の範囲は切り抜きの範囲）
+                if (!recipe.isIdentity && recipe.legacyMatrixOnly == null) {
+                    codec.applyColor(upright, recipe, frame = edit.geometry.crop, fullAspect = fullAspect)
+                }
+                // 額縁は色の後（額縁に写真の色を掛けない）
+                if (frame == null) upright else codec.composeFrame(upright, frame, checkNotNull(layout))
+            },
+        ) { finished ->
+            val body = codec.encodeJpeg(finished, JpegSpec.POST_BODY.quality)
             tooLarge(photo, body)?.let { return@withUpright it }
 
             // サムネイルは本体と同じ画素から作る。向きは直してあり、切り抜き・フィルター・色も掛けてあるので、縮小だけをする
-            val thumbnailSize = fittedSize(upright.width, upright.height, JpegSpec.POST_THUMBNAIL.longEdge)
-            val small = codec.transform(upright, OrientationFix.NONE, NormalizedRect.FULL, thumbnailSize, legacyFilter = null)
+            val thumbnailSize = fittedSize(finished.width, finished.height, JpegSpec.POST_THUMBNAIL.longEdge)
+            val small = codec.transform(finished, OrientationFix.NONE, NormalizedRect.FULL, thumbnailSize, legacyFilter = null)
             val thumbnail = try {
                 codec.encodeJpeg(small, JpegSpec.POST_THUMBNAIL.quality)
             } finally {
@@ -87,6 +103,19 @@ class DefaultImagePipeline internal constructor(
             tooLarge(photo, thumbnail) ?: AppResult.Ok(PreparedPostImage(body.bytes, body.width, body.height, thumbnail.bytes))
         }
     }
+
+    /**
+     * 額縁の寸法。太さは元の写真の寸法 [original]（回転・切り抜きの後、間引く前）で決める。
+     * 間引いて読んだ絵 [readable] より大きくは描かない（小さく切り抜いた大きな写真を、引き伸ばさないため）。
+     */
+    private fun layoutOf(frame: PhotoFrame, original: ImageSize, readable: ImageSize) = MoodFrameLayout.of(
+        photoWidth = original.width,
+        photoHeight = original.height,
+        style = frame.style,
+        hasCaption = frame.caption != null,
+        maxLongSide = JpegSpec.POST_BODY.longEdge,
+        maxScale = minOf(readable.width.toDouble() / original.width, readable.height.toDouble() / original.height),
+    )
 
     /** 両方の入口に共通の失敗の写し方：窓口の例外は `ImageUnreadable`、コルーチンの取り消しはそのまま伝える。 */
     private suspend fun <T> guarded(photo: PickedPhoto, block: () -> AppResult<T>): AppResult<T> = withContext(dispatcher) {
@@ -100,16 +129,22 @@ class DefaultImagePipeline internal constructor(
     }
 
     /**
-     * 手順 1〜4（大きさ → 向き → 間引いて復号 → 正立の画像）を行い、正立の画像と、回した後の全体の絵の 幅÷高さ を [use] に渡す。
+     * 手順 1〜4（大きさ → 向き → 間引いて復号 → 正立の画像）を行い、正立の画像と、回した後の全体の絵の 幅÷高さ を [finish] に渡し、
+     * [finish] が返した絵（同じ絵か、額縁を付けた新しい絵）を [use] に渡す。
+     * 出力の寸法は [outputSize] が決める。渡すのは、回転・切り抜きの後の寸法の、間引く前（original）と間引いた後（readable）。
+     * [outputSize] は [finish] より先に 1 回だけ呼ぶ。どちらも渡さなければ、規格の長辺まで縮めるだけで、絵はそのまま使う。
      * [geometry] の回転は EXIF の直しのあとに足し、切り抜きは回した後の絵に対して掛ける。[legacyFilter] は描画の中で掛ける今の行列。
-     * 復号した画像は正立の画像を描き終えたらすぐに解放し、正立の画像は [use] から戻ったら（失敗・例外でも）解放する。
+     * 復号した画像は正立の画像を描き終えたらすぐに解放する。[finish] が新しい絵を返したら、正立の画像はそこで解放する。
+     * [use] に渡した絵は、戻ったら解放する。どれも失敗・例外のときも解放する。
      */
     private inline fun <T> withUpright(
         photo: PickedPhoto,
         spec: JpegSpec,
         geometry: EditGeometry,
         legacyFilter: FilterId?,
-        use: (upright: DecodedImage, fullAspect: Double) -> AppResult<T>,
+        outputSize: (original: ImageSize, readable: ImageSize) -> ImageSize = { _, readable -> fittedSize(readable.width, readable.height, spec.longEdge) },
+        finish: (upright: DecodedImage, fullAspect: Double) -> DecodedImage = { upright, _ -> upright },
+        use: (finished: DecodedImage) -> AppResult<T>,
     ): AppResult<T> {
         val unreadable = AppResult.Err(AppError.ImageUnreadable(photo.index))
         val stored = codec.readSize(photo.uri) ?: return unreadable
@@ -123,14 +158,23 @@ class DefaultImagePipeline internal constructor(
         val upright = try {
             // 手順 4：切り抜いた範囲の画素の寸法（四捨五入・各辺 1 以上。全体なら回した後の寸法そのまま）
             val cropped = cropPixelSize(turned.width, turned.height, geometry.crop)
-            codec.transform(decoded, fix, geometry.crop, fittedSize(cropped.width, cropped.height, spec.longEdge), legacyFilter)
+            val original = if (fix.swapsAxes) ImageSize(stored.height, stored.width) else stored
+            val size = outputSize(cropPixelSize(original.width, original.height, geometry.crop), cropped)
+            codec.transform(decoded, fix, geometry.crop, size, legacyFilter)
         } finally {
             codec.release(decoded)
         }
+        // finish が新しい絵を返したか失敗したら、正立の画像はここで用が済む（新しい絵と一緒に次の段へ持ち越さない）
+        var finished: DecodedImage? = null
         try {
-            return use(upright, turned.width.toDouble() / turned.height)
+            finished = finish(upright, turned.width.toDouble() / turned.height)
         } finally {
-            codec.release(upright)
+            if (finished !== upright) codec.release(upright)
+        }
+        try {
+            return use(finished)
+        } finally {
+            codec.release(finished)
         }
     }
 

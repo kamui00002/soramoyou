@@ -13,6 +13,7 @@ import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.contract.rules.HashtagExtractor
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
 import com.yoshidometoru.soramoyou.contract.rules.TimeOfDayResolver
@@ -72,6 +73,7 @@ enum class PhotoSource(val raw: String) {
  * @property manualSkyType 手で選んだ空の種類。選んでいなければ null（自動判定の種類を使う）
  * @property photoSource 写真の出どころ（計測だけに使い、投稿の文書には書かない）
  * @property skyAnalysis 1 枚目の空の自動判定。画像を上げ終えた後に、上限の時間まで終わりを待つ。null なら待たない
+ * @property frame 全部の写真に付ける額縁。気分を選んでいなければ null
  */
 data class PostDraft(
     val photos: List<PostPhoto>,
@@ -81,6 +83,7 @@ data class PostDraft(
     val manualSkyType: SkyType? = null,
     val skyAnalysis: StateFlow<SkyAnalysisState>? = null,
     val photoSource: PhotoSource = PhotoSource.LIBRARY,
+    val frame: PhotoFrame? = null,
 )
 
 /**
@@ -119,6 +122,7 @@ sealed interface PublishState {
  * @property timeOfDay [capturedAt] を端末のタイムゾーンの「時」にして決めた時間帯。[capturedAt] が無ければ null（要件 7.15）
  * @property capturedAtSource 撮影日時の出所（`post_completed` に載せる。無ければ [CapturedAtSource.NONE]）
  * @property skyType 空の種類（手の選択、無ければ自動判定）。[skyColors]・[colorTemperature] と同じく、得られなければ null（キーごと省略する）
+ * @property frame 写真に焼き込んだ額縁。無ければ null（気分の項目をどれも書かない）
  *
  * 掛けたフィルターの項目は持たない（読む所が無く、写真ごとの編集になったため。Kiro android-edit-tools タスク 2.3・K0・design.md:616）。
  */
@@ -135,6 +139,7 @@ data class PreparedPost(
     val skyColors: List<String>? = null,
     val colorTemperature: Int? = null,
     val photoSource: PhotoSource = PhotoSource.LIBRARY,
+    val frame: PhotoFrame? = null,
 )
 
 /**
@@ -163,7 +168,7 @@ interface PostPublisher {
      *
      * 順序（設計書の投稿作成の流れ：:341-372）：
      * 1. 処理中なら、状態を変えずにすぐ `Validation(PUBLISH_IN_PROGRESS)` を返す（二重送信の防止。要件 7.21）
-     * 2. 入力の検証：ログイン中・写真 1〜10 枚・前後の空白を取り除いたキャプションが UTF-16 で 2000 以下・ハッシュタグ 30 個以下
+     * 2. 入力の検証：ログイン中・写真 1〜10 枚・前後の空白を取り除いたキャプションが UTF-16 で 2000 以下・ハッシュタグ 30 個以下・額縁のひとことが上限以下
      * 3. 投稿の ID を 1 回だけ作り、先頭の写真から撮影日時と時間帯を決める
      * 4. 写真を選択順に 1 枚ずつ変換し、本体を `posts/{uid}/{公開範囲}/{画像ID}.jpg`、サムネイルを
      *    `thumbnails/{uid}/{公開範囲}/{画像ID}_thumb.jpg` へ上げる（[PublishState.Uploading]）
@@ -287,6 +292,8 @@ class DefaultPostPublisher(
         if (!TextLimits.isCaptionWithinLimit(caption)) return invalid(ValidationReason.CAPTION_TOO_LONG)
         val tags = hashtags.extract(caption)
         if (!TextLimits.isHashtagCountWithinLimit(tags)) return invalid(ValidationReason.TOO_MANY_HASHTAGS)
+        // 長いひとことを黙って切らない。画面が先に止めるので、届くのは念のため
+        if (!TextLimits.isFrameCaptionWithinLimit(draft.frame?.caption.orEmpty())) return invalid(ValidationReason.FRAME_CAPTION_TOO_LONG)
         return AppResult.Ok(ValidInput(uid, caption, tags))
     }
 
@@ -305,6 +312,7 @@ class DefaultPostPublisher(
             timeOfDay = timeOfDayOf(captured, deviceZone()),
             capturedAtSource = captured?.source ?: CapturedAtSource.NONE,
             photoSource = draft.photoSource,
+            frame = draft.frame,
         )
     }
 
@@ -330,7 +338,7 @@ class DefaultPostPublisher(
         val images = ArrayList<UploadedImage>(total)
         for ((order, postPhoto) in draft.photos.withIndex()) {
             val photo = postPhoto.photo
-            val prepared = when (val result = pipeline.preparePost(photo, postPhoto.edit)) {
+            val prepared = when (val result = pipeline.preparePost(photo, postPhoto.edit, post.frame)) {
                 is AppResult.Ok -> result.value
                 is AppResult.Err -> {
                     analytics.logError(result.error, "$CONTEXT.image")

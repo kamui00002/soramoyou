@@ -12,7 +12,10 @@ import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.contract.sky.SkyClassification
 import com.yoshidometoru.soramoyou.data.image.CapturedAt
 import com.yoshidometoru.soramoyou.data.image.CapturedAtSource
@@ -279,6 +282,32 @@ class DefaultPostPublisherTest {
         assertEquals(AppResult.Err(AppError.Validation(ValidationReason.CAPTION_TOO_LONG)), tooLong)
         assertEquals(1, saver.calls.size)
         assertEquals(2, puts().size, "2 回目は何も上げない")
+    }
+
+    @Test
+    fun `額縁は全部の写真の変換と文書の保存に同じものを渡し、選ばなければどちらもnull`() = runBlocking {
+        val frame = PhotoFrame.of(Mood.WISTFUL, FrameStyle.MATTE, "静かな空に")
+        assertEquals(AppResult.Ok(PostId("ID-1")), publisher().publish(draft(count = 3).copy(frame = frame)))
+        assertEquals(listOf<PhotoFrame?>(frame, frame, frame), pipeline.frames)
+        assertEquals(frame, saver.calls.single().first.frame)
+
+        publisher().publish(draft(count = 1))
+        assertEquals(null, pipeline.frames.last())
+        assertEquals(null, saver.calls.last().first.frame)
+    }
+
+    @Test
+    fun `額縁のひとことが長すぎたら、切らずに、何も上げずに断る`() = runBlocking {
+        val draft = draft(count = 1)
+        val limit = PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, "空".repeat(40))
+        assertEquals(AppResult.Ok(PostId("ID-1")), publisher().publish(draft.copy(frame = limit)))
+
+        val result = publisher().publish(draft.copy(frame = PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, "空".repeat(41))))
+
+        assertEquals(AppResult.Err(AppError.Validation(ValidationReason.FRAME_CAPTION_TOO_LONG)), result)
+        assertEquals(1, pipeline.photos.size)
+        assertEquals(1, saver.calls.size)
+        assertEquals(2, puts().size)
     }
 
     @Test
@@ -622,6 +651,7 @@ class DefaultPostPublisherTest {
     private inner class FakePostPipeline : ImagePipeline {
         val photos = mutableListOf<PickedPhoto>()
         val edits = mutableListOf<PhotoEdit>()
+        val frames = mutableListOf<PhotoFrame?>()
         var failures: Map<Int, AppError> = emptyMap()
         var bodySize: (Int) -> Int = { index -> 100 + index }
         var waitAt: Map<Int, CompletableDeferred<Unit>> = emptyMap()
@@ -629,10 +659,11 @@ class DefaultPostPublisherTest {
 
         override suspend fun prepare(photo: PickedPhoto, spec: JpegSpec): AppResult<PreparedImage> = error("投稿では使わない")
 
-        override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit): AppResult<PreparedPostImage> {
+        override suspend fun preparePost(photo: PickedPhoto, edit: PhotoEdit, frame: PhotoFrame?): AppResult<PreparedPostImage> {
             observed += "pipeline" to publisher.state.value
             photos += photo
             edits += edit
+            frames += frame
             waitAt[photo.index]?.let { gate ->
                 reached.complete(Unit)
                 gate.await()

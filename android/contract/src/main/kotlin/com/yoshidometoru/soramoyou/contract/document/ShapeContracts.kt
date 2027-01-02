@@ -2,6 +2,8 @@
 package com.yoshidometoru.soramoyou.contract.document
 
 import com.yoshidometoru.soramoyou.contract.model.FeedbackCategory
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.ReportReason
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.TimeOfDay
@@ -355,7 +357,8 @@ object ShapeContracts {
      * 書かないもの（契約に無いので違反になる）：
      * - 編集情報 `editSettings`・`editRecipeV1`（要件 8.1・8.2）、オリジナル画像 `originalImages`（要件 7.12）
      * - 気分・フレーム・投稿の種類 `mood`・`frameId`・`frameCaption`・`frameTextColorHex`・`frameFontStyle`・`postKind`・
-     *   `collageLayout`・`panelLabels`（iOS も 1 枚の投稿では `postKind` を書かない：PostViewModel.swift:901）
+     *   `collageLayout`・`panelLabels`（iOS も 1 枚の投稿では `postKind` を書かない：PostViewModel.swift:901）。
+     *   気分を選んだ投稿だけは、別の契約 [POST_CREATE_WITH_MOOD] で書く
      * - 位置 `location`（要件 7.17）
      *
      * 投稿の更新の契約は、いいね数の増減（[POST_LIKE_COUNTER]）、退会のときのコメント数の減算（[POST_COMMENT_COUNTER]）、
@@ -387,6 +390,33 @@ object ShapeContracts {
             ),
         ),
         nested = mapOf("images" to POST_IMAGE),
+    )
+
+    /**
+     * 気分（額縁）つきの `posts/{postId}` の作成（`POST_CREATE_WITH_MOOD`）。[POST_CREATE] の全項目に、気分の項目を足したもの。
+     *
+     * 別の契約にしたのは、気分を出さないビルドと、気分を選ばない投稿に、気分の項目が紛れ込まないようにするため。
+     *
+     * 根拠：iOS の書き込み（Post.swift の `toFirestoreData`）：`mood`・`frameId` は気分を選んだときだけ、`frameCaption` は空でないときだけ書く。
+     * rules はこの 3 つを縛っていない（手元のエミュレータで、15 通りとも作成といいねが通ることを確かめた）。
+     *
+     * 書かないもの：`frameTextColorHex`・`frameFontStyle`（Android は「おまかせ」だけ。キーが無い＝おまかせ、が iOS の決まり）。
+     * `mood` と `frameId` の気分が同じかは、ここでは見ない。どちらも 1 つの値（`PhotoFrame`）から作ることで守る。
+     */
+    val POST_CREATE_WITH_MOOD: ShapeContract = ShapeContract(
+        id = ContractId.POST_CREATE_WITH_MOOD,
+        fields = POST_CREATE.fields + listOf(
+            FieldRule("mood", setOf(ValueKind.STR), true, Basis.IOS_SHAPE_PARITY, ValueConstraint.OneOf(Mood.entries.map { it.raw }.toSet())),
+            FieldRule(
+                "frameId", setOf(ValueKind.STR), true, Basis.IOS_SHAPE_PARITY,
+                ValueConstraint.OneOf(Mood.entries.flatMap { mood -> FrameStyle.entries.map { "${mood.raw}_${it.raw}" } }.toSet()),
+            ),
+            FieldRule(
+                "frameCaption", setOf(ValueKind.STR), false, Basis.OPTIONAL,
+                ValueConstraint.NonBlankUtf16LengthAtMost(TextLimits.FRAME_CAPTION_UTF16_MAX),
+            ),
+        ),
+        nested = POST_CREATE.nested,
     )
 
     /**

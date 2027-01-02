@@ -58,6 +58,8 @@ import com.yoshidometoru.soramoyou.contract.edit.EditTool
 import com.yoshidometoru.soramoyou.contract.edit.Loadout
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
@@ -125,6 +127,7 @@ import com.yoshidometoru.soramoyou.ui.theme.DesignTokens
  * @param onSaveLoadout 装備の画面の保存（選んだツールを並びの順に並べた装備を渡す）。
  * @param onDismissSheet 装備の画面と下書きの一覧を閉じる。
  * @param onDismissNotice 下書きについての案内と、編集の途中を読めなかった案内の OK。
+ * @param moodFrameEnabled 気分の欄を出すか（このビルドの設定。出さないビルドでは、投稿情報の段は今までどおり）。
  * @param onTakePhoto 「撮る」を押したとき（空カメラを開く）。背面のカメラが無い端末では null で、ボタンを出さず、写真選択画面を自動で開く。
  */
 @Composable
@@ -167,6 +170,10 @@ fun PostComposerScreen(
     onPublish: () -> Unit,
     onDismissPublishError: () -> Unit,
     onClose: () -> Unit,
+    moodFrameEnabled: Boolean,
+    onToggleMood: (Mood) -> Unit,
+    onSelectFrameStyle: (FrameStyle) -> Unit,
+    onFrameCaptionChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     onTakePhoto: (() -> Unit)? = null,
 ) {
@@ -331,6 +338,10 @@ fun PostComposerScreen(
                     onSelectVisibility = onSelectVisibility,
                     onSelectSkyType = onSelectSkyType,
                     onResetSkyType = onResetSkyType,
+                    moodFrameEnabled = moodFrameEnabled,
+                    onToggleMood = onToggleMood,
+                    onSelectFrameStyle = onSelectFrameStyle,
+                    onFrameCaptionChange = onFrameCaptionChange,
                     onPublish = onPublish,
                     onSaveDraft = onSaveDraft,
                 )
@@ -545,11 +556,11 @@ private fun EditingContent(
 }
 
 /**
- * 投稿情報の段：プレビュー・キャプション・ハッシュタグ・空の種類・公開範囲・投稿ボタンと進み具合・下書きに保存
+ * 投稿情報の段：プレビュー・気分（出すビルドだけ）・キャプション・ハッシュタグ・空の種類・公開範囲・投稿ボタンと進み具合・下書きに保存
  * （要件 5.6・7.5・7.6・7.8・7.9・7.21・7.22・8.1・16.2）。
- * 並びは iOS の PostInfoView（:114-146）のうち MVP にあるものだけ（気分・位置・保存の選択肢は無い）。
+ * 並びは iOS の PostInfoView（:114-146）のうち MVP にあるものだけ（位置・保存の選択肢は無い）。
  *
- * - プレビューは編集の段と同じ部品で、各写真の編集を全て掛けた絵を出す（要件 5.6）
+ * - プレビューは編集の段と同じ部品で、各写真の編集を全て掛けた絵を出す（要件 5.6）。気分を選ぶと、全部の写真に額縁が付く
  * - キャプションは上限を超えても入力でき、文字数（UTF-16）と案内を出して投稿ボタンを押せなくする（ユーザー判断）
  * - ハッシュタグが 30 個を超えたら、同じく案内を出して投稿ボタンを押せなくする
  * - この画面の投稿が戻るまでは入力を変えさせない（送った内容と画面の内容を食い違わせない）。下書きに保存も同じ間は押せない
@@ -563,6 +574,10 @@ private fun InfoContent(
     onSelectVisibility: (Visibility) -> Unit,
     onSelectSkyType: (SkyType) -> Unit,
     onResetSkyType: () -> Unit,
+    moodFrameEnabled: Boolean,
+    onToggleMood: (Mood) -> Unit,
+    onSelectFrameStyle: (FrameStyle) -> Unit,
+    onFrameCaptionChange: (String) -> Unit,
     onPublish: () -> Unit,
     onSaveDraft: () -> Unit,
 ) {
@@ -573,7 +588,21 @@ private fun InfoContent(
         previews = state.previews,
         pagerState = pagerState,
         failedPreviews = state.failedPreviews,
+        frame = state.frame,
     )
+    if (moodFrameEnabled) {
+        MoodSection(
+            mood = state.mood,
+            frameStyle = state.frameStyle,
+            frameCaption = state.frameCaption,
+            frameCaptionLength = state.frameCaptionLength,
+            isFrameCaptionTooLong = state.isFrameCaptionTooLong,
+            enabled = editable,
+            onToggleMood = onToggleMood,
+            onSelectFrameStyle = onSelectFrameStyle,
+            onFrameCaptionChange = onFrameCaptionChange,
+        )
+    }
 
     Text(text = stringResource(R.string.compose_caption_label), style = MaterialTheme.typography.titleMedium)
     OutlinedTextField(
@@ -715,7 +744,7 @@ private fun Status(text: String) {
 
 /** 上限の超過の案内（エラーの色）。読み上げにも変化を伝える。 */
 @Composable
-private fun Notice(text: String) {
+internal fun Notice(text: String) {
     Text(
         text = text,
         color = MaterialTheme.colorScheme.error,

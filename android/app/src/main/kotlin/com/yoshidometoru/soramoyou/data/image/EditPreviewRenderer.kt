@@ -10,11 +10,15 @@ import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
  * 実装（DefaultEditPreviewRenderer）は A3 が作る（design.md:896-908）。K0 の時点では、本体のどこもこれを使わない。
  */
 
-/** プレビューの絵（回転まで済ませ、長辺を縮めた、色を掛ける前の画素） */
-class PreviewBase(val pixels: IntArray, val width: Int, val height: Int)
+/**
+ * プレビューの絵（回転まで済ませ、長辺を縮めた、色を掛ける前の画素）
+ *
+ * @property sourceWidth 縮める前の、回転まで済んだ全体の絵の幅。[sourceHeight] も同じ。気分の額縁の太さと字の大きさを、仕上がりと同じ計算で決めるために持つ
+ */
+class PreviewBase(val pixels: IntArray, val width: Int, val height: Int, val sourceWidth: Int = width, val sourceHeight: Int = height)
 
-/** 画面に渡す、描いた絵（色を掛けた後の画素）。Android の型を持たないので、ViewModel の JVM の単体テストで扱える。画面の側が Bitmap にして描く */
-class PreviewImage(val pixels: IntArray, val width: Int, val height: Int)
+/** 画面に渡す、描いた絵（色を掛けた後の画素）。Android の型を持たないので、ViewModel の JVM の単体テストで扱える。画面の側が Bitmap にして描く。元の寸法は [PreviewBase] と同じ */
+class PreviewImage(val pixels: IntArray, val width: Int, val height: Int, val sourceWidth: Int = width, val sourceHeight: Int = height)
 
 interface EditPreviewRenderer {
     suspend fun loadBase(photo: PickedPhoto, quarterTurns: Int, longEdge: Int = PREVIEW_LONG_EDGE): AppResult<PreviewBase>

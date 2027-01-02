@@ -148,6 +148,9 @@ enum class ValidationReason {
     /** 自己紹介が上限を超える（要件 10.10）。 */
     BIO_TOO_LONG,
 
+    /** 額縁のひとことが上限を超える（気分フレーム）。 */
+    FRAME_CAPTION_TOO_LONG,
+
     /** フィードバックの本文が空白だけ（要件 13.3）。 */
     FEEDBACK_BLANK,
 

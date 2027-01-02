@@ -37,6 +37,12 @@ object TextLimits {
     const val IMAGES_MAX = 10
     const val FOLLOWED_TAGS_MAX = 30
 
+    /** 額縁のひとことの上限（見た目の文字数）。iOS の入力欄と同じ 40（MoodSelectorView.swift）。 */
+    const val FRAME_CAPTION_MAX = 40
+
+    /** 額縁のひとことの上限（UTF-16 の単位）。絵文字の連結で 1 文字がいくらでも長くなりうるので、別に止める。rules は縛っていない。 */
+    const val FRAME_CAPTION_UTF16_MAX = 800
+
     /**
      * iOS の `CharacterSet.whitespacesAndNewlines` に含まれるコードポイントの全範囲。
      *
@@ -198,4 +204,13 @@ object TextLimits {
      * 空白だけかどうかは別で、[isBlank] で判定する。
      */
     fun isCommentWithinLimit(trimmed: String): Boolean = trimmed.length <= COMMENT_MAX
+
+    /**
+     * 整えた後の額縁のひとこと [caption] が上限以下なら true。見た目の文字数で [FRAME_CAPTION_MAX]、UTF-16 で [FRAME_CAPTION_UTF16_MAX]。
+     * 絵文字を多く数える古い端末（[isLegacyGraphemeBreaking]）では、表示名と同じく見た目の文字数では止めない。
+     *
+     * @param legacy 古い端末か。単体テストで差し替える
+     */
+    fun isFrameCaptionWithinLimit(caption: String, legacy: Boolean = isLegacyGraphemeBreaking): Boolean =
+        caption.length <= FRAME_CAPTION_UTF16_MAX && (legacy || graphemeCount(caption) <= FRAME_CAPTION_MAX)
 }

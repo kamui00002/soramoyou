@@ -29,7 +29,7 @@ import kotlin.test.assertTrue
 class AnalyticsNamesTest {
 
     @Test
-    fun `イベント名はiOS版の33の文字列と一致する`() {
+    fun `イベント名はiOS版の36の文字列と一致する`() {
         assertEquals("post_completed", EventName.POST_COMPLETED.value)
         assertEquals("error_occurred", EventName.ERROR_OCCURRED.value)
         assertEquals("retry_operation", EventName.RETRY_OPERATION.value)
@@ -63,10 +63,13 @@ class AnalyticsNamesTest {
         assertEquals("camera_opened", EventName.CAMERA_OPENED.value)
         assertEquals("camera_capture", EventName.CAMERA_CAPTURE.value)
         assertEquals("camera_error", EventName.CAMERA_ERROR.value)
+        assertEquals("mood_selected", EventName.MOOD_SELECTED.value)
+        assertEquals("frame_style_selected", EventName.FRAME_STYLE_SELECTED.value)
+        assertEquals("post_with_mood", EventName.POST_WITH_MOOD.value)
     }
 
     @Test
-    fun `イベント名は33だけで重複しない`() {
+    fun `イベント名は36だけで重複しない`() {
         // 増やすときは、iOS 版と同時に名前を決める（設計書の分析イベント一覧の注記）。増減したらここで気づく
         assertEquals(
             setOf(
@@ -77,10 +80,11 @@ class AnalyticsNamesTest {
                 "follow_list_opened", "follow_list_followed", "follow_list_unfollowed", "follower_removed", "tag_follow_toggled",
                 "home_feed_segment_changed", "for_you_feed_loaded", "favorite_toggled", "favorites_viewed", "comment_decode_failed",
                 "reacted_users_loaded", "camera_opened", "camera_capture", "camera_error",
+                "mood_selected", "frame_style_selected", "post_with_mood",
             ),
             EventName.entries.map { it.value }.toSet(),
         )
-        assertEquals(33, EventName.entries.size)
+        assertEquals(36, EventName.entries.size)
     }
 
     @Test
@@ -109,6 +113,27 @@ class AnalyticsNamesTest {
         assertTrue("    case ${CameraEventParam.AUTHORIZATION_AUTHORIZED}\n    case ${CameraEventParam.AUTHORIZATION_DENIED}\n" in models)
         CameraFailure.entries.forEach { assertTrue("return \"${it.reason}\"" in models, "iOS に失敗の理由 ${it.reason} が無い") }
         FlashMode.entries.forEach { assertTrue("    case ${it.raw}\n" in models, "iOS にフラッシュの値 ${it.raw} が無い") }
+    }
+
+    @Test
+    fun `気分のイベント名と項目は、iOS版が送る文字列と同じ`() {
+        fun ios(path: String) = File(System.getProperty("user.dir"), "../../Soramoyou/Soramoyou/$path").readText()
+        val selector = ios("Views/Components/MoodSelectorView.swift")
+        val post = ios("ViewModels/PostViewModel.swift")
+        val mood = MoodEventParam.MOOD
+        val style = MoodEventParam.FRAME_STYLE
+
+        val expected = listOf(
+            selector to "logEvent(\"${EventName.MOOD_SELECTED.value}\", parameters: [\"$mood\": mood.rawValue])",
+            selector to "logEvent(\"${EventName.FRAME_STYLE_SELECTED.value}\", parameters: [\"$style\": style.rawValue])",
+            post to "logEvent(\"${EventName.POST_WITH_MOOD.value}\", parameters: [\n                    \"$mood\": mood.rawValue,",
+            post to "\"$style\": selectedFrameStyle.rawValue",
+            // ふつうのキャプションの有無（額縁のひとことではない）
+            post to "\"${MoodEventParam.HAS_CAPTION}\": !caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty",
+            post to "\"${MoodEventParam.HAS_CUSTOM_TEXT_COLOR}\": frameTextColorHex != nil",
+            post to "\"${MoodEventParam.FONT_STYLE}\": frameFontStyle?.rawValue ?? \"${MoodEventParam.FONT_STYLE_DEFAULT}\"",
+        )
+        assertEquals(emptyList(), expected.filterNot { (source, text) -> text in source }.map { it.second })
     }
 
     @Test

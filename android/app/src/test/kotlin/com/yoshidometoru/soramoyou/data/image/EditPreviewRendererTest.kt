@@ -161,6 +161,17 @@ class EditPreviewRendererTest {
     }
 
     @Test
+    fun `loadBaseは、縮める前の、回した後の寸法も返す（額縁の太さを仕上がりと同じ計算で決めるため）`() {
+        codec.size = ImageSize(8000, 6000)
+        // 向き 6 は 90 度で直すので縦長、さらに 90 度回すと横長に戻る
+        for ((orientation, turns, expected) in listOf(Triple(1, 0, 8000 to 6000), Triple(1, 1, 6000 to 8000), Triple(6, 0, 6000 to 8000), Triple(6, 1, 8000 to 6000))) {
+            codec.orientation = orientation
+            val base = okBase(runBlocking { renderer.loadBase(PickedPhoto(uri, 0), turns) })
+            assertEquals(expected, base.sourceWidth to base.sourceHeight, "向き $orientation・回転 $turns")
+        }
+    }
+
+    @Test
     fun `loadBaseは、longEdgeを下回らない間引きと長辺longEdge以下の寸法で描く（フィルターの見本の112）`() {
         codec.size = ImageSize(8000, 6000)
 

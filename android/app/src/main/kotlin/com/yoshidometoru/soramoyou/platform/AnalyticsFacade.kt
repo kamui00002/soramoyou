@@ -119,6 +119,15 @@ value class EventName private constructor(val value: String) {
         /** 空カメラの準備か撮影に失敗したとき（iOS: CameraCaptureService.swift）。項目は [CameraEventParam.REASON]。 */
         val CAMERA_ERROR = EventName("camera_error")
 
+        /** 気分を選んだとき。外したときは送らない（iOS: MoodSelectorView.swift）。項目は [MoodEventParam.MOOD]。 */
+        val MOOD_SELECTED = EventName("mood_selected")
+
+        /** 枠のスタイルを変えたとき。同じ物なら送らない（iOS: MoodSelectorView.swift）。項目は [MoodEventParam.FRAME_STYLE]。 */
+        val FRAME_STYLE_SELECTED = EventName("frame_style_selected")
+
+        /** 気分つきの投稿ができたとき（iOS: PostViewModel.swift）。項目は [MoodEventParam]。ひとことの中身は送らない。 */
+        val POST_WITH_MOOD = EventName("post_with_mood")
+
         /** 送ってよいイベント名の全て。 */
         val entries: List<EventName> =
             listOf(
@@ -128,7 +137,7 @@ value class EventName private constructor(val value: String) {
                 SKY_CALENDAR_VIEWED, STREAK_CHIP_TAPPED, SKY_ZUKAN_VIEWED,
                 FOLLOW_LIST_OPENED, FOLLOW_LIST_FOLLOWED, FOLLOW_LIST_UNFOLLOWED, FOLLOWER_REMOVED, TAG_FOLLOW_TOGGLED,
                 HOME_FEED_SEGMENT_CHANGED, FOR_YOU_FEED_LOADED, FAVORITE_TOGGLED, FAVORITES_VIEWED, COMMENT_DECODE_FAILED, REACTED_USERS_LOADED,
-                CAMERA_OPENED, CAMERA_CAPTURE, CAMERA_ERROR,
+                CAMERA_OPENED, CAMERA_CAPTURE, CAMERA_ERROR, MOOD_SELECTED, FRAME_STYLE_SELECTED, POST_WITH_MOOD,
             )
     }
 }
@@ -274,6 +283,25 @@ object CameraEventParam {
 
     /** 撮れたが、編集で読めなかった。 */
     const val REASON_DECODE_FAILED = "decode_failed"
+}
+
+/** 気分フレームのイベントの項目の名前と値（iOS: MoodSelectorView.swift・PostViewModel.swift）。 */
+object MoodEventParam {
+    /** 値は `Mood.raw`。 */
+    const val MOOD = "mood"
+
+    /** 値は `FrameStyle.raw`。 */
+    const val FRAME_STYLE = "frame_style"
+
+    /** post_with_mood だけ。**ふつうの**キャプションの有無（額縁のひとことではない。iOS と同じ）。 */
+    const val HAS_CAPTION = "has_caption"
+
+    /** post_with_mood だけ。Android には字の色を選ぶ欄が無いので、いつも false。 */
+    const val HAS_CUSTOM_TEXT_COLOR = "has_custom_text_color"
+
+    /** post_with_mood だけ。Android には字の形を選ぶ欄が無いので、いつも [FONT_STYLE_DEFAULT]（iOS の「おまかせ」）。 */
+    const val FONT_STYLE = "font_style"
+    const val FONT_STYLE_DEFAULT = "default"
 }
 
 /**

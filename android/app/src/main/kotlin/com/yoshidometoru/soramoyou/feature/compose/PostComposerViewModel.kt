@@ -15,8 +15,11 @@ import com.yoshidometoru.soramoyou.contract.edit.EditWorkPhoto
 import com.yoshidometoru.soramoyou.contract.edit.Loadout
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FilterId
+import com.yoshidometoru.soramoyou.contract.model.FrameStyle
+import com.yoshidometoru.soramoyou.contract.model.Mood
 import com.yoshidometoru.soramoyou.contract.model.SkyType
 import com.yoshidometoru.soramoyou.contract.model.Visibility
+import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
 import com.yoshidometoru.soramoyou.contract.rules.HashtagExtractor
 import com.yoshidometoru.soramoyou.contract.rules.TextLimits
 import com.yoshidometoru.soramoyou.data.camera.CapturedPhoto
@@ -48,6 +51,7 @@ import com.yoshidometoru.soramoyou.data.repository.timeOfDayOf
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
 import com.yoshidometoru.soramoyou.platform.CameraEventParam
 import com.yoshidometoru.soramoyou.platform.EventName
+import com.yoshidometoru.soramoyou.platform.MoodEventParam
 import com.yoshidometoru.soramoyou.platform.ParamValue
 import com.yoshidometoru.soramoyou.platform.ScreenName
 import java.time.ZoneId
@@ -162,6 +166,9 @@ sealed interface PublishProgress {
  * @property manualSkyType 手で選んだ空の種類。選んでいなければ null。自動判定が後から届いても変えない。
  * @property photoSource 今の写真の出どころ（android-sky-camera D5）。下書きから開いたら [PhotoSource.LIBRARY]（iOS も同じ）。
  * @property albumSaveFailed 撮った写真を、写真アプリに残せなかった（投稿は続けられる）。
+ * @property mood 選んだ気分（気分フレーム）。null なら額縁を付けない。編集の途中と下書きの文書には書かない。
+ * @property frameStyle 枠のスタイル。気分を外しても残す（選び直したときに、前の枠とひとことのまま続けられるように）。
+ * @property frameCaption 額縁のひとことの入力欄の値（1 行。前後の空白は残す）。上限を超えても入力は止めない。気分を外しても残す。
  */
 data class PostComposerUiState(
     val photos: List<EditingPhoto> = emptyList(),
@@ -206,7 +213,20 @@ data class PostComposerUiState(
     // ── 空カメラ（android-sky-camera） ──
     val photoSource: PhotoSource = PhotoSource.LIBRARY,
     val albumSaveFailed: Boolean = false,
+    // ── 気分フレーム（android-mood-frame） ──
+    val mood: Mood? = null,
+    val frameStyle: FrameStyle = FrameStyle.CLASSIC,
+    val frameCaption: String = "",
 ) {
+    /** 写真に付ける額縁。投稿とプレビューの両方がこれを使う。気分を選んでいなければ null。 */
+    val frame: PhotoFrame? get() = mood?.let { PhotoFrame.of(it, frameStyle, frameCaption) }
+
+    /** 額縁のひとことの文字数（見た目の文字数。前後の空白を除いた、焼き込む値で数える）。 */
+    val frameCaptionLength: Int get() = TextLimits.graphemeCount(PhotoFrame.normalizedCaption(frameCaption).orEmpty())
+
+    /** 額縁のひとことが上限を超えているか。気分を選んでいない間は焼き込まないので、残ったひとことでは投稿を止めない。 */
+    val isFrameCaptionTooLong: Boolean get() = !TextLimits.isFrameCaptionWithinLimit(frame?.caption.orEmpty())
+
     /** 投稿に保存する空の種類：手の選択、無ければ自動判定。どちらも無ければ null。 */
     val effectiveSkyType: SkyType?
         get() = manualSkyType ?: (skyAnalysis as? SkyAnalysisState.Done)?.analysis?.classification?.type
@@ -253,13 +273,13 @@ data class PostComposerUiState(
     val canLeave: Boolean get() = progress !is PublishProgress.Uploading && !isSavingDraft
 
     /**
-     * 投稿ボタンを押せるか。投稿情報の段で、キャプションとハッシュタグが上限以内で、進行中の投稿が無く（誰が始めたものでも）、
+     * 投稿ボタンを押せるか。投稿情報の段で、キャプションとハッシュタグと額縁のひとことが上限以内で、進行中の投稿が無く（誰が始めたものでも）、
      * この画面の投稿が戻っておらず、成功してもいないとき（要件 7.21：処理中は送信ボタンを押せなくする）。
      * 下書きを保存している間も押せない（保存が終わると編集の途中を消して画面を閉じるので、その間に始めた投稿が写真を読めなくなる：
      * 問い 34・利用者の決定 2026-11-13）。
      */
     val canPublish: Boolean
-        get() = step == ComposeStep.INFO && !isCaptionTooLong && !hasTooManyHashtags &&
+        get() = step == ComposeStep.INFO && !isCaptionTooLong && !hasTooManyHashtags && !isFrameCaptionTooLong &&
             progress == null && !isPublishing && !published && !isSavingDraft
 
     /** 進行中の投稿が、この画面が始めたものでない（前に開いた投稿の画面で始め、保存中に離れた投稿）。 */
@@ -364,6 +384,8 @@ class PostComposerViewModel(
     private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
     /** 撮った写真の一時ファイルを消す（編集へ写し終えた後に呼ぶ） */
     private val discardCaptured: (CapturedPhoto) -> Unit = {},
+    /** 気分フレームを出すビルドか（`BuildConfig.MOOD_FRAME_ENABLED`）。false なら、画面に出さず、選択も復元も受け付けない */
+    val moodFrameEnabled: Boolean = false,
 ) : ViewModel(scope) {
 
     // ※ ここから init までの変数は、init の中で走らせる処理が使うので、全て init より上に置く（下に置くと、init で入れた値が後の初期化で消える）
@@ -375,7 +397,15 @@ class PostComposerViewModel(
             caption = savedState.get<String>(KEY_CAPTION) ?: "",
             visibility = Visibility.fromRaw(savedState.get<String>(KEY_VISIBILITY)) ?: Visibility.PUBLIC,
             photoSource = PhotoSource.fromRaw(savedState.get<String>(KEY_PHOTO_SOURCE)),
-        ),
+        ).let { initial ->
+            // 気分を出すビルドから出さないビルドへ替わった後に作り直されても、前の気分を持ち込まない
+            if (!moodFrameEnabled) return@let initial
+            initial.copy(
+                mood = Mood.fromRaw(savedState.get<String>(KEY_MOOD)),
+                frameStyle = FrameStyle.fromRaw(savedState.get<String>(KEY_FRAME_STYLE)) ?: FrameStyle.CLASSIC,
+                frameCaption = savedState.get<String>(KEY_FRAME_CAPTION) ?: "",
+            )
+        },
     )
 
     /** 画面の状態。 */
@@ -764,6 +794,41 @@ class PostComposerViewModel(
         savedState[KEY_SKY_TYPE] = type?.raw ?: SKY_TYPE_AUTO
     }
 
+    // ── 気分フレーム（android-mood-frame） ──
+    // 残す所は savedState だけ。編集の途中と下書きの文書には書かない（利用者の決定。画面の気分の欄にも、下書きに残らないと出す）
+
+    /** 気分を変えてよいか。空の種類と同じく、投稿の処理中・投稿できた後・下書きの保存中は変えさせない。 */
+    private val canEditFrame: Boolean get() = moodFrameEnabled && mutableState.value.canEditSkyType
+
+    /** 気分を押した。選んでいる気分をもう一度押すと外れる（iOS と同じ）。計測は選んだときだけ送る。 */
+    fun toggleMood(mood: Mood) {
+        if (!canEditFrame) return
+        if (mutableState.value.mood == mood) {
+            mutableState.update { it.copy(mood = null) }
+            savedState.remove<String>(KEY_MOOD)
+            return
+        }
+        mutableState.update { it.copy(mood = mood) }
+        savedState[KEY_MOOD] = mood.raw
+        analytics.logEvent(EventName.MOOD_SELECTED, mapOf(MoodEventParam.MOOD to ParamValue.S(mood.raw)))
+    }
+
+    /** 枠のスタイルを選ぶ。今と同じ物なら何もしない（計測も送らない）。 */
+    fun selectFrameStyle(style: FrameStyle) {
+        if (!canEditFrame || mutableState.value.frameStyle == style) return
+        mutableState.update { it.copy(frameStyle = style) }
+        savedState[KEY_FRAME_STYLE] = style.raw
+        analytics.logEvent(EventName.FRAME_STYLE_SELECTED, mapOf(MoodEventParam.FRAME_STYLE to ParamValue.S(style.raw)))
+    }
+
+    /** 額縁のひとことの入力。貼り付けた改行は空白にする。上限を超えても黙って切らず、投稿ボタンを押せなくする。 */
+    fun onFrameCaptionChange(value: String) {
+        if (!canEditFrame) return
+        val line = PhotoFrame.singleLine(value)
+        mutableState.update { it.copy(frameCaption = line) }
+        savedState[KEY_FRAME_CAPTION] = line
+    }
+
     /**
      * 投稿情報の段から編集の段に戻る（投稿情報の画面の「キャンセル」と、端末の戻る操作）。キャプションと公開範囲、編集の内容と履歴は残す
      * （要件 1.6）。アップロード中と下書きの保存中は戻らない（[PostComposerUiState.canLeave]。投稿の保存中は戻ってよい）。投稿の失敗は消さない（ダイアログの OK でだけ消す）。
@@ -787,7 +852,7 @@ class PostComposerViewModel(
     fun requestLeave() {
         val state = mutableState.value
         if (!state.canLeave) return
-        if (EditingState.hasWork(state.photos, state.caption, state.visibility, state.manualSkyType)) {
+        if (EditingState.hasWork(state.photos, state.caption, state.visibility, state.manualSkyType, state.mood)) {
             mutableState.update { it.copy(leaveQuestion = LeaveQuestion.DISCARD_OR_DRAFT) }
             return
         }
@@ -975,10 +1040,15 @@ class PostComposerViewModel(
                 sessionUnreadable = false,
                 photoSource = PhotoSource.LIBRARY,
                 albumSaveFailed = false,
+                // 下書きには気分を書いていないので、前の編集で選んだ気分を下書きの写真に付けない
+                mood = null,
+                frameStyle = FrameStyle.CLASSIC,
+                frameCaption = "",
             )
         }
         savedState[KEY_HAS_PICKED] = true
         savedState.remove<String>(KEY_PHOTO_SOURCE)
+        forgetFrame()
         savedState[KEY_CAPTION] = document.caption
         savedState[KEY_VISIBILITY] = visibility.raw
         savedState[KEY_SKY_TYPE] = manualSkyType?.raw ?: SKY_TYPE_AUTO
@@ -1031,6 +1101,7 @@ class PostComposerViewModel(
             manualSkyType = state.manualSkyType,
             skyAnalysis = skyRun.value?.state,
             photoSource = state.photoSource,
+            frame = state.frame,
         )
         // 投稿が結果を待つ間は、画面を閉じても編集をやり直しても、この判定を取りやめない
         val sky = skyRun.value?.also { it.usedByPublish = true }
@@ -1043,7 +1114,11 @@ class PostComposerViewModel(
                 // 待つ人がいなくなった：画面が閉じたか、別の判定に替わっていたら、残りを走らせない
                 if (sky != null && (!scope.isActive || skyRun.value !== sky)) sky.cancelUnlessUsed()
             }
-            if (result is AppResult.Ok) cleanUpAfterPost(cleanup)
+            if (result is AppResult.Ok) {
+                // 保存中に画面を閉じても送れるように、画面のスコープでなくここで送る
+                logPostWithMood(draft)
+                cleanUpAfterPost(cleanup)
+            }
             result
         }
         // 結果を画面へ写す所だけ、この画面のスコープ（閉じた後は写さない）
@@ -1056,6 +1131,9 @@ class PostComposerViewModel(
                         isPublishing = false,
                         published = true,
                         manualSkyType = null,
+                        mood = null,
+                        frameStyle = FrameStyle.CLASSIC,
+                        frameCaption = "",
                         photos = it.photos.map { photo -> photo.copy(history = EditHistory.EMPTY) },
                     )
                     is AppResult.Err -> it.copy(isPublishing = false, publishError = result.error)
@@ -1079,11 +1157,34 @@ class PostComposerViewModel(
         cleanup.draftId?.let { drafts.delete(uid, it) }
     }
 
-    /** 残した入力（キャプション・公開範囲・手で選んだ空の種類）を捨てる。一度選んだことは残す（写真の選択の段に戻った後も残すのと同じ）。 */
+    /** 気分つきの投稿ができたことを送る（iOS: PostViewModel.swift）。ひとことは中身も有無も送らない。 */
+    private fun logPostWithMood(draft: PostDraft) {
+        val frame = draft.frame ?: return
+        analytics.logEvent(
+            EventName.POST_WITH_MOOD,
+            mapOf(
+                MoodEventParam.MOOD to ParamValue.S(frame.mood.raw),
+                MoodEventParam.FRAME_STYLE to ParamValue.S(frame.style.raw),
+                MoodEventParam.HAS_CAPTION to ParamValue.B(!TextLimits.isBlank(draft.caption)),
+                MoodEventParam.HAS_CUSTOM_TEXT_COLOR to ParamValue.B(false),
+                MoodEventParam.FONT_STYLE to ParamValue.S(MoodEventParam.FONT_STYLE_DEFAULT),
+            ),
+        )
+    }
+
+    /** 残した入力（キャプション・公開範囲・手で選んだ空の種類・気分フレーム）を捨てる。一度選んだことは残す（写真の選択の段に戻った後も残すのと同じ）。 */
     private fun forgetInputs() {
         savedState.remove<String>(KEY_CAPTION)
         savedState.remove<String>(KEY_VISIBILITY)
         savedState.remove<String>(KEY_SKY_TYPE)
+        forgetFrame()
+    }
+
+    /** 残した気分・枠・ひとことを捨てる。 */
+    private fun forgetFrame() {
+        savedState.remove<String>(KEY_MOOD)
+        savedState.remove<String>(KEY_FRAME_STYLE)
+        savedState.remove<String>(KEY_FRAME_CAPTION)
     }
 
     // ── 編集の途中の保存と作り直し ──
@@ -1281,7 +1382,7 @@ class PostComposerViewModel(
             val pixels = previewRenderer.render(base, target.recipe)
             // 描いている間に写真の一覧を作り直した：古い写真の絵は書かない（次の計画で描き直す）
             if (target.key.generation != previewGeneration) return
-            drawn[target.key.index] = DrawnPreview(target, PreviewImage(pixels, base.width, base.height))
+            drawn[target.key.index] = DrawnPreview(target, PreviewImage(pixels, base.width, base.height, base.sourceWidth, base.sourceHeight))
             failed.remove(target.key.index)
             publishPreviews()
         }
@@ -1375,6 +1476,9 @@ class PostComposerViewModel(
         const val KEY_HAS_SESSION = "hasSession"
         const val KEY_SKY_TYPE = "skyType"
         const val KEY_PHOTO_SOURCE = "photoSource"
+        const val KEY_MOOD = "mood"
+        const val KEY_FRAME_STYLE = "frameStyle"
+        const val KEY_FRAME_CAPTION = "frameCaption"
 
         /** [KEY_SKY_TYPE] の「自動に戻した・選んでいない」の値（鍵が無いのは「残していない」で、途中の文書の値を使う）。 */
         const val SKY_TYPE_AUTO = ""
