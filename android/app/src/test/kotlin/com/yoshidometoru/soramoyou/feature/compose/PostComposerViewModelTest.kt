@@ -2928,6 +2928,25 @@ class PostComposerViewModelTest {
     }
 
     @Test
+    fun `写真が 1 枚も残らずに写真の選択の段から始まるときも、気分はキャプションと同じく残る`() {
+        // 選び直した写真が全部読めなかった
+        val handle = SavedStateHandle()
+        val vm = moodViewModel(handle)
+        vm.enterInfoWithFrame()
+        vm.onCaptionChange("夕焼け")
+        val broken = uris(2, prefix = "z")
+        probe.unreadable += broken
+        vm.onPhotosPicked(broken)
+        assertEquals(emptyList(), vm.state.value.photos)
+        assertEquals("夕焼け" to wistfulBand, vm.state.value.caption to vm.state.value.frame)
+
+        // 裏で終わり、編集の途中も読めなかった（ログインしていないので読み戻せない）
+        val again = moodViewModel(handle.afterProcessDeath())
+        assertEquals(emptyList(), again.state.value.photos)
+        assertEquals("夕焼け" to wistfulBand, again.state.value.caption to again.state.value.frame)
+    }
+
+    @Test
     fun `気分は、下書きを開いた時と投稿できた時に消える`() {
         signIn()
         prepareDraft()

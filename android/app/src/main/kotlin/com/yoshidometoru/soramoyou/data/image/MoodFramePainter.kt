@@ -117,7 +117,7 @@ internal object MoodFramePainter {
             color = MoodFrameColors.caption(frame.mood, frame.style).toArgb()
             typeface = captionTypeface(frame.mood)
             // iOS と同じ薄い影（ぼかし＝字の 12%・下へ 3%・黒 25%）
-            setShadowLayer(size * 0.12f, 0f, size * 0.03f, Color.Black.copy(alpha = 0.25f).toArgb())
+            setShadowLayer(size * 0.12f, 0f, size * 0.03f, MoodFrameColors.captionShadow.toArgb())
         }
 
     /** 切ない・夢幻は明朝、ほかは普通の字（iOS の気分ごとの既定）。太さは 600。太さを選べない Android 8 系は太字にする。 */

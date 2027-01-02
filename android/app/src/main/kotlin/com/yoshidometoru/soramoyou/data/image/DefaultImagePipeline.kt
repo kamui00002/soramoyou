@@ -39,7 +39,8 @@ import kotlinx.coroutines.withContext
  * 編集が無い（[PhotoEdit.NONE]）ときと、今の 6 種のフィルターだけのときは、[ImageCodec.transform] に渡る引数も描画も、
  * 編集の機能を入れる前と同じになる（design.md:882-883）。
  *
- * 同時に持つ画像は、4 の間は「復号した画像＋正立の画像」、5・6 の間は正立の画像だけ（5 はほかに 64 行の帯を 1 つ持つ）、
+ * 同時に持つ画像は、4 の間は「復号した画像＋正立の画像」、5・6 の間は正立の画像だけ（5 はほかに 64 行の帯を 1 つ持つ。
+ * 額縁を付ける間だけは「正立の画像＋額縁の付いた画像」の 2 枚）、
  * 7 の間は「正立の画像＋サムネイルの画像」の 2 枚までにする
  * （ほかに [ImageCodec.transform] の中で、モアレを防ぐための縮小の途中の画像を 1 枚持つことがある。タスク 25.4）
  * （要件「画像は 1 枚ずつ順に処理し、同時に持つ画像を最小にする」）。どの画像も、使い終えたら失敗・例外でも解放する。
@@ -56,11 +57,7 @@ class DefaultImagePipeline internal constructor(
 
     override suspend fun prepare(photo: PickedPhoto, spec: JpegSpec): AppResult<PreparedImage> = guarded(photo) {
         // アイコンは編集を持たない：切り抜きは全体・利用者の回転は 0 回・フィルターなし（描画は編集の機能を入れる前と同じ）
-        withUpright(
-            photo, spec, EditGeometry.NONE, legacyFilter = null,
-            outputSize = { _, readable -> fittedSize(readable.width, readable.height, spec.longEdge) },
-            finish = { upright, _ -> upright },
-        ) { upright ->
+        withUpright(photo, spec, EditGeometry.NONE, legacyFilter = null) { upright ->
             val jpeg = codec.encodeJpeg(upright, spec.quality)
             tooLarge(photo, jpeg) ?: AppResult.Ok(PreparedImage(jpeg.bytes, jpeg.width, jpeg.height))
         }
@@ -91,13 +88,13 @@ class DefaultImagePipeline internal constructor(
                 // 額縁は色の後（額縁に写真の色を掛けない）
                 if (frame == null) upright else codec.composeFrame(upright, frame, checkNotNull(layout))
             },
-        ) { upright ->
-            val body = codec.encodeJpeg(upright, JpegSpec.POST_BODY.quality)
+        ) { finished ->
+            val body = codec.encodeJpeg(finished, JpegSpec.POST_BODY.quality)
             tooLarge(photo, body)?.let { return@withUpright it }
 
             // サムネイルは本体と同じ画素から作る。向きは直してあり、切り抜き・フィルター・色も掛けてあるので、縮小だけをする
-            val thumbnailSize = fittedSize(upright.width, upright.height, JpegSpec.POST_THUMBNAIL.longEdge)
-            val small = codec.transform(upright, OrientationFix.NONE, NormalizedRect.FULL, thumbnailSize, legacyFilter = null)
+            val thumbnailSize = fittedSize(finished.width, finished.height, JpegSpec.POST_THUMBNAIL.longEdge)
+            val small = codec.transform(finished, OrientationFix.NONE, NormalizedRect.FULL, thumbnailSize, legacyFilter = null)
             val thumbnail = try {
                 codec.encodeJpeg(small, JpegSpec.POST_THUMBNAIL.quality)
             } finally {
@@ -135,6 +132,7 @@ class DefaultImagePipeline internal constructor(
      * 手順 1〜4（大きさ → 向き → 間引いて復号 → 正立の画像）を行い、正立の画像と、回した後の全体の絵の 幅÷高さ を [finish] に渡し、
      * [finish] が返した絵（同じ絵か、額縁を付けた新しい絵）を [use] に渡す。
      * 出力の寸法は [outputSize] が決める。渡すのは、回転・切り抜きの後の寸法の、間引く前（original）と間引いた後（readable）。
+     * [outputSize] は [finish] より先に 1 回だけ呼ぶ。どちらも渡さなければ、規格の長辺まで縮めるだけで、絵はそのまま使う。
      * [geometry] の回転は EXIF の直しのあとに足し、切り抜きは回した後の絵に対して掛ける。[legacyFilter] は描画の中で掛ける今の行列。
      * 復号した画像は正立の画像を描き終えたらすぐに解放する。[finish] が新しい絵を返したら、正立の画像はそこで解放する。
      * [use] に渡した絵は、戻ったら解放する。どれも失敗・例外のときも解放する。
@@ -144,8 +142,8 @@ class DefaultImagePipeline internal constructor(
         spec: JpegSpec,
         geometry: EditGeometry,
         legacyFilter: FilterId?,
-        outputSize: (original: ImageSize, readable: ImageSize) -> ImageSize,
-        finish: (upright: DecodedImage, fullAspect: Double) -> DecodedImage,
+        outputSize: (original: ImageSize, readable: ImageSize) -> ImageSize = { _, readable -> fittedSize(readable.width, readable.height, spec.longEdge) },
+        finish: (upright: DecodedImage, fullAspect: Double) -> DecodedImage = { upright, _ -> upright },
         use: (finished: DecodedImage) -> AppResult<T>,
     ): AppResult<T> {
         val unreadable = AppResult.Err(AppError.ImageUnreadable(photo.index))

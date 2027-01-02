@@ -31,6 +31,9 @@ object MoodFrameColors {
         FrameStyle.BOTTOM_BAND -> Color.White
     }
 
+    /** ひとことの薄い影（iOS と同じ黒 25%）。 */
+    val captionShadow: Color = Color.Black.copy(alpha = 0.25f)
+
     /** 写真を囲む線（クラシック＝白、マット＝主色）と、バンドの上辺の線（主色）。 */
     fun line(mood: Mood, style: FrameStyle): Color = when (style) {
         FrameStyle.CLASSIC -> Color.White.copy(alpha = 0.9f)
