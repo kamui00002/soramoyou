@@ -8,23 +8,37 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Shader
 import android.net.Uri
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.yoshidometoru.soramoyou.R
 import com.yoshidometoru.soramoyou.contract.AppResult
 import com.yoshidometoru.soramoyou.contract.edit.EditGeometry
 import com.yoshidometoru.soramoyou.contract.edit.NormalizedRect
 import com.yoshidometoru.soramoyou.contract.edit.PhotoEdit
 import com.yoshidometoru.soramoyou.contract.model.FrameStyle
 import com.yoshidometoru.soramoyou.contract.model.Mood
+import com.yoshidometoru.soramoyou.contract.mood.MoodFrameLayout
 import com.yoshidometoru.soramoyou.contract.mood.PhotoFrame
+import com.yoshidometoru.soramoyou.data.edit.WorkingPhoto
 import com.yoshidometoru.soramoyou.data.image.AndroidImageCodec
 import com.yoshidometoru.soramoyou.data.image.DefaultEditPreviewRenderer
 import com.yoshidometoru.soramoyou.data.image.DefaultImagePipeline
 import com.yoshidometoru.soramoyou.data.image.PickedPhoto
 import com.yoshidometoru.soramoyou.data.image.PreviewImage
+import com.yoshidometoru.soramoyou.data.image.cropPixelSize
 import com.yoshidometoru.soramoyou.platform.AnalyticsFacade
 import java.io.File
 import java.lang.reflect.Proxy
@@ -33,12 +47,16 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Firebase のエミュレータは使わない。 */
 @RunWith(AndroidJUnit4::class)
 class FramedPreviewDeviceTest {
+
+    @get:Rule
+    val rule = createComposeRule()
 
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val dir = File(context.cacheDir, "framed-preview-device-test").apply { mkdirs() }
@@ -82,14 +100,54 @@ class FramedPreviewDeviceTest {
             val diff = difference(small, preview)
             // 縮め方と JPEG の滲みの分だけ違う
             assertTrue("$name 平均の差 $diff", diff < 4.0)
+
+            // ひとことは面積が小さく、全体の平均では消えても分からない。帯の中だけを、別のひとことの見本との差と比べる
+            if (caption.isEmpty()) continue
+            val crop = cropPixelSize(image.sourceWidth, image.sourceHeight, edit.geometry.crop)
+            val plate = requireNotNull(MoodFrameLayout.of(crop.width, crop.height, style, true, 1024).plate)
+            val band = Rect(plate.left, plate.top, plate.right, plate.bottom)
+            val other = framedPreviewOf(bitmap, image, edit.geometry.crop, PhotoFrame.of(Mood.WISTFUL, style, "空")).asAndroidBitmap()
+            val same = difference(small, preview, band)
+            val different = difference(small, other, band)
+            assertTrue("$name 帯の差 $same・別のひとこととの差 $different", same < different / 2)
         }
     }
 
-    /** 3 色の差の平均（0〜255）。 */
-    private fun difference(a: Bitmap, b: Bitmap): Double {
-        val size = a.width * a.height
-        val left = IntArray(size).also { a.getPixels(it, 0, a.width, 0, 0, a.width, a.height) }
-        val right = IntArray(size).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
+    private var frame by mutableStateOf<PhotoFrame?>(null)
+
+    @Test
+    fun 気分を選ぶと見本に額縁が付き_外すと写真だけに戻る() {
+        // 真四角の青い写真。マットの余白（白）は左の端から幅の 5% ほどなので、2% の所の色で額縁の有無が分かる
+        val blue = PreviewImage(IntArray(200 * 200) { Color.BLUE }, 200, 200)
+        rule.setContent {
+            EditedPhotoPreview(
+                photos = listOf(EditingPhoto(WorkingPhoto(uri = "file:///dummy.jpg", relativeFile = null, capturedAt = null))),
+                previews = mapOf(0 to blue),
+                pagerState = rememberPagerState(pageCount = { 1 }),
+                modifier = Modifier.fillMaxWidth(),
+                frame = frame,
+            )
+        }
+        val photo = rule.onNodeWithContentDescription(context.getString(R.string.compose_photo_description, 1))
+        fun edgeIsPhoto(): Boolean {
+            val shot = photo.captureToImage().asAndroidBitmap()
+            val color = shot.getPixel(shot.width / 50, shot.height / 2)
+            return Color.blue(color) > 200 && Color.red(color) < 60
+        }
+        rule.waitUntil(5_000) { edgeIsPhoto() }
+
+        frame = PhotoFrame.of(Mood.CALM, FrameStyle.MATTE, "")
+        rule.waitUntil(5_000) { !edgeIsPhoto() }
+
+        frame = null
+        rule.waitUntil(5_000) { edgeIsPhoto() }
+    }
+
+    /** [area] の中の、3 色の差の平均（0〜255）。 */
+    private fun difference(a: Bitmap, b: Bitmap, area: Rect = Rect(0, 0, a.width, a.height)): Double {
+        val size = area.width() * area.height()
+        val left = IntArray(size).also { a.getPixels(it, 0, area.width(), area.left, area.top, area.width(), area.height()) }
+        val right = IntArray(size).also { b.getPixels(it, 0, area.width(), area.left, area.top, area.width(), area.height()) }
         var sum = 0L
         for (i in 0 until size) {
             sum += abs(Color.red(left[i]) - Color.red(right[i])) + abs(Color.green(left[i]) - Color.green(right[i])) +

@@ -115,8 +115,8 @@ class MoodFramePainterDeviceTest {
     @Test
     fun 線は写真のすぐ外から始まり_写真に重ならない() {
         // クラシックの線は 5.5 画素・マットは 6.72 画素。写真の端のすぐ外は線の色で、すぐ内側は余白と同じ塗りのまま
-        for ((style, mood) in listOf(FrameStyle.CLASSIC to Mood.DIGNIFIED, FrameStyle.MATTE to Mood.DIGNIFIED)) {
-            val (l, b) = draw(PhotoFrame.of(mood, style, "空"))
+        for (style in listOf(FrameStyle.CLASSIC, FrameStyle.MATTE)) {
+            val (l, b) = draw(PhotoFrame.of(Mood.DIGNIFIED, style, "空"))
             val p = l.photo
             val x = (p.left + p.right) / 2
             val y = (p.top + p.bottom) / 2
@@ -150,12 +150,12 @@ class MoodFramePainterDeviceTest {
     @Test
     fun 全角40文字は2行に収まり_最後の字まで出る() {
         // 2 行になる（字の範囲が 1 行の高さより十分高い）。40 文字目だけを変えると絵が変わる＝「…」で消えていない
-        val forty = "空".repeat(39)
+        val first39 = "空".repeat(39)
         val one = inkBounds(PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, "空"))
-        val two = inkBounds(PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, forty + "空"))
+        val two = inkBounds(PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, first39 + "空"))
         assertTrue("1 行 ${one.toList()}・40 文字 ${two.toList()}", two[3] - two[1] > (one[3] - one[1]) * 1.4)
-        val a = draw(PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, forty + "空")).second
-        val b = draw(PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, forty + "朝")).second
+        val a = draw(PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, first39 + "空")).second
+        val b = draw(PhotoFrame.of(Mood.CALM, FrameStyle.CLASSIC, first39 + "朝")).second
         assertTrue("40 文字目が出ていない", !a.sameAs(b))
     }
 
